@@ -296,7 +296,7 @@ localTest("模板事务持续冲突返回可重试 409，清理后用同一试�
   } finally {
     await Promise.allSettled(connections.map(connection => connection.close()));
   }
-}, 400_000);
+}, 30_000);
 
 localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才失败告警，清理干净后可用同键重投", async () => {
   await seedQuotaPlans({ getDbSession: async () => db, namespace: "main" });
@@ -315,7 +315,12 @@ localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才�
     const database = `ws_trial_async_${scenario}`;
     const connections: Surreal[] = [];
     let remaining = scenario === "once" ? 1 : Infinity;
+    const tikv = process.env.SURREAL_PRO_TRIAL_TEST_DATASTORE?.startsWith("tikv://");
+    // 一次任务可能在第 34 版之后碰到真实冲突，清理后会重建库。分别统计注入和真实执行。
+    let injected = 0;
     let attempts = 0;
+    let committed = 0;
+    let duplicateCommit = false;
     const creator = createWorkspaceCreator({
       namespace: "main", generateId: () => database.slice(3), loadTemplatePackScripts: async () => [],
       deliverTrial: async () => {},
@@ -326,10 +331,20 @@ localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才�
         await workspace.connect(rpcUrl, {
           authentication: { username: "root", password: "local-test" }, namespace: "main", database: name,
         });
+        let applied = false;
         return { async query(sql, bindings) {
           if (sql.includes("DEFINE TABLE IF NOT EXISTS employee_trigger")) {
             attempts++;
-            if (remaining-- > 0) throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+            if (remaining > 0) {
+              remaining--;
+              injected++;
+              throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+            }
+            const result = await workspace.query(sql, bindings);
+            duplicateCommit ||= applied;
+            applied = true;
+            committed++;
+            return result;
           }
           return await workspace.query(sql, bindings);
         } };
@@ -343,7 +358,7 @@ localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才�
       slug: `trial-${accountKey}`, key: "original", offerRevision: jobOffer.revision };
     const { jobId } = await jobs.submit(input);
     const terminal = async () => {
-      const timeout = AbortSignal.timeout(120_000);
+      const timeout = AbortSignal.timeout(tikv ? 180_000 : 20_000);
       while (!timeout.aborted) {
         const status = await jobs.status(input.subject, jobId);
         if (status.state === "succeeded" || status.state === "failed") return status;
@@ -354,7 +369,7 @@ localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才�
     const worker = jobs.startWorker();
     try {
       if (scenario === "exhausted") {
-        for (const deadline = Date.now() + 90_000; attempts < 6 || (await jobs.status(input.subject, jobId)).state !== "queued";) {
+        for (const deadline = Date.now() + (tikv ? 90_000 : 15_000); injected < 6 || (await jobs.status(input.subject, jobId)).state !== "queued";) {
           if (Date.now() > deadline) throw new Error("冲突后任务没有重新排队");
           await Bun.sleep(25);
         }
@@ -363,7 +378,8 @@ localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才�
         expect(await terminal()).toMatchObject({
           state: "failed", error: { status: 409, code: "workspace-provisioning-conflict", retryable: true },
         });
-        expect(attempts).toBe(12);
+        expect(injected).toBe(12);
+        expect(committed).toBe(0);
         expect(alerts).toEqual([`pro-trial-conflict:${jobId}`]);
         const [workspaces, members, subscriptions, claims, info] = await db.query<
           [unknown[], unknown[], unknown[], Record<string, unknown>[], { databases: Record<string, unknown> }]
@@ -382,13 +398,24 @@ localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才�
       } else {
         expect(await terminal()).toMatchObject({ state: "succeeded", result: { slug: input.slug, state: "active" } });
       }
-      expect(attempts).toBe(scenario === "once" ? 2 : 13);
+      expect(injected).toBe(scenario === "once" ? 1 : 12);
+      expect(duplicateCommit).toBe(false);
+      expect(committed).toBeGreaterThan(0);
+      if (!tikv) expect(attempts).toBe(scenario === "once" ? 2 : 13);
+      expect(alerts).toEqual(scenario === "once" ? [] : [`pro-trial-conflict:${jobId}`]);
+      const [active, owners, claims] = await db.query<unknown[][]>(`
+        SELECT id FROM workspace WHERE slug = $slug AND status = 'active';
+        SELECT id FROM user_workspace_index WHERE db_name = $database AND subject = $subject;
+        SELECT id FROM pro_trial_claim WHERE slug = $slug AND state = 'active';
+      `, { slug: input.slug, database, subject: input.subject });
+      expect([active.length, owners.length, claims.length]).toEqual([1, 1, 1]);
+      if (tikv) console.info("[trial-test]", { scenario, attempts, injected, committed });
     } finally {
       worker.stop();
       await Promise.allSettled(connections.map(connection => connection.close()));
     }
   }
-}, 400_000);
+}, process.env.SURREAL_PRO_TRIAL_TEST_DATASTORE?.startsWith("tikv://") ? 480_000 : 45_000);
 
 localTest("限额分批与逐版本安装等价：超时后仅折半未提交批次，已提交批次不重放", async () => {
   const namespace = "main";
@@ -532,7 +559,7 @@ localTest("限额分批与逐版本安装等价：超时后仅折半未提交批
   const sequential = await install("sequential");
   expect(await install("uncommitted")).toEqual(sequential);
   expect(await install("committed")).toEqual(sequential);
-}, 400_000);
+}, 30_000);
 
 async function interruptibleTrial(slug: string) {
   await seedQuotaPlans({ getDbSession: async () => db, namespace: "main" });
@@ -618,7 +645,7 @@ localTest("执行中归属失效：迟到的写入被拒绝，任务自动接着
   expect(done.members).toHaveLength(1);
   expect(done.compensations).toEqual([]);
   await f.close();
-}, 400_000);
+}, 90_000);
 
 /** 首次执行时，命中的语句一直返回引擎的冲突错误；之后照常执行。 */
 function conflicting(session: Surreal, matches: (sql: string) => boolean, active: () => boolean) {
@@ -684,7 +711,7 @@ for (const cleanupFails of [false, true]) {
     await f.resubmit();
     expect((await f.records()).workspaces).toHaveLength(1);
     await f.close();
-  }, 400_000);
+  }, 120_000);
 }
 
 localTest("后端在开通中途被强制结束：新进程等租约到期后接着原库完成，不留半成品，客户不需要重试", async () => {
@@ -739,7 +766,7 @@ localTest("后端在开通中途被强制结束：新进程等租约到期后接
   expect(await workspace.query("SELECT VALUE record::id(id) FROM interrupted_first; SELECT VALUE record::id(id) FROM interrupted_second;")).toEqual([["once"], ["once"]]);
   expect(f.shown).not.toContain("failed");
   await f.close();
-}, 400_000);
+}, 60_000);
 
 afterAll(async () => { await db.close(); child?.kill(); if (child) await child.exited; });
 localTest("authoritative billing role: workspace admin/member cannot claim", async () => {

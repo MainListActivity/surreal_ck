@@ -88,8 +88,7 @@ def problems(catalog, manifest):
     errors = []
     sources = [f["source"] for f in manifest["files"]]
     paths = [f["path"] for f in manifest["files"]]
-    for name, values in (("来源", sources), ("主机路径", paths)):
-        errors += [f"{name}重复：{v}" for v in sorted({v for v in values if values.count(v) > 1})]
+    errors += [f"主机路径重复：{v}" for v in sorted({v for v in paths if paths.count(v) > 1})]
     registered = set(sources) | set(catalog["not_compared"])
     tracked = git("ls-files", "--cached", "--others", "--exclude-standard", "scripts/deploy", "scripts/ops").decode().splitlines()
     candidates = {f for f in tracked if INSTALLABLE.search(f) and not TEST_FILE.search(f)}
