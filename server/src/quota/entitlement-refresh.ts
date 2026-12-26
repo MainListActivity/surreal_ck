@@ -107,6 +107,10 @@ function deterministicId(
   );
 }
 
+export function entitlementOperationId(causationId: string, operationKind: string): StringRecordId {
+  return deterministicId("entitlement_operation", causationId, operationKind);
+}
+
 function planRevisionFromRow(row: UnknownRecord): EntitlementPlanRevision {
   const templateKind = requiredString(row.template_kind, "plan template");
   if (
@@ -364,11 +368,7 @@ export class SurrealEntitlementRefreshService
       causationId: input.causationId,
     });
 
-    const operation = deterministicId(
-      "entitlement_operation",
-      input.causationId,
-      input.operationKind,
-    );
+    const operation = entitlementOperationId(input.causationId, input.operationKind);
     if (resolution.kind === "unchanged") {
       await this.persistNoChangeOperation(input, operation);
       return Object.freeze({ entitlementOperation: operation });

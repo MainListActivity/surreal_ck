@@ -1,4 +1,3 @@
-import type { NativeQuotaRule } from "@surreal-ck/shared/native-quota";
 import { DateTime, type RecordId, type StringRecordId, type SurrealSession, type SurrealTransaction } from "surrealdb";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
@@ -8,8 +7,9 @@ import { deliverCompanyOpsAlert } from "../ops-alert/ops-alert";
 import { ProductEntitlementService } from "../product-entitlement/service";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { SurrealEntitlementRefreshService } from "../quota/entitlement-refresh";
-import { canonicalNativePolicyDigest } from "../quota/policy-compiler";
-import { startQuotaLoop } from "../quota/sweeps";
+import { SurrealQuotaControlPlaneStore } from "../quota/control-plane-store";
+import { QuotaReconciler } from "../quota/reconciler";
+import { MaterializationWorker, startQuotaLoop } from "../quota/sweeps";
 import type { PaddleEnvironment } from "./paddle-api";
 import { dispatchDuplicateSubscriptionAlerts } from "./paddle-duplicate-subscription-alert";
 
@@ -29,31 +29,35 @@ export async function revokeChargebackEntitlements(
   });
   await new ProductEntitlementService(new SurrealProductEntitlementStore(async () => db, undefined, true))
     .refreshSubscriptionDriven(workspace.toString(), { correlationId: eventId });
-  const [target] = await tx.query<[{
-    db_name: string; desired_entitlement: RecordId; desired_quota_projection: RecordId; rules: NativeQuotaRule[];
-  }]>(`SELECT db_name, desired_entitlement, desired_quota_projection,
-    desired_quota_projection.rules AS rules FROM ONLY $workspace;`, { workspace }).collect();
-  const native = new SurrealNativeQuotaClient(db);
-  const before = await native.info(target.db_name);
-  const digest = canonicalNativePolicyDigest(target.rules);
-  const applied = before.policy && canonicalNativePolicyDigest(before.policy.rules) === digest
-    ? undefined
-    : await native.applyPolicy({ database: target.db_name, rules: target.rules, expectedGeneration: before.policy?.generation });
-  const generation = applied?.after.generation ?? before.policy?.generation;
-  await tx.query(`
-    UPDATE $workspace SET applied_entitlement = $entitlement, applied_quota_projection = $projection RETURN NONE;
-    UPDATE quota_materialization_operation SET status = "superseded",
-      completed_at = $at, lease_owner = NONE, lease_expires_at = NONE
-      WHERE workspace = $workspace AND projection != $projection AND status INSIDE ["pending", "applying"] RETURN NONE;
-    UPDATE quota_materialization_operation SET status = "succeeded", applied_at = $at, completed_at = $at,
-      lease_owner = NONE, lease_expires_at = NONE, applied_native_generation = $generation, readback_digest = $digest
-      WHERE workspace = $workspace AND projection = $projection AND status INSIDE ["pending", "applying"] RETURN NONE;
-    UPDATE workspace_quota_runtime SET service_mode = $entitlement.service_mode, sync_state = "in_sync",
-      lease_owner = NONE, lease_expires_at = NONE, native_observed_generation = $generation,
-      native_observed_digest = $digest, native_observed_at = $at
-      WHERE workspace = $workspace RETURN NONE;
-  `, { workspace, entitlement: target.desired_entitlement, projection: target.desired_quota_projection,
-    generation, digest, at }).collect();
+}
+
+// 排水模式下策略变更必须在业务事务提交之后进行。物化器负责租约、
+// 原生读回和围栏结算；即使其他 worker 已领取，也必须核对最新投影。
+export async function settleChargebackQuota(
+  db: Pick<SurrealSession, "query">, workspace: StringRecordId, signal?: AbortSignal,
+): Promise<void> {
+  const client = {
+    async query<T = unknown>(sql: string, params?: Record<string, unknown>): Promise<T> {
+      signal?.throwIfAborted();
+      return await db.query(sql, params).signal(signal).collect() as T;
+    },
+  };
+  const store = new SurrealQuotaControlPlaneStore(client);
+  const reconciler = new QuotaReconciler(store, new SurrealNativeQuotaClient(client));
+  const worker = new MaterializationWorker(store, reconciler, `chargeback:${crypto.randomUUID()}`);
+  await worker.runOnce(workspace);
+  const [verified] = await client.query<[boolean]>(`
+    RETURN (SELECT VALUE id FROM ONLY workspace_quota_runtime
+      WHERE workspace = $workspace AND sync_state = "in_sync"
+        AND workspace.desired_entitlement != NONE
+        AND workspace.applied_entitlement = workspace.desired_entitlement
+        AND workspace.desired_quota_projection != NONE
+        AND workspace.applied_quota_projection = workspace.desired_quota_projection
+        AND native_observed_digest != NONE
+        AND native_observed_digest = workspace.desired_quota_projection.canonical_digest
+      LIMIT 1) != NONE;
+  `, { workspace });
+  if (verified !== true) throw new Error("Chargeback quota materialization pending");
 }
 
 const retryIntervalMs = 60_000;
