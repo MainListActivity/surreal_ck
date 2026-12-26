@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
-import { expect, test, type Page } from "@playwright/test";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
+import { expect, test, type BrowserContext, type CDPSession, type Page } from "@playwright/test";
 import { CborCodec, Uuid } from "surrealdb";
 
 // Only browser fixtures on loopback. The routing test does not use a real identity, token or API.
@@ -242,6 +242,221 @@ test("explicit login still warms only static same-origin assets", async ({ page,
     sum + gzipSync(readFileSync(new URL("../dist/startup-e2e" + path, import.meta.url))).length, 0);
   expect(bytes).toBeLessThanOrEqual(108 * 1024);
 });
+
+
+// Same loopback login and workspace fixtures as the functional tests. Unlike a
+// mounted SPA or a redirect document, this IdP fixture includes an editable
+// field and an actionable submit button. No live identity or data is used.
+const loginProbeNetwork = { latency: 400, downloadThroughput: 50_000, uploadThroughput: 50_000, offline: false };
+const staticProbePath = /^\/assets\/[\w.-]+-[\w-]{8}\.(?:js|css)$/u;
+
+async function prepareLoginProbe(page: Page, origin: string) {
+  const identity = await prepareCallback(page, origin);
+  let destination: string | undefined;
+  let submitted = 0;
+  await page.route(origin + "/idp/authorize**", async route => {
+    const request = new URL(route.request().url());
+    const callback = new URL("/auth/callback", origin);
+    callback.searchParams.set("code", "selector-fixture-code");
+    callback.searchParams.set("state", request.searchParams.get("state")!);
+    destination = callback.href;
+    await route.fulfill({ status: 200, contentType: "text/html", body:
+      '<title>Fixture sign-in</title><form action="/idp/fixture-continue"><label>Fixture account<input name="example" required></label><button type="submit">Continue sign-in</button></form>' });
+  });
+  await page.route(origin + "/idp/fixture-continue**", async route => {
+    submitted++;
+    expect(destination).toBeDefined();
+    await route.fulfill({ status: 302, headers: { location: destination! } });
+  });
+  await page.route(origin + "/api/session/workspaces", route =>
+    route.fulfill({ json: { workspaces: [alpha], canCreate: false } }));
+  await page.route(origin + "/api/session/switch-workspace", route =>
+    route.fulfill({ json: { ok: true, ...identity.scoped } }));
+  await page.route(origin + "/api/session/workspace-membership", route =>
+    route.fulfill({ json: { state: "admin" } }));
+  await page.route(origin + "/api/session/workspace-selection-receipts/v1/status", route =>
+    route.fulfill({ status: 404 }));
+  await page.route(origin + "/api/session/startup-workspace", route =>
+    route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }));
+  return () => submitted;
+}
+
+async function prepareLoginProbeSocket(context: BrowserContext) {
+  const codec = new CborCodec({});
+  await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+    socket.onMessage(raw => {
+      if (typeof raw === "string") return;
+      const rpc = codec.decode(new Uint8Array(raw)) as { id: string; method: string; params?: readonly unknown[] };
+      const parameters = String(rpc.params?.[0] ?? "");
+      const rows = /workspace_write_state/iu.test(parameters) ? [{ key: "current", hosted: false }]
+        : /workspace_member/iu.test(parameters) ? [{ role: "admin", active: true, subject: "local-selector-fixture" }] : [];
+      const result = rpc.method === "version" ? "surrealdb-4.0.1"
+        : rpc.method === "live" || rpc.method === "attach" ? new Uuid("00000000-0000-4000-8000-000000000010")
+        : rpc.method === "query"
+          ? parameters.split(";").filter(statement => statement.trim()).map(() => ({ status: "OK", time: "0ns", result: rows }))
+          : null;
+      socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
+    });
+  });
+}
+
+type LoginProbeRequest = {
+  asset?: string;
+  warm: boolean;
+  callback: boolean;
+  start: number;
+  stamp: number;
+  end?: number;
+  decoded: number;
+  encoded: number;
+  transfer: number;
+  cached: boolean;
+  revalidated: boolean;
+  failed: boolean;
+};
+
+// CDP measurements describe actual loopback browser events. For the local
+// build estimates, compress each unique requested file independently. Do not
+// log request URLs, credentials, body contents, headers, or storage.
+function loginProbeMeter(cdp: CDPSession, origin: string) {
+  const active = new Map<string, LoginProbeRequest>();
+  const rows: LoginProbeRequest[] = [];
+  cdp.on("Network.requestWillBeSent", event => {
+    const url = new URL(event.request.url);
+    if (url.origin !== origin) return;
+    const previous = active.get(event.requestId);
+    if (previous && event.redirectResponse) {
+      previous.end = previous.start + (event.timestamp - previous.stamp) * 1000;
+      previous.transfer = event.redirectResponse.encodedDataLength;
+    }
+    const asset = staticProbePath.test(url.pathname) ? url.pathname : undefined;
+    const row: LoginProbeRequest = {
+      asset, warm: !!asset && event.type === "Fetch", callback: event.type === "Document" && url.pathname === "/auth/callback",
+      start: event.wallTime * 1000, stamp: event.timestamp, decoded: 0, encoded: 0, transfer: 0,
+      cached: false, revalidated: false, failed: false,
+    };
+    active.set(event.requestId, row);
+    rows.push(row);
+  });
+  cdp.on("Network.requestServedFromCache", event => {
+    const row = active.get(event.requestId);
+    if (row) row.cached = true;
+  });
+  cdp.on("Network.responseReceived", event => {
+    const row = active.get(event.requestId);
+    if (row) {
+      row.cached ||= !!event.response.fromDiskCache || !!event.response.fromPrefetchCache;
+      row.revalidated ||= event.response.status === 304;
+    }
+  });
+  cdp.on("Network.dataReceived", event => {
+    const row = active.get(event.requestId);
+    if (row) {
+      row.decoded += event.dataLength;
+      row.encoded += event.encodedDataLength;
+    }
+  });
+  cdp.on("Network.loadingFinished", event => {
+    const row = active.get(event.requestId);
+    if (row) {
+      row.end = row.start + (event.timestamp - row.stamp) * 1000;
+      row.transfer = event.encodedDataLength;
+    }
+    active.delete(event.requestId);
+  });
+  cdp.on("Network.loadingFailed", event => {
+    const row = active.get(event.requestId);
+    if (row) row.failed = true;
+    active.delete(event.requestId);
+  });
+  function phase(start: number, end: number) {
+    const started = rows.filter(row => row.start >= start - 5 && row.start <= end + 5);
+    const completed = started.filter(row => row.end !== undefined && row.end <= end + 5);
+    const assets = [...new Set(started.flatMap(row => row.asset ? [row.asset] : []))];
+    const fileBytes = assets.reduce((total, path) => {
+      const data = readFileSync(new URL("../dist/startup-e2e" + path, import.meta.url));
+      return {
+        raw: total.raw + data.length,
+        gzip: total.gzip + gzipSync(data, { level: 9 }).length,
+        br: total.br + brotliCompressSync(data, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length,
+      };
+    }, { raw: 0, gzip: 0, br: 0 });
+    return {
+      ms: Math.round(end - start), started: started.length, completed: completed.length,
+      pendingOrFailed: started.length - completed.length,
+      failed: started.filter(row => row.failed).length,
+      staticRequests: started.filter(row => row.asset).length, uniqueStatic: assets.length,
+      cachedStatic: started.filter(row => row.asset && row.cached).length,
+      revalidatedStatic: started.filter(row => row.asset && row.revalidated).length,
+      completedDecoded: completed.reduce((sum, row) => sum + row.decoded, 0),
+      completedEncoded: completed.reduce((sum, row) => sum + row.encoded, 0),
+      completedTransfer: completed.reduce((sum, row) => sum + row.transfer, 0),
+      fileBytes,
+    };
+  }
+  return { rows, phase };
+}
+
+for (const entry of ["default", "switch", "anonymous"] as const) {
+  test(`login browser resource measurements: ${entry}`, async ({ browser, baseURL }) => {
+    test.setTimeout(180_000);
+    const origin = baseURL!;
+    expect(new URL(origin).hostname).toBe("127.0.0.1");
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 375, height: 812 }, serviceWorkers: "block" });
+    try {
+      await prepareLoginProbeSocket(context);
+      for (const profile of ["cold-context", "repeat-context"] as const) {
+        await context.clearCookies();
+        const page = await context.newPage();
+        try {
+          const submissions = await prepareLoginProbe(page, origin);
+          const cdp = await context.newCDPSession(page);
+          const meter = loginProbeMeter(cdp, origin);
+          await cdp.send("Network.enable");
+          // Playwright routing may prevent HTTP cache reuse. Record actual
+          // cache/revalidation events rather than calling a repeat a cache hit.
+          await cdp.send("Network.setCacheDisabled", { cacheDisabled: false });
+          await cdp.send("Network.emulateNetworkConditions", loginProbeNetwork);
+          const start = Date.now();
+          const path = entry === "default" ? "/auth/login" : entry === "switch" ? "/auth/login?switchAccount=1" : "/";
+          await page.goto(origin + path, { waitUntil: "commit", timeout: 90_000 });
+          const surface = entry === "switch" ? page.frameLocator("iframe") : page;
+          const field = surface.getByLabel("Fixture account");
+          const submit = surface.getByRole("button", { name: "Continue sign-in" });
+          await expect(field).toBeEditable({ timeout: 60_000 });
+          await expect(submit).toBeEnabled({ timeout: 60_000 });
+          const formReady = Date.now();
+          await field.fill("example");
+          const submittedAt = Date.now();
+          await submit.click({ timeout: 60_000 });
+          await expect(page).toHaveURL(origin + "/w/" + alpha.slug, { timeout: 90_000 });
+          await expect(page.locator(".workspace-shell")).toBeVisible({ timeout: 90_000 });
+          await expect(page.locator(".conn-dot.connected")).toHaveCount(1, { timeout: 90_000 });
+          await expect(page.getByRole("button", { name: /Blank workbook/u })).toBeEnabled({ timeout: 90_000 });
+          const workspaceReady = Date.now();
+          expect(submissions()).toBe(1);
+          const warm = meter.rows.filter(row => row.warm);
+          const callback = meter.rows.find(row => row.callback);
+          expect(callback).toBeDefined();
+          expect(new Set(warm.map(row => row.asset)).size).toBe(entry === "default" ? 3 : 0);
+          console.log("LOGIN_RESOURCE_MEASURE", JSON.stringify({
+            entry, profile, browser: browser.version(), network: loginProbeNetwork,
+            loginForm: meter.phase(start, formReady),
+            afterSubmit: meter.phase(submittedAt, workspaceReady),
+            full: meter.phase(start, workspaceReady),
+            callbackToWorkspaceMs: Math.round(workspaceReady - callback!.start),
+            prewarmRequests: warm.length,
+            prewarmBeforeForm: warm.filter(row => row.start <= formReady).length,
+            prewarmAfterSubmit: warm.filter(row => row.start >= submittedAt).length,
+          }));
+          // Reset only synthetic account state; keep the browser context so
+          // the repeat tests actual cache behavior rather than assuming a hit.
+          await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
+        } finally { await page.close(); }
+      }
+    } finally { await context.close(); }
+  });
+}
 
 test("approved picker waits for this login, never opens a socket first, and recovers the remaining authorized choices", async ({ page, baseURL }) => {
   const origin = baseURL!;
