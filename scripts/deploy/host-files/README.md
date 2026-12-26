@@ -51,3 +51,11 @@ systemctl enable --now surreal-ck-host-config-drift.timer
 ```
 
 说明只对写明的内容有效。文件再次变化或过了截止日期，恢复正常核对。
+
+## Bun 优化编译开关
+
+`scripts/deploy/bun-jit/90-bun-jit.conf` 给用 Bun 的单元关闭优化编译，同一份内容装到 `catalog.json` 列出的各个 `.service.d/`。
+
+- 不能写进 `server.env` 或 `ORIGIN_ENV_*`：Bun 在读取环境文件之前就已处理 `BUN_JSC_*`，写在那里不生效。
+- 发布脚本在 SSH 会话里直接运行的迁移和预检不经过 systemd，另在 `/etc/environment` 写同一个变量。该文件只进主机配置备份，不做内容核对。
+- 选项名写错或新版 Bun 不认识时，进程会直接退出。换 Bun 版本前先用新版本带着这个变量运行一次。

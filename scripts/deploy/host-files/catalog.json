@@ -47,6 +47,17 @@
       ]
     },
     {
+      "name": "Bun 优化编译开关",
+      "files": [
+        ["scripts/deploy/bun-jit/90-bun-jit.conf", "/etc/systemd/system/surreal-ck-hono.service.d/90-bun-jit.conf", "0644"],
+        ["scripts/deploy/bun-jit/90-bun-jit.conf", "/etc/systemd/system/surreal-ck-hono-bridge.service.d/90-bun-jit.conf", "0644"],
+        ["scripts/deploy/bun-jit/90-bun-jit.conf", "/etc/systemd/system/surreal-ck-delivery.service.d/90-bun-jit.conf", "0644"],
+        ["scripts/deploy/bun-jit/90-bun-jit.conf", "/etc/systemd/system/sck-owner-backend.service.d/90-bun-jit.conf", "0644"],
+        ["scripts/deploy/bun-jit/90-bun-jit.conf", "/etc/systemd/system/sck-owner-minute.service.d/90-bun-jit.conf", "0644"],
+        ["scripts/deploy/bun-jit/90-bun-jit.conf", "/etc/systemd/system/sck-owner-daily.service.d/90-bun-jit.conf", "0644"]
+      ]
+    },
+    {
       "name": "交付状态备份",
       "files": [
         ["scripts/deploy/delivery-state-backup.py", "/usr/local/sbin/sck-delivery-state-backup", "0755"],
