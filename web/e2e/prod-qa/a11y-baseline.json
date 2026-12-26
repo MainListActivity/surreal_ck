@@ -1,11 +1,11 @@
 {
   "mkt-en-home": {
-    "serious": 1,
-    "note": "color-contrast@.card-index——大号序号水印（rgba 20% 透明度）系刻意装饰性设计，WCAG 1.4.3 纯装饰文本豁免；axe 无法自动识别装饰性故登记基线。生产实测确定存在（en/zh 各 3 节点），是否提升对比度属视觉决策留给产品裁决。注意：计数制豁免会掩盖同页新增 serious——精细化的按规则豁免列为后续改进。"
+    "serious": 0,
+    "note": "首页三个序号提升对比度后不再保留严重问题豁免。"
   },
   "mkt-zh-home": {
-    "serious": 1,
-    "note": "同 mkt-en-home：.card-index 装饰性水印，生产实测确定存在。"
+    "serious": 0,
+    "note": "中英文首页共用样式，不再保留严重问题豁免。"
   },
   "mkt-zh-bankruptcy": {
     "serious": 1,

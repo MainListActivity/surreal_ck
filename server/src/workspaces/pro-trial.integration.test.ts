@@ -5,7 +5,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { loadTemplateScripts, WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
-import { DateTime, escapeIdent, StringRecordId, Surreal } from "surrealdb";
+import { DateTime, escapeIdent, QueryError, StringRecordId, Surreal } from "surrealdb";
 import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
@@ -298,7 +298,7 @@ localTest("模板事务持续冲突返回可重试 409，清理后用同一试�
   }
 }, 30_000);
 
-localTest("异步试用任务在内部重试；耗尽后安全清理并可用同键重投", async () => {
+localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才失败告警，清理干净后可用同键重投", async () => {
   await seedQuotaPlans({ getDbSession: async () => db, namespace: "main" });
   const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
   const jobOffer = { ...offer, resourceRevision: String(revisions[0]) };
@@ -315,7 +315,12 @@ localTest("异步试用任务在内部重试；耗尽后安全清理并可用同
     const database = `ws_trial_async_${scenario}`;
     const connections: Surreal[] = [];
     let remaining = scenario === "once" ? 1 : Infinity;
+    const tikv = process.env.SURREAL_PRO_TRIAL_TEST_DATASTORE?.startsWith("tikv://");
+    // 一次任务可能在第 34 版之后碰到真实冲突，清理后会重建库。分别统计注入和真实执行。
+    let injected = 0;
     let attempts = 0;
+    let committed = 0;
+    let duplicateCommit = false;
     const creator = createWorkspaceCreator({
       namespace: "main", generateId: () => database.slice(3), loadTemplatePackScripts: async () => [],
       deliverTrial: async () => {},
@@ -326,21 +331,34 @@ localTest("异步试用任务在内部重试；耗尽后安全清理并可用同
         await workspace.connect(rpcUrl, {
           authentication: { username: "root", password: "local-test" }, namespace: "main", database: name,
         });
+        let applied = false;
         return { async query(sql, bindings) {
           if (sql.includes("DEFINE TABLE IF NOT EXISTS employee_trigger")) {
             attempts++;
-            if (remaining-- > 0) throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+            if (remaining > 0) {
+              remaining--;
+              injected++;
+              throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+            }
+            const result = await workspace.query(sql, bindings);
+            duplicateCommit ||= applied;
+            applied = true;
+            committed++;
+            return result;
           }
           return await workspace.query(sql, bindings);
         } };
       },
     });
-    const jobs = new ProTrialJobs(new SurrealTrialJobStore(async () => db), trialStore, creator);
+    let clock = 0;
+    const alerts: string[] = [];
+    const jobs = new ProTrialJobs(new SurrealTrialJobStore(async () => db), trialStore, creator, () => clock,
+      async alert => { alerts.push(alert.key); });
     const input = { subject: "owner", email: "fixture@example.invalid", accountKey, name: "Async Trial",
       slug: `trial-${accountKey}`, key: "original", offerRevision: jobOffer.revision };
     const { jobId } = await jobs.submit(input);
     const terminal = async () => {
-      const timeout = AbortSignal.timeout(20_000);
+      const timeout = AbortSignal.timeout(tikv ? 180_000 : 20_000);
       while (!timeout.aborted) {
         const status = await jobs.status(input.subject, jobId);
         if (status.state === "succeeded" || status.state === "failed") return status;
@@ -351,10 +369,18 @@ localTest("异步试用任务在内部重试；耗尽后安全清理并可用同
     const worker = jobs.startWorker();
     try {
       if (scenario === "exhausted") {
+        for (const deadline = Date.now() + (tikv ? 90_000 : 15_000); injected < 6 || (await jobs.status(input.subject, jobId)).state !== "queued";) {
+          if (Date.now() > deadline) throw new Error("冲突后任务没有重新排队");
+          await Bun.sleep(25);
+        }
+        expect(alerts).toEqual([]);
+        clock = 10 * 60_000;
         expect(await terminal()).toMatchObject({
           state: "failed", error: { status: 409, code: "workspace-provisioning-conflict", retryable: true },
         });
-        expect(attempts).toBe(6);
+        expect(injected).toBe(12);
+        expect(committed).toBe(0);
+        expect(alerts).toEqual([`pro-trial-conflict:${jobId}`]);
         const [workspaces, members, subscriptions, claims, info] = await db.query<
           [unknown[], unknown[], unknown[], Record<string, unknown>[], { databases: Record<string, unknown> }]
         >(`SELECT id FROM workspace WHERE slug = $slug;
@@ -372,13 +398,24 @@ localTest("异步试用任务在内部重试；耗尽后安全清理并可用同
       } else {
         expect(await terminal()).toMatchObject({ state: "succeeded", result: { slug: input.slug, state: "active" } });
       }
-      expect(attempts).toBe(scenario === "once" ? 2 : 7);
+      expect(injected).toBe(scenario === "once" ? 1 : 12);
+      expect(duplicateCommit).toBe(false);
+      expect(committed).toBeGreaterThan(0);
+      if (!tikv) expect(attempts).toBe(scenario === "once" ? 2 : 13);
+      expect(alerts).toEqual(scenario === "once" ? [] : [`pro-trial-conflict:${jobId}`]);
+      const [active, owners, claims] = await db.query<unknown[][]>(`
+        SELECT id FROM workspace WHERE slug = $slug AND status = 'active';
+        SELECT id FROM user_workspace_index WHERE db_name = $database AND subject = $subject;
+        SELECT id FROM pro_trial_claim WHERE slug = $slug AND state = 'active';
+      `, { slug: input.slug, database, subject: input.subject });
+      expect([active.length, owners.length, claims.length]).toEqual([1, 1, 1]);
+      if (tikv) console.info("[trial-test]", { scenario, attempts, injected, committed });
     } finally {
       worker.stop();
       await Promise.allSettled(connections.map(connection => connection.close()));
     }
   }
-}, 45_000);
+}, process.env.SURREAL_PRO_TRIAL_TEST_DATASTORE?.startsWith("tikv://") ? 480_000 : 45_000);
 
 localTest("限额分批与逐版本安装等价：超时后仅折半未提交批次，已提交批次不重放", async () => {
   const namespace = "main";
@@ -558,12 +595,14 @@ async function interruptibleTrial(slug: string) {
     UPDATE pro_trial_claim SET lease_until = time::now() - 1s WHERE slug = $slug AND lease_until != NONE;
     UPDATE pro_trial_job SET available_at = time::now() - 1s WHERE slug = $slug AND state INSIDE ["queued", "running"];`, { slug });
   const records = async () => {
+    // operation 由 SDK 的编号写法生成，与 SQL 里转成文字的写法不同，必须用同一种写法比较。
+    const [claimIds] = await db.query<[unknown[]]>("SELECT VALUE id FROM pro_trial_claim WHERE slug = $slug;", { slug });
     const [workspaces, members, claims, compensations, info] = await db.query<[Array<{ db_name: string; status: string }>, unknown[], unknown[], unknown[], { databases: Record<string, unknown> }]>(`
       SELECT db_name, status, provisioning_stage FROM workspace WHERE slug = $slug;
       SELECT id FROM user_workspace_index WHERE workspace.slug = $slug;
       SELECT state, started_at, ends_at FROM pro_trial_claim WHERE slug = $slug;
-      SELECT id FROM workspace_provisioning_compensation WHERE operation = (SELECT VALUE <string>id FROM pro_trial_claim WHERE slug = $slug)[0];
-      INFO FOR NS;`, { slug });
+      SELECT id FROM workspace_provisioning_compensation WHERE operation INSIDE $operations;
+      INFO FOR NS;`, { slug, operations: claimIds.map(String) });
     return { workspaces, members, claims, compensations, databases: Object.keys(info.databases) };
   };
   const connections: Surreal[] = [];
@@ -577,7 +616,8 @@ async function interruptibleTrial(slug: string) {
   const worker = (options: Parameters<typeof createWorkspaceCreator>[0]) => new ProTrialJobs(jobs, trials, createWorkspaceCreator({
     namespace: "main", getDbSession: connect, loadTemplatePackScripts: async () => [], deliverTrial: async () => {}, ...options,
   })).startWorker();
-  return { slug, trialOffer, shown, waitFor, expire, records, connect, worker,
+  const resubmit = async () => { expect(await jobs.enqueue(input)).toBe(id); };
+  return { slug, trialOffer, shown, resubmit, waitFor, expire, records, connect, worker,
     close: () => Promise.allSettled(connections.map((connection) => connection.close())) };
 }
 
@@ -606,6 +646,73 @@ localTest("执行中归属失效：迟到的写入被拒绝，任务自动接着
   expect(done.compensations).toEqual([]);
   await f.close();
 }, 90_000);
+
+/** 首次执行时，命中的语句一直返回引擎的冲突错误；之后照常执行。 */
+function conflicting(session: Surreal, matches: (sql: string) => boolean, active: () => boolean) {
+  return {
+    async query(sql: string, vars?: Record<string, unknown>) {
+      if (active() && matches(sql)) throw new QueryError({ kind: "Query",
+        message: "There was a problem with the key-value store: Transaction conflict: fixture. This transaction can be retried" });
+      return session.query(sql, vars);
+    },
+  };
+}
+
+for (const cleanupFails of [false, true]) {
+  localTest(cleanupFails ? "冲突后清理也没完成：不另建工作区，接手原库完成" : "冲突耗尽：清理干净后自动重新开通，客户看不到失败，也不多占名额", async () => {
+    const key = cleanupFails ? "conflict_kept" : "conflict_clean";
+    const f = await interruptibleTrial(`trial-${key.replace("_", "-")}`);
+    let names = 0;
+    let runs = 0;
+    const seen: Array<Awaited<ReturnType<typeof f.records>>> = [];
+    const worker = f.worker({
+      generateId: () => `${key}_${++names}`,
+      getDbSession: async database => {
+        const session = await f.connect(database);
+        return database === "_system"
+          ? conflicting(session, sql => cleanupFails && sql.includes("REMOVE DATABASE"), () => runs === 1)
+          : conflicting(session, sql => sql.includes("conflict_probe"), () => runs === 1);
+      },
+      loadTemplateScripts: async () => {
+        if (++runs === 2) seen.push(await f.records());
+        return [{ version: 1, name: "only", sql: "DEFINE TABLE conflict_probe SCHEMALESS; CREATE conflict_probe:once;" }];
+      },
+    });
+    try {
+      const deadline = Date.now() + 40_000;
+      while (Date.now() < deadline && !f.shown.includes("succeeded")) {
+        await f.waitFor("queued", 30_000);
+        // 重复提交仍是同一个任务。
+        await f.resubmit();
+        await f.expire();
+        await f.waitFor("succeeded", 12_000).catch(() => undefined);
+      }
+    } finally { worker.stop(); }
+    expect(f.shown).toContain("succeeded");
+    expect(f.shown).not.toContain("failed");
+    const kept = `ws_${key}_1`;
+    const final = cleanupFails ? kept : `ws_${key}_2`;
+    // 第二次执行开始应用模板时，只允许有这一次使用的库。
+    expect(seen[0]!.workspaces.map(row => row.db_name)).toEqual([final]);
+    expect(seen[0]!.databases.filter(name => name.startsWith(`ws_${key}`))).toEqual([final]);
+    const done = await f.records();
+    expect(done.workspaces).toEqual([{ db_name: final, status: "active", provisioning_stage: "completed" }]);
+    expect(done.databases.filter(name => name.startsWith(`ws_${key}`))).toEqual([final]);
+    expect(done.members).toHaveLength(1);
+    expect(done.claims).toMatchObject([{ state: "active" }]);
+    expect(done.compensations).toHaveLength(cleanupFails ? 0 : 1);
+    // 额度只占一份：被清理的那次不留订阅。
+    const [items, subscriptions] = await db.query<[unknown[], string[]]>(`
+      SELECT id FROM quota_subscription_item WHERE workspace.slug = $slug;
+      SELECT VALUE record::id(id) FROM quota_subscription WHERE record::id(id) INSIDE $names;`,
+    { slug: f.slug, names: [1, 2, 3].map(n => `provision_ws_${key}_${n}`) });
+    expect(items).toHaveLength(1);
+    expect(subscriptions).toEqual([`provision_${final}`]);
+    await f.resubmit();
+    expect((await f.records()).workspaces).toHaveLength(1);
+    await f.close();
+  }, 120_000);
+}
 
 localTest("后端在开通中途被强制结束：新进程等租约到期后接着原库完成，不留半成品，客户不需要重试", async () => {
   const f = await interruptibleTrial("trial-killed-origin");

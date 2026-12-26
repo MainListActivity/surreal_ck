@@ -1,5 +1,6 @@
 import type { ListWorkspacesResponse, WorkspaceListItem } from "@surreal-ck/shared/dto";
-import { getRootDatabaseSession } from "../db/root-connection";
+import { getRootDatabaseSession, withRootDatabaseSessions } from "../db/root-connection";
+import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { env } from "../env";
 import { HttpError } from "../http-error";
@@ -237,12 +238,97 @@ function identityFilter(input: { subject: string; email?: string }): {
   };
 }
 
-function needsSubjectBind(row: WorkspaceIndexRow, subject: string): boolean {
-  return row.subject !== subject;
-}
-
 function workspaceRecordId(row: WorkspaceIndexRow): unknown {
   return row.workspace?.id;
+}
+
+// 与原切库授权路径同样检查 active workspace、当前配额/只读状态，以及目标库真人身份。
+// 外层读只用于定位和原有只读决策恢复；这里必须从同一事务重读，不能信任外层候选。
+// 动态 USE 仅切到本事务已核验存在的库，拒绝路径留在 _system，不会隐式建空库。
+function switchWorkspaceTransaction(identitySql: string): string {
+  return `
+    BEGIN TRANSACTION;
+    LET $now = time::now();
+    LET $ws = SELECT id, slug, db_name, status, upgrade_hold, desired_entitlement, applied_entitlement,
+      desired_quota_projection, applied_quota_projection FROM ONLY $workspace;
+    LET $fixture = SELECT expires_at FROM test_subject WHERE subject = $expirySubject LIMIT 1;
+    LET $indices = SELECT id, subject, email, role FROM user_workspace_index
+      WHERE workspace = $workspace AND db_name = $dbName AND disabled_at = NONE AND ${identitySql} LIMIT 3;
+    LET $pending = $indices[WHERE subject = NONE];
+    -- 遗留兼容：若同一个邀请同时已有绑定行，优先收敛临时行，不能产生第二条 active membership。
+    LET $index = $pending[0] ?? $indices[0];
+    LET $allowedTarget = $ws.status = "active" AND $ws.slug = $workspaceSlug AND $ws.db_name = $dbName
+      AND ($fixture[0].expires_at = NONE OR $fixture[0].expires_at > $now)
+      AND array::len($indices) > 0 AND array::len($indices) <= 2 AND array::len($pending) <= 1
+      AND $index.role INSIDE ["admin", "participant"];
+    LET $target = IF $allowedTarget AND (INFO FOR NS).databases[$dbName] != NONE { $dbName } ELSE { "_system" };
+    USE DB $target;
+    LET $people = IF $target = $dbName {
+      SELECT id, subject, email, is_admin, disabled_at FROM user WHERE kind = 'human'
+        AND (subject = $subject OR email = $index.email);
+    } ELSE { [] };
+    LET $exact = $people[WHERE subject = $subject][0];
+    LET $bindable = $people[WHERE email = $index.email AND (subject = NONE OR subject = NULL OR subject = "")
+      AND (disabled_at = NONE OR disabled_at = NULL)][0];
+    LET $bindPerson = $exact = NONE AND $emailVerified AND $bindable != NONE;
+    LET $person = IF $exact != NONE { $exact } ELSE IF $bindPerson { $bindable } ELSE { NONE };
+    LET $activePerson = $person != NONE AND ($person.disabled_at = NONE OR $person.disabled_at = NULL);
+    LET $role = IF $person.is_admin = true { "admin" } ELSE { "participant" };
+    USE DB _system;
+    LET $runtime = SELECT ledger_state, usage_trusted, last_native_audit_at, service_mode
+      FROM workspace_quota_runtime WHERE workspace = $workspace LIMIT 2;
+    LET $pointerReady = $ws.desired_entitlement != NONE AND $ws.desired_entitlement = $ws.applied_entitlement
+      AND $ws.desired_quota_projection != NONE AND $ws.desired_quota_projection = $ws.applied_quota_projection;
+    LET $healthy = array::len($runtime) = 1 AND $runtime[0].ledger_state = "ready" AND $runtime[0].usage_trusted = true
+      AND $runtime[0].last_native_audit_at != NONE AND $runtime[0].last_native_audit_at >= $now - 1d;
+    LET $held = $ws.upgrade_hold != NONE;
+    LET $viewerRequired = $allowedTarget AND $activePerson AND $viewerEnabled AND !$held
+      AND ($index.role = "admin" OR $role = "admin");
+    ${workspaceViewerDecisionSql("$workspace", "$ws", "$runtime", "$now", "$viewerRequired")}
+    LET $ordinaryRequired = (!$viewerEnabled AND !$held) OR $index.role != "admin" OR $role != "admin";
+    LET $readState = IF $allowedTarget AND $activePerson AND $ordinaryRequired AND !$pointerReady AND $allowReadOnlyFallback {
+      fn::hosted_workspace_write_state($workspace)
+    } ELSE { NONE };
+    LET $ordinaryAllowed = ($pointerReady AND $healthy) OR ($readState != NONE
+      AND ($readState.read_only OR ($readState.hosted AND $ws.applied_entitlement.service_mode = "retention")));
+    LET $initialAllowed = IF $index.role = "admin" AND $held { true }
+      ELSE IF $index.role = "admin" AND $viewerEnabled { $viewerRole != NONE } ELSE { $ordinaryAllowed };
+    LET $finalAllowed = IF $role = "admin" AND $held { true }
+      ELSE IF $role = "admin" AND $viewerEnabled { $viewerRole != NONE } ELSE { $ordinaryAllowed };
+    LET $previous = IF $index.subject != $subject {
+      SELECT id, db_name FROM ONLY user_workspace_index WHERE workspace = $workspace AND subject = $subject LIMIT 1;
+    } ELSE { NONE };
+    LET $validPrevious = $previous = NONE OR $previous.db_name = $dbName;
+    LET $outcome = IF !$allowedTarget { "forbidden" }
+      ELSE IF $target != $dbName OR !$activePerson OR !$validPrevious { "drift" }
+      ELSE IF $viewerRequired AND $viewerRole = NONE { "unavailable" }
+      ELSE IF !$initialAllowed OR !$finalAllowed { "forbidden" } ELSE { "switched" };
+    USE DB $target;
+    IF $outcome = "switched" AND $bindPerson {
+      LET $bound = UPDATE ONLY $person.id SET subject = $subject WHERE disabled_at = NONE
+        AND (subject = NONE OR subject = NULL OR subject = "") RETURN VALUE id;
+      IF $bound = NONE { THROW "workspace-switch-member-changed"; };
+    };
+    USE DB _system;
+    IF $outcome = "switched" {
+      IF $previous != NONE AND $previous.id != $index.id {
+        LET $disabled = UPDATE ONLY $index.id SET disabled_at = $now WHERE disabled_at = NONE RETURN VALUE id;
+        IF $disabled = NONE { THROW "workspace-switch-index-changed"; };
+        LET $restored = UPDATE ONLY $previous.id SET disabled_at = NONE, role = $role, last_selected_at = $now
+          WHERE subject = $subject RETURN VALUE id;
+        IF $restored = NONE { THROW "workspace-switch-history-changed"; };
+      } ELSE {
+        LET $bound = UPDATE ONLY $index.id SET subject = $subject, role = $role, last_selected_at = $now
+          WHERE disabled_at = NONE RETURN VALUE id;
+        IF $bound = NONE { THROW "workspace-switch-index-changed"; };
+      };
+    };
+    RETURN { kind: "workspace-switch", outcome: $outcome, role: $role,
+      viewerPolicy: $role = "admin" AND ($viewerEnabled OR $held),
+      readOnly: $role = "admin" AND ($held OR $viewerRole = "Viewer") };
+    COMMIT TRANSACTION;
+    /* redact */
+  `;
 }
 
 type RuntimeQuotaRow = {
@@ -509,146 +595,53 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
     },
 
     async switchWorkspace(input) {
-      if (input.dbName !== undefined && !isWorkspaceScopeTarget(input.dbName)) return { kind: "forbidden" };
-      const client = await getSystemDb();
-      const identity = identityFilter(input);
-      if (await isExpiredTestSubjectForScope(client, input)) {
-        return { kind: "forbidden" };
-      }
-      const result = input.dbName
-        ? await client.query(
-            `
-              SELECT id, subject, db_name, role, last_selected_at, joined_at, workspace, email
-              FROM user_workspace_index
-              WHERE ${identity.sql} AND disabled_at = NONE AND db_name = $dbName
-              FETCH workspace;
-            `,
-            { ...identity.params, dbName: input.dbName },
-          )
-        : await client.query(
-            `
-              SELECT id, subject, db_name, role, last_selected_at, joined_at, workspace, email
-              FROM user_workspace_index
-              WHERE ${identity.sql}
-                AND disabled_at = NONE
-                AND workspace IN (SELECT VALUE id FROM workspace WHERE slug = $workspaceSlug)
-              FETCH workspace;
-            `,
-            { ...identity.params, workspaceSlug: input.workspaceSlug },
-          );
+      if (!input.subject.trim() || (!input.dbName && !input.workspaceSlug)
+        || (input.dbName !== undefined && !isWorkspaceScopeTarget(input.dbName))) return { kind: "forbidden" };
+      // 只重试确认已经回滚的数据库事务。每次都重新确认入口和成员；
+      // IdP 签票在调用方执行，不属于事务或重试。
+      const attempt = async (client: Queryable): Promise<SwitchWorkspaceResult> => {
+        const identity = identityFilter(input);
+        if (await isExpiredTestSubjectForScope(client, input)) return { kind: "forbidden" };
+        const result = await client.query(`
+          SELECT id, subject, db_name, role, last_selected_at, joined_at, workspace, email
+          FROM user_workspace_index
+          WHERE ${identity.sql} AND disabled_at = NONE
+            AND ($dbName = NONE OR db_name = $dbName)
+            AND ($workspaceSlug = NONE OR workspace IN (SELECT VALUE id FROM workspace WHERE slug = $workspaceSlug))
+          FETCH workspace;
+        `, { ...identity.params, dbName: input.dbName, workspaceSlug: input.workspaceSlug });
+        const row = rowsFromQueryResult(result).find(candidate => rowToScope(candidate) !== null);
+        if (!row || row.workspace?.status !== "active" || (input.workspaceSlug && input.workspaceSlug !== row.workspace.slug)
+          || (input.dbName && input.dbName !== row.db_name)) return { kind: "forbidden" };
+        if (!(await ticketScope(client, row))) return { kind: "forbidden" };
+        if (row.id == null || workspaceRecordId(row) == null) return { kind: "drift" };
 
-      const rows = rowsFromQueryResult(result);
-      const row = rows.find((candidate) => rowToScope(candidate) !== null);
-      if (!row || row.workspace?.status !== "active" || (input.workspaceSlug && input.workspaceSlug !== row.workspace.slug)
-          || (input.dbName && input.dbName !== row.db_name)) {
-        return { kind: "forbidden" };
-      }
-
-      if (!(await ticketScope(client, row))) {
-        return { kind: "forbidden" };
-      }
-
-      let membership = row.id;
-      if (membership === undefined || membership === null) {
-        return { kind: "drift" };
-      }
-
-      const scope = rowToScope(row);
-      if (!scope) {
-        return { kind: "forbidden" };
-      }
-
-      const targetClient = db ? await useInjectedDb(db, namespace, scope.db) : await getDbSession(scope.db, namespace);
-
-      let correctedRole: "admin" | "participant" | null = null;
-
-      try {
-        // Query human users matching current subject or email
-        const userQueryResult = await targetClient.query(
-          `SELECT id, subject, email, is_admin, disabled_at FROM user WHERE kind = 'human' AND (subject = $subject OR email = $email);`,
-          { subject: input.subject, email: row.email },
-        );
-
-        const workspaceUsers = Array.isArray(userQueryResult) ? userQueryResult[0] : [];
-        if (!Array.isArray(workspaceUsers)) {
-          return { kind: "drift" };
-        }
-
-        // Scenario A: Exact subject match
-        const exactMatch = workspaceUsers.find((u: any) => u.subject === input.subject);
-
-        if (exactMatch) {
-          if (exactMatch.disabled_at != null) return { kind: "drift" };
-          correctedRole = exactMatch.is_admin === true ? "admin" : "participant";
-        } else {
-          // Scenario B: Match by email and bind subject (if subject is empty)
-          // 停用行绝不绑定——撤权语义优先：绑上停用行既不恢复访问（member-recheck
-          // 仍按 disabled_at 拒绝），又污染登记，让「已停用」和「待激活」无法区分。
-          const bindableMatch = input.emailVerified === true && workspaceUsers.find(
-            (u: any) => u.email === row.email && (u.subject === null || u.subject === undefined || u.subject === "")
-              && (u.disabled_at === null || u.disabled_at === undefined),
-          );
-
-          if (bindableMatch) {
-            // Bind subject in target db
-            await targetClient.query("UPDATE $user SET subject = $subject;", {
-              user: bindableMatch.id,
-              subject: input.subject,
-            });
-
-            // Adjust role if needed
-            correctedRole = bindableMatch.is_admin === true ? "admin" : "participant";
-          } else {
-            // Scenario C: No user matches, or matches by email but already has a different subject bound
-            return { kind: "drift" };
-          }
-        }
-      } finally {
-        if (db) {
-          await useInjectedDb(client, namespace, SYSTEM_DATABASE);
-        }
-      }
-
-      if (needsSubjectBind(row, input.subject)) {
-        // 旧版本 re-add 会留下 disabled 的已绑定行和 active 的 NONE 行。
-        // 先恢复原行，再禁用临时行，避免唯一索引冲突及后续重复列出工作区。
-        const previousResult = await client.query(
-          "SELECT id FROM user_workspace_index WHERE workspace = $workspace AND subject = $subject LIMIT 1;",
-          { workspace: workspaceRecordId(row), subject: input.subject },
-        );
-        const previous = rowsFromQueryResult(previousResult)[0];
-        if (previous?.id !== undefined && previous.id !== null && String(previous.id) !== String(membership)) {
-          await client.query("UPDATE $membership SET disabled_at = time::now();", { membership });
-          membership = previous.id;
-          await client.query("UPDATE $membership SET disabled_at = NONE;", { membership });
-        } else {
-          await client.query("UPDATE $membership SET subject = $subject;", {
-            membership,
-            subject: input.subject,
-          });
-        }
-      }
-
-      if (correctedRole && row.role !== correctedRole) {
-        await client.query("UPDATE $membership SET role = $role;", {
-          membership,
-          role: correctedRole,
+        const verdict = await client.query(switchWorkspaceTransaction(identity.sql), {
+          ...identity.params, expirySubject: input.subject.trim(), workspace: workspaceRecordId(row),
+          dbName: row.db_name, workspaceSlug: row.workspace.slug,
+          emailVerified: input.emailVerified === true, viewerEnabled: viewerPolicyEnabled(row.workspace.slug),
+          allowReadOnlyFallback: !db && !options.getDbSession,
         });
-        scope.ac = correctedRole;
-      }
-
-      await client.query("UPDATE $membership SET last_selected_at = time::now();", {
-        membership,
-      });
-
-      // Resolve the final role from the same trusted policy, including any
-      // membership correction made while binding a pending invitation.
-      if (viewerPolicyEnabled(row.workspace.slug) || upgradeHeld(row)) {
-        const current = await ticketScope(client, { ...row, role: scope.ac });
-        if (!current) return { kind: "forbidden" };
-        return { kind: "switched", scope: current };
-      }
-      return { kind: "switched", scope };
+        // 只有完整提交后带回的明确结果才允许签票；未知结果不当作成功。
+        const decision = Array.isArray(verdict)
+          ? verdict.find(value => value && typeof value === "object" && value.kind === "workspace-switch") : null;
+        if (decision?.outcome === "forbidden" || decision?.outcome === "drift") return { kind: decision.outcome };
+        if (decision?.outcome === "switched" && (decision.role === "admin" || decision.role === "participant")
+          && typeof decision.viewerPolicy === "boolean" && typeof decision.readOnly === "boolean"
+          && (!decision.readOnly || decision.viewerPolicy)
+          && (decision.role === "admin" || (!decision.viewerPolicy && !decision.readOnly))) {
+          const scope: SurrealTokenScope = { db: row.db_name as string, ac: decision.role };
+          if (decision.viewerPolicy === true && scope.ac === "admin") {
+            scope.viewerPolicy = true;
+            if (decision.readOnly === true) scope.workspaceReadOnly = true;
+          }
+          return { kind: "switched", scope };
+        }
+        throw new HttpError(503, "workspace-state-unavailable", "Workspace service is temporarily unavailable");
+      };
+      return retryAtomicConflict(() => db || options.getDbSession
+        ? getSystemDb().then(attempt)
+        : withRootDatabaseSessions(get => get(SYSTEM_DATABASE, namespace).then(attempt)));
     },
 
     async resolveCollaborationScope(input) {

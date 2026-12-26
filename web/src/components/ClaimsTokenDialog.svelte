@@ -16,7 +16,7 @@
   const tokenCopy = $derived($claimsTokensCatalog.messages);
   const language = $derived($claimsTokensCatalog.language);
 
-  let { onclose, layout = "modal" }: { onclose?: () => void; layout?: "modal" | "page" } = $props();
+  let { onclose, onupdated, layout = "modal" }: { onclose?: () => void; onupdated?: () => void; layout?: "modal" | "page" } = $props();
 
   type RosterRow = {
     id: string;
@@ -347,7 +347,7 @@
           </div>
           {#if paperRow === row.id && workspace?.role === "admin" && loadedForDb === currentDb && layout === "page"}
             {#key currentDb}
-              <PaperClaim {row} endpoint={tokenEndpoint.replace(/tokens$/, "paper")} />
+              <PaperClaim {row} endpoint={tokenEndpoint.replace(/tokens$/, "paper")} onsubmitted={onupdated} />
             {/key}
           {/if}
         {/each}

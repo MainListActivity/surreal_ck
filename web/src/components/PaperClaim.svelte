@@ -6,7 +6,7 @@
   import { claimLabels } from "../lib/i18n/claim-labels";
   import type { ClaimItem, ClaimNature } from "@surreal-ck/shared/claims-portal";
 
-  let { endpoint, row }: { endpoint: string; row: { id: string; name: string; identity_code: string } } = $props();
+  let { endpoint, row, onsubmitted }: { endpoint: string; row: { id: string; name: string; identity_code: string }; onsubmitted?: () => void } = $props();
   const t = $derived($claimsTokensCatalog.messages);
   const labels = $derived(claimLabels[$claimsTokensCatalog.language]);
   type Draft = { id: string; received: string; source: string; statement?: string; review: boolean;
@@ -96,6 +96,7 @@
     const result = await request<{receipt:string}>({action:"submit",id:draft.id,files:draft.files.map(f=>f.id)});
     if (!result.receipt) throw new RequestError(t.paperError);
     receipt = result.receipt;
+    onsubmitted?.();
   }
 </script>
 

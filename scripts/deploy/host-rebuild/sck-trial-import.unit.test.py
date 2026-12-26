@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """sck-trial-import 纯函数单测——接流色判据与镜像解析。
 不依赖 drill 实例/podman/sudo，任意机器可跑：python3 sck-trial-import.unit.test.py"""
+import argparse
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -273,6 +275,137 @@ class TestContainerGrpcEnvs(unittest.TestCase):
         self.assertIn("SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216", cmd)
         self.assertIn("SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216", cmd)
         self.assertIn("SURREAL_TIKV_MUTATION_SIZE_LIMIT=16777216", cmd)
+
+
+class TestSpaceAndMemory(unittest.TestCase):
+    """内存盘写满时要清场重试，并写明写满的步骤与导出大小；内存不够或换版中不运行。"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.scratch = Path(self.dir.name)
+        self.args = argparse.Namespace(
+            scratch=self.scratch, tikv_mem_mb=1536, pd_mem_mb=256, instance_mem_mb=768, host_reserve_mb=6144,
+            tikv_tmpfs_mb=5120, endpoint="http://127.0.0.1:8000", user="u", password="p", inst_password="p",
+            trial_port=19300, prod_ports=[8000], skip_if_active=["backup.service"], fence_file="/nonexistent")
+
+    def patch(self, name, **kwargs):
+        patcher = unittest.mock.patch.object(trial, name, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def test_memory_budget(self):
+        self.patch("shutil").disk_usage.return_value.total = 5120 << 20
+        limit = self.patch("cgroup_headroom_mb", return_value=8100)
+        available = self.patch("host_available_mb", return_value=18866)
+        self.assertIsNone(trial.memory_shortage(self.args))
+        available.return_value = 13000
+        self.assertIn("主机可用内存 13000MB", trial.memory_shortage(self.args))
+        available.return_value, limit.return_value = 18866, 7000
+        self.assertIn("超过服务可用上限 7000MB", trial.memory_shortage(self.args))
+
+    def test_unit_tmpfs_fits_memory_max(self):
+        unit = (HERE / "surreal-ck-trial-import.service").read_text()
+        disk = int(re.search(r"size=(\d+)m", unit)[1])
+        limit = int(re.search(r"^MemoryMax=(\d+)G", unit, re.M)[1]) * 1024
+        self.assertLessEqual(disk + 1536 + 256 + 768, limit - 256)
+
+    def test_bluegreen_overlap_is_busy(self):
+        active = {"surrealdb-bg@blue.service"}
+        self.patch("unit_active", side_effect=lambda unit: unit in active)
+        self.assertIsNone(trial.busy_reason(self.args))
+        active.add("surrealdb-bg@green.service")
+        self.assertIn("换版", trial.busy_reason(self.args))
+
+    def run_trial(self, export):
+        workdir = self.scratch / "work"
+        workdir.mkdir(exist_ok=True)
+        self.patch("transfer").export_db_stable.side_effect = export
+        return trial.trial_db(self.args, "main", "big", "DDL", workdir)
+
+    def test_export_out_of_space_names_stage(self):
+        self.patch("free_space_mb", return_value=0)
+
+        def export(endpoint, auth, ns, db, ddl, raw, restore):
+            raw.write_bytes(b"x" * (3 << 20))
+            raise OSError(28, "No space left on device")
+
+        result = self.run_trial(export)
+        self.assertEqual((result["status"], result["stage"], result["size_mb"]), ("space-short", "导出", 3))
+
+    def test_needs_room_for_import_and_reexport(self):
+        self.patch("free_space_mb", return_value=200)
+
+        def export(endpoint, auth, ns, db, ddl, raw, restore):
+            raw.write_bytes(b"")
+            restore.write_bytes(b"x" * (3 << 20))
+            return {}, {}
+
+        result = self.run_trial(export)
+        self.assertEqual((result["status"], result["stage"]), ("space-short", "导入前"))
+        self.assertIn("需要 272MB", result["reason"])
+
+    def test_reexport_out_of_space_names_stage(self):
+        self.patch("free_space_mb", return_value=4000)
+        self.patch("wait_health", return_value=True)
+        self.patch("wipe_namespaces")
+        self.patch("sql_query", side_effect=lambda *a, **k: [{"result": {"namespaces": {}, "tables": {}}}])
+        self.patch("upgrade").database_counts.return_value = {}
+        calls = []
+
+        def export(endpoint, auth, ns, db, ddl, raw, restore):
+            calls.append(endpoint)
+            if len(calls) == 2:
+                raise OSError(28, "No space left on device")
+            raw.write_bytes(b"")
+            restore.write_bytes(b"x")
+            return {}, {}
+
+        self.patch("transfer").count_export_rows.return_value = {}
+        trial.transfer.export_db_stable.side_effect = export
+        workdir = self.scratch / "work"
+        workdir.mkdir()
+        result = trial.trial_db(self.args, "main", "big", "DDL", workdir)
+        self.assertEqual((result["status"], result["stage"], result["size_mb"]), ("space-short", "核对重导出", 1))
+
+    def run_main(self, results, *extra):
+        report = self.scratch / "report.json"
+        creds = self.scratch / "creds.json"
+        creds.write_text('{"user": "u", "password": "p"}')
+        self.patch("busy_reason", return_value=None)
+        shortage = self.patch("memory_shortage", return_value=None)
+        self.patch("start_tikv_cluster", return_value={"procs": [], "dir": self.scratch / "tikv"})
+        self.patch("start_shared_instance")
+        self.patch("wait_health", return_value=True)
+        self.patch("free_space_mb", return_value=4000)
+        rebuild = self.patch("rebuild_tikv")
+        self.patch("sql_query", side_effect=lambda *a, **k: [{"result": {
+            "namespaces": {"main": ""}, "databases": {"a": "", "big": ""}}}])
+        runs = self.patch("trial_db", side_effect=lambda args, ns, db, ddl, work: {"db": f"{ns}/{db}", **results[db].pop(0)})
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, "tmpfs" if cmd[0] == "stat" else "", "")
+
+        argv = ["trial", "--endpoint", "http://127.0.0.1:8000", "--credentials", str(creds), "--scratch",
+                str(self.scratch), "--image", "img", "--db-pause", "0", "--report", str(report), *extra]
+        with unittest.mock.patch.object(trial.subprocess, "run", side_effect=run), \
+                unittest.mock.patch.object(sys, "argv", argv), unittest.mock.patch.object(trial.atexit, "register"), \
+                unittest.mock.patch.object(trial.signal, "signal"), \
+                self.assertRaises(SystemExit) as stop:
+            trial.main()
+        return stop.exception.code, json.loads(report.read_text()), rebuild, runs, shortage
+
+    def test_retries_once_after_clearing_leftovers(self):
+        short = {"status": "space-short", "reason": "tmpfs 空间不足"}
+        code, report, rebuild, _, _ = self.run_main({"a": [{"status": "ok"}], "big": [dict(short), {"status": "ok"}]})
+        self.assertEqual((code, report["status"], rebuild.call_count), (0, "ok", 1))
+        self.assertEqual([r["status"] for r in report["dbs"]], ["ok", "ok"])
+
+    def test_still_short_is_reported_and_alerts(self):
+        short = {"status": "space-short", "reason": "tmpfs 空间不足：导出时剩余 0MB", "stage": "导出"}
+        code, report, _, runs, _ = self.run_main({"big": [dict(short), dict(short)]}, "--only", "main/big")
+        self.assertEqual((code, report["space_skips"], runs.call_count), (1, ["main/big"], 2))
+        self.assertEqual(report["dbs"][0]["stage"], "导出")
 
 
 if __name__ == "__main__":

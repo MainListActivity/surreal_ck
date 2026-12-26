@@ -1,5 +1,5 @@
 import type { SessionUser } from "@surreal-ck/shared";
-import { DateTime, RecordId, type SurrealSession } from "surrealdb";
+import { DateTime, RecordId, ThrownError, type SurrealSession } from "surrealdb";
 import { z } from "zod";
 import { HttpError } from "../http-error";
 import { getRootDatabaseSession } from "../db/root-connection";
@@ -461,57 +461,51 @@ export async function runPaddlePeriodEndChangeSweep({
   };
 
   const reprojectWhenEffective = async (row: Pending) => {
-    // This query has four statements; the projection object is the last
-    // result set, not the first LET/IF result.
-    const projectionResults = await db.query<[{ state?: string } | undefined]>(
-      `
-        LET $billing = SELECT * FROM ONLY billing_subscription
-          WHERE subscription_id = $subscription_id LIMIT 1;
-        IF $billing = NONE {
-          THROW "paddle-period-end-subscription-missing";
+    // Re-read the due row under the same transaction as the database-only projection.
+    // Its completion marker is the idempotency guard: two sweeps cannot both commit
+    // their projection, and a rolled-back completion cannot leave a projected entitlement.
+    // The retry boundary contains no provider calls or other external actions.
+    try {
+      await retryAtomicConflict(async () => await db.query(`BEGIN TRANSACTION;
+        LET $current = SELECT * FROM ONLY $id;
+        IF $current != NONE AND $current.state = "applied" AND $current.effective_at <= $now
+          AND $current.effective_projection_at = NONE {
+          LET $billing = SELECT * FROM ONLY billing_subscription
+            WHERE subscription_id = $current.subscription_id LIMIT 1;
+          IF $billing = NONE { THROW "paddle-period-end-subscription-missing"; };
+          LET $plan = type::record("quota_plan_revision", $plan_key);
+          LET $projection = fn::project_paddle_period_end_due($billing.id, $plan);
+          IF $projection = "superseded" {
+            -- Another authorized source now owns the entitlement: terminal, not an alert.
+            LET $marked = UPDATE $id SET state = "canceled", canceled_at = time::now(),
+              last_error = "provider-entitlement-superseded", updated_at = time::now()
+              WHERE state = "applied" AND effective_at <= $now AND effective_projection_at = NONE RETURN VALUE state;
+            IF $marked[0] != "canceled" { THROW "paddle-period-end-superseded-marker-not-written"; };
+          } ELSE IF $projection = "canceled" {
+            -- Provider cancellation/pause is a normal terminal outcome.
+            LET $marked = UPDATE $id SET state = "canceled", canceled_at = time::now(), updated_at = time::now()
+              WHERE state = "applied" AND effective_at <= $now AND effective_projection_at = NONE RETURN VALUE state;
+            IF $marked[0] != "canceled" { THROW "paddle-period-end-canceled-marker-not-written"; };
+          } ELSE IF $projection = "claimed" {
+            LET $marked = UPDATE $id SET effective_projection_at = time::now(), updated_at = time::now()
+              WHERE state = "applied" AND effective_at <= $now AND effective_projection_at = NONE RETURN VALUE effective_projection_at;
+            IF array::len($marked) != 1 OR $marked[0] = NONE { THROW "paddle-period-end-projection-marker-not-written"; };
+          } ELSE {
+            THROW "paddle-period-end-projection-unconfirmed";
+          };
         };
-        LET $plan = type::record("quota_plan_revision", $plan_key);
-        RETURN { state: fn::project_paddle_period_end_due($billing.id, $plan) };
-      `, { subscription_id: row.subscription_id, plan_key: MAX_V4_REVISION_KEY }).collect();
-    const projection = projectionResults.at(-1);
-    if (projection?.state === "superseded") {
-      // Another authorized source now owns this entitlement. Close the old
-      // period-end row without retrying or raising a critical alert.
-      await db.query(`
-        UPDATE $id SET state = "canceled", canceled_at = time::now(),
-          last_error = "provider-entitlement-superseded", updated_at = time::now()
-          WHERE state = "applied" AND effective_at <= $now;
-      `, { id: row.id, now: clock }).collect();
-      const [marked] = await db.query<[string | undefined]>(
-        "SELECT VALUE state FROM ONLY $id;", { id: row.id },
-      ).collect();
-      if (marked !== "canceled") throw new Error("paddle-period-end-superseded-marker-not-written");
-      return;
+        COMMIT TRANSACTION;`, { id: row.id, now: clock, plan_key: MAX_V4_REVISION_KEY }).collect(), undefined, 6);
+    } catch (error) {
+      // Preserve the pre-existing domain-failure alert category; genuine database errors
+      // still retain their SDK type, including a confirmed failed COMMIT or unknown outcome.
+      if (error instanceof ThrownError && [
+        "paddle-period-end-superseded-marker-not-written", "paddle-period-end-canceled-marker-not-written",
+        "paddle-period-end-projection-marker-not-written", "paddle-period-end-projection-unconfirmed",
+      ].some(message => error.message === `An error occurred: ${message}` || error.message === message)) {
+        throw new Error(error.message, { cause: error });
+      }
+      throw error;
     }
-    if (projection?.state === "canceled") {
-      // A provider cancellation/pause before the application-owned effective_at
-      // is a normal terminal outcome, not a failed period-end change.
-      await db.query(`
-        UPDATE $id SET state = "canceled", canceled_at = time::now(), updated_at = time::now()
-          WHERE state = "applied" AND effective_at <= $now;
-      `, { id: row.id, now: clock }).collect();
-      const [marked] = await db.query<[string | undefined]>(
-        "SELECT VALUE state FROM ONLY $id;", { id: row.id },
-      ).collect();
-      if (marked !== "canceled") throw new Error("paddle-period-end-canceled-marker-not-written");
-      return;
-    }
-    if (projection?.state !== "claimed") {
-      throw new Error(`paddle-period-end-projection-${projection?.state ?? "unknown"}`);
-    }
-    await db.query(`
-      UPDATE $id SET effective_projection_at = time::now(), updated_at = time::now()
-        WHERE state = "applied" AND effective_at <= $now;
-    `, { id: row.id, now: clock }).collect();
-    const [marked] = await db.query<[DateTime | undefined]>(
-      "SELECT VALUE effective_projection_at FROM ONLY $id;", { id: row.id },
-    ).collect();
-    if (!marked) throw new Error("paddle-period-end-projection-marker-not-written");
   };
 
   const reprojectionFailure = async (row: Pending, error: unknown) => {

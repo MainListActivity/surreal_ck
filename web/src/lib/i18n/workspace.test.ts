@@ -176,6 +176,17 @@ test("交付中在中英文中均为进行中提示，等待超时引导使用�
   expect(issueText({ key: "trialProgressTimeout" }, "en", workspaceEn)).toContain("Try again later with the original request");
 });
 
+test("自动续跑后仍未完成：中英文都说明内容已保留，并提供「重试」", async () => {
+  for (const code of ["workspace-provisioning-conflict", "trial-claim-conflict", "trial-delivery-timeout", "trial-delivery-activation-timeout"]) {
+    const issue = trialStartIssue(code, "内部原文");
+    expect(issueText(issue, "zh", workspaceZh)).toContain("已填写的内容已保留，请点「重试」");
+    expect(issueText(issue, "en", workspaceEn)).toContain("Your details are saved");
+  }
+  expect([workspaceZh.retryStart, workspaceEn.retryStart]).toEqual(["重试", "Retry"]);
+  const source = await Bun.file(new URL("../../components/CreateWorkspaceDialog.svelte", import.meta.url)).text();
+  expect(source).toContain("resumed ? copy.retryStart : copy.start");
+});
+
 test("试用容量标签、不包含项和到期提醒在中英文中可读", () => {
   const zh = trialFormat("zh");
   const en = trialFormat("en");

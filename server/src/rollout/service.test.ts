@@ -89,8 +89,9 @@ class MemStore implements RolloutStore {
     return this.batches.get(batchKey) ?? null;
   }
 
-  async insertBatch(row: Parameters<RolloutStore["insertBatch"]>[0]) {
+  async insertBatch(row: Parameters<RolloutStore["insertBatch"]>[0], operation: Parameters<RolloutStore["insertBatch"]>[1]) {
     if (this.batches.has(row.batchKey)) return "conflict";
+    if (await this.insertOperation(operation) === "conflict") return "conflict";
     this.batches.set(row.batchKey, {
       batchKey: row.batchKey,
       label: row.label,
@@ -115,10 +116,11 @@ class MemStore implements RolloutStore {
     return "ok";
   }
 
-  async transitionBatch(input: Parameters<RolloutStore["transitionBatch"]>[0]) {
+  async transitionBatch(input: Parameters<RolloutStore["transitionBatch"]>[0], operation: Parameters<RolloutStore["transitionBatch"]>[1]) {
     const batch = this.batches.get(input.batchKey);
     if (!batch) return "missing";
     if (batch.status !== input.expectedStatus) return "raced";
+    if (await this.insertOperation(operation) === "conflict") return "raced";
     this.batches.set(input.batchKey, {
       ...batch,
       status: input.status,
@@ -127,6 +129,14 @@ class MemStore implements RolloutStore {
         : { closedBy: input.actor, closedAt: "2026-01-01T00:00:01.000Z", closeReason: input.reason }),
     });
     return "ok";
+  }
+
+  async batchTransitionApplied(operation: RolloutOperationRow) {
+    const batch = this.batches.get(operation.batchKey ?? "");
+    const by = operation.kind === "batch_activate" ? batch?.activatedBy : batch?.closedBy;
+    return by === operation.actorSubject && this.ops.filter(op =>
+      op.batchKey === operation.batchKey && op.kind === operation.kind && op.actorSubject === operation.actorSubject,
+    ).length === 1;
   }
 
   async listBatches(limit: number) {

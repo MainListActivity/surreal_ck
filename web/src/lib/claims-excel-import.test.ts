@@ -19,6 +19,9 @@ import {
 } from "./claims-excel-import";
 import type { SurrealConn } from "./surreal";
 import { SPREADSHEET_IMPORT_MAX_BYTES } from "./spreadsheet-import-limits";
+import { claimsImportEn } from "./i18n/claims-import.en";
+import { ROSTER_FIELD_KEYS } from "./creditor-roster-headers";
+import { readFile } from "node:fs/promises";
 
 function rosterRows(extra: Array<Array<string | number>> = []): string[][] {
   return [
@@ -176,6 +179,84 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
     });
   });
 
+  test("真实英文 Excel 模板以及屏显五列自动识别，大小写与多余空格不影响", async () => {
+    const fields = ROSTER_FIELD_KEYS.map(key => claimsImportEn.fieldLabels[key]);
+    const buffer = await buildRosterXlsx([
+      ["Organization", "Synthetic A", "ORG-01", "Synthetic Contact", "contact@example.invalid"],
+      ["Natural person", "Synthetic B", "PERSON-01", "", ""],
+    ], "en");
+    const rows = await parseRosterWorkbook(buffer);
+    expect(rows[0]).toEqual(fields);
+    const expected = { subject_type: 0, name: 1, identity_code: 2, contact_name: 3, contact_channel: 4 };
+    expect(detectClaimsFieldMapping(rows[0], ROSTER_FIELD_SPEC)).toMatchObject({
+      columns: expected, missing: [], unmapped: [], ambiguous: [], exact: true,
+    });
+    const csv = new TextEncoder().encode([
+      "  cREDITOR   TYPE , nAME,  UNIQUE  ID , CoNTact   PERSON , CONTACT    DETAILS ",
+      "Organization,Synthetic A,ORG-02,Synthetic Contact,contact@example.invalid",
+      "Natural person,Synthetic B,PERSON-02,,",
+    ].join("\r\n"));
+    const parsed = await parseRosterWorkbook(csv);
+    expect(detectClaimsFieldMapping(parsed[0], ROSTER_FIELD_SPEC)).toMatchObject({
+      columns: expected, missing: [], unmapped: [], ambiguous: [], exact: true,
+    });
+    // 不向校验器注入人工映射：英文官方模板和 CSV 自己就能正确映射并识别新个人编码。
+    for (const input of [rows, parsed]) {
+      const result = validateRosterRows(input);
+      expect(result.rejected).toEqual([]);
+      expect(result.accepted.map(row => row.record.subject_type)).toEqual(["enterprise", "person"]);
+      expect(result.accepted[0]?.record.contact_name).toBe("Synthetic Contact");
+      expect(result.accepted[0]?.record.contact_channel).toBe("contact@example.invalid");
+    }
+    // 中国模板仍使用实际既有静态资产并按原官方顺序识别。
+    const chinese = await parseRosterWorkbook(await readFile(new URL("../../public/claims-reconciliation/creditor-roster.xlsx", import.meta.url)));
+    expect(detectClaimsFieldMapping(chinese[0], ROSTER_FIELD_SPEC)).toMatchObject({ columns: expected, missing: [], ambiguous: [], exact: true });
+  });
+
+  test("中文官方名册和账面模板的示例可以顺序导入", async () => {
+    const rosterFile = await readFile(new URL("../../public/claims-reconciliation/creditor-roster.xlsx", import.meta.url));
+    const ledgerFile = await readFile(new URL("../../public/claims-reconciliation/enterprise-ledger.xlsx", import.meta.url));
+    expect(rosterFile.equals(await readFile(new URL("../../../docs/claims-reconciliation/templates/creditor-roster.xlsx", import.meta.url)))).toBe(true);
+    expect(ledgerFile.equals(await readFile(new URL("../../../docs/claims-reconciliation/templates/enterprise-ledger.xlsx", import.meta.url)))).toBe(true);
+
+    const rows = await parseRosterWorkbook(rosterFile);
+    expect(rows).toEqual([
+      ["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"],
+      ["企业", "示例企业", "EXAMPLE-ORG-001", "示例联系人", "example@example.invalid"],
+      ["个人", "示例个人", "EXAMPLE-PERSON-001", "", ""],
+    ]);
+    expect(detectClaimsFieldMapping(rows[0], ROSTER_FIELD_SPEC)).toMatchObject({
+      columns: { subject_type: 0, name: 1, identity_code: 2, contact_name: 3, contact_channel: 4 },
+      missing: [], unmapped: [], ambiguous: [], exact: true,
+    });
+    const roster = validateRosterRows(rows);
+    expect(roster.rejected).toEqual([]);
+    expect(roster.accepted.map(row => row.record)).toEqual([
+      { subject_type: "enterprise", name: "示例企业", identity_code: "EXAMPLE-ORG-001", contact_name: "示例联系人", contact_channel: "example@example.invalid" },
+      { subject_type: "person", name: "示例个人", identity_code: "EXAMPLE-PERSON-001", contact_name: null, contact_channel: null },
+    ]);
+    const ledgerRows = await parseLedgerWorkbook(ledgerFile);
+    expect(ledgerRows[0]).toEqual(["唯一识别码", "本金", "账面利息", "合同引用", "备注"]);
+    const ledger = validateLedgerRows(ledgerRows, new Set(roster.accepted.map(row => row.record.identity_code)));
+    expect(ledger.rejected).toEqual([]);
+    expect(ledger.accepted).toHaveLength(1);
+    expect(ledger.accepted[0]?.record).toMatchObject({ identity_code: "EXAMPLE-ORG-001", principal: 100000, book_interest: 5000 });
+  });
+
+  test("名册冲突来源列留给人工确认，不自动选第一个或推断冲突的主体类型", () => {
+    const duplicate = detectClaimsFieldMapping(["Creditor type", "Subject type", "Name", "Creditor name", "Unique ID", "Contact person"], ROSTER_FIELD_SPEC);
+    expect(duplicate.columns).toEqual({ identity_code: 4, contact_name: 5 });
+    expect(duplicate.ambiguous).toEqual(["subject_type", "name"]);
+    expect(duplicate.missing).toEqual(["name"]);
+    expect(duplicate.sourceTargets).toEqual([null, null, null, null, "identity_code", "contact_name"]);
+    const raw = validateRosterRows([
+      ["Creditor type", "Subject type", "Name", "Unique ID"],
+      ["Organization", "Person", "Synthetic", "ID-1"],
+    ]);
+    expect(raw.accepted).toEqual([]);
+    expect(raw.rejected[0]?.field).toBe("header");
+  });
+
   test("常见同义表头给出建议映射，并标出无法判定的列", async () => {
     const detection = detectClaimsFieldMapping(
       ["类型", "债权人名称", "识别码", "联系人", "电话", "备注"],
@@ -225,6 +306,22 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
     expect(result.rejected).toEqual([
       { rowNumber: 3, field: "contact_name", reason: "企业行必须填写对接联系人" },
     ]);
+  });
+
+  test("中英文自然人别名均按新个人编码导入，未知类型提示允许写法", () => {
+    const rows = [
+      ["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"],
+      ["自然人", "合成甲", "SYN-A", "", ""],
+      ["个人", "合成乙", "SYN-B", "", ""],
+      ["Individual", "合成丙", "SYN-C", "", ""],
+      ["Natural person", "合成丁", "SYN-D", "", ""],
+      ["Person", "合成戊", "SYN-E", "", ""],
+      ["Organization", "合成公司", "SYN-F", "合成联系人", ""],
+      ["other", "合成未知", "SYN-G", "", ""],
+    ];
+    const result = validateRosterRows(rows);
+    expect(result.accepted.map(item => item.record.subject_type)).toEqual(["person", "person", "person", "person", "person", "enterprise"]);
+    expect(result.rejected).toEqual([{ rowNumber: 8, field: "subject_type", reason: "主体类型请填写「企业」或「个人」（也接受「自然人」）" }]);
   });
 
   test("映射缺少必填字段时拒绝整份文件", async () => {
@@ -283,8 +380,8 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
       ["92320100MA01HC001X", "enterprise"],
       ["93320100MA01HC001X", "enterprise"],
       ["UNIT-01", "enterprise"],
-      ["110102198805120018", "individual"],
-      ["000125", "individual"],
+      ["110102198805120018", "person"],
+      ["000125", "person"],
     ]);
     expect(validateRosterRows(rows)).toEqual(confirmed);
   });

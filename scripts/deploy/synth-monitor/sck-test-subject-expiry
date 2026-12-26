@@ -31,7 +31,7 @@ import urllib.request
 DB_ENV_PATH = "/etc/surrealdb/surrealdb.env"
 SERVER_ENV_PATH = "/etc/surreal-ck/server.env"
 EMAIL_RE = re.compile(r"[A-Za-z0-9@._+\-]{3,128}")
-EXPIRY_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})")
+EXPIRY_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})")
 SQL_TIMEOUT = 10
 
 
@@ -75,8 +75,13 @@ def payload_failed(payload: list[object]) -> bool:
 
 
 def validate_expiry(value: object) -> str | None:
-    if not isinstance(value, str) or not EXPIRY_RE.fullmatch(value):
+    match = EXPIRY_RE.fullmatch(value) if isinstance(value, str) else None
+    if not match:
         return None
+    # Python 3.10 仅接受 3 或 6 位小数。只规范化探针输出，不改数据库时间。
+    fraction = match.group(1)
+    if fraction and len(fraction) not in (4, 7):
+        value = value.replace(fraction, fraction[:7].ljust(7, "0"))
     try:
         dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:

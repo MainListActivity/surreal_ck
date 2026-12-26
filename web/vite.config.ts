@@ -130,6 +130,18 @@ export default defineConfig({
   },
   plugins: [
     publicRuntimeHtml(),
+    {
+      name: "collaboration-design-preview",
+      apply: "serve",
+      transformIndexHtml: {
+        order: "pre",
+        handler(html, { path, originalUrl }) {
+          if (path !== "/index.html" || originalUrl?.split("?")[0] !== "/collaboration") return;
+          return html.replace("/src/main.ts", "/src/collaboration/preview.ts")
+            .replace("<title>吉吉</title>", "<title>吉吉 · 团队协作</title>");
+        },
+      },
+    },
     browserZodJitless(),
     {
       name: "claims-static-document",

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConnectionUnavailableError, QueryError, RecordId, ThrownError, ValidationError } from "surrealdb";
 import { migrateAllWorkspaces } from "./migration-runner";
+import { currentResourceLibrarySnapshot } from "./resource-library-repair";
 
 type QueryCall = {
   sql: string;
@@ -47,6 +48,8 @@ class FakeMigrationClient {
 
   async query(sql: string, params?: Record<string, unknown>): Promise<unknown[]> {
     this.queryCalls.push({ sql, params });
+
+    if (sql.endsWith("RETURN $resource_before_snapshot;")) return [currentResourceLibrarySnapshot()];
 
     if (sql === "SELECT VALUE count() FROM workspace GROUP ALL;") {
       return [[this.workspaces.length]];

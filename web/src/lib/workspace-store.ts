@@ -19,6 +19,7 @@ export type CurrentWorkspace = {
 
 export type EnterWorkspaceInput = {
   onConnected?: (connection: SurrealConn) => void;
+  current?: () => boolean;
   rawToken: string;
   dbName: string;
   user?: CurrentUser;
@@ -90,6 +91,7 @@ export function createWorkspaceState(options: WorkspaceStateOptions): WorkspaceS
       return connectionState;
     },
     async enterWorkspace(input) {
+      if (input.current && !input.current()) throw new DOMException("Workspace entry superseded", "AbortError");
       const workspace: CurrentWorkspace = {
         dbName: input.dbName,
         ...(input.role === undefined ? {} : { role: input.role }),
@@ -102,6 +104,10 @@ export function createWorkspaceState(options: WorkspaceStateOptions): WorkspaceS
         namespace: options.namespace,
         dbName: workspace.dbName,
       });
+      if (input.current && !input.current()) {
+        void conn.close().catch(() => {});
+        throw new DOMException("Workspace entry superseded", "AbortError");
+      }
       trackConnection(conn);
 
       currentUser = input.user ?? null;
@@ -110,7 +116,7 @@ export function createWorkspaceState(options: WorkspaceStateOptions): WorkspaceS
       setConnectionState("open");
       options.onAuthenticatedEntry?.();
       void options.loadCurrentUser?.(conn).then((profile) => {
-        if (!profile || revision !== profileRevision) return;
+        if (!profile || revision !== profileRevision || (input.current && !input.current())) return;
         currentUser = { ...currentUser, email: profile.email, displayName: profile.displayName };
         emitChange();
       }).catch(() => { /* 读取失败时继续使用登录身份派生默认名。 */ });

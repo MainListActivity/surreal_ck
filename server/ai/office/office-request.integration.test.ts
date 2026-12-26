@@ -34,13 +34,21 @@ import { createOfficeRequest } from "./office-domain";
  */
 
 const opened: Surreal[] = [];
-const fixtureCleanup: Array<() => void> = [];
+const fixtures: Array<ReturnType<typeof Bun.spawn>> = [];
 const reconcilers: { stop(): Promise<void> }[] = [];
 
 afterEach(async () => {
-  await Promise.all(reconcilers.splice(0).map((reconciler) => reconciler.stop()));
-  await Promise.allSettled(opened.splice(0).map((db) => db.close()));
-  for (const cleanup of fixtureCleanup.splice(0)) cleanup();
+  try {
+    await Promise.all(reconcilers.splice(0).map((reconciler) => reconciler.stop()));
+  } finally {
+    // 先停止 SDK 重连；并行退出本用例独占的内存库，避免关库依赖所有 WS 收到关闭帧。
+    const sockets = Promise.allSettled(opened.splice(0).map((db) => db.close()));
+    await Promise.all(fixtures.splice(0).map(async (proc) => {
+      proc.kill();
+      await proc.exited;
+    }));
+    await sockets;
+  }
 });
 
 type Fixture = {
@@ -101,10 +109,11 @@ async function setupFixture(database: string): Promise<Fixture> {
         kind: "human", is_admin: false
       };
     `).collect();
-    fixtureCleanup.push(() => { proc.kill(); });
+    fixtures.push(proc);
     return { url, namespace, database, issuer, privateKey: keys.privateKey, root };
   } catch (cause) {
     proc.kill();
+    await proc.exited;
     throw cause;
   }
 }
@@ -251,7 +260,8 @@ function buildStack(fixture: Fixture, interruption?: QueryInterruption): Stack {
       close: (database, employeeId) => employeeRuntime.close(database, employeeId),
     } : employeeRuntime,
     driver: createMastraEmployeeDriver,
-    sleep: () => Promise.resolve(),
+    // 中断夹具仍需真正的取消宽限，不能在取消快照写回前关掉会话。
+    ...(interruption ? {} : { sleep: () => Promise.resolve() }),
   });
   registerProjectManagerHandlers(triggerRuntime);
   triggerRuntime.start();
@@ -662,12 +672,10 @@ describe("VO03 续跑中断恢复（真实 fork + Mastra + effect 账本）", ()
         UPDATE employee_trigger SET lease_expires_at = time::now() - 1s WHERE status = "running";
         UPDATE employee_window SET lease_expires_at = time::now() - 1s;
       `).collect();
-      const recovery = createEmployeeTriggerRuntime({
-        sessions: stack.employeeRuntime, driver: createMastraEmployeeDriver,
-        sleep: () => Promise.resolve(),
-      });
-      registerProjectManagerHandlers(recovery);
-      recovery.start();
+      // 新进程不复用旧进程的连接池。否则恢复流程释放同一员工连接时，
+      // 旧窗口的取消操作仍可能使用这条连接。
+      const restarted = buildStack(fixture);
+      const recovery = restarted.triggerRuntime;
       try {
         const summary = await recovery.reconcile({ database: fixture.database, employeeId: pmId });
         expect(summary).toMatchObject({ reclaimed: 1, completed: 1 });
@@ -695,9 +703,13 @@ describe("VO03 续跑中断恢复（真实 fork + Mastra + effect 账本）", ()
         expect(await rows(fixture, 'SELECT id FROM office_report WHERE task = office_task:recover')).toHaveLength(1);
       } finally {
         await recovery.stop();
-        // 旧进程的 promise 被刻意悬停，不能 await 排空；关闭实际员工会话。
-        void stack.triggerRuntime.stop();
-        await stack.employeeRuntime.stop();
+        await restarted.employeeRuntime.stop();
+        // 旧窗口刻意悬停，立即进入中止阶段，等它完成收尾后再释放会话。
+        try {
+          await stack.triggerRuntime.stop({ deadlineMs: 0 });
+        } finally {
+          await stack.employeeRuntime.stop();
+        }
       }
     }, 60_000);
   }

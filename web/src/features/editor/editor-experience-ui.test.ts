@@ -91,7 +91,7 @@ describe("JJI-024 数字字段空值显示「—」", () => {
     }
     for (const view of [kanban, gallery]) {
       expect(view).toContain("formatAmountValue(row.values[cols.amount.key])");
-      expect(view).toContain("formatColumnValue(row.values[cols.date.key], cols.date, referenceCache)");
+      expect(view).toContain("formatColumnValue(row.values[cols.date.key], cols.date, referenceCache, { tableName, locale: $editorCatalog.language })");
     }
   });
 
@@ -111,8 +111,8 @@ describe("JJI-025 卡片和详情标题显示引用名称", () => {
   ]) {
     test(`${label}批量预加载可见卡片的标题和副标题引用`, async () => {
       const view = await read(path);
-      expect(view).toContain("formatColumnValue(row.values[cols.title.key], cols.title, referenceCache)");
-      expect(view).toContain("formatColumnValue(row.values[cols.secondary.key], cols.secondary, referenceCache)");
+      expect(view).toContain("formatColumnValue(row.values[cols.title.key], cols.title, referenceCache, { tableName, locale: $editorCatalog.language })");
+      expect(view).toContain("formatColumnValue(row.values[cols.secondary.key], cols.secondary, referenceCache, { tableName, locale: $editorCatalog.language })");
       expect(view).toMatch(/\$effect\(\(\) => \{\s*preloadReferenceFields\(/);
       expect(view).toContain(`preloadReferenceFields(${rows}, [cols.title, cols.secondary], referenceCache)`);
     });
@@ -120,7 +120,7 @@ describe("JJI-025 卡片和详情标题显示引用名称", () => {
 
   test("右侧详情面板预加载所选记录的标题引用", async () => {
     const detail = await read("panels/DetailPanel.svelte");
-    expect(detail).toContain("formatColumnValue(selectedRow.values[cols.title.key], cols.title, referenceCache)");
+    expect(detail).toContain("formatColumnValue(selectedRow.values[cols.title.key], cols.title, referenceCache, { tableName, locale: $editorCatalog.language })");
     expect(detail).toMatch(/\$effect\(\(\) => \{\s*if \(selectedRow\) preloadReferenceFields\(/);
     expect(detail).toContain("preloadReferenceFields([selectedRow], [cols.title], referenceCache)");
   });

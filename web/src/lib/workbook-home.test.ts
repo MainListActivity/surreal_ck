@@ -94,10 +94,10 @@ describe("workbook card presentation — 卡片展示模型", () => {
     expect(p.accent).toBe("#CC6B3A"); // graph 兜底 accent
   });
 
-  test("无模板（templateRef 为空或模板已删）= 空白工作簿，不造类型语义", () => {
+  test("无模板（templateRef 为空或模板已删）= 自建工作簿，不假定数据为空", () => {
     expect(workbookCardPresentation(undefined)).toEqual({
       previewKind: "blank",
-      templateLabel: "空白工作簿",
+      templateLabel: "自建工作簿",
       accent: "#8C8472",
       soft: "#ECE7DB",
     });

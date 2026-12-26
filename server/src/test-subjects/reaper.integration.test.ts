@@ -29,6 +29,7 @@ function queryClient() {
   return {
     query: async (sql: string, params?: Record<string, unknown>) =>
       await db!.query(sql, params),
+    beginTransaction: () => db!.beginTransaction(),
   };
 }
 

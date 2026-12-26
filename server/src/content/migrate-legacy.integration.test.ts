@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { Surreal } from "surrealdb";
+import { RecordId, Surreal } from "surrealdb";
 import { loadPlatformContentScripts } from "@surreal-ck/shared/platform-content-schema";
-import { migrateLegacyPlatformContent, migrateLegacyPlatformContentIfNeeded, assertLegacyContentMigrated } from "./migrate-legacy";
+import { migrateLegacyPlatformContent, migrateLegacyPlatformContentIfNeeded, assertLegacyContentMigrated, legacyContentMigrationCompleted } from "./migrate-legacy";
 import { ensurePlatformContentSchema } from "./schema";
 
 const localTest = test.skipIf(process.env.RUN_LOCAL_PLATFORM_CONTENT_TESTS !== "1");
@@ -58,6 +58,21 @@ describe("legacy content migration", () => {
         RELATE content_citation:fixture->cites_article->legal_article_version:fixture
           CONTENT { resolution_revision: citation_resolution:fixture };
       `);
+      // Fixed keys catch the delimiter bug deterministically in both relation tables.
+      // Identical-looking integer and string keys must remain distinct records.
+      const from = new RecordId("content_citation", "fixture");
+      const resolution = new RecordId("citation_resolution", "fixture");
+      const relations = [
+        { table: "cites_article", to: new RecordId("legal_article_version", "fixture") },
+        { table: "cites_legislation", to: new RecordId("content_version", "fixture") },
+      ] as const;
+      const fixedKeys = ["plain_key", "1_fixture", "123", 123n, ["typed", 7n]] as const;
+      for (const { table, to } of relations) {
+        for (const key of fixedKeys) {
+          const edge = new RecordId(table, Array.isArray(key) ? [...key] : key);
+          await source.relate(from, edge, to, { resolution_revision: resolution });
+        }
+      }
       await expect(assertLegacyContentMigrated(source, target)).rejects.toThrow();
       let injected = false;
       await expect(migrateLegacyPlatformContent({
@@ -77,13 +92,66 @@ describe("legacy content migration", () => {
         },
         writesFrozen: true,
       })).rejects.toThrow("injected copy interruption");
+      // Interrupt again after an actual edge has been persisted, then resume.
+      let copiedEdges = 0;
+      await expect(migrateLegacyPlatformContent({
+        source,
+        target: {
+          query: (sql, params) => target.query(sql, params),
+          select: (id) => target.select(id),
+          create: (id) => target.create(id),
+          async relate(from, edge, to, data) {
+            if (copiedEdges === 1) throw new Error("injected relation copy interruption");
+            const saved = await target.relate(from, edge, to, data);
+            copiedEdges += 1;
+            return saved;
+          },
+          upsert: (id) => target.upsert(id),
+        },
+        writesFrozen: true,
+      })).rejects.toThrow("injected relation copy interruption");
+      expect(copiedEdges).toBe(1);
+      const [partialEdges] = await target.query<[RecordId[]]>("SELECT VALUE id FROM cites_article;");
+      expect(partialEdges).toHaveLength(1);
+      await expect(legacyContentMigrationCompleted(target)).resolves.toBe(false);
+
       const summary = await migrateLegacyPlatformContent({ source, target, writesFrozen: true });
       expect(summary.content_source).toBe(1);
       expect(summary.content_item).toBe(1);
       expect(summary.content_version).toBe(1);
-      expect(summary.cites_article).toBe(1);
+      expect(summary.cites_article).toBe(fixedKeys.length + 1); // includes the random legacy edge
+      expect(summary.cites_legislation).toBe(fixedKeys.length);
       await expect(migrateLegacyPlatformContent({ source, target, writesFrozen: true })).resolves.toEqual(summary);
+      await expect(legacyContentMigrationCompleted(target)).resolves.toBe(true);
       await expect(assertLegacyContentMigrated(source, target)).resolves.toBeUndefined();
+
+      type Edge = { id: RecordId; in: RecordId; out: RecordId; resolution_revision: RecordId };
+      for (const { table, to } of relations) {
+        for (const key of fixedKeys) {
+          const id = new RecordId(table, Array.isArray(key) ? [...key] : key);
+          const [sourceRow] = await source.query<[Edge[]]>("SELECT * FROM $id;", { id });
+          const [targetRow] = await target.query<[Edge[]]>("SELECT * FROM $id;", { id });
+          expect(sourceRow).toHaveLength(1);
+          expect(targetRow).toHaveLength(1);
+          const original = sourceRow[0]!;
+          const migrated = targetRow[0]!;
+          expect(original.id.table.name).toBe(table);
+          expect(migrated.id.table.name).toBe(table);
+          expect(migrated.id.id).toEqual(original.id.id);
+          expect(typeof migrated.id.id).toBe(typeof original.id.id);
+          expect(migrated.id.equals(original.id)).toBe(true);
+          expect(migrated.in.equals(from)).toBe(true);
+          expect(migrated.out.equals(to)).toBe(true);
+          expect(migrated.resolution_revision.equals(resolution)).toBe(true);
+          if (typeof key === "string") expect(migrated.id.id).toBe(key);
+          if (typeof key === "bigint") {
+            expect(typeof migrated.id.id).not.toBe("string");
+            expect(BigInt(String(migrated.id.id))).toBe(key);
+          }
+        }
+        const [edgeIds] = await target.query<[RecordId[]]>("SELECT VALUE id FROM type::table($table);", { table });
+        expect(edgeIds).toHaveLength(summary[table]);
+      }
       const [versions] = await target.query<[{ public_id: string; body_sha256: string; content_kind_payload: { precise_counter: bigint } }[]]>(
         "SELECT public_id, body_sha256, content_kind_payload FROM content_version:fixture;",
       );

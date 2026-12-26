@@ -506,7 +506,7 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(version).toBe(WORKSPACE_TEMPLATE_VERSION);
   }, 180_000);
 
-  tikvTest("备用池并发认领、空池回退、配额前重启续跑和持续空池告警", async () => {
+  suite.side()("备用池并发认领、空池回退、配额前重启续跑和持续空池告警", async () => {
     const system = await getDbSession("_system", namespace);
     let alerts = 0;
     const notify = new ReserveAlerts(async () => { alerts++; });
@@ -563,7 +563,7 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(await system.query("SELECT status FROM workspace WHERE db_name = $name;", { name })).toEqual([[{ status: "active" }]]);
   }, 300_000);
 
-  tikvTest("备用池恢复隔离孤儿、错配和缺失完成标记，淘汰旧版并限制容量", async () => {
+  suite.side()("备用池恢复隔离孤儿、错配和缺失完成标记，淘汰旧版并限制容量", async () => {
     const system = await getDbSession("_system", namespace);
     const names = [
       "ws_000000000001", "ws_000000000002", "ws_000000000003",

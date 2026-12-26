@@ -6,6 +6,11 @@ import { resolveEntitlement, type ContentGrantFact, type FeatureValue, type Prod
 import { ProductEntitlementService, type AuditRecord, type ProductActor, type ProductEntitlementStore, type SnapshotRecord, type WorkspaceRef } from "./service";
 
 class MemoryStore implements ProductEntitlementStore {
+  // 内存桩仅用于业务行为，数据库事务的回滚与竞争由真库集成测试覆盖。
+  async withPublicationTransaction<T>(run: (store: ProductEntitlementStore) => Promise<T>): Promise<T> {
+    return run(this);
+  }
+
   workspaces = new Map<string, WorkspaceRef>();
   members = new Set<string>();
   items = new Map<string, SubscriptionFact>();

@@ -3,8 +3,8 @@ export class HttpError extends Error {
   readonly code: string;
   readonly details?: unknown;
 
-  constructor(status: number, code: string, message: string, details?: unknown) {
-    super(message);
+  constructor(status: number, code: string, message: string, details?: unknown, options?: ErrorOptions) {
+    super(message, options);
     this.name = "HttpError";
     this.status = status;
     this.code = code;
