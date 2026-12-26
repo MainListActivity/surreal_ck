@@ -18,6 +18,7 @@ export const homeZh = {
   caseLoading: "正在读取案件进度…",
   creating: "创建中…",
   blank: "空白工作簿",
+  customWorkbook: "自建工作簿",
   blankHint: "从零开始搭建数据表",
   needsAdmin: "需要管理员权限",
   fromTemplate: "从模板创建",

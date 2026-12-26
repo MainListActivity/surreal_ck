@@ -66,6 +66,7 @@
   );
 
   const currentTable = $derived(tables.find((option) => option.table === draft.baseTable));
+  function fieldLabel(key: string | undefined) { return currentTable?.columns.find((column) => column.key === key)?.label ?? key; }
   const fieldOptions = $derived(builderFieldOptions(currentTable?.columns ?? []));
   const metricFieldChoices = $derived(
     draft.metricOp === "count_distinct" ? fieldOptions.allFields : fieldOptions.numericFields,
@@ -125,8 +126,8 @@
     await onsubmit(widgetFromDraft(draft, {
       widgets: existingWidgets,
       ...(initialWidget ? { existing: initialWidget } : {}),
-      ...(currentTable ? { tableLabel: currentTable.label } : {}),
-    }, $dashboardCatalog.language === "en" ? (op, field) => dashboardMetricLabel(op, field, copy) : undefined));
+      ...(currentTable ? { tableLabel: currentTable.label, dimensionLabel: fieldLabel(draft.dimensionField) } : {}),
+    }, (op, field) => dashboardMetricLabel(op, fieldLabel(field), copy)));
   }
 </script>
 
@@ -302,7 +303,7 @@
     {:else if preview && previewRegistration}
       {@const WidgetComponent = previewRegistration.component}
       <div class="preview-card">
-        <WidgetComponent title={draft.title.trim() || copy.preview} result={preview.result} displaySpec={$dashboardCatalog.language === "en" && draft.chartType === "kpi" ? { metricLabel: dashboardMetricLabel(draft.metricOp, draft.metricField || undefined, copy) } : undefined} />
+        <WidgetComponent title={draft.title.trim() || copy.preview} result={preview.result} displaySpec={draft.chartType === "kpi" ? { metricLabel: dashboardMetricLabel(draft.metricOp, fieldLabel(draft.metricField || undefined), copy) } : undefined} />
       </div>
     {:else}
       <div class="preview-empty">

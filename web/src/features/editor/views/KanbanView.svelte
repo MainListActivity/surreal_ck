@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { professionalOptionLabel } from "../../../lib/professional-field-label";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { referenceCache } from "../../../lib/reference-cache.svelte";
@@ -8,6 +9,7 @@
   import { formatAmountValue, formatColumnValue, preloadReferenceFields } from "../lib/field-display";
 
   const copy = $derived($editorCatalog.messages);
+  const tableName = $derived(editorStore.sheets.find((s) => s.id === editorStore.activeSheetId)?.tableName);
 
   const tableView = $derived(editorStore.tableViewAdapter);
   const cols = $derived(tableView.renderers);
@@ -43,21 +45,21 @@
     <section class="kanban-col">
       <header>
         <span class="dot" style={`background:${cardAccent(status)}`}></span>
-        <strong>{status}</strong>
+        <strong>{professionalOptionLabel(tableName, cols.status?.key, status, $editorCatalog.language)}</strong>
         <span>({count})</span>
       </header>
       <div class="kanban-list">
         {#each rows as row}
           <button class="kanban-card" onclick={() => openRecordDetail(row.id as RecordIdString)}>
-            <strong>{cols.title ? formatColumnValue(row.values[cols.title.key], cols.title, referenceCache) : row.id}</strong>
+            <strong>{cols.title ? formatColumnValue(row.values[cols.title.key], cols.title, referenceCache, { tableName, locale: $editorCatalog.language }) : row.id}</strong>
             {#if cols.amount}
               <span class="money">{formatAmountValue(row.values[cols.amount.key])}</span>
             {/if}
             <div class="kanban-meta">
               {#if cols.secondary}
-                <span>{formatColumnValue(row.values[cols.secondary.key], cols.secondary, referenceCache)}</span>
+                <span>{formatColumnValue(row.values[cols.secondary.key], cols.secondary, referenceCache, { tableName, locale: $editorCatalog.language })}</span>
               {/if}
-              {#if cols.date}<span>{formatColumnValue(row.values[cols.date.key], cols.date, referenceCache)}</span>{/if}
+              {#if cols.date}<span>{formatColumnValue(row.values[cols.date.key], cols.date, referenceCache, { tableName, locale: $editorCatalog.language })}</span>{/if}
             </div>
           </button>
         {/each}
