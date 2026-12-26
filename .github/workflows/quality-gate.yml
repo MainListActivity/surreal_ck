@@ -418,7 +418,8 @@ jobs:
           cd server
           files="$(node ../scripts/ci/shard-server-tests.mjs --shard ${{ matrix.shard }} --of ${{ matrix.of }})"
           # 与 package.json test 脚本同一 preload 约定；文件清单由分片器给出（覆盖等价性由上面的 --check 保证）。
-          bun test $files --preload ./test/setup-env.ts
+          # 单个分片遇到首个失败即退出，避免后续测试耗尽作业时限掩盖原始错误。其他分片照常执行。
+          bun test --bail=1 $files --preload ./test/setup-env.ts
 
   web-test:
     name: Web, shared, ops and marketing unit tests
