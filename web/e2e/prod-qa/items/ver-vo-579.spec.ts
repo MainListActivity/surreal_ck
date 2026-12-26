@@ -6,7 +6,8 @@
 //  - 生命周期动作（pause/resume/retire/幂等）为写操作项，默认关闭
 import { expect, test } from "@playwright/test";
 import { loginRole, roleEnvNames } from "../helpers/roles";
-import { skipUnlessWrite } from "../helpers/session";
+import { skipUnlessSelected, skipUnlessWrite } from "../helpers/session";
+import { enterWritableWorkspace } from "../helpers/workspace";
 
 test("ver-vo-office: 办公室页员工运行时状态只读核验", async ({ browser }) => {
   test.setTimeout(180_000);
@@ -69,6 +70,7 @@ test("ver-vo-participant-403: 普通成员侧员工管理动作不可见", async
 });
 
 test("ver-vo-lifecycle: 员工生命周期动作（写操作，默认关闭）", async ({ browser }) => {
+  skipUnlessSelected("ver-vo-579");
   skipUnlessWrite();
   test.setTimeout(300_000);
   const session = await loginRole(browser, "primary");
@@ -77,7 +79,7 @@ test("ver-vo-lifecycle: 员工生命周期动作（写操作，默认关闭）",
     return;
   }
   const page = session!.page;
-  await page.waitForTimeout(3_000);
+  await enterWritableWorkspace(page);
 
   const officeNav = page.locator("nav button").filter({ hasText: /办公室|Office/ }).first();
   if ((await officeNav.count()) === 0) test.skip(true, "SideNav 未找到办公室入口");
