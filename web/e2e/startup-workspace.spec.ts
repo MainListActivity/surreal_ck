@@ -692,3 +692,98 @@ for (const [name, path] of [["application", "/"], ["claim entry", "/claims/fixtu
     expect(unexpected).toEqual([]);
   });
 }
+
+// Exercise the first-workspace dialog through the existing loopback API/SDK
+// fixtures. The real browser mounts the production application and runs its
+// normal navigation, connection and startup components.
+test("first trial workspace uses one completed entry", async ({ page, context, baseURL }) => {
+  const origin = baseURL!;
+  const identity = await prepareCallback(page, origin, true);
+  let trialCreated = false;
+  let trialStarts = 0;
+  let switches = 0;
+  let listsAfterTrial = 0;
+  let opened = 0;
+  let authenticated = 0;
+  await page.route(origin + "/api/session/startup-workspace", route =>
+    route.fulfill({ json: { kind: "empty", canCreate: true } }));
+  await page.route(origin + "/api/session/workspaces", async route => {
+    const created = trialCreated;
+    if (created) {
+      const request = ++listsAfterTrial;
+      // Hold one ordinary list response briefly, leaving any later entry free
+      // to complete. No authentication failure or malformed response injected.
+      if (request === 2) await new Promise(resolve => setTimeout(resolve, 350));
+    }
+    await route.fulfill({ json: { workspaces: created ? [alpha] : [], canCreate: true } });
+  });
+  await page.route(origin + "/api/session/workspace-selection-receipts/v1/status", route =>
+    route.fulfill({ status: 404 }));
+  await page.route(origin + "/api/session/switch-workspace", route => {
+    switches++;
+    return route.fulfill({ json: { ok: true, ...identity.scoped } });
+  });
+  await page.route(origin + "/api/session/workspace-membership", route =>
+    route.fulfill({ json: { state: "admin" } }));
+  await page.route(origin + "/api/pro-trial/accounts", route =>
+    route.fulfill({ json: [{ key: "fixture-account", name: "Trial fixture" }] }));
+  await page.route(origin + "/api/pro-trial/preview**", route =>
+    route.fulfill({ json: {
+      revision: "fixture-revision", researchRate: 1, startedAt: "2027-01-01T00:00:00Z",
+      endsAt: "2027-01-08T00:00:00Z", allowance: 500, collections: [], capacity: [],
+      reminderHours: [], excludes: [], expiry: "", fixture: true,
+    } }));
+  const jobId = "a".repeat(64);
+  await page.route(origin + "/api/pro-trial/start**", route => {
+    trialStarts++;
+    expect(route.request().postDataJSON()).toMatchObject({ slug: alpha.slug, name: alpha.name });
+    return route.fulfill({ status: 202, json: { jobId } });
+  });
+  await page.route(origin + "/api/pro-trial/jobs/" + jobId, route => {
+    trialCreated = true;
+    return route.fulfill({ json: { state: "succeeded", result: {
+      slug: alpha.slug, startedAt: "2027-01-01T00:00:00Z", endsAt: "2027-01-08T00:00:00Z", state: "active",
+    } } });
+  });
+  const codec = new CborCodec({});
+  await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+    const connection = ++opened;
+    socket.onMessage(raw => {
+      if (typeof raw === "string") return;
+      const rpc = codec.decode(new Uint8Array(raw)) as { id: string; method: string; params?: readonly unknown[] };
+      if (rpc.method === "authenticate") authenticated++;
+      const query = String(rpc.params?.[0] ?? "");
+      const rows = /workspace_write_state/iu.test(query) ? [{ key: "current", hosted: false }]
+        : /workspace_member/iu.test(query) ? [{ role: "admin", active: true, subject: "local-selector-fixture" }] : [];
+      const result = rpc.method === "version" ? "surrealdb-4.0.1"
+        : rpc.method === "live" || rpc.method === "attach" ? new Uuid("00000000-0000-4000-8000-000000000010")
+        : rpc.method === "query" ? query.split(";").filter(s => s.trim()).map(() => ({ status: "OK", time: "0ns", result: rows }))
+        : null;
+      socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
+    });
+    socket.onClose(() => console.log("trial fixture socket closed", connection));
+  });
+  await page.goto("/?lang=en", { waitUntil: "commit" });
+  await page.getByRole("button", { name: "New workspace" }).click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill(alpha.name);
+  await page.getByRole("textbox", { name: "Workspace identifier" }).fill(alpha.slug);
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Start 7-day Pro trial" }).click();
+  await expect(page).toHaveURL(origin + "/w/" + alpha.slug);
+  await expect.poll(async () => {
+    return await page.locator(".workspace-shell").count()
+      + await page.getByText("Could not connect to your workspace.", { exact: true }).count();
+  }).toBe(1);
+  // Let the previously delayed ordinary list response settle. Check stable
+  // final state, rather than accepting a transient successful render.
+  await page.waitForTimeout(700);
+  console.log("trial fixture result", JSON.stringify({ trialStarts, switches, listsAfterTrial, opened, authenticated,
+    workspace: await page.locator(".workspace-shell").count(),
+    failure: await page.getByText("Could not connect to your workspace.", { exact: true }).count() }));
+  expect(trialStarts).toBe(1);
+  expect(switches).toBe(1);
+  expect(opened).toBe(1);
+  expect(authenticated).toBe(1);
+  await expect(page.locator(".workspace-shell")).toBeVisible();
+  await expect(page.getByText("Could not connect to your workspace.", { exact: true })).toHaveCount(0);
+});
