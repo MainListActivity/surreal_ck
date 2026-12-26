@@ -1012,11 +1012,26 @@ localTest("签名调整通知：部分退款不关闸，全额退款锁定，重
   }
 }, 15_000);
 
-localTest("拒付先送达：延迟及同订阅活跃通知不会解除只读", async () => {
+localTest("付款队列 lane：拒付先送达：延迟及同订阅活跃通知不会解除只读", async () => {
   const target = await claimTarget("paddle_chargeback_write_state");
   const database = "ws_paddle_chargeback_write_state";
   const active = hostedData("sub_chargeback_write_state", 3);
   const payment = { id: "txn_1123456789abcdefghijklmnop", status: "completed", customer_id: target.customerId, subscription_id: active.id };
+  const eventId = "evt_chargeback_write_reversal";
+  const queued = createQueuedPaddleHarness();
+  let processingError: unknown;
+  const worker = new PaddleEventWorker({
+    getDb: async () => db,
+    alert: async () => {},
+    processEvent: async (...args) => {
+      try {
+        return await queued.processEvent(...args);
+      } catch (error) {
+        processingError = error;
+        throw error;
+      }
+    },
+  });
   const root = await db.forkSession();
   try {
     await db.query(`DEFINE DATABASE ${database};`).collect();
@@ -1031,10 +1046,17 @@ localTest("拒付先送达：延迟及同订阅活跃通知不会解除只读", 
       expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([!locked]);
     };
     await assertReadOnly(false);
-    expect((await deliver("evt_chargeback_write_reversal", "adjustment.created", hostedAt(23), {
+    expect((await deliver(eventId, "adjustment.created", hostedAt(23), {
       id: "adj_write_state_chargeback", action: "chargeback", status: "approved",
       transaction_id: payment.id, customer_id: target.customerId,
-    })).status).toBe(200);
+    }, undefined, queued.app)).status).toBe(200);
+    const state = async () => (await paddleQueueFixtureStates([eventId]))[eventId];
+    expect(await state()).toMatchObject({ state: "pending", attempt_count: 0 });
+    await assertReadOnly(false);
+    const result = await worker.runOnce();
+    if (processingError) throw processingError;
+    expect(result).toBe("processed");
+    expect(await state()).toMatchObject({ state: "processed", attempt_count: 1 });
     await assertReadOnly(true);
     expect((await deliver("evt_chargeback_write_stale", "subscription.updated", hostedAt(22), active)).status).toBe(200);
     await assertReadOnly(true);
@@ -1042,8 +1064,9 @@ localTest("拒付先送达：延迟及同订阅活跃通知不会解除只读", 
     await assertReadOnly(true);
   } finally {
     await root.closeSession();
+    await clearPaddleQueueFixtureEvents([eventId]);
   }
-});
+}, 20_000);
 
 localTest("签名欠费通知保留商用快照和当月额度，跨账期不续发且保留模式仍拒绝转录", async () => {
   const key = "hosted_grace_entitlements";
