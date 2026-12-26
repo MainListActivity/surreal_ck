@@ -26,7 +26,7 @@ import { findTestSubject, isExpired, type Queryable } from "../test-subjects/sto
 import { renewSubjectTransaction } from "./renewal-transaction";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
 import { purgeResidueAlertsEnabled } from "../test-subjects/purge-residue-patrol";
-import { bestEffortDisableIdpUser, PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, type TestSubjectReaperDeps } from "../test-subjects/reaper";
+import { bestEffortDisableIdpUser, PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, readWorkspaceMarkerHold, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
@@ -662,12 +662,15 @@ export class TestKitService {
     }
     const db = this.systemDb();
     const pending = rows(await db.query(
-      `SELECT id, test_kit_cancel_state FROM ops_invitation WHERE idp_user_id = $subject AND operator_subject = $agent
+      `SELECT id, status, test_kit_cancel_state FROM ops_invitation WHERE idp_user_id = $subject AND operator_subject = $agent
        AND test_kit_managed = true AND status != "completed" AND test_kit_purged_at = NONE LIMIT 1;`,
       { subject, agent: actor.subject },
     ))[0];
     if (pending?.test_kit_cancel_state === "failed") {
       throw new TestKitError("cleanup_failed", "IdP 撤销未完成，自动重试已停止；请调用 test_kit_status 查看原因并联系管理员");
+    }
+    if (pending?.status === "failed" && await readWorkspaceMarkerHold(db,subject).catch(()=>null)) {
+      throw new TestKitError("cleanup_pending", "测试工作区登记或标记待核实，保留清理证据；请调用 test_kit_status 查看数量并联系管理员");
     }
     if (pending) throw new TestKitError("cleanup_pending", "开通仍在处理，失败产物会自动清理；请调用 test_kit_status");
     const row = await findTestSubject(db, subject);
@@ -830,11 +833,23 @@ export class TestKitService {
 
   private async reportManagedFailure(row: InviteRow, cleanup = true) {
     if (row.cancelState === "failed") return this.reportCancelFailure(row);
+    const markerHold=async(inv:InviteRow)=>{
+      // This is the exact managed invitation already resolved for the requesting
+      // agent; never enumerate an unrelated subject or make a new cleanup call.
+      if(inv.purged||!inv.managed||inv.status!=="failed"||!inv.idpUserId||inv.recoveryBlocked||inv.errorCode===INVITE_PROVISIONING_REPAIR) return null;
+      const hold=await readWorkspaceMarkerHold(this.systemDb(),inv.idpUserId).catch(()=>null);
+      return hold?{email:inv.email,status:"cleanup_failed",activationUrl:null,cleanupError:"workspace_marker_unverified",
+        ...hold,next:"测试工作区登记或标记待核实；保留清理证据，请联系管理员"}:null;
+    };
+    const before=await markerHold(row);
+    if(before) return before;
     if (!row.purged && cleanup) {
       await this.deps.reaperDeps().then((deps) => purgeFailedTestKitInvitation(deps, row.key)).catch(() => false);
       row = await this.inviteRow(this.systemDb(), row.key) ?? row;
     }
     if (row.cancelState === "failed") return this.reportCancelFailure(row);
+    const after=await markerHold(row);
+    if(after) return after;
     if(row.purged&&!row.memberCleanupVerified)
       throw new TestKitError("cleanup_receipt_unverified", "旧清理收尾证据不足，邮箱不可复用；请联系管理员");
     if (!row.purged && row.errorCode === INVITE_PROVISIONING_REPAIR) {
