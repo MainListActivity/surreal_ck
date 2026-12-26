@@ -283,19 +283,39 @@ async function prepareLoginProbe(page: Page, origin: string) {
 
 async function prepareLoginProbeSocket(context: BrowserContext) {
   const codec = new CborCodec({});
+  let liveSequence = 0;
+  const liveId = () => new Uuid("00000000-0000-4000-8000-" + String(++liveSequence).padStart(12, "0"));
+  function queryResult(statement: string) {
+    if (/^\s*LIVE\s+SELECT\b/iu.test(statement)) return liveId();
+    if (/workspace_write_state/iu.test(statement)) return [{ key: "current", hosted: false }];
+    return /workspace_member/iu.test(statement) ? [{ role: "admin", active: true, subject: "local-selector-fixture" }] : [];
+  }
   await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
     socket.onMessage(raw => {
       if (typeof raw === "string") return;
       const rpc = codec.decode(new Uint8Array(raw)) as { id: string; method: string; params?: readonly unknown[] };
-      const parameters = String(rpc.params?.[0] ?? "");
-      const rows = /workspace_write_state/iu.test(parameters) ? [{ key: "current", hosted: false }]
-        : /workspace_member/iu.test(parameters) ? [{ role: "admin", active: true, subject: "local-selector-fixture" }] : [];
+      const statements = String(rpc.params?.[0] ?? "").split(";").filter(statement => statement.trim());
+      const send = (result: unknown) => socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
+      // SDK 2.2 uses query_stream for the fixture's announced 4.0.1 version.
+      // A null reply cannot confirm the write-state read or its LIVE UUID.
+      // Model complete normal read/subscription results rather than turning
+      // off the product's fail-closed confirmation or granting another role.
+      if (rpc.method === "query_stream") {
+        send({ stream: "begin", version: 1 });
+        for (const [index, statement] of statements.entries()) {
+          const result = queryResult(statement);
+          const single = result instanceof Uuid;
+          send(single ? { stream: "value", index, value: result } : { stream: "rows", index, values: result });
+          send({ stream: "finished", index, single, time: "0ns", type: single ? "live" : "other" });
+        }
+        send({ stream: "end", results: statements.length });
+        return;
+      }
       const result = rpc.method === "version" ? "surrealdb-4.0.1"
-        : rpc.method === "live" || rpc.method === "attach" ? new Uuid("00000000-0000-4000-8000-000000000010")
-        : rpc.method === "query"
-          ? parameters.split(";").filter(statement => statement.trim()).map(() => ({ status: "OK", time: "0ns", result: rows }))
-          : null;
-      socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
+        : rpc.method === "live" || rpc.method === "attach" ? liveId()
+        : rpc.method === "query" ? statements.map(statement => ({ status: "OK", time: "0ns", result: queryResult(statement) }))
+        : null;
+      send(result);
     });
   });
 }
