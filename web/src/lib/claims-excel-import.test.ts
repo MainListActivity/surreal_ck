@@ -213,6 +213,36 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
     expect(detectClaimsFieldMapping(chinese[0], ROSTER_FIELD_SPEC)).toMatchObject({ columns: expected, missing: [], ambiguous: [], exact: true });
   });
 
+  test("中文官方名册和账面模板的示例可以顺序导入", async () => {
+    const rosterFile = await readFile(new URL("../../public/claims-reconciliation/creditor-roster.xlsx", import.meta.url));
+    const ledgerFile = await readFile(new URL("../../public/claims-reconciliation/enterprise-ledger.xlsx", import.meta.url));
+    expect(rosterFile.equals(await readFile(new URL("../../../docs/claims-reconciliation/templates/creditor-roster.xlsx", import.meta.url)))).toBe(true);
+    expect(ledgerFile.equals(await readFile(new URL("../../../docs/claims-reconciliation/templates/enterprise-ledger.xlsx", import.meta.url)))).toBe(true);
+
+    const rows = await parseRosterWorkbook(rosterFile);
+    expect(rows).toEqual([
+      ["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"],
+      ["企业", "示例企业", "EXAMPLE-ORG-001", "示例联系人", "example@example.invalid"],
+      ["个人", "示例个人", "EXAMPLE-PERSON-001", "", ""],
+    ]);
+    expect(detectClaimsFieldMapping(rows[0], ROSTER_FIELD_SPEC)).toMatchObject({
+      columns: { subject_type: 0, name: 1, identity_code: 2, contact_name: 3, contact_channel: 4 },
+      missing: [], unmapped: [], ambiguous: [], exact: true,
+    });
+    const roster = validateRosterRows(rows);
+    expect(roster.rejected).toEqual([]);
+    expect(roster.accepted.map(row => row.record)).toEqual([
+      { subject_type: "enterprise", name: "示例企业", identity_code: "EXAMPLE-ORG-001", contact_name: "示例联系人", contact_channel: "example@example.invalid" },
+      { subject_type: "person", name: "示例个人", identity_code: "EXAMPLE-PERSON-001", contact_name: null, contact_channel: null },
+    ]);
+    const ledgerRows = await parseLedgerWorkbook(ledgerFile);
+    expect(ledgerRows[0]).toEqual(["唯一识别码", "本金", "账面利息", "合同引用", "备注"]);
+    const ledger = validateLedgerRows(ledgerRows, new Set(roster.accepted.map(row => row.record.identity_code)));
+    expect(ledger.rejected).toEqual([]);
+    expect(ledger.accepted).toHaveLength(1);
+    expect(ledger.accepted[0]?.record).toMatchObject({ identity_code: "EXAMPLE-ORG-001", principal: 100000, book_interest: 5000 });
+  });
+
   test("名册冲突来源列留给人工确认，不自动选第一个或推断冲突的主体类型", () => {
     const duplicate = detectClaimsFieldMapping(["Creditor type", "Subject type", "Name", "Creditor name", "Unique ID", "Contact person"], ROSTER_FIELD_SPEC);
     expect(duplicate.columns).toEqual({ identity_code: 4, contact_name: 5 });

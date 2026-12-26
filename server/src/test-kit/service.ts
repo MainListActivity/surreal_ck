@@ -23,7 +23,6 @@ import { TEST_KIT_KEY_PREFIX, TEST_KIT_STALE_MS, testKitInviteKey } from "./prov
 import { InviteError } from "../invitations/invite-service";
 import type { MemberManager } from "../workspaces/member-manager";
 import { findTestSubject, isExpired, type Queryable } from "../test-subjects/store";
-import { setTrialEligibility } from "../workspaces/pro-trial-store";
 import { renewSubjectTransaction } from "./renewal-transaction";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
 import { purgeResidueAlertsEnabled } from "../test-subjects/purge-residue-patrol";
@@ -809,6 +808,12 @@ export class TestKitService {
     return this.settleAndCollect(actor, db, row, result, null);
   }
 
+  /** 已离开安全初始化范围的试用账号不应再收取首次激活链接。 */
+  private inactiveTrialReady(row: InviteRow, error: unknown): boolean {
+    return row.trialReady && error instanceof TestKitError
+      && ["trial_ready_inactive", "purge_in_progress", "not_owned"].includes(error.code);
+  }
+
   private async settleAndCollect(actor: TestKitActor, db: Queryable, row: InviteRow, result: InviteResult, activationUrl: string | null) {
     try {
       const settled = await this.settle(actor, db, row, result, activationUrl);
@@ -816,10 +821,11 @@ export class TestKitService {
       const collected = await this.deps.invites.collect(row.key, { testKit: true });
       return { ...settled, activationUrl: collected?.activationUrl ?? null };
     } catch (error) {
+      if (this.inactiveTrialReady(row, error)) throw error;
       if (isAtomicConflict(error)) return this.processing(row.email);
       if (result.status === "completed" && result.delivery?.pendingCollect && error instanceof TestKitError) {
         const collected = await this.deps.invites.collect(row.key, { testKit: true });
-        if (collected?.activationUrl) return this.fallback(result, collected.activationUrl);
+        if (collected?.activationUrl) return this.fallback(result, collected.activationUrl, row.trialReady);
       }
       throw error;
     }
@@ -864,31 +870,92 @@ export class TestKitService {
     };
   }
 
-  private fallback(result: InviteResult, activationUrl: string | null) {
+  private fallback(result: InviteResult, activationUrl: string | null, trialReady = false) {
     if (!activationUrl) throw new TestKitError("internal", "开通结果暂不可读，稍后用该 email 调 test_kit_status");
     return {
       email: result.user?.email ?? "", status: result.status as string, subject: result.user?.id ?? null,
       workspace: result.workspace?.slug ?? null, activationUrl, registered: false,
-      warning: "测试主体登记未完成；稍后调 test_kit_list 会自动补登记",
+      warning: trialReady ? "试用就绪初始化结果待核对；稍后用原邮箱调 test_kit_status" : "测试主体登记未完成；稍后调 test_kit_list 会自动补登记",
     };
   }
 
-  /** 试用就绪主体：确保个人计费账户存在并授予试用资格（与 paddle-checkout 同形，幂等）。 */
-  private async ensureTrialEligibility(db: Queryable, userId: string, email: string) {
-    await db.query(`
-      BEGIN;
-      LET $account = (INSERT INTO billing_account {
-        account_key: "personal:" + $subject, name: $email, kind: "personal", status: "active",
-      } ON DUPLICATE KEY UPDATE account_key = account_key RETURN AFTER)[0];
-      INSERT INTO billing_account_member {
-        billing_account: $account.id, subject: $subject, role: "owner", status: "active",
-      } ON DUPLICATE KEY UPDATE role = role RETURN NONE;
-      COMMIT;
-    `, { subject: userId, email });
-    await setTrialEligibility(db, {
-      accountKey: `personal:${userId}`, enabled: true,
-      reason: "test-kit 试用就绪主体", subject: "test-kit",
+  /** 试用就绪仅初始化一次；已存在的资格（含撤销、消费）是事实，不属于状态重放的授权范围。 */
+  private async ensureTrialEligibility(db: Queryable, actor: TestKitActor, row: InviteRow, userId: string) {
+    const result = await db.query(`
+      BEGIN TRANSACTION;
+      LET $invite = (SELECT id FROM ops_invitation
+        WHERE idempotency_key = $key AND operator_subject = $agent AND email = $email
+          AND idp_user_id = $subject AND status = "completed" AND trial_ready = true
+          AND test_kit_purged_at = NONE AND test_kit_adopted_at = NONE LIMIT 1)[0];
+      LET $accountKey = "personal:" + $subject;
+      LET $account = (SELECT id, kind, status FROM billing_account WHERE account_key = $accountKey LIMIT 1)[0];
+      LET $eligibility = IF $account = NONE { NONE } ELSE {
+        (SELECT id, enabled, consumed_at, consumed_workspace FROM pro_trial_eligibility WHERE billing_account = $account.id LIMIT 1)[0]
+      };
+      LET $registered = (SELECT id FROM test_subject
+        WHERE subject = $subject AND origin = $origin AND email = $email
+          AND expires_at > $now AND expires_at > time::now() AND purge_in_progress != true
+          AND purge_attempt = NONE AND expiry_claim = NONE LIMIT 1)[0];
+      LET $claim = (SELECT id FROM pro_trial_claim WHERE subject = $subject OR billing_account = $account.id LIMIT 1)[0];
+      LET $result = IF $invite = NONE { "review" }
+        ELSE IF $account != NONE AND $account.kind != "personal" { "review" }
+        ELSE IF $eligibility != NONE {
+          IF ($eligibility.consumed_at = NONE) != ($eligibility.consumed_workspace = NONE)
+            OR ($eligibility.enabled AND $eligibility.consumed_at != NONE) { "review" }
+          ELSE { "preserved" };
+        }
+        ELSE IF $registered = NONE { "inactive" }
+        ELSE IF $claim != NONE { "review" }
+        ELSE {
+          LET $resolved = IF $account = NONE {
+            (INSERT INTO billing_account {
+              account_key: $accountKey, name: $email, kind: "personal", status: "active"
+            } ON DUPLICATE KEY UPDATE account_key = account_key RETURN AFTER)[0]
+          } ELSE { $account };
+          IF $resolved = NONE OR $resolved.kind != "personal" OR $resolved.status != "active" {
+            THROW "trial-ready-account-review";
+          };
+          LET $otherOwner = (SELECT id FROM billing_account_member WHERE billing_account = $resolved.id
+            AND subject != $subject AND role = "owner" AND status = "active" LIMIT 1)[0];
+          IF $otherOwner != NONE { THROW "trial-ready-membership-review"; };
+          LET $owner = (SELECT id, role, status FROM billing_account_member
+            WHERE billing_account = $resolved.id AND subject = $subject LIMIT 1)[0];
+          LET $member = IF $owner = NONE {
+            (INSERT INTO billing_account_member {
+              billing_account: $resolved.id, subject: $subject, role: "owner", status: "active"
+            } ON DUPLICATE KEY UPDATE role = role RETURN AFTER)[0]
+          } ELSE { $owner };
+          IF $member = NONE OR $member.role != "owner" OR $member.status != "active" {
+            THROW "trial-ready-membership-review";
+          };
+          INSERT IGNORE INTO pro_trial_eligibility {
+            id: type::record("pro_trial_eligibility", [$resolved.id]), billing_account: $resolved.id,
+            enabled: true, reason: "test-kit 试用就绪主体", approved_by: "test-kit"
+          } RETURN NONE;
+          LET $checked = (SELECT enabled, consumed_at, consumed_workspace FROM pro_trial_eligibility
+            WHERE billing_account = $resolved.id LIMIT 1)[0];
+          IF $checked = NONE OR $checked.enabled != true OR $checked.consumed_at != NONE OR $checked.consumed_workspace != NONE {
+            THROW "trial-ready-eligibility-review";
+          };
+          "initialized";
+        };
+      RETURN $result;
+      COMMIT TRANSACTION;
+    `, {
+      key: row.key, agent: actor.subject, subject: userId, email: row.email,
+      origin: TestKitService.originFor(actor.subject), now: new DateTime(this.now()),
+    }).catch((error: unknown) => {
+      if (error instanceof Error && /trial-ready-(?:account|membership|eligibility)-review/u.test(error.message)) {
+        throw new TestKitError("trial_ready_review", "试用资格状态暂无法核对，未重新授予；请核查原登记");
+      }
+      throw error;
     });
+    const outcome = Array.isArray(result) ? result.find(value =>
+      value === "preserved" || value === "initialized" || value === "review" || value === "inactive",
+    ) : undefined;
+    if (outcome === "preserved" || outcome === "initialized") return;
+    if (outcome === "inactive") throw new TestKitError("trial_ready_inactive", "测试账号已到期、正在清理或归属无法核对，不能初始化试用资格");
+    throw new TestKitError("trial_ready_review", "试用资格状态暂无法核对，未重新授予；请核查原登记");
   }
 
   /** 把一次开通结果落成测试主体登记；任何结算错误都不吞掉已到手的一次性激活链接。 */
@@ -896,12 +963,12 @@ export class TestKitService {
     try {
       const settled = await this.settleInner(actor, db, row, result, activationUrl);
       if (row.trialReady && settled.status === "completed" && result.user?.id) {
-        await this.ensureTrialEligibility(db, result.user.id, row.email);
+        await this.ensureTrialEligibility(db, actor, row, result.user.id);
       }
       return settled;
     } catch (error) {
-      if (!activationUrl) throw error;
-      return this.fallback(result, activationUrl);
+      if (!activationUrl || this.inactiveTrialReady(row, error)) throw error;
+      return this.fallback(result, activationUrl, row.trialReady);
     }
   }
 

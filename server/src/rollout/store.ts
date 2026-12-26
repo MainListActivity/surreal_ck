@@ -1,6 +1,7 @@
 import { StringRecordId } from "surrealdb";
 import type { RolloutGateKey, RolloutGateState, RolloutOperationKind } from "@surreal-ck/shared";
 import { getRootDatabaseSession } from "../db/root-connection";
+import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { toIsoDateTimeString, toStringRecordId, toSurrealNone } from "../db/surreal-values";
 import { env } from "../env";
 import type {
@@ -29,6 +30,11 @@ const stringsOf = (value: unknown): string[] =>
 function isConflict(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /already|duplicate|unique/iu.test(message);
+}
+
+function isBatchWriteConflict(error: unknown): boolean {
+  return isAtomicConflict(error) || (error instanceof Error
+    && /^Database index `rollout_(?:batch_key_unique|operation_idempotency)` already contains /u.test(error.message));
 }
 
 function gateRowOf(row: Row): WorkspaceGateRow | null {
@@ -115,6 +121,31 @@ function batchRowOf(row: Row): RolloutBatchRow | null {
     closedAt: when(row.closed_at),
     closeReason: str(row.close_reason),
     requestDigest: str(row.request_digest) ?? "",
+  };
+}
+
+// 具名批次的回执与实际写入共用数据库事务时间；可直接核对相应状态发生时间。
+const batchOperationSql = `
+  INSERT INTO rollout_operation {
+    kind: $kind, batch_key: $batchKey, actor_subject: $actor, authorized_capability: $capability,
+    reason: $opReason, request_digest: $opDigest, idempotency_key: $opKey,
+    before_state: $beforeState, after_state: $afterState, correlation_id: $correlationId,
+    occurred_at: $at
+  };
+`;
+
+function batchOperationBindings(operation: Parameters<RolloutStore["insertBatch"]>[1]) {
+  return {
+    kind: operation.kind,
+    batchKey: operation.batchKey,
+    actor: operation.actorSubject,
+    capability: operation.capability,
+    opReason: operation.reason,
+    opDigest: operation.requestDigest,
+    opKey: operation.idempotencyKey,
+    beforeState: toSurrealNone(operation.beforeState),
+    afterState: toSurrealNone(operation.afterState),
+    correlationId: operation.correlationId,
   };
 }
 
@@ -275,17 +306,25 @@ export class SurrealRolloutStore implements RolloutStore {
     return row ? batchRowOf(row) : null;
   }
 
-  async insertBatch(row: Parameters<RolloutStore["insertBatch"]>[0]): Promise<"ok" | "conflict"> {
+  async insertBatch(
+    row: Parameters<RolloutStore["insertBatch"]>[0],
+    operation: Parameters<RolloutStore["insertBatch"]>[1],
+  ): Promise<"ok" | "conflict"> {
     try {
       await (await this.db()).query(
-        `INSERT INTO rollout_batch {
+        `BEGIN TRANSACTION;
+        LET $at = time::now();
+        ${batchOperationSql}
+        INSERT INTO rollout_batch {
           batch_key: $batchKey, label: $label, status: "draft",
           app_release: $appRelease, idp_release: $idpRelease, schema_revision: $schemaRevision,
           legal_sources: $legalSources, plan_mapping: $planMapping,
           allowed_workspaces: $allowedWorkspaces, gaps: $gaps,
-          reason: $reason, request_digest: $digest, created_by_subject: $createdBy
-        };`,
+          reason: $reason, request_digest: $digest, created_by_subject: $createdBy, created_at: $at
+        };
+        COMMIT TRANSACTION;`,
         {
+          ...batchOperationBindings(operation),
           batchKey: row.batchKey,
           label: row.label,
           appRelease: row.appRelease,
@@ -312,35 +351,73 @@ export class SurrealRolloutStore implements RolloutStore {
       );
       return "ok";
     } catch (error) {
-      if (isConflict(error)) return "conflict";
+      if (isBatchWriteConflict(error)) return "conflict";
       throw error;
     }
   }
 
-  async transitionBatch(input: {
-    batchKey: string;
-    expectedStatus: "draft" | "active";
-    status: "active" | "closed";
-    actor: string;
-    reason: string;
-  }): Promise<"ok" | "raced" | "missing"> {
-    const exists = await this.batchByKey(input.batchKey);
-    if (!exists) return "missing";
+  async transitionBatch(
+    input: Parameters<RolloutStore["transitionBatch"]>[0],
+    operation: Parameters<RolloutStore["transitionBatch"]>[1],
+  ): Promise<"ok" | "raced" | "missing"> {
     const patch = input.status === "active"
-      ? `activated_by_subject = $actor, activated_at = time::now()`
-      : `closed_by_subject = $actor, closed_at = time::now(), close_reason = $reason`;
-    const updated = rows(await (await this.db()).query(
-      `UPDATE rollout_batch SET status = $status, ${patch}
-        WHERE batch_key = $key AND status = $expected RETURN id;`,
-      {
-        key: input.batchKey,
-        status: input.status,
-        expected: input.expectedStatus,
-        actor: input.actor,
-        reason: input.reason,
-      },
-    ));
-    return updated.length > 0 ? "ok" : "raced";
+      ? "activated_by_subject = $actor, activated_at = $at"
+      : "closed_by_subject = $actor, closed_at = $at, close_reason = $reason";
+    try {
+      await (await this.db()).query(
+        `BEGIN TRANSACTION;
+        LET $at = time::now();
+        ${batchOperationSql}
+        LET $updated = UPDATE rollout_batch SET status = $status, ${patch}
+          WHERE batch_key = $batchKey AND status = $expected RETURN id;
+        IF array::len($updated) != 1 { THROW "rollout-batch-status-raced"; };
+        COMMIT TRANSACTION;`,
+        {
+          ...batchOperationBindings(operation),
+          batchKey: input.batchKey,
+          status: input.status,
+          actor: input.actor,
+          reason: input.reason,
+          expected: input.expectedStatus,
+        },
+      );
+      return "ok";
+    } catch (error) {
+      // 只有明确已回滚的冲突或 CAS 不匹配才按冲突处理；未知提交结果原样上抛，不盲目重试。
+      if (isBatchWriteConflict(error)
+        || (error instanceof Error && error.message.includes("rollout-batch-status-raced"))) return "raced";
+      throw error;
+    }
+  }
+
+  async batchTransitionApplied(operation: RolloutOperationRow): Promise<boolean> {
+    if (operation.kind !== "batch_activate" && operation.kind !== "batch_close") return false;
+    const result = await (await this.db()).query(`
+      LET $batch = (SELECT * FROM rollout_batch WHERE batch_key = $batchKey LIMIT 1)[0];
+      LET $at = IF $kind = "batch_activate" { $batch.activated_at } ELSE { $batch.closed_at };
+      LET $by = IF $kind = "batch_activate" { $batch.activated_by_subject } ELSE { $batch.closed_by_subject };
+      LET $exact = SELECT VALUE id FROM rollout_operation
+        WHERE batch_key = $batchKey AND kind = $kind AND actor_subject = $actor
+          AND after_state = $target AND occurred_at = $at;
+      LET $legacy = SELECT VALUE id FROM rollout_operation
+        WHERE batch_key = $batchKey AND kind = $kind AND actor_subject = $actor
+          AND after_state = $target AND occurred_at <= $at;
+      RETURN $at != NONE AND $by = $actor AND ($kind = "batch_activate" OR $batch.close_reason = $reason)
+        AND (IF array::len($exact) > 0 {
+          array::len($exact) = 1 AND $exact[0] = $operationId
+        } ELSE {
+          array::len($legacy) = 1 AND $legacy[0] = $operationId
+        });
+    `, {
+      batchKey: operation.batchKey,
+      kind: operation.kind,
+      actor: operation.actorSubject,
+      target: operation.afterState,
+      reason: operation.reason,
+      operationId: new StringRecordId(operation.id),
+    });
+    // 老版顺序写入未共用时间锚，只有唯一可归属的历史候选才接受；多候选不猜测。
+    return Array.isArray(result) && result.some((value) => value === true);
   }
 
   async listBatches(limit: number): Promise<RolloutBatchRow[]> {
