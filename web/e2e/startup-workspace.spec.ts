@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { expect, test, type Page } from "@playwright/test";
+import { CborCodec, Uuid } from "surrealdb";
 
 // Only browser fixtures on loopback. The routing test does not use a real identity, token or API.
 const jwt = (claims: Record<string, unknown>) => [
@@ -109,6 +110,77 @@ async function prepareCallback(page: Page, origin: string, emailVerified?: boole
     accessToken,
     scoped: { accessToken: jwt({ ...identity, ns: "main", db: alpha.dbName, ac: "admin", RL: ["Owner"] }), expiresIn: 3600 },
   };
+}
+
+// Same URL shape returned by the activation completion page. All identity
+// and database traffic remains the existing isolated loopback fixture.
+for (const language of ["zh", "en"] as const) {
+  const opposite = language === "zh" ? "en" : "zh";
+  test.describe(`activation entry locale ${language}`, () => {
+    test.use({ locale: opposite === "en" ? "en-US" : "zh-CN" });
+    test("explicit root language reaches sign-in and the selected workspace", async ({ page, context, baseURL }) => {
+      const origin = baseURL!;
+      await context.addCookies([{ name: "mp_lang", value: opposite, url: origin }]);
+      const identity = await prepareCallback(page, origin);
+      let requestedLocale: string | null = null;
+      const expectTag = language === "zh" ? "zh-CN" : "en-US";
+      // Record only display values on the actual login page. A locator issued
+      // while navigation to the IdP is deliberately held waits for that same
+      // navigation; observe the mounted login view before leaving instead.
+      await page.addInitScript(() => {
+        const observer = new MutationObserver(() => {
+          if (location.pathname !== "/auth/login") return;
+          const main = document.querySelector("main.auth-page");
+          const picker = main?.querySelector("select");
+          if (main && picker) sessionStorage.setItem("fixture-login-language", JSON.stringify({
+            lang: main.getAttribute("lang"), selected: picker.value,
+          }));
+        });
+        observer.observe(document, { attributes: true, childList: true, subtree: true });
+      });
+      await page.route(origin + "/idp/authorize**", async route => {
+        const req = new URL(route.request().url());
+        requestedLocale = req.searchParams.get("ui_locales");
+        const callback = new URL("/auth/callback", origin);
+        callback.searchParams.set("code", "selector-fixture-code");
+        callback.searchParams.set("state", req.searchParams.get("state")!);
+        await route.fulfill({ status: 302, headers: { location: callback.href } });
+      });
+      await page.route(origin + "/api/session/workspaces", route =>
+        route.fulfill({ json: { workspaces: [alpha], canCreate: false } }));
+      await page.route(origin + "/api/session/switch-workspace", route =>
+        route.fulfill({ json: { ok: true, ...identity.scoped } }));
+      await page.route(origin + "/api/session/workspace-membership", route =>
+        route.fulfill({ json: { state: "admin" } }));
+      await page.route(origin + "/api/session/workspace-selection-receipts/v1/status", route =>
+        route.fulfill({ status: 404 }));
+      await page.route(origin + "/api/session/startup-workspace", route =>
+        route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }));
+      const codec = new CborCodec({});
+      await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+        socket.onMessage(raw => {
+          if (typeof raw === "string") return;
+          const rpc = codec.decode(new Uint8Array(raw)) as { id: string; method: string; params?: readonly unknown[] };
+          const parameters = String(rpc.params?.[0] ?? "");
+          const rows = /workspace_write_state/iu.test(parameters) ? [{ key: "current", hosted: false }]
+            : /workspace_member/iu.test(parameters) ? [{ role: "admin", active: true, subject: "local-selector-fixture" }] : [];
+          const result = rpc.method === "version" ? "surrealdb-4.0.1"
+            : rpc.method === "live" || rpc.method === "attach" ? new Uuid("00000000-0000-4000-8000-000000000010")
+            : rpc.method === "query"
+              ? parameters.split(";").filter(statement => statement.trim()).map(() => ({ status: "OK", time: "0ns", result: rows }))
+              : null;
+          socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
+        });
+      });
+      await page.goto("/?lang=" + language, { waitUntil: "commit" });
+      await expect.poll(() => requestedLocale).toBe(expectTag);
+      await expect(page.locator(".workspace-shell")).toBeVisible();
+      const loginDisplay = await page.evaluate(() => JSON.parse(sessionStorage.getItem("fixture-login-language") ?? "null"));
+      expect(loginDisplay).toEqual({ lang: expectTag, selected: language });
+      await expect(page.locator(".sidebar-language select")).toHaveValue(language);
+      expect((await context.cookies(origin)).find(cookie => cookie.name === "mp_lang")?.value).toBe(language);
+    });
+  });
 }
 
 test("回调到选择器可点的 HTML、JS 和 CSS 不超过 102 KiB gzip", async ({ page, baseURL }) => {

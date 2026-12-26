@@ -12,14 +12,17 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NotFoundError, RecordId, Surreal } from "surrealdb";
+import { CallTerminatedError, ConnectionUnavailableError, NotFoundError, RecordId, Surreal } from "surrealdb";
 import { env } from "../env";
 import { registerPlatformContentSchemaLeaseTests } from "../content/schema-lease.integration-cases";
+import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { ensureSystemSchema } from "./system-schema";
 import { withStartupMigrationLease } from "./startup-migration-lease";
 
 const RUN = process.env.RUN_LOCAL_SURREALDB_MIGRATION_LEASE_TESTS === "1";
 const integrationTest = test.skipIf(!RUN);
+// 各用独立命名空间且互不依赖的长用例，同时跑以缩短时间。
+const independentTest = test.concurrent.skipIf(!RUN);
 const ENDPOINT = process.env.SURREAL_MIGRATION_LEASE_HTTP
   ?? process.env.SURREAL_PROVISIONING_TIKV_HTTP
   ?? "";
@@ -187,150 +190,6 @@ afterAll(async () => {
   for (const db of origins) await db.close();
 });
 
-integrationTest("两个独立 origin 并发启动：租约排他执行迁移，等待方核验就绪，版本连续", async () => {
-  const namespace = `lease_start_${RUN_ID}`;
-  const versions = await migrationVersions();
-  const originA = await createOrigin(namespace);
-  const originB = await createOrigin(namespace);
-
-  let appliedByA: number[] = [];
-  let migrateCallsByB = 0;
-  let aHoldsLease!: () => void;
-  const aAcquired = new Promise<void>((resolve) => { aHoldsLease = resolve; });
-  let releaseWorker!: () => void;
-  const pending = new Promise<void>((resolve) => { releaseWorker = resolve; });
-  // A 必须先拿到租约并进入 migrate，再启动 B（用信号，不用固定等待）。
-  // A 拿到租约后先停住，等 B 进入等待轮询，再执行迁移——避免 A 先跑完释放租约后 B 又变成执行者。
-  const runA = withStartupMigrationLease(
-    originA,
-    async (lease) => {
-      aHoldsLease();
-      await pending;
-      appliedByA = (await ensureSystemSchema(originA, {
-        namespace, leaseOwner: lease.owner,
-      })).appliedVersions;
-    },
-    async () => { await ensureSystemSchema(originA, { namespace, readinessOnly: true }); },
-  );
-  await aAcquired;
-  const runB = withStartupMigrationLease(
-    originB,
-    async () => {
-      migrateCallsByB += 1;
-      await ensureSystemSchema(originB, { namespace });
-    },
-    async () => { await ensureSystemSchema(originB, { namespace, readinessOnly: true }); },
-    {
-      wait: async () => {
-        releaseWorker();
-        await Bun.sleep(50);
-      },
-    },
-  );
-
-  await Promise.all([runA, runB]);
-
-  // 等待方从不执行迁移，只在租约释放后核验就绪。
-  expect(migrateCallsByB).toBe(0);
-  expect(appliedByA).toEqual(versions);
-  expect(appliedByA.every((version, index) => version === index + 1)).toBeTrue();
-  expect(await readStoredVersion(originA)).toBe(versions.at(-1));
-  // 两端都结束后租约已释放。
-  expect(await readLeaseOwner(originA)).toBeUndefined();
-}, 900_000);
-
-integrationTest("两个独立 origin 同时启动：不预设先后，恰好一方执行迁移，版本连续且租约释放", async () => {
-  const namespace = `lease_race_${RUN_ID}`;
-  const versions = await migrationVersions();
-  const originA = await createOrigin(namespace);
-  const originB = await createOrigin(namespace);
-
-  let migrateCalls = 0;
-  let appliedVersions: number[] = [];
-  const run = (origin: Surreal) => withStartupMigrationLease(
-    origin,
-    async (lease) => {
-      migrateCalls += 1;
-      appliedVersions = (await ensureSystemSchema(origin, {
-        namespace, leaseOwner: lease.owner,
-      })).appliedVersions;
-    },
-    async () => { await ensureSystemSchema(origin, { namespace, readinessOnly: true }); },
-  );
-
-  await Promise.all([run(originA), run(originB)]);
-
-  expect(migrateCalls).toBe(1);
-  expect(appliedVersions).toEqual(versions);
-  expect(appliedVersions.every((version, index) => version === index + 1)).toBeTrue();
-  expect(await readStoredVersion(originA)).toBe(versions.at(-1));
-  expect(await readStoredVersion(originB)).toBe(versions.at(-1));
-  expect(await readLeaseOwner(originA)).toBeUndefined();
-  expect(await readLeaseOwner(originB)).toBeUndefined();
-}, 900_000);
-
-integrationTest("整段重跑：057 只入队一次，101 只刷新排序字段，旧付款状态与任务租约不变", async () => {
-  const namespace = `lease_rerun_${RUN_ID}`;
-  const versions = await migrationVersions();
-  const origin = await createOrigin(namespace);
-
-  // 首次完整迁移，建立 053/089 的付款表结构。
-  await ensureSystemSchema(origin, { namespace });
-  const seeded = await seedPaymentRows(origin);
-
-  // 把检查点回退到 056，整段重跑 057..104。
-  await origin.query(
-    "UPSERT _system_schema_version:current CONTENT { version: 56, applied_at: time::now() };",
-  );
-  const rerun = await ensureSystemSchema(origin, { namespace });
-  expect(rerun.appliedVersions[0]).toBe(57);
-  expect(rerun.appliedVersions.at(-1)).toBe(versions.at(-1));
-  expect(await readStoredVersion(origin)).toBe(versions.at(-1));
-
-  const afterRerun = {
-    eligible: await readEvent(origin, PENDING_EVENT_ID),
-    completed: await readEvent(origin, DONE_EVENT_ID),
-    control: await readEvent(origin, CONTROL_EVENT_ID),
-    state: await readState(origin, PENDING_EVENT_ID),
-  };
-
-  // 057：缺账单国家且仍待回填的事件入队一次；已完成回填与非付款事件都不入队。
-  expect(afterRerun.eligible.billing_country_lookup_at).not.toBeNull();
-  expect(afterRerun.completed.billing_country_lookup_at).toBeNull();
-  expect(afterRerun.control.billing_country_lookup_at).toBeNull();
-  expect(seeded.eligible.billing_country_lookup_at).toBeNull();
-
-  // 101：只刷新排序字段，付款状态与任务租约保持不变。
-  expect(afterRerun.state.state).toBe("pending");
-  expect(afterRerun.state.attempt_count).toBe(3);
-  expect(afterRerun.state.lease_owner).toBe("lease-worker-1");
-  expect(afterRerun.state.fencing_token).toBe(7);
-  expect(afterRerun.state.next_attempt_at).toEqual(seeded.state.next_attempt_at);
-  expect(afterRerun.state.lease_expires_at).toEqual(seeded.state.lease_expires_at);
-  expect(String(afterRerun.state.order_transaction)).toBe(String(TRANSACTION_LANE));
-  // 付款事件没有订阅号，排序订阅字段保持空。
-  expect(afterRerun.state.order_subscription ?? null).toBeNull();
-  const changedFields = Object.keys(seeded.state).filter(
-    (field) => String(seeded.state[field]) !== String(afterRerun.state[field]),
-  );
-  console.info("[lease-rerun] billing_event_state changed fields", changedFields);
-
-  // 再单独重跑 057 与 101 原文：057 不重复入队，101 的刷新是幂等的。
-  await origin.query(await readFile(await migrationFile("057"), "utf8"));
-  await origin.query(await readFile(await migrationFile("101"), "utf8"));
-  const afterSecondRun = {
-    eligible: await readEvent(origin, PENDING_EVENT_ID),
-    state: await readState(origin, PENDING_EVENT_ID),
-  };
-  expect(afterSecondRun.eligible.billing_country_lookup_at)
-    .toEqual(afterRerun.eligible.billing_country_lookup_at);
-  expect(afterSecondRun.state.state).toBe("pending");
-  expect(afterSecondRun.state.lease_owner).toBe("lease-worker-1");
-  expect(afterSecondRun.state.fencing_token).toBe(7);
-  expect(String(afterSecondRun.state.order_transaction)).toBe(String(TRANSACTION_LANE));
-  expect(afterSecondRun.state.order_subscription ?? null).toBeNull();
-}, 900_000);
-
 integrationTest("租约被回收后另一个 origin 接手：慢进程恢复后版本不倒退，旧进程不能再写", async () => {
   const namespace = `lease_takeover_${RUN_ID}`;
   const workdir = await mkdtemp(join(tmpdir(), "surreal-ck-lease-race-"));
@@ -420,7 +279,152 @@ DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
 
 registerPlatformContentSchemaLeaseTests(RUN, ENDPOINT);
 
-integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115/116 补齐后与新建工作区完全一致", async () => {
+// 以下用例各用独立命名空间，从这里起同时跑。
+independentTest("两个独立 origin 并发启动：租约排他执行迁移，等待方核验就绪，版本连续", async () => {
+  const namespace = `lease_start_${RUN_ID}`;
+  const versions = await migrationVersions();
+  const originA = await createOrigin(namespace);
+  const originB = await createOrigin(namespace);
+
+  let appliedByA: number[] = [];
+  let migrateCallsByB = 0;
+  let aHoldsLease!: () => void;
+  const aAcquired = new Promise<void>((resolve) => { aHoldsLease = resolve; });
+  let releaseWorker!: () => void;
+  const pending = new Promise<void>((resolve) => { releaseWorker = resolve; });
+  // A 必须先拿到租约并进入 migrate，再启动 B（用信号，不用固定等待）。
+  // A 拿到租约后先停住，等 B 进入等待轮询，再执行迁移——避免 A 先跑完释放租约后 B 又变成执行者。
+  const runA = withStartupMigrationLease(
+    originA,
+    async (lease) => {
+      aHoldsLease();
+      await pending;
+      appliedByA = (await ensureSystemSchema(originA, {
+        namespace, leaseOwner: lease.owner,
+      })).appliedVersions;
+    },
+    async () => { await ensureSystemSchema(originA, { namespace, readinessOnly: true }); },
+  );
+  await aAcquired;
+  const runB = withStartupMigrationLease(
+    originB,
+    async () => {
+      migrateCallsByB += 1;
+      await ensureSystemSchema(originB, { namespace });
+    },
+    async () => { await ensureSystemSchema(originB, { namespace, readinessOnly: true }); },
+    {
+      wait: async () => {
+        releaseWorker();
+        await Bun.sleep(50);
+      },
+    },
+  );
+
+  await Promise.all([runA, runB]);
+
+  // 等待方从不执行迁移，只在租约释放后核验就绪。
+  expect(migrateCallsByB).toBe(0);
+  expect(appliedByA).toEqual(versions);
+  expect(appliedByA.every((version, index) => version === index + 1)).toBeTrue();
+  expect(await readStoredVersion(originA)).toBe(versions.at(-1));
+  // 两端都结束后租约已释放。
+  expect(await readLeaseOwner(originA)).toBeUndefined();
+}, 900_000);
+
+independentTest("两个独立 origin 同时启动：不预设先后，恰好一方执行迁移，版本连续且租约释放", async () => {
+  const namespace = `lease_race_${RUN_ID}`;
+  const versions = await migrationVersions();
+  const originA = await createOrigin(namespace);
+  const originB = await createOrigin(namespace);
+
+  let migrateCalls = 0;
+  let appliedVersions: number[] = [];
+  const run = (origin: Surreal) => withStartupMigrationLease(
+    origin,
+    async (lease) => {
+      migrateCalls += 1;
+      appliedVersions = (await ensureSystemSchema(origin, {
+        namespace, leaseOwner: lease.owner,
+      })).appliedVersions;
+    },
+    async () => { await ensureSystemSchema(origin, { namespace, readinessOnly: true }); },
+  );
+
+  await Promise.all([run(originA), run(originB)]);
+
+  expect(migrateCalls).toBe(1);
+  expect(appliedVersions).toEqual(versions);
+  expect(appliedVersions.every((version, index) => version === index + 1)).toBeTrue();
+  expect(await readStoredVersion(originA)).toBe(versions.at(-1));
+  expect(await readStoredVersion(originB)).toBe(versions.at(-1));
+  expect(await readLeaseOwner(originA)).toBeUndefined();
+  expect(await readLeaseOwner(originB)).toBeUndefined();
+}, 900_000);
+
+independentTest("整段重跑：057 只入队一次，101 只刷新排序字段，旧付款状态与任务租约不变", async () => {
+  const namespace = `lease_rerun_${RUN_ID}`;
+  const versions = await migrationVersions();
+  const origin = await createOrigin(namespace);
+
+  // 首次完整迁移，建立 053/089 的付款表结构。
+  await ensureSystemSchema(origin, { namespace });
+  const seeded = await seedPaymentRows(origin);
+
+  // 把检查点回退到 056，整段重跑 057..104。
+  await origin.query(
+    "UPSERT _system_schema_version:current CONTENT { version: 56, applied_at: time::now() };",
+  );
+  const rerun = await ensureSystemSchema(origin, { namespace });
+  expect(rerun.appliedVersions[0]).toBe(57);
+  expect(rerun.appliedVersions.at(-1)).toBe(versions.at(-1));
+  expect(await readStoredVersion(origin)).toBe(versions.at(-1));
+
+  const afterRerun = {
+    eligible: await readEvent(origin, PENDING_EVENT_ID),
+    completed: await readEvent(origin, DONE_EVENT_ID),
+    control: await readEvent(origin, CONTROL_EVENT_ID),
+    state: await readState(origin, PENDING_EVENT_ID),
+  };
+
+  // 057：缺账单国家且仍待回填的事件入队一次；已完成回填与非付款事件都不入队。
+  expect(afterRerun.eligible.billing_country_lookup_at).not.toBeNull();
+  expect(afterRerun.completed.billing_country_lookup_at).toBeNull();
+  expect(afterRerun.control.billing_country_lookup_at).toBeNull();
+  expect(seeded.eligible.billing_country_lookup_at).toBeNull();
+
+  // 101：只刷新排序字段，付款状态与任务租约保持不变。
+  expect(afterRerun.state.state).toBe("pending");
+  expect(afterRerun.state.attempt_count).toBe(3);
+  expect(afterRerun.state.lease_owner).toBe("lease-worker-1");
+  expect(afterRerun.state.fencing_token).toBe(7);
+  expect(afterRerun.state.next_attempt_at).toEqual(seeded.state.next_attempt_at);
+  expect(afterRerun.state.lease_expires_at).toEqual(seeded.state.lease_expires_at);
+  expect(String(afterRerun.state.order_transaction)).toBe(String(TRANSACTION_LANE));
+  // 付款事件没有订阅号，排序订阅字段保持空。
+  expect(afterRerun.state.order_subscription ?? null).toBeNull();
+  const changedFields = Object.keys(seeded.state).filter(
+    (field) => String(seeded.state[field]) !== String(afterRerun.state[field]),
+  );
+  console.info("[lease-rerun] billing_event_state changed fields", changedFields);
+
+  // 再单独重跑 057 与 101 原文：057 不重复入队，101 的刷新是幂等的。
+  await origin.query(await readFile(await migrationFile("057"), "utf8"));
+  await origin.query(await readFile(await migrationFile("101"), "utf8"));
+  const afterSecondRun = {
+    eligible: await readEvent(origin, PENDING_EVENT_ID),
+    state: await readState(origin, PENDING_EVENT_ID),
+  };
+  expect(afterSecondRun.eligible.billing_country_lookup_at)
+    .toEqual(afterRerun.eligible.billing_country_lookup_at);
+  expect(afterSecondRun.state.state).toBe("pending");
+  expect(afterSecondRun.state.lease_owner).toBe("lease-worker-1");
+  expect(afterSecondRun.state.fencing_token).toBe(7);
+  expect(String(afterSecondRun.state.order_transaction)).toBe(String(TRANSACTION_LANE));
+  expect(afterSecondRun.state.order_subscription ?? null).toBeNull();
+}, 900_000);
+
+independentTest("缺建表语句的旧工作区：发布前比对能拦下，115/116 补齐后与新建工作区完全一致", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const { materializeWorkspaceMigrationSql } = await import("./workspace-migration-execution");
@@ -437,13 +441,14 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
     await session.query(`DEFINE DATABASE ${database}; CREATE workspace SET db_name = $database, slug = $database, name = 'Fixture',
       owner_subject = $database, status = 'active', quota_migration_state = 'cleanup_done';`, { database }).collect();
     await session.use({ namespace, database });
+    // 与正式升级一样整段重做写冲突；脚本内的 LET 跨语句使用，不能拆开执行。
     const executor = { use: (scope: { namespace: string; database: string }) => session.use(scope),
-      query: async (sql: string, params?: Record<string, unknown>) => session.query(sql, params).collect() };
+      query: (sql: string, params?: Record<string, unknown>) => retryAtomicConflict(() => session.query(sql, params).collect()) };
     for (const script of scripts.filter((entry) => entry.version <= version)) {
       const sql = change(script);
       if (!sql) continue;
-      await session.query(await materializeWorkspaceMigrationSql(executor, { ...script, sql })).collect();
-      await session.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version }).collect();
+      await executor.query(await materializeWorkspaceMigrationSql(executor, { ...script, sql }));
+      await executor.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version });
     }
   };
   // 甲：010 整个没有生效，随后旧版 115 执行到一半。
@@ -514,7 +519,7 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
   await expect(db.query("UPDATE enterprise_ledger:kept SET identity_code = '';").collect()).rejects.toThrow();
 }, 900_000);
 
-integrationTest("单个工作区升级失败：只有它转为只读并断开成员连接，其他照常升级；修好后恢复；两个失败则整体停止", async () => {
+independentTest("单个工作区升级失败：只有它转为只读并断开成员连接，其他照常升级；修好后恢复；两个失败则整体停止", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const { materializeWorkspaceMigrationSql } = await import("./workspace-migration-execution");
@@ -531,14 +536,15 @@ integrationTest("单个工作区升级失败：只有它转为只读并断开成
   // 各工作区互不相关，各用一条连接同时建库。
   await Promise.all(names.map(async (database) => {
     const session = await createOrigin(namespace);
+    // 与正式升级一样整段重做写冲突；脚本内的 LET 跨语句使用，不能拆开执行。
     const executor = { use: (scope: { namespace: string; database: string }) => session.use(scope),
-      query: async (sql: string, params?: Record<string, unknown>) => session.query(sql, params).collect() };
+      query: (sql: string, params?: Record<string, unknown>) => retryAtomicConflict(() => session.query(sql, params).collect()) };
     await session.query(`DEFINE DATABASE ${database}; CREATE type::record("workspace", $database) SET db_name = $database, slug = $database,
       name = 'Fixture', owner_subject = $database, status = 'active', quota_migration_state = 'cleanup_done';`, { database }).collect();
     await session.use({ namespace, database });
     // 停在 115：失败时工作区里还没有 117 的写入开关，必须由打标记的步骤补上。
     for (const script of scripts.filter((entry) => entry.version < 116)) {
-      await session.query(await materializeWorkspaceMigrationSql(executor, script)).collect();
+      await executor.query(await materializeWorkspaceMigrationSql(executor, script));
     }
     await session.query(`UPSERT schema_version:current CONTENT { version: 115, applied_at: time::now() };
       UPSERT workspace_write_state:current SET hosted = false;
@@ -573,9 +579,10 @@ integrationTest("单个工作区升级失败：只有它转为只读并断开成
   };
   const enter = (database: string, token: string) => open(database, (session) => session.authenticate(token));
   /** 管理员建工作簿；普通成员改自己的资料。 */
-  const write = (session: Surreal) => session.query<[unknown[], unknown[]]>(`CREATE workbook SET name = 'After' RETURN VALUE name;
+  const submit = (session: Surreal) => session.query<[unknown[], unknown[]]>(`CREATE workbook SET name = 'After' RETURN VALUE name;
     UPDATE user SET display_name = <string>rand::uuid() WHERE subject = "member" AND $auth.id = id RETURN VALUE display_name;`).collect()
-    .then((results) => results.some((rows) => rows.length > 0), () => false);
+    .then((results) => results.some((rows) => rows.length > 0));
+  const write = (session: Surreal) => submit(session).catch(() => false);
   const alive = async (session: Surreal) => session.query("RETURN 1;").collect().then(() => true, () => false);
   const closed = async (session: Surreal) => {
     for (let i = 0; i < 100; i += 1) { if (!await alive(session)) return true; await Bun.sleep(50); }
@@ -655,7 +662,18 @@ integrationTest("单个工作区升级失败：只有它转为只读并断开成
     await expect(migrateAllWorkspaces(client, { namespace, loadScripts: failing, holdFailures: true })).rejects.toThrow("ws_c");
     for (const database of ["ws_a", "ws_c"]) expect(await hold(database)).toEqual({ held: undefined, marker: false, version: 115 });
     await nextTicket();
-    expect(await write(await enter("ws_a", await ticket("ws_a", "admin", "Owner")))).toBeTrue();
+    // 停止并恢复会在几秒内连续撤销两次，数据库心跳重放较早那次时，会把之后新登录的连接也断开一次。
+    // 因此只在这里、只对「连接被关闭」重连一次；其他错误照样失败。
+    // 撤掉条件：数据库重放撤销记录时跳过之后新登录的连接，且本仓库已换用该版本。
+    const enterAndWrite = async () => submit(await enter("ws_a", await ticket("ws_a", "admin", "Owner")));
+    let reconnects = 0;
+    const resumed = await enterAndWrite().catch((error: unknown) => {
+      if (!(error instanceof CallTerminatedError || error instanceof ConnectionUnavailableError)) throw error;
+      reconnects += 1;
+      return enterAndWrite();
+    });
+    console.info("[upgrade-hold] reconnects after abort", reconnects);
+    expect(resumed).toBeTrue();
     // 关闭隔离时，一个失败就停止发布。
     await setPoison("ws_c", false);
     await expect(migrateAllWorkspaces(client, { namespace, loadScripts: failing, holdFailures: false })).rejects.toThrow("ws_a");
@@ -665,7 +683,7 @@ integrationTest("单个工作区升级失败：只有它转为只读并断开成
   }
 }, 900_000);
 
-integrationTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113、名册账面活动记录 114、改动历史 115、系统表补齐 116、升级暂停 109/117 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
+independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108/111、归档计票 112、结果更正 113、名册账面活动记录 114、改动历史 115、系统表补齐 116、升级暂停 109/117 附加迁移：旧结构写入与新结构同时正常，回退就绪不降版本", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const namespace = `settlement_migration_${RUN_ID}`;

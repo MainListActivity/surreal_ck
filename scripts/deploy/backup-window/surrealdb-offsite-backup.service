@@ -1,0 +1,22 @@
+[Unit]
+Description=offsite backup (plan C, no-quiesce)
+Wants=network-online.target
+After=network-online.target
+# timer Persistent=true 开机补跑可能早于数据库就绪—— ordering 依赖 + 入口 /ready 等待双保险
+After=surrealdb.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+# /run/surreal-ck-backup 由 systemd 以 ubuntu 属主创建——入口写 stdout 回执中转。
+# 没有它 ubuntu 无法在 root 属主的 /run 下建目录（生产事故形态：归档已上传但
+# tee 失败、无回执、监控误报过期）。
+RuntimeDirectory=surreal-ck-backup
+RuntimeDirectoryMode=0700
+# 超时按方案 C 实测重定：生产 measure 813MB/98 库/并发 4 导出 195s，
+# 加密+上传+回读核验叠加后给约 3 倍余量。
+TimeoutStartSec=1800
+StandardOutput=journal
+StandardError=journal
+ExecStart=/usr/local/sbin/sck-surrealdb-daily-backup

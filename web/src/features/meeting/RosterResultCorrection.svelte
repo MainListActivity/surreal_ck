@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { withBeijingZone } from "../../lib/beijing-time-display";
   import { untrack } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import type { ManagedCreditorAnnouncement } from "@surreal-ck/shared/creditor-announcements";
@@ -332,7 +333,7 @@
     <p class="hint">{copy.firstVersion}</p>
     {#each [...versions].reverse() as entry (entry.version)}
       <details>
-        <summary>{copy.version(entry.version, formatBeijingTime(entry.correctedAt), entry.correctedByName)}</summary>
+        <summary>{copy.version(entry.version, withBeijingZone(formatBeijingTime(entry.correctedAt)), entry.correctedByName)}</summary>
         <p><strong>{copy.reasonLabel}</strong><span class="reason">{entry.reason}</span></p>
         {@render outcomeTables(entry)}
         {#if entry.evidence?.deletion}<p class="hint" role={entry.evidence.deletion === "incomplete" ? "alert" : undefined}>{copy.recordDeleted[entry.evidence.deletion]}</p>

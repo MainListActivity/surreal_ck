@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { withBeijingZone } from "../../lib/beijing-time-display";
   import { meetingCatalog, minutesErrorText, minutesFieldCode } from "../../lib/i18n/meeting";
   import { localeTag } from "../../lib/i18n/locale";
   import { meetingZh } from "../../lib/i18n/meeting.zh";
@@ -146,7 +147,7 @@
         <li>
           <button type="button" class:active={selected === note.room} onclick={() => void open(note.room)}>
             <strong>{note.title}</strong>
-            <span>{when(note.startedAt)} · {duration(note)}</span>
+            <span>{withBeijingZone(when(note.startedAt))} · {duration(note)}</span>
             <span class="status {note.minutesStatus}">{STATUS[note.minutesStatus]}</span>
           </button>
         </li>
@@ -255,7 +256,7 @@
             <h4>{minutes.checks?.length ? copy.otherNotes : copy.manualChecks}</h4>
             <ul class="caveats">{#each minutes.caveats as item, index (index)}<li>{item}</li>{/each}</ul>
           {/if}
-          {#if detail.minutesAt}<p class="muted">{copy.generatedAt} {when(detail.minutesAt)}{detail.minutesModel ? ` · ${detail.minutesModel}` : ""}</p>{/if}
+          {#if detail.minutesAt}<p class="muted">{copy.generatedAt} {withBeijingZone(when(detail.minutesAt))}{detail.minutesModel ? ` · ${detail.minutesModel}` : ""}</p>{/if}
         </div>
       {/if}
 
@@ -266,7 +267,7 @@
             {#each utterances as item, index (`${item.at.getTime()}-${item.seq}`)}
               <li id="utterance-{index + 1}">
                 <span class="num">#{index + 1}</span>
-                <time datetime={item.at.toISOString()}>{clock(item.at)}</time>
+                <time datetime={item.at.toISOString()}>{withBeijingZone(clock(item.at))}</time>
                 <strong>{item.speakerName}</strong>
                 <span>{item.text}</span>
               </li>

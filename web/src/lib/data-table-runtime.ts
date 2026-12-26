@@ -40,6 +40,7 @@ import {
   type TemplateImportMapping,
   type TemplateImportRejectedRow,
 } from "./template-sheet-import";
+import { calendarFormatPreviewRows, calendarFormatValuesKey, isCalendarFormatChange, onlyCalendarFormatChanged, type CalendarFormatPreview } from "./date-format-preview";
 import { importFingerprint } from "./import-batch";
 
 const PAGE = { limit: 500, start: 0 } as const;
@@ -227,6 +228,11 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   const omittedFields = new Set<string>();
   const historySource = (source: string): Record<string, unknown> =>
     tracksRecordHistory(meta.tableName) && !omittedFields.has("change_source") ? { change_source: source } : {};
+  let calendarFormatPlan: {
+    preview: CalendarFormatPreview;
+    valuesKey: string;
+    schemaKey: string;
+  } | null = null;
   const removalPlans = new Map<string, FieldRemovalPlan & { schemaFingerprint: string }>();
   const repairPlans = new Map<string, RecordFieldRepairPlan>();
   const unconfirmedImports = new Set<string>();
@@ -1027,6 +1033,12 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         }
         seen.add(column.key);
       }
+      if (normalized.some((next) => {
+        const previous = columns.find((column) => column.key === next.key);
+        return previous && isCalendarFormatChange(previous, next);
+      })) {
+        return { ok: false, error: runtimeError("validation", editorRuntime().calendarFormatChanged, false) };
+      }
       const oldKeys = new Set(columns.map((column) => column.key));
       const added = normalized.filter((column) => !oldKeys.has(column.key));
       const removed = columns.filter((column) => !seen.has(column.key));
@@ -1108,6 +1120,91 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
 
   function updateFields(nextColumns: GridColumnDef[]): Promise<RuntimeResult<GridColumnDef[]>> {
     return performFieldUpdate(nextColumns, new Map());
+  }
+
+  function clearCalendarFormatPreview() {
+    calendarFormatPlan = null;
+  }
+
+  async function planCalendarFormat(fieldKey: string, format: string): Promise<RuntimeResult<CalendarFormatPreview>> {
+    calendarFormatPlan = null;
+    const closed = ensureOpen();
+    if (closed) return closed as RuntimeResult<CalendarFormatPreview>;
+    const column = columns.find((candidate) => candidate.key === fieldKey);
+    if (!column || !SAFE_IDENTIFIER.test(fieldKey)) {
+      return { ok: false, error: runtimeError("not-found", editorRuntime().missingField(fieldKey), false) };
+    }
+    try {
+      const updated = normalizeGridColumnDef({ ...column, dateFormat: format });
+      if (!onlyCalendarFormatChanged(column, updated) || !updated.dateFormat) {
+        return { ok: false, error: runtimeError("validation", editorRuntime().calendarFormatOnly, false) };
+      }
+      const rows = await conn.query<Record<string, unknown>>(
+        `SELECT id, ${fieldKey} FROM type::table($tb) ORDER BY id ASC`, { tb: meta.tableName });
+      const schema = await conn.query<StoredDataTable>(
+        "SELECT column_defs, table_name FROM sheet WHERE id = $dataTable AND workbook = $workbook",
+        { dataTable: toRecordId(meta.id), workbook: toRecordId(input.workbookId) });
+      const stored = schema[0]?.column_defs;
+      if (!stored || schema[0]?.table_name !== meta.tableName
+          || JSON.stringify(stored.map(storedColumnToDTO)) !== JSON.stringify(columns)) {
+        return { ok: false, error: runtimeError("conflict", editorRuntime().calendarFormatChanged, false) };
+      }
+      const preview: CalendarFormatPreview = {
+        token: crypto.randomUUID(), fieldKey, fieldLabel: column.label, dateFormat: updated.dateFormat,
+        ...calendarFormatPreviewRows(rows, fieldKey, updated.dateFormat),
+      };
+      calendarFormatPlan = { preview, valuesKey: calendarFormatValuesKey(rows, fieldKey), schemaKey: JSON.stringify(stored) };
+      return { ok: true, value: preview };
+    } catch (cause) {
+      return { ok: false, error: classifyRuntimeError(cause) };
+    }
+  }
+
+  async function confirmCalendarFormat(token: string): Promise<RuntimeResult<GridColumnDef[]>> {
+    const plan = calendarFormatPlan;
+    calendarFormatPlan = null; // One explicit confirmation per preview, even on failure.
+    const closed = ensureOpen();
+    if (closed) return closed as RuntimeResult<GridColumnDef[]>;
+    if (!plan || plan.preview.token !== token) {
+      return { ok: false, error: runtimeError("conflict", editorRuntime().calendarFormatChanged, false) };
+    }
+    return runSchemaMutation(async () => {
+      const { fieldKey, dateFormat } = plan.preview;
+      const column = columns.find((candidate) => candidate.key === fieldKey);
+      if (!column || !isCalendarFormatChange(column, { ...column, dateFormat })) {
+        return { ok: false, error: runtimeError("conflict", editorRuntime().calendarFormatChanged, false) };
+      }
+      try {
+        let next: GridColumnDef[] = [];
+        await conn.transaction(async (tx) => {
+          const schema = await tx.query<StoredDataTable>(
+            "SELECT column_defs, table_name FROM sheet WHERE id = $dataTable AND workbook = $workbook",
+            { dataTable: toRecordId(meta.id), workbook: toRecordId(input.workbookId) });
+          const stored = schema[0]?.column_defs;
+          if (!stored || schema[0]?.table_name !== meta.tableName || JSON.stringify(stored) !== plan.schemaKey) {
+            throw new RuntimeConflictError(editorRuntime().calendarFormatChanged);
+          }
+          const rows = await tx.query<Record<string, unknown>>(
+            `SELECT id, ${fieldKey} FROM type::table($tb) ORDER BY id ASC`, { tb: meta.tableName });
+          if (calendarFormatValuesKey(rows, fieldKey) !== plan.valuesKey) {
+            throw new RuntimeConflictError(editorRuntime().calendarFormatChanged);
+          }
+          // Format metadata only: no DEFINE/UPDATE of business records and no value conversion.
+          const updated = stored.map((field) => field.key === fieldKey ? { ...field, date_format: dateFormat } : field);
+          await tx.updateRecord(meta.id, { column_defs: updated });
+          next = updated.map(storedColumnToDTO);
+        }, { retryConflicts: true });
+        columns = next;
+        emit();
+        scheduleRefresh();
+        return { ok: true, value: columns.map(cloneColumn) };
+      } catch (cause) {
+        if (cause instanceof RuntimeConflictError) {
+          return { ok: false, error: runtimeError("conflict", cause.message, false) };
+        }
+        return { ok: false, error: classifyRuntimeError(cause) };
+      }
+    });
   }
 
   async function planFieldRemoval(fieldKey: string): Promise<RuntimeResult<FieldRemovalPlan>> {
@@ -1237,6 +1334,9 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     confirmRecordFieldRepair,
     deleteRecords,
     updateFields,
+    planCalendarFormat,
+    confirmCalendarFormat,
+    clearCalendarFormatPreview,
     planFieldRemoval,
     confirmFieldRemoval,
     close,
