@@ -6,9 +6,12 @@ import { join } from "node:path";
 /**
  * 需要真实数据库、但质量门没有单独列出的集成测试。每个文件用一套新的内存库在子进程里运行，
  * 要求零失败、零跳过，且通过数与登记一致；增减用例时同步改这里的数字。
+ * W5 仅运行单库组，跨仓/浏览器用例还需要认证仓库。主机安装由 delivery-cloud 在容器中验证。
  * 不在此处的两个：workspace-selection-product-wire 需要认证仓库，evidence-recording 需要会议录制服务。
  */
+const receipt = "server/src/workspaces/w5-selection-receipt-prototype";
 const SUITES: Record<string, number> = {
+  [receipt]: 6,
   "server/src/ai-allowance/service": 7,
   "server/src/quota/control-plane-store": 4,
   "server/src/quota/subscription-cascade": 6,
@@ -47,7 +50,7 @@ const SUITES: Record<string, number> = {
   "web/src/lib/member-team-joint": 1,
   "web/src/lib/surreal-transaction": 1,
   "web/src/lib/workbook-quota-precheck": 6,
-  "web/src/lib/workbook-template-instantiation": 14,
+  "web/src/lib/workbook-template-instantiation": 15,
 };
 const SWITCHES = [
   "TESTS", "CONTROL_PLANE_TESTS", "QUOTA_LIFECYCLE_TESTS", "PRODUCT_ENTITLEMENT_TESTS", "INVITE_STORE_TESTS",
@@ -62,6 +65,7 @@ const binary = process.env.SURREAL_BINARY;
 let home = "";
 
 beforeAll(async () => {
+  if (!binary && process.env.GITHUB_WORKFLOW === "Quality gate") throw new Error("质量门缺少测试数据库");
   if (!binary) return;
   // 部分用例从 PATH 或 ~/.surrealdb 查找引擎，统一指向本次安装的版本。
   home = await mkdtemp(join(tmpdir(), "surreal-ck-suites-"));
@@ -89,11 +93,12 @@ test.skipIf(!binary).each(Object.entries(SUITES))("%s：%d 条全部通过", asy
     expect(defined.ok).toBe(true);
     const shared = (await readFile(join(root, file), "utf8")).includes('LOCAL_SURREAL_URL ?? "ws');
     const child = Bun.spawn(
-      [process.execPath, "test", `./${rest.join("/")}`, ...(pkg === "server" ? ["--preload", "./test/setup-env.ts"] : []), "--timeout", "120000"],
+      [process.execPath, "test", `./${rest.join("/")}`, ...(suite === receipt ? ["-t", "^(?!两套独立真实存储|Chromium 隔离写重发)"] : []), ...(pkg === "server" ? ["--preload", "./test/setup-env.ts"] : []), "--timeout", "120000"],
       {
         cwd: join(root, pkg!),
         env: {
           ...process.env, ...Object.fromEntries(SWITCHES), HOME: home, PATH: `${home}/.surrealdb:${process.env.PATH}`,
+          RUN_LOCAL_SURREALDB_W5_RECEIPT_PROTOTYPE: "1",
           RUN_INTERNAL_AI_FORK_TESTS: "1", RUN_LOCAL_PLATFORM_CONTENT_TESTS: "1", RUN_NATIVE_QUOTA_PLATFORM_CONTENT_TESTS: "1",
           RUN_NATIVE_QUOTA_CROSS_REPO_E2E: "1", NATIVE_QUOTA_E2E_REQUIRE_VANILLA: "0",
           ...(shared ? { LOCAL_SURREAL_URL: `ws://127.0.0.1:${PORT}/rpc` } : {}),
@@ -104,7 +109,7 @@ test.skipIf(!binary).each(Object.entries(SUITES))("%s：%d 条全部通过", asy
     const text = (await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])).join("\n");
     const total = (kind: string) => Number(new RegExp(`^\\s*(\\d+) ${kind}$`, "mu").exec(text)?.[1] ?? 0);
     const result = { exit: await child.exited, pass: total("pass"), skip: total("skip") };
-    if (result.exit !== 0 || result.pass !== count) console.info(text);
+    if (result.exit !== 0 || result.pass !== count || result.skip) console.info(text);
     expect(result).toEqual({ exit: 0, pass: count, skip: 0 });
   } finally {
     database.kill();

@@ -125,6 +125,7 @@ describe("product entitlement surreal store", () => {
       await initRootConnection();
       const root = getRootSessionPrototype();
       const fork = root.forkSession.bind(root);
+      let rolledBack = false;
       let missingSession = false;
       const forkClosedOnQuery = async () => {
         const db = await fork();
@@ -158,7 +159,7 @@ describe("product entitlement surreal store", () => {
             await transaction.query(batch, params);
             await fixture.update(workspace).merge({ name: "并发更新" });
             const error = await transaction.commit().then(() => undefined, (cause: unknown) => cause);
-            console.info("[fixture] commit after concurrent write", String(error));
+            rolledBack = isAtomicConflict(error);
             expect(isAtomicConflict(error)).toBe(true);
             throw error;
           },
@@ -167,7 +168,9 @@ describe("product entitlement surreal store", () => {
       try {
         const store = new SurrealProductEntitlementStore();
         await store.pointWorkspace(workspaceId, snapshotId);
+        expect(rolledBack).toBe(true);
         expect(missingSession).toBe(true);
+        expect(await fixture.select(workspace)).toMatchObject({ name: "并发更新" });
         expect((await fixtureStore.currentSnapshot(workspaceId))?.id).toBe(snapshotId);
       } finally {
         patchedFork.mockRestore();

@@ -108,6 +108,14 @@ describe("workbook_template SurrealDB access contract", () => {
       label: "越权模板",
     });
     expect(deniedWrite).toEqual([]);
+    await participant.query(`
+      UPDATE workbook_template SET label = "禁止修改" WHERE key = "claims";
+      DELETE workbook_template WHERE key = "claims";
+    `).collect();
+    const [unchanged] = await root.query(`
+      SELECT key, label FROM workbook_template WHERE key IN ["claims", "forbidden"];
+    `).collect();
+    expect(unchanged).toEqual([{ key: "claims", label: "破产债权管理" }]);
     await expect(
       participant.query("DEFINE TABLE forbidden_structure SCHEMALESS").collect(),
     ).rejects.toThrow();

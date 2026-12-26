@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test, setSystemTime } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
@@ -21,10 +21,12 @@ let admin: Surreal;
 let schema = "";
 const connections: Surreal[] = [];
 
+const originalExpiry = MAGPIE_B_ENVELOPE.expiresAt;
 beforeAll(async () => {
   if (!enabled) return;
-  // B 包络的批准期限是固定日期，用例按期限之内的时刻运行。
-  setSystemTime(new Date("2026-11-05T03:00:00Z"));
+  // 独立测试进程和 fork 都用真实时钟，只平移合成批准窗口，保持原来的有效时长。
+  const lifetime = Date.parse(originalExpiry) - Date.parse("2026-11-05T03:00:00Z");
+  Object.assign(MAGPIE_B_ENVELOPE, { expiresAt: new Date(Date.now() + lifetime).toISOString() });
   directory = await mkdtemp(join(tmpdir(), "magpie-window-fork-"));
   const port = await new Promise<number>((resolve, reject) => {
     const listener = createServer();
@@ -53,7 +55,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!enabled) return;
-  setSystemTime();
+  Object.assign(MAGPIE_B_ENVELOPE, { expiresAt: originalExpiry });
   for (const connection of connections) { try { await connection.close(); } catch { /* best effort */ } }
   try { await admin.close(); } finally { child.kill(); await child.exited; }
   await rm(directory, { recursive: true, force: true });
