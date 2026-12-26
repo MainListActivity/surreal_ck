@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { withBeijingZone } from "../../lib/beijing-time-display";
   import { meetingCatalog, rosterIdentityHintText, rosterSettlementIssueText } from "../../lib/i18n/meeting";
   import { shellCatalog } from "../../lib/i18n/shell";
   import type { RosterMeetingCommand } from "@surreal-ck/shared";
@@ -624,7 +625,7 @@
                 <span class="hint-badge">{item.kind === "question" ? copy.question : copy.statement}</span>
                 <strong>{item.attendee_name}</strong>
                 {#if item.identity_hint}<span class="identity-badge">{item.identity_hint}</span>{/if}
-                <time class="hint" datetime={item.created_at}>{formatBeijingTime(item.created_at)}</time>
+                <time class="hint" datetime={item.created_at}>{withBeijingZone(formatBeijingTime(item.created_at))}</time>
               </div>
               <p class="statement-content">{item.content}</p>
             </li>

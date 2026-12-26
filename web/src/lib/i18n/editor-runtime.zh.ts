@@ -1,4 +1,6 @@
 export const editorRuntimeZh = {
+  calendarFormatOnly: "请先保存或撤销其他字段设置，本次只修改日期显示格式。",
+  calendarFormatChanged: "数据或字段定义已有变化，请重新预览后确认。",
   calendarDateReview: "待核对",
   ungrouped: "未分组",
   adminRequired: "需要管理员权限",

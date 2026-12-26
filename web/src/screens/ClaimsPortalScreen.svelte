@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { withBeijingZone } from "../lib/beijing-time-display";
   import { getWebRuntimeConfig } from "../runtime-config";
   import { checkQuotaResponse } from "../lib/quota/rejection";
   import WorkspaceLanguagePicker from "../components/WorkspaceLanguagePicker.svelte";
@@ -1024,17 +1025,17 @@
         {#if submission?.submittedAt || submission?.updatedAt}
           <dl class="progress-times">
             {#if submission.submittedAt}
-              <div><dt>{portalCopy.firstSubmitted}</dt><dd><time datetime={submission.submittedAt}>{formatClaimPortalTime(submission.submittedAt)}</time></dd></div>
+              <div><dt>{portalCopy.firstSubmitted}</dt><dd><time datetime={submission.submittedAt}>{withBeijingZone(formatClaimPortalTime(submission.submittedAt))}</time></dd></div>
             {/if}
             {#if submission.updatedAt}
-              <div><dt>{portalCopy.lastUpdated}</dt><dd><time datetime={submission.updatedAt}>{formatClaimPortalTime(submission.updatedAt)}</time></dd></div>
+              <div><dt>{portalCopy.lastUpdated}</dt><dd><time datetime={submission.updatedAt}>{withBeijingZone(formatClaimPortalTime(submission.updatedAt))}</time></dd></div>
             {/if}
           </dl>
         {/if}
         {#if progress.events.length > 0}
           <ol class="thread">
             {#each progress.events as event}
-              <li>{labels.event[event.stage]} · {labels.roles[claimProgressActorKey(event.actor)]} · <time datetime={event.createdAt}>{formatClaimPortalTime(event.createdAt)}</time></li>
+              <li>{labels.event[event.stage]} · {labels.roles[claimProgressActorKey(event.actor)]} · <time datetime={event.createdAt}>{withBeijingZone(formatClaimPortalTime(event.createdAt))}</time></li>
             {/each}
           </ol>
         {/if}
@@ -1045,7 +1046,7 @@
         <h2>{portalCopy.decision}</h2>
         {#each decisions as decision, index (decision.version)}
           <details open={index === 0}>
-            <summary>{portalCopy.decisionVersion(decision.version, index === 0)} · {formatClaimPortalTime(decision.publishedAt)}</summary>
+            <summary>{portalCopy.decisionVersion(decision.version, index === 0)} · {withBeijingZone(formatClaimPortalTime(decision.publishedAt))}</summary>
             <dl>
               <dt>{portalCopy.confirmedPrincipal}</dt><dd>{money.format(decision.confirmedPrincipal)}</dd>
               <dt>{portalCopy.confirmedInterest}</dt><dd>{money.format(decision.confirmedInterest)}</dd>
@@ -1264,7 +1265,7 @@
           </button>
         </div>
       {/if}
-      {#if feedback}<p class="ok" role="status">{portalCopy[feedback.kind]}{feedback.kind === "filingUpdated" || feedback.kind === "filingSubmitted" ? " · " : ""}{formatClaimPortalTime(feedback.at)}</p>{/if}
+      {#if feedback}<p class="ok" role="status">{portalCopy[feedback.kind]}{feedback.kind === "filingUpdated" || feedback.kind === "filingSubmitted" ? " · " : ""}{withBeijingZone(formatClaimPortalTime(feedback.at))}</p>{/if}
 
       {#if supplements.length > 0 || submitted}
         <div class="supplements">
@@ -1277,11 +1278,11 @@
                 <li class={msg.direction === "manager_request" ? "from-manager" : "from-creditor"}>
                   <div class="meta">
                     {msg.direction === "manager_request" ? portalCopy.administratorRequest : portalCopy.myReply}
-                    · {formatClaimPortalTime(msg.createdAt)}
+                    · {withBeijingZone(formatClaimPortalTime(msg.createdAt))}
                   </div>
                   <div class="msg">{msg.body}</div>
                   {#if msg.dueAt}
-                    <p class="hint">{portalCopy.supplementDue}<time datetime={msg.dueAt}>{formatClaimPortalTime(msg.dueAt)}</time></p>
+                    <p class="hint">{portalCopy.supplementDue}<time datetime={msg.dueAt}>{withBeijingZone(formatClaimPortalTime(msg.dueAt))}</time></p>
                   {/if}
                   {#if msg.attachmentIds?.length}
                     <p class="hint">{portalCopy.linkedAttachments}{msg.attachmentIds.map((id) => attachmentNames.get(id) ?? id).join(language === "en" ? ", " : "、")}</p>
@@ -1295,7 +1296,7 @@
               {portalCopy.chooseRequest}
               <select bind:value={requestId} disabled={busy || supplementBusy}>
                 {#each managerRequests as request}
-                  <option value={request.id}>{formatClaimPortalTime(request.createdAt)} · {request.body?.slice(0, 40)}</option>
+                  <option value={request.id}>{withBeijingZone(formatClaimPortalTime(request.createdAt))} · {request.body?.slice(0, 40)}</option>
                 {/each}
               </select>
             </label>
