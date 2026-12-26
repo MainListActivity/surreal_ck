@@ -6,13 +6,30 @@ import type { LeasedTrialJob, TrialJobStore } from "./pro-trial-job-store";
 
 const intervalMs = 2_000;
 const heartbeatMs = 10_000;
+// 结果未知的中断在这段时间内由任务自己接着完成，短于页面等待上限（12 分钟），之后仍会给出明确结果。
+const resumeWindowMs = 10 * 60_000;
+
+function detailOf(error: HttpError, key: string): unknown {
+  const { details } = error;
+  return typeof details === "object" && details !== null ? (details as Record<string, unknown>)[key] : undefined;
+}
 
 export class ProTrialJobs {
   constructor(
     private readonly jobs: TrialJobStore,
     private readonly trials: TrialStore,
     private readonly creator: WorkspaceCreator,
+    private readonly now = Date.now,
   ) {}
+
+  /** 出现结果未知中断的任务及首次执行时间。只在本进程记录，重启后重新计时。 */
+  private readonly interrupted = new Map<string, number>();
+
+  private canResume(id: string, startedAt: number) {
+    const first = this.interrupted.get(id) ?? startedAt;
+    this.interrupted.set(id, first);
+    return this.now() - first < resumeWindowMs;
+  }
 
   async submit(input: TrialStart): Promise<TrialJobAccepted> {
     const offer = await this.trials.offer(input.subject, input.accountKey, input.key);
@@ -69,6 +86,7 @@ export class ProTrialJobs {
       }).finally(() => { heartbeating = false; });
     }, heartbeatMs);
 
+    const startedAt = this.now();
     const service = new ProTrialService(this.trials, {
       createWorkspace: input => this.creator.createWorkspace({
         ...input,
@@ -85,16 +103,18 @@ export class ProTrialJobs {
       try {
         outcome = { state: "succeeded", result: await service.deliver(job.input) };
       } catch (error) {
-        if (!(error instanceof HttpError && error.code === "trial-provisioning")) {
+        const resumable = error instanceof HttpError && (error.code === "trial-provisioning"
+          || detailOf(error, "outcome") === "unknown" && this.canResume(job.id, startedAt));
+        if (!resumable) {
           const failure = error instanceof HttpError ? error : new HttpError(503, "trial-delivery-failed", "试用尚未完成交付，请重试");
-          const retryable = failure.status >= 500 || (typeof failure.details === "object" && failure.details !== null
-            && "retryable" in failure.details && failure.details.retryable === true);
+          const retryable = failure.status >= 500 || detailOf(failure, "retryable") === true;
           outcome = { state: "failed", error: { status: failure.status, code: failure.code, message: failure.message, retryable } };
         }
       }
       clearInterval(heartbeat);
       await writes;
       if (!canWrite()) return;
+      if (outcome) this.interrupted.delete(job.id);
       if (outcome) await this.jobs.finish(job, outcome);
       else await this.jobs.defer(job);
     } finally {

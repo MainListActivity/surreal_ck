@@ -1,0 +1,236 @@
+{
+  "groups": [
+    {
+      "name": "运营告警",
+      "files": [
+        ["scripts/deploy/ops-alert/sck-ops-alert.py", "/usr/local/sbin/sck-ops-alert", "0755"],
+        ["scripts/deploy/ops-alert/sck-ops-alert@.service", "/etc/systemd/system/sck-ops-alert@.service", "0644"]
+      ]
+    },
+    {
+      "name": "数据库异地备份",
+      "files": [
+        ["scripts/deploy/backup-window/sck-surrealdb-daily-backup", "/usr/local/sbin/sck-surrealdb-daily-backup", "0755"],
+        ["scripts/deploy/surrealdb-offsite-backup.py", "/opt/surreal-ck-backup/surrealdb-offsite-backup.py", "0755"],
+        ["scripts/deploy/surrealdb-tikv-transfer.py", "/opt/surreal-ck-backup/surrealdb-tikv-transfer.py", "0755"],
+        ["scripts/deploy/surrealdb-upgrade.py", "/opt/surreal-ck-backup/surrealdb-upgrade.py", "0755"],
+        ["scripts/deploy/backup-window/surrealdb-offsite-backup.service", "/etc/systemd/system/surrealdb-offsite-backup.service", "0644"],
+        ["scripts/deploy/ops-alert/surrealdb-offsite-backup.service.d/10-ops-alert.conf", "/etc/systemd/system/surrealdb-offsite-backup.service.d/10-ops-alert.conf", "0644"]
+      ]
+    },
+    {
+      "name": "备份巡检",
+      "files": [
+        ["scripts/deploy/backup-monitor.py", "/usr/local/sbin/sck-backup-monitor", "0755"],
+        ["scripts/deploy/backup-monitor/sck-backup-monitor@.service", "/etc/systemd/system/sck-backup-monitor@.service", "0644"],
+        ["scripts/deploy/backup-monitor/sck-backup-monitor-alert.service", "/etc/systemd/system/sck-backup-monitor-alert.service", "0644"],
+        ["scripts/deploy/backup-monitor/sck-backup-monitor-freshness.timer", "/etc/systemd/system/sck-backup-monitor-freshness.timer", "0644"],
+        ["scripts/deploy/backup-monitor/sck-backup-monitor-integrity.timer", "/etc/systemd/system/sck-backup-monitor-integrity.timer", "0644"]
+      ]
+    },
+    {
+      "name": "会议存证备份",
+      "files": [
+        ["scripts/deploy/meeting-evidence-backup.py", "/usr/local/sbin/sck-meeting-evidence-backup", "0755"],
+        ["scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-backup.service", "/etc/systemd/system/surreal-ck-meeting-evidence-backup.service", "0644"],
+        ["scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-backup-alert.service", "/etc/systemd/system/surreal-ck-meeting-evidence-backup-alert.service", "0644"],
+        ["scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-backup.timer", "/etc/systemd/system/surreal-ck-meeting-evidence-backup.timer", "0644"],
+        ["scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-backup.service.d/10-d51-no-custody-mount.conf", "/etc/systemd/system/surreal-ck-meeting-evidence-backup.service.d/10-d51-no-custody-mount.conf", "0644"]
+      ]
+    },
+    {
+      "name": "交付服务",
+      "files": [
+        ["scripts/deploy/delivery/sck-delivery-update", "/usr/local/sbin/sck-delivery-update", "0755"],
+        ["scripts/deploy/delivery/sck-delivery-update.sudoers", "/etc/sudoers.d/sck-delivery-update", "0440"],
+        ["scripts/deploy/delivery/surreal-ck-delivery.service", "/etc/systemd/system/surreal-ck-delivery.service", "0644"]
+      ]
+    },
+    {
+      "name": "交付状态备份",
+      "files": [
+        ["scripts/deploy/delivery-state-backup.py", "/usr/local/sbin/sck-delivery-state-backup", "0755"],
+        ["scripts/deploy/delivery/surreal-ck-delivery-backup.service", "/etc/systemd/system/surreal-ck-delivery-backup.service", "0644"],
+        ["scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service", "/etc/systemd/system/surreal-ck-delivery-backup-alert.service", "0644"],
+        ["scripts/deploy/delivery/surreal-ck-delivery-backup.timer", "/etc/systemd/system/surreal-ck-delivery-backup.timer", "0644"]
+      ]
+    },
+    {
+      "name": "主机健康巡检",
+      "files": [
+        ["scripts/deploy/host-health/sck-host-health.py", "/usr/local/sbin/sck-host-health", "0755"],
+        ["scripts/deploy/host-health/sck-host-health.service", "/etc/systemd/system/sck-host-health.service", "0644"],
+        ["scripts/deploy/host-health/sck-host-health.timer", "/etc/systemd/system/sck-host-health.timer", "0644"]
+      ]
+    },
+    {
+      "name": "公开入口探测",
+      "files": [
+        ["scripts/deploy/production-probe/sck-production-probe", "/usr/local/sbin/sck-production-probe", "0755"],
+        ["scripts/deploy/production-probe/sck-production-probe.service", "/etc/systemd/system/sck-production-probe.service", "0644"],
+        ["scripts/deploy/production-probe/sck-production-probe.timer", "/etc/systemd/system/sck-production-probe.timer", "0644"]
+      ]
+    },
+    {
+      "name": "权益巡检",
+      "files": [
+        ["scripts/deploy/entitlement-patrol/sck-entitlement-patrol.py", "/usr/local/sbin/sck-entitlement-patrol", "0755"],
+        ["scripts/deploy/entitlement-patrol/sck-entitlement-patrol.service", "/etc/systemd/system/sck-entitlement-patrol.service", "0644"],
+        ["scripts/deploy/entitlement-patrol/sck-entitlement-patrol.timer", "/etc/systemd/system/sck-entitlement-patrol.timer", "0644"]
+      ]
+    },
+    {
+      "name": "边缘用量告警",
+      "files": [
+        ["scripts/deploy/cf-usage-alert/sck-cf-usage-alert.py", "/usr/local/sbin/sck-cf-usage-alert", "0755"],
+        ["scripts/deploy/cf-usage-alert/sck-cf-usage-alert.service", "/etc/systemd/system/sck-cf-usage-alert.service", "0644"],
+        ["scripts/deploy/cf-usage-alert/sck-cf-usage-alert.timer", "/etc/systemd/system/sck-cf-usage-alert.timer", "0644"]
+      ]
+    },
+    {
+      "name": "数据库蓝绿切换",
+      "files": [
+        ["scripts/deploy/surrealdb-bg-update.sh", "/usr/local/sbin/surrealdb-bg-update.sh", "0755"],
+        ["scripts/deploy/surrealdb-bg-configure.py", "/usr/local/sbin/surrealdb-bg-configure.py", "0755"],
+        ["scripts/deploy/sck-pre-adopt-verify.sh", "/usr/local/sbin/sck-pre-adopt-verify.sh", "0755"],
+        ["scripts/deploy/sck-rowcount-snapshot.py", "/usr/local/sbin/sck-rowcount-snapshot.py", "0755"],
+        ["scripts/deploy/meeting-deploy-gate.sh", "/usr/local/sbin/meeting-deploy-gate.sh", "0755"],
+        ["scripts/deploy/surrealdb-bg@.service", "/etc/systemd/system/surrealdb-bg@.service", "0644"]
+      ]
+    },
+    {
+      "name": "合成巡检夹具续期",
+      "files": [
+        ["scripts/deploy/synth-monitor/sck-test-subject-expiry", "/usr/local/sbin/sck-test-subject-expiry", "0750"],
+        ["scripts/deploy/synth-monitor/sck-test-subject-expiry.sudoers", "/etc/sudoers.d/sck-test-subject-expiry", "0440"]
+      ]
+    },
+    {
+      "name": "维护围栏",
+      "optional": "只在停机维护方案中使用，蓝绿切换不需要",
+      "files": [
+        ["scripts/deploy/maintenance-fence/sck_maintenance_fence.py", "/usr/local/sbin/sck_maintenance_fence.py", "0600"],
+        ["scripts/deploy/maintenance-fence/fence", "/usr/local/sbin/sck-surrealdb-fence", "0700"],
+        ["scripts/deploy/maintenance-fence/unfence", "/usr/local/sbin/sck-surrealdb-unfence", "0700"]
+      ]
+    },
+    {
+      "name": "主机配置备份与漂移检查",
+      "optional": "安装状态待主机核对",
+      "files": [
+        ["scripts/deploy/host-rebuild/sck-host-config-backup.py", "/opt/surreal-ck-backup/sck-host-config-backup.py", "0755"],
+        ["scripts/deploy/host-rebuild/host-config-whitelist.txt", "/opt/surreal-ck-backup/host-config-whitelist.txt", "0644"],
+        ["scripts/deploy/host-files/sck-host-files-check.py", "/opt/surreal-ck-backup/sck-host-files-check.py", "0755"],
+        ["scripts/deploy/host-rebuild/surreal-ck-host-config-backup.service", "/etc/systemd/system/surreal-ck-host-config-backup.service", "0644"],
+        ["scripts/deploy/host-rebuild/surreal-ck-host-config-backup.timer", "/etc/systemd/system/surreal-ck-host-config-backup.timer", "0644"],
+        ["scripts/deploy/host-rebuild/surreal-ck-host-config-drift.service", "/etc/systemd/system/surreal-ck-host-config-drift.service", "0644"],
+        ["scripts/deploy/host-rebuild/surreal-ck-host-config-drift.timer", "/etc/systemd/system/surreal-ck-host-config-drift.timer", "0644"]
+      ]
+    },
+    {
+      "name": "每周试导入",
+      "optional": "安装状态待主机核对",
+      "files": [
+        ["scripts/deploy/host-rebuild/sck-trial-import.py", "/opt/surreal-ck-backup/sck-trial-import.py", "0755"],
+        ["scripts/deploy/host-rebuild/surreal-ck-trial-import.service", "/etc/systemd/system/surreal-ck-trial-import.service", "0644"],
+        ["scripts/deploy/host-rebuild/surreal-ck-trial-import.timer", "/etc/systemd/system/surreal-ck-trial-import.timer", "0644"]
+      ]
+    },
+    {
+      "name": "容量采样",
+      "optional": "安装状态待主机核对",
+      "files": [
+        ["scripts/deploy/host-capacity/sck-host-capacity", "/usr/local/sbin/sck-host-capacity", "0755"],
+        ["scripts/deploy/host-capacity/sck-host-capacity.service", "/etc/systemd/system/sck-host-capacity.service", "0644"],
+        ["scripts/deploy/host-capacity/sck-host-capacity.timer", "/etc/systemd/system/sck-host-capacity.timer", "0644"]
+      ]
+    },
+    {
+      "name": "配额账本巡检",
+      "optional": "安装状态待主机核对",
+      "files": [
+        ["scripts/ops/sck-quota-ledger-patrol.py", "/usr/local/sbin/sck-quota-ledger-patrol", "0755"],
+        ["scripts/ops/sck-quota-ledger-patrol.service", "/etc/systemd/system/sck-quota-ledger-patrol.service", "0644"],
+        ["scripts/ops/sck-quota-ledger-patrol.timer", "/etc/systemd/system/sck-quota-ledger-patrol.timer", "0644"]
+      ]
+    },
+    {
+      "name": "身份库 D1 异地备份",
+      "optional": "尚未配置凭据，暂不启用",
+      "files": [
+        ["scripts/deploy/idp-d1-backup/host.py", "/usr/local/sbin/sck-idp-d1-backup", "0755"],
+        ["scripts/deploy/idp-d1-backup/backup.py", "/usr/local/sbin/sck-idp-d1-snapshot", "0755"],
+        ["scripts/deploy/idp-d1-backup/sck-idp-d1-backup.service", "/etc/systemd/system/sck-idp-d1-backup.service", "0644"],
+        ["scripts/deploy/idp-d1-backup/sck-idp-d1-backup-alert.service", "/etc/systemd/system/sck-idp-d1-backup-alert.service", "0644"],
+        ["scripts/deploy/idp-d1-backup/sck-idp-d1-backup.timer", "/etc/systemd/system/sck-idp-d1-backup.timer", "0644"]
+      ]
+    },
+    {
+      "name": "切换后核对",
+      "optional": "换版时按需安装的核对工具",
+      "files": [
+        ["scripts/ops/sck-post-switch-check.py", "/usr/local/sbin/sck-post-switch-check.py", "0755"]
+      ]
+    },
+    {
+      "name": "数据库延迟探针",
+      "optional": "停机升级时按需安装的测量工具",
+      "files": [
+        ["scripts/deploy/surrealdb-latency-probe.py", "/usr/local/sbin/sck-surrealdb-latency-probe", "0700"]
+      ]
+    }
+  ],
+  "previous_versions": {
+    "scripts/deploy/backup-window/surrealdb-offsite-backup.service": [
+      {
+        "sha256": "267aa8dbc8d6404a895ffd8b1da410bccd92f080fd559a55ed37f2438a178491",
+        "commit": "53a6129ec878b0677cfe929e28e295d3dbef4928",
+        "date": "2026-12-16"
+      }
+    ]
+  },
+  "unregistered_paths": {
+    "/usr/local/sbin/surrealdb-caddy-switch": "旧蓝绿方案的外部钩子，仓库没有提供该文件",
+    "/usr/local/sbin/sck-surrealdb-backup-check": "历史手工文件，仓库没有提供该文件"
+  },
+  "not_compared": {
+    "scripts/deploy/host-capacity/SHA256SUMS": "校验文件，不安装",
+    "scripts/deploy/coturn/turnserver.conf": "模板：安装时追加主机地址和密钥",
+    "scripts/deploy/livekit/livekit.yaml": "模板：安装时替换主机参数",
+    "scripts/deploy/livekit/Caddyfile": "模板：并入主机现有代理配置",
+    "scripts/deploy/delivery/Caddyfile": "模板：并入主机现有代理配置",
+    "scripts/deploy/delivery/service.env.example": "模板：安装时填写配置",
+    "scripts/deploy/maintenance-fence/surrealdb-upgrade.env.example": "模板：安装时合并到现有配置",
+    "scripts/deploy/surrealdb.service.conf.in": "模板：由渲染脚本生成",
+    "scripts/deploy/fixtures/surrealdb-tikv.conf": "测试夹具",
+    "scripts/deploy/render-surrealdb-dropin.py": "随升级工作流临时上传",
+    "scripts/deploy/origin-release.sh": "随后端发布上传",
+    "scripts/deploy/origin-release-ci.sh": "随后端发布上传",
+    "scripts/deploy/origin-pre-start.sh": "随后端发布上传",
+    "scripts/deploy/origin-pre-start-check.sh": "随后端发布上传",
+    "scripts/deploy/origin-runtime-fingerprint.py": "随后端发布上传",
+    "scripts/deploy/origin-verification.py": "在 CI 运行",
+    "scripts/deploy/release-target-gate.sh": "在 CI 运行",
+    "scripts/deploy/frontend-recovery-gate.sh": "在 CI 运行",
+    "scripts/deploy/verify-pages-release.sh": "在 CI 运行",
+    "scripts/deploy/fork-arm64-manifest-read.py": "在 CI 运行",
+    "scripts/deploy/gap-alert/evaluate-main-gap.py": "在 CI 运行",
+    "scripts/deploy/host-capacity/ci-systemd.sh": "在 CI 运行",
+    "scripts/deploy/idp-d1-backup/verify.py": "在隔离恢复环境运行",
+    "scripts/deploy/surrealdb-bg-catalog-mode-mock.py": "测试夹具",
+    "scripts/deploy/livekit/load.sh": "在隔离环境压测",
+    "scripts/deploy/host-files/generate.py": "在 CI 和开发机运行",
+    "scripts/deploy/sck-bg-install.sh": "安装脚本，用后不留在固定位置",
+    "scripts/deploy/backup-window/sck-backup-v4-install.sh": "安装脚本，用后不留在固定位置",
+    "scripts/deploy/surrealdb-blue-green.sh": "已由蓝绿更新脚本取代，没有安装位置",
+    "scripts/deploy/sck-host-retention-clean.sh": "手工按需运行，手册没有规定安装位置",
+    "scripts/deploy/sck-podman-volume-clean.py": "手工按需运行，手册没有规定安装位置",
+    "scripts/deploy/sck-catalog-consistency.py": "手工按需运行，手册没有规定安装位置",
+    "scripts/deploy/claims-retention-plan.py": "手工按需运行，手册没有规定安装位置",
+    "scripts/deploy/host-rebuild/sck-host-rebuild.sh": "整机重建时从仓库运行",
+    "scripts/deploy/host-rebuild/sck-import-filter.py": "恢复数据时从仓库运行",
+    "scripts/deploy/host-rebuild/sck-schema-conformance.py": "手工按需运行，手册没有规定安装位置",
+    "scripts/ops/sck-old-db-idle-check.py": "换版停旧实例前从仓库运行，用后不保留",
+    "scripts/ops/sck-backup-restore-drill.py": "在持有解密私钥的机器运行，不在生产主机"
+  }
+}
