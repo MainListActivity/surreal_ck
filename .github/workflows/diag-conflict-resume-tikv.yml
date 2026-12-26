@@ -31,7 +31,7 @@ jobs:
             for i in $(seq 1 60); do curl -fsS http://127.0.0.1:2379/pd/api/v1/stores 2>/dev/null | grep -q '"state_name": *"Up"' && break; sleep 1; done; sleep 3
             curl -fsS http://127.0.0.1:2379/pd/api/v1/stores 2>/dev/null | grep -q '"state_name": *"Up"' || { echo "NO STORE"; tail -5 $d/tikv.log; exit 1; }
             echo "ROUND $n store: $(curl -fsS http://127.0.0.1:2379/pd/api/v1/stores | grep -E 'state_name|"version"' | tr -d '\n')"
-            SURREAL_BINARY="$FORK" SURREAL_PRO_TRIAL_TEST_DATASTORE=tikv://127.0.0.1:2379 bun test ./src/workspaces/pro-trial.integration.test.ts -t "冲突|归属失效|强制结束" --preload ./test/setup-env.ts --timeout 120000 || { bad=1; tail -5 $d/tikv.log; }
+            SURREAL_BINARY="$FORK" SURREAL_PRO_TRIAL_TEST_DATASTORE=tikv://127.0.0.1:2379 bun test ./src/workspaces/pro-trial.integration.test.ts --preload ./test/setup-env.ts --timeout 120000 || { bad=1; tail -5 $d/tikv.log; }
             echo "ROUND $n regions: $(curl -fsS http://127.0.0.1:2379/pd/api/v1/stores | grep -E 'region_count|used_size' | tr -d '\n')"
             kill $kv $pd; wait $kv $pd
           done
