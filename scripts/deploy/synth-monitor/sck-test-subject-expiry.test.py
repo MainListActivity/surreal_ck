@@ -40,10 +40,10 @@ class FakeSurrealHandler(BaseHTTPRequestHandler):
                     {"status": "OK", "result": None},
                     {"status": "OK", "result": []},
                     {"status": "OK", "result": None},
-                    {"status": "OK", "result": [{"expires_at": NOW_PLUS_30}]},
+                    {"status": "OK", "result": [{"expires_at": getattr(self.server, "renew_date", NOW_PLUS_30)}]},
                 ]
         else:
-            payload = [{"status": "OK", "result": [{"expires_at": "2026-12-20T00:00:00.000Z"}]}]
+            payload = [{"status": "OK", "result": [{"expires_at": getattr(self.server, "date", "2026-12-20T00:00:00.000Z")}]}]
         body = json.dumps(payload).encode("utf-8")
         self.send_response(200)
         self.send_header("content-type", "application/json")
@@ -105,6 +105,27 @@ class HelperTests(unittest.TestCase):
         finally:
             sys.argv = old_argv
         return json.loads(stdout.getvalue())
+
+    def test_probe_and_renew_accept_zero_to_nine_fraction_digits(self):
+        stamp = NOW_PLUS_30.split(".")[0]
+        for n in range(10):
+            digits = "123456789"[:n]
+            with self.subTest(precision=n):
+                timestamp = stamp + ("." + digits if n else "") + "Z"
+                for args, status in [([EMAIL], "unique"), (["--renew", EMAIL], "renewed")]:
+                    self.httpd.date = timestamp if status == "unique" else NOW_PLUS_30
+                    self.httpd.renew_date = timestamp
+                    out = self.run_helper(*args)
+                    self.assertEqual(out["status"], status)
+                    parsed = dt.datetime.fromisoformat(out["expires_at"].replace("Z", "+00:00"))
+                    self.assertEqual(parsed.microsecond, int(digits[:6].ljust(6, "0")))
+
+    def test_offset_and_invalid_dates(self):
+        self.assertEqual(helper.validate_expiry("2027-01-25T01:02:03.123456789-07:00"),
+                         "2027-01-25T01:02:03.123456-07:00")
+        for value in ("2027-02-30T01:02:03Z", "2027-01-25T01:02:03.Z",
+                      "2027-01-25T01:02:03.1234567890Z", "2027-01-25T01:02:03"):
+            self.assertIsNone(helper.validate_expiry(value))
 
     def test_probe_outputs_unique_expiry(self):
         out = self.run_helper(EMAIL)
