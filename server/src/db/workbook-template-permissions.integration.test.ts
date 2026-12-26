@@ -26,6 +26,7 @@ describe("workbook_template SurrealDB access contract", () => {
       database,
     });
 
+    await root.query(`DEFINE DATABASE ${database};`);
     await root.query(`
       DEFINE TABLE user SCHEMAFULL PERMISSIONS FULL;
       DEFINE FIELD email ON TABLE user TYPE string;
@@ -47,7 +48,8 @@ describe("workbook_template SurrealDB access contract", () => {
     `).collect();
 
     const scripts = await loadTemplateScripts();
-    for (const name of ["011-workbook-template.surql", "012-workbook-template-package.surql"]) {
+    for (const name of ["011-workbook-template.surql", "012-workbook-template-package.surql", "014-template-sample-data.surql", "016-template-quick-tasks.surql",
+      "063-template-flexible-array-elements.surql", "068-template-column-flexibility.surql", "093-casework-display-metadata.surql"]) {
       const script = scripts.find((candidate) => candidate.name === name);
       if (!script) throw new Error(`missing workspace migration: ${name}`);
       await root.query(script.sql).collect();
@@ -106,6 +108,14 @@ describe("workbook_template SurrealDB access contract", () => {
       label: "越权模板",
     });
     expect(deniedWrite).toEqual([]);
+    await participant.query(`
+      UPDATE workbook_template SET label = "禁止修改" WHERE key = "claims";
+      DELETE workbook_template WHERE key = "claims";
+    `).collect();
+    const [unchanged] = await root.query(`
+      SELECT key, label FROM workbook_template WHERE key IN ["claims", "forbidden"];
+    `).collect();
+    expect(unchanged).toEqual([{ key: "claims", label: "破产债权管理" }]);
     await expect(
       participant.query("DEFINE TABLE forbidden_structure SCHEMALESS").collect(),
     ).rejects.toThrow();
@@ -126,6 +136,7 @@ describe("workbook_template SurrealDB access contract", () => {
       database,
     });
 
+    await root.query(`DEFINE DATABASE ${database};`);
     await root.query(`
       DEFINE TABLE user SCHEMAFULL PERMISSIONS FULL;
       DEFINE FIELD email ON TABLE user TYPE string;
@@ -147,11 +158,12 @@ describe("workbook_template SurrealDB access contract", () => {
       };
     `).collect();
 
-    const schema = (await loadTemplateScripts()).find(
-      (script) => script.name === "011-workbook-template.surql",
-    );
-    if (!schema) throw new Error("missing workspace migration: 011-workbook-template.surql");
-    await root.query(schema.sql).collect();
+    const scripts = await loadTemplateScripts();
+    for (const name of ["011-workbook-template.surql", "016-template-quick-tasks.surql", "093-casework-display-metadata.surql"]) {
+      const schema = scripts.find((script) => script.name === name);
+      if (!schema) throw new Error(`missing workspace migration: ${name}`);
+      await root.query(schema.sql).collect();
+    }
 
     const admin = new Surreal();
     opened.push(admin);

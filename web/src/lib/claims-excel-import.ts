@@ -1,3 +1,4 @@
+import { parseCreditorSubjectType } from "./professional-field-label";
 /**
  * 11.1 债权对账：管理人 Excel 名册 / 账面导入。
  * 校验规则见 docs/claims-reconciliation/excel-templates.md 与 data-model.md。
@@ -110,7 +111,7 @@ export type ClaimsMappingDetection = {
   exact: boolean;
 };
 
-export type ClaimsSubjectType = "enterprise" | "person" | "individual";
+export type ClaimsSubjectType = "enterprise" | "person";
 
 export type ClaimsImportRejectedRow = {
   rowNumber: number;
@@ -173,18 +174,10 @@ function parseAmount(raw: string): number | null {
   return n;
 }
 
-function mapSubjectType(raw: string): ClaimsSubjectType | null {
-  const value = raw.trim();
-  if (value === "企业" || value === "enterprise") return "enterprise";
-  if (value === "个人" || value === "person") return "person";
-  if (value === "individual") return "individual";
-  return null;
-}
-
 function inferSubjectType(identityCode: string, name: string): ClaimsSubjectType {
   const isEnterpriseCode = /^9[1239][0-9A-HJ-NP-RTUW-Y]{16}$/iu.test(identityCode);
   const isEnterpriseName = /公司|厂|有限|集团|合作社|事务所/u.test(name);
-  return isEnterpriseCode || isEnterpriseName ? "enterprise" : "individual";
+  return isEnterpriseCode || isEnterpriseName ? "enterprise" : "person";
 }
 
 const SCIENTIFIC_NOTATION_RE = /^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/u;
@@ -456,9 +449,9 @@ export function validateRosterRows(
 
     const subjectType = indexes.subject_type === undefined
       ? inferSubjectType(identityCode, name)
-      : mapSubjectType(subjectRaw);
+      : parseCreditorSubjectType(subjectRaw);
     if (!subjectType) {
-      rejected.push({ rowNumber, field: "subject_type", reason: "主体类型须为「企业」或「个人」" });
+      rejected.push({ rowNumber, field: "subject_type", reason: "主体类型请填写「企业」或「个人」（也接受「自然人」）" });
       continue;
     }
     if (!name) {

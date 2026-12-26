@@ -15,8 +15,6 @@ const enabled = process.env.RUN_LOCAL_SURREALDB_PRODUCT_ENTITLEMENT_TESTS === "1
 const localTest = test.skipIf(!enabled);
 let endpoint = "";
 let processHandle: ReturnType<typeof Bun.spawn> | null = null;
-let contentionBarrier: Bun.Server<undefined> | undefined;
-let competingWrite: (() => Promise<unknown>) | undefined;
 const sessions: Surreal[] = [];
 
 async function freePort(): Promise<number> {
@@ -42,20 +40,11 @@ async function session(): Promise<Surreal> {
 
 beforeAll(async () => {
   if (!enabled) return;
-  contentionBarrier = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch() {
-      if (!competingWrite) return new Response(null, { status: 404 });
-      await competingWrite();
-      return Response.json(true);
-    },
-  });
   const port = await freePort();
   endpoint = `ws://127.0.0.1:${port}`;
   processHandle = Bun.spawn([
     "surreal", "start", "--no-banner", "--log", "none", "--bind", `127.0.0.1:${port}`,
-    "--allow-net", `127.0.0.1:${contentionBarrier.port}`, "--user", "root", "--pass", "root", "memory",
+    "--user", "root", "--pass", "root", "memory",
   ], { stdout: "ignore", stderr: "ignore" });
   for (let attempt = 0; attempt < 50; attempt += 1) {
     const ready = Bun.spawn(["surreal", "is-ready", "--endpoint", endpoint], { stdout: "ignore", stderr: "ignore" });
@@ -83,7 +72,6 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await contentionBarrier?.stop(true);
   await Promise.all(sessions.map((db) => db.close()));
   processHandle?.kill();
   if (processHandle) await processHandle.exited;
@@ -102,10 +90,11 @@ describe("product entitlement surreal store", () => {
     expect((await service.refreshSubscriptionDriven(workspaceId, ctx)).changed).toBe(false);
     const current = await store.currentSnapshot(workspaceId);
     expect(current?.correlationId).toBe("lifecycle:fixture-lifecycle");
-    const [audit] = await db.query(`SELECT action, reason, <string>entitlement AS snapshot
+    const [audit] = await db.query<[Array<{ action: string; reason: string; snapshot: unknown }>]>(`SELECT action, reason, entitlement AS snapshot
       FROM product_entitlement_audit WHERE workspace = workspace:lifecycle_audit
         AND string::starts_with(idempotency_key, "lifecycle:fixture-lifecycle:");`).collect();
-    expect(audit).toEqual([{ action: "repair", reason: ctx.reason, snapshot: current?.id }]);
+    // 编号以数字开头时，SQL 与 SDK 转成文字的写法不同，统一用 SDK 的写法比较。
+    expect(audit.map(row => ({ ...row, snapshot: String(row.snapshot) }))).toEqual([{ action: "repair", reason: ctx.reason, snapshot: current!.id }]);
   });
 
   localTest("权益指针在事务冲突和会话失效后完整重试", async () => {
@@ -136,6 +125,7 @@ describe("product entitlement surreal store", () => {
       await initRootConnection();
       const root = getRootSessionPrototype();
       const fork = root.forkSession.bind(root);
+      let rolledBack = false;
       let missingSession = false;
       const forkClosedOnQuery = async () => {
         const db = await fork();
@@ -156,34 +146,31 @@ describe("product entitlement surreal store", () => {
       };
       const patchedFork = spyOn(root, "forkSession").mockImplementationOnce(async () => {
         const db = await fork();
-        const query = db.query.bind(db);
         return Object.assign(db, {
           async query(sql: string, params?: Record<string, unknown>) {
             for (let i = 0; i < 21; i++) {
               await getRootDatabaseSession(`entitlement_pool_${i}`, "main");
             }
             patchedFork.mockImplementationOnce(forkClosedOnQuery);
-            const barrierUrl = contentionBarrier?.url.href;
-            if (!barrierUrl) throw new Error("缺少并发写入夹具");
-            competingWrite = async () => await fixture.update(workspace).merge({ name: "并发更新" });
-            try {
-              // 等并发写入实际完成后再提交，不靠固定时延制造冲突。
-              const batch = sql.replace("COMMIT TRANSACTION;", "LET $fixture = http::get($barrier); COMMIT TRANSACTION;");
-              expect(batch).not.toBe(sql);
-              return await query(batch, { ...params, barrier: barrierUrl });
-            } catch (error) {
-              expect(isAtomicConflict(error)).toBe(true);
-              throw error;
-            } finally {
-              competingWrite = undefined;
-            }
+            // 等并发写入实际完成后再提交，不靠固定时延制造冲突。
+            const batch = sql.replace("BEGIN TRANSACTION;", "").replace("COMMIT TRANSACTION;", "");
+            expect(sql.length - batch.length).toBe("BEGIN TRANSACTION;COMMIT TRANSACTION;".length);
+            const transaction = await db.beginTransaction();
+            await transaction.query(batch, params);
+            await fixture.update(workspace).merge({ name: "并发更新" });
+            const error = await transaction.commit().then(() => undefined, (cause: unknown) => cause);
+            rolledBack = isAtomicConflict(error);
+            expect(isAtomicConflict(error)).toBe(true);
+            throw error;
           },
         });
       });
       try {
         const store = new SurrealProductEntitlementStore();
         await store.pointWorkspace(workspaceId, snapshotId);
+        expect(rolledBack).toBe(true);
         expect(missingSession).toBe(true);
+        expect(await fixture.select(workspace)).toMatchObject({ name: "并发更新" });
         expect((await fixtureStore.currentSnapshot(workspaceId))?.id).toBe(snapshotId);
       } finally {
         patchedFork.mockRestore();

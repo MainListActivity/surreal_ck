@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
-import { RecordId, Surreal } from "surrealdb";
+import { CallTerminatedError, RecordId, Surreal } from "surrealdb";
 import {
   COMPANY_PROOF_AUDIENCE, COMPANY_PROOF_GOAL, COMPANY_PROOF_ISSUER, COMPANY_PROOF_PROJECT, COMPANY_PROOF_TYP,
   TOKEN_PLAN_PLAN_TYPE_FREE,
@@ -22,7 +22,7 @@ const localTest = test.skipIf(!enabled);
 // 公司fork，绝不回退PATH中的上游CLI。
 const binary = join(homedir(), ".surrealdb/surreal");
 let directory = "";
-let endpoint = "";
+let forkEndpoint = "";
 let child: ReturnType<typeof Bun.spawn> | undefined;
 let db: Surreal | undefined;
 let registration: InternalAiRegistration;
@@ -150,15 +150,15 @@ beforeAll(async () => {
       listener.close(() => resolve(address.port));
     });
   });
-  endpoint = `ws://127.0.0.1:${port}`;
+  forkEndpoint = `ws://127.0.0.1:${port}`;
   child = Bun.spawn([binary, "start", "--no-banner", "--log", "none", "--bind", `127.0.0.1:${port}`, "--user", "root", "--pass", "root", `rocksdb:${join(directory, "data")}`], { stdout: "ignore", stderr: "ignore" });
   for (let i = 0; i < 80; i++) {
-    const probe = Bun.spawn([binary, "is-ready", "--endpoint", endpoint], { stdout: "ignore", stderr: "ignore" });
+    const probe = Bun.spawn([binary, "is-ready", "--endpoint", forkEndpoint], { stdout: "ignore", stderr: "ignore" });
     if (await probe.exited === 0) break;
     if (i === 79) throw new Error("company fork unavailable");
     await Bun.sleep(50);
   }
-  db = new Surreal(); await db.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" } });
+  db = new Surreal(); await db.connect(`${forkEndpoint}/rpc`, { authentication: { username: "root", password: "root" } });
   await db.query("DEFINE NAMESPACE IF NOT EXISTS registration_test;"); await db.use({ namespace: "registration_test" });
   await db.query("DEFINE DATABASE IF NOT EXISTS _system;"); await db.use({ namespace: "registration_test", database: "_system" });
   for (const file of ["034-internal-ai-budget.surql", "035-internal-ai-registration.surql", "036-internal-ai-token-plan.surql", "037-internal-ai-measurement-cycle.surql", "038-internal-ai-account-plan-type.surql", "039-internal-ai-window.surql", "042-internal-ai-sampling-envelope.surql", "043-internal-ai-window-remote.surql", "044-internal-ai-free-quota-basis.surql"]) {
@@ -710,7 +710,24 @@ localTest("one approved measurement cycle preserves 30 historical attempts and s
   await expect(gate.store.reserve(unbound, "proposal", tariff, 0)).rejects.toThrow();
   await expect(gate.store.reserve(scope, "proposal", TARIFFS[0]!, worstCost(TARIFFS[0]!))).rejects.toThrow();
   const attempts: PromiseSettledResult<Awaited<ReturnType<InternalAiStore["reserve"]>>>[] = [];
-  for (let batch = 0; batch < 7; batch++) attempts.push(...await Promise.allSettled(Array.from({ length: 5 }, () => gate.store.reserve(scope, "proposal", tariff, 0))));
+  // 五个并发申请者各用独立 WS，避免与初始化、最终核账共用一条连接。
+  const clients = Array.from({ length: 5 }, () => new Surreal());
+  try {
+    for (const client of clients) {
+      await client.connect(`${forkEndpoint}/rpc`, { authentication: { username: "root", password: "root" } });
+      await client.use({ namespace: "registration_test", database: "measurement_test" });
+    }
+    const stores = clients.map(client => new InternalAiStore(async () => client));
+    for (let batch = 0; batch < 7; batch++) {
+      const results = await Promise.allSettled(stores.map(store => store.reserve(scope, "proposal", tariff, 0)));
+      for (const result of results) {
+        if (result.status === "rejected" && result.reason instanceof CallTerminatedError) throw result.reason;
+      }
+      attempts.push(...results);
+    }
+  } finally {
+    await Promise.all(clients.map(client => client.close()));
+  }
   const admitted = attempts.flatMap(r => r.status === "fulfilled" ? [r.value] : []);
   expect(admitted.length).toBeGreaterThan(0);
   expect(admitted.length).toBeLessThanOrEqual(30);

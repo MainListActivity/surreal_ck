@@ -90,7 +90,7 @@ function barrier() {
   return { promise, resolve };
 }
 
-async function prepareCallback(page: Page, origin: string, emailVerified?: boolean) {
+async function prepareCallback(page: Page, origin: string, emailVerified?: boolean, profileEmail?: string) {
   expect(new URL(origin).hostname).toBe("127.0.0.1");
   const exp = Math.floor(Date.now() / 1000) + 3600;
   const identity = { sub: "local-selector-fixture", exp, iss: origin + "/idp", aud: "isolated-startup", email_verified: emailVerified };
@@ -104,7 +104,7 @@ async function prepareCallback(page: Page, origin: string, emailVerified?: boole
     await r.fulfill({ status: 302, headers: { location: callback.href } });
   });
   await page.route(origin + "/api/auth/token", r => r.fulfill({ json: {
-    access_token: accessToken, id_token: jwt(identity), expires_in: 3600, token_type: "Bearer", scope: "openid profile email",
+    access_token: accessToken, id_token: jwt({ ...identity, email: profileEmail }), expires_in: 3600, token_type: "Bearer", scope: "openid profile email",
   } }));
   return {
     accessToken,
@@ -288,6 +288,77 @@ test("approved picker waits for this login, never opens a socket first, and reco
   await expect(page).toHaveURL(origin + "/");
   expect(sockets).toEqual([]);
 });
+
+for (const language of ["zh", "en"] as const) {
+  const text = language === "zh" ? {
+    denied: /无权访问该工作区/u, account: "当前登录账号：", back: "回到我的工作区", change: "切换账号",
+  } : {
+    denied: /You don’t have access to this workspace/u, account: "Currently signed in as:", back: "Back to my workspaces", change: "Switch account",
+  };
+  const email = "synthetic-access-fixture@example.test";
+  const blockedSlug = "fixture-inaccessible";
+  test(`拒绝访问 ${language}：只显示本人身份，返回自己的工作区`, async ({ page, context, baseURL }) => {
+    const origin = baseURL!;
+    await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+    await prepareCallback(page, origin, true, email);
+    const requests: unknown[] = [];
+    const sockets: unknown[] = [];
+    page.on("websocket", socket => sockets.push(socket));
+    await page.route(origin + "/api/session/workspace-selection-receipts/v1/status", r => r.fulfill({ status: 404 }));
+    await page.route(origin + "/api/session/startup-workspace", r => {
+      requests.push(r.request().postDataJSON());
+      return r.fulfill({ status: 403, json: { error: { code: "workspace-forbidden", message: "Fixture private owner", workspace: "Fixture private workspace" } } });
+    });
+    await page.route(origin + "/api/session/workspaces", r => r.fulfill({ json: { workspaces: [], canCreate: false } }));
+    await page.goto("/w/" + blockedSlug, { waitUntil: "commit" });
+    await expect(page.getByText(text.denied)).toBeVisible();
+    await expect(page.locator(".access-recovery")).toContainText(text.account);
+    await expect(page.locator(".access-recovery bdi")).toHaveText(email);
+    await expect(page.getByRole("button", { name: text.change })).toBeEnabled();
+    await expect(page.locator("main")).not.toContainText(/Fixture private|fixture-inaccessible/u);
+    expect(requests).toEqual([{ workspaceSlug: blockedSlug }]);
+    expect(sockets).toEqual([]);
+    await page.getByRole("button", { name: text.back }).click();
+    await expect(page).toHaveURL(origin + "/");
+    await expect(page.locator("main.no-workspace")).toBeVisible();
+    expect(requests).toEqual([{ workspaceSlug: blockedSlug }]);
+    expect(sockets).toEqual([]);
+  });
+
+  test(`已登录无工作区 ${language}：拒绝页支持切换账号并清除原会话`, async ({ page, context, baseURL }) => {
+    const origin = baseURL!;
+    await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const accessToken = jwt({ sub: "local-wrong-account", email, exp, iss: origin + "/idp", aud: "isolated-startup" });
+    await page.addInitScript(({ token, expiration }) => {
+      if (window.location.pathname !== "/w/fixture-inaccessible") return;
+      sessionStorage.setItem("oidc.access_token", token);
+      sessionStorage.setItem("oidc.exp", String(expiration));
+    }, { token: accessToken, expiration: exp });
+    await page.route("**/api/rum/**", r => r.fulfill({ status: 204 }));
+    await page.route(origin + "/api/session/workspaces", r => r.fulfill({ json: { workspaces: [], canCreate: false } }));
+    const authorizations: URL[] = [];
+    await page.route(origin + "/idp/authorize**", r => {
+      authorizations.push(new URL(r.request().url()));
+      return r.fulfill({ status: 200, contentType: "text/html", body: "<title>Fixture isolated login</title>" });
+    });
+    const sockets: unknown[] = [];
+    page.on("websocket", socket => sockets.push(socket));
+    await page.goto("/w/" + blockedSlug, { waitUntil: "commit" });
+    await expect(page.getByText(text.denied)).toBeVisible();
+    await expect(page.locator(".access-recovery bdi")).toHaveText(email);
+    await expect(page.getByRole("button", { name: text.back })).toBeEnabled();
+    await expect(page.locator("main")).not.toContainText(blockedSlug);
+    await page.getByRole("button", { name: text.change }).click();
+    await expect(page).toHaveURL(origin + "/auth/login?switchAccount=1");
+    expect(await page.evaluate(() => sessionStorage.getItem("oidc.access_token"))).toBeNull();
+    expect(sockets).toEqual([]);
+    // Chromium 建立隔离登录；旧工作区路径不再出现于新授权请求。
+    await expect.poll(() => authorizations.length).toBe(1);
+    expect(authorizations[0].searchParams.get("prompt")).toBe("login");
+    expect(authorizations[0].href).not.toContain(blockedSlug);
+  });
+}
 
 for (const scenario of ["single workspace", "direct workspace", "invitation or restricted root"] as const) {
   test(`normal login direct behavior: ${scenario}`, async ({ page, baseURL }) => {
