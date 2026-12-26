@@ -550,6 +550,60 @@
    "previous": []
   },
   {
+   "path": "/etc/systemd/system/surreal-ck-hono.service.d/90-bun-jit.conf",
+   "mode": "0644",
+   "sha256": "c95c52cfdd1586934c4bb7b164957461825a79bb98b6b74b254f4d350bb3e08c",
+   "source": "scripts/deploy/bun-jit/90-bun-jit.conf",
+   "group": "Bun 优化编译开关",
+   "depends": [],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-hono-bridge.service.d/90-bun-jit.conf",
+   "mode": "0644",
+   "sha256": "c95c52cfdd1586934c4bb7b164957461825a79bb98b6b74b254f4d350bb3e08c",
+   "source": "scripts/deploy/bun-jit/90-bun-jit.conf",
+   "group": "Bun 优化编译开关",
+   "depends": [],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/surreal-ck-delivery.service.d/90-bun-jit.conf",
+   "mode": "0644",
+   "sha256": "c95c52cfdd1586934c4bb7b164957461825a79bb98b6b74b254f4d350bb3e08c",
+   "source": "scripts/deploy/bun-jit/90-bun-jit.conf",
+   "group": "Bun 优化编译开关",
+   "depends": [],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-owner-backend.service.d/90-bun-jit.conf",
+   "mode": "0644",
+   "sha256": "c95c52cfdd1586934c4bb7b164957461825a79bb98b6b74b254f4d350bb3e08c",
+   "source": "scripts/deploy/bun-jit/90-bun-jit.conf",
+   "group": "Bun 优化编译开关",
+   "depends": [],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-owner-minute.service.d/90-bun-jit.conf",
+   "mode": "0644",
+   "sha256": "c95c52cfdd1586934c4bb7b164957461825a79bb98b6b74b254f4d350bb3e08c",
+   "source": "scripts/deploy/bun-jit/90-bun-jit.conf",
+   "group": "Bun 优化编译开关",
+   "depends": [],
+   "previous": []
+  },
+  {
+   "path": "/etc/systemd/system/sck-owner-daily.service.d/90-bun-jit.conf",
+   "mode": "0644",
+   "sha256": "c95c52cfdd1586934c4bb7b164957461825a79bb98b6b74b254f4d350bb3e08c",
+   "source": "scripts/deploy/bun-jit/90-bun-jit.conf",
+   "group": "Bun 优化编译开关",
+   "depends": [],
+   "previous": []
+  },
+  {
    "path": "/usr/local/sbin/sck-delivery-state-backup",
    "mode": "0755",
    "sha256": "5f581336f229ba0086c194b736fcccdb67b1587258170444577fbfcb00f446d2",
@@ -1090,11 +1144,16 @@
   {
    "path": "/opt/surreal-ck-backup/host-config-whitelist.txt",
    "mode": "0644",
-   "sha256": "3a523a701307a9bc20ac2840fbb34193f185203e75cc38e93e6e39fa3707227a",
+   "sha256": "66ff1abde644b87abbe7ea0d53bd068b766d0f2c99fa85ab75001af4c6febd5e",
    "source": "scripts/deploy/host-rebuild/host-config-whitelist.txt",
    "group": "主机配置备份与漂移检查",
    "depends": [],
    "previous": [
+    {
+     "sha256": "3a523a701307a9bc20ac2840fbb34193f185203e75cc38e93e6e39fa3707227a",
+     "commit": "74dad20b466ca10fd668b69a3f1f2fa8a6f23d59",
+     "date": "2026-12-25"
+    },
     {
      "sha256": "cea5198bde5c70260476bfda125a27db6df3194e4f545a7c9a8ef1877cba9e25",
      "commit": "1db35c6ba8a16fab78db579174fcfb29eff97ac1",

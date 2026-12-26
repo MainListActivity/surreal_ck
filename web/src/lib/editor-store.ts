@@ -15,6 +15,7 @@ import type {
   ViewParams,
 } from "@surreal-ck/shared/dto";
 import { toRecordId } from "./record-id";
+import type { CalendarFormatPreview } from "./date-format-preview";
 import type { SurrealConn } from "./surreal";
 import { currentLocale } from "./i18n/locale";
 import { issueFromRuntime, issueFromWriteCause, writeIssueText, type WriteIssue, type WriteSurface } from "./write-issue";
@@ -813,6 +814,38 @@ export function createEditorStore(deps: EditorDeps) {
     return confirmFieldRemoval(plan.token);
   }
 
+  async function planCalendarFormat(key: string, format: string): Promise<CalendarFormatPreview | null> {
+    const active = runtime;
+    if (!active) return null;
+    clearSaveFailure();
+    const result = await active.planCalendarFormat(key, format);
+    if (runtime !== active) return null;
+    if (!result.ok) { failRuntime(result.error, "structure"); emit(); return null; }
+    return result.value;
+  }
+
+  function clearCalendarFormatPreview(): void {
+    runtime?.clearCalendarFormatPreview();
+  }
+
+  async function confirmCalendarFormat(token: string): Promise<boolean> {
+    const active = runtime;
+    if (!active || !state.activeSheetId) return false;
+    state.saving = true;
+    clearSaveFailure();
+    emit();
+    try {
+      const result = await active.confirmCalendarFormat(token);
+      if (runtime !== active) return false;
+      if (!result.ok) { failRuntime(result.error, "structure"); return false; }
+      applyRuntimeSnapshot(active.snapshot);
+      return true;
+    } finally {
+      state.saving = false;
+      emit();
+    }
+  }
+
   async function planFieldRemoval(key: string): Promise<FieldRemovalPlan | null> {
     if (!runtime) return null;
     const result = await runtime.planFieldRemoval(key);
@@ -972,6 +1005,9 @@ export function createEditorStore(deps: EditorDeps) {
     newField,
     addField,
     removeFieldByKey,
+    planCalendarFormat,
+    confirmCalendarFormat,
+    clearCalendarFormatPreview,
     planFieldRemoval,
     confirmFieldRemoval,
     reorderFields,
