@@ -88,11 +88,14 @@ export async function reviewFindingAssignment(conn: SurrealConn, input: {
     if (row.status !== "submitted") throw new Error(editorRuntime().reviewDisabled);
     const findings = recordArray(row.findings);
     if (input.decision === "approve") {
-      const latestRuns = await tx.query<{ id?: unknown; status?: unknown; stale?: unknown; started_at?: unknown }>(
-        "SELECT id, status, stale, started_at FROM data_check_run ORDER BY started_at DESC LIMIT 1",
+      if (!(row.submitted_at instanceof DateTime)) throw new Error(editorRuntime().newCheck);
+      // 使用同一事务中的 datetime 原生精度比较；ISO 文本的可变小数位不是时间排序键。
+      const latestRuns = await tx.query<{ id?: unknown; status?: unknown; stale?: unknown; started_after_submission?: unknown }>(
+        "SELECT id, status, stale, (started_at != NONE AND started_at > $submittedAt) AS started_after_submission FROM data_check_run ORDER BY started_at DESC LIMIT 1",
+        { submittedAt: row.submitted_at },
       );
       const latest = latestRuns[0];
-      if (!latest || latest.status !== "completed" || latest.stale === true || String(latest.started_at) <= String(row.submitted_at ?? "")) {
+      if (!latest || latest.status !== "completed" || latest.stale === true || latest.started_after_submission !== true) {
         throw new Error(editorRuntime().newCheck);
       }
       const remaining = await tx.query<{ id?: unknown }>(
