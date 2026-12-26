@@ -26,6 +26,7 @@
     onready?: (startup: InitialStartup, current: () => boolean, stale: () => void) => void;
   } = $props();
 
+  let loginHref = $state("/auth/login");
   let error = $state<string | null>(null);
   let temporarilyUnavailable = $state(false);
   let embeddedDone = $state(false);
@@ -199,6 +200,9 @@
       return;
     }
 
+    if (result.activationRetry !== undefined) {
+      loginHref = "/auth/login#activated=" + encodeURIComponent(result.activationRetry);
+    }
     temporarilyUnavailable = result.temporarilyUnavailable === true;
     if (isFramed()) {
       postAuthEmbedMessage({
@@ -245,7 +249,7 @@
       {#if !isFramed()}<div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>{/if}
       <h1>{copy.callbackFailed}</h1>
       <p class="message">{signInErrorText(error, language, copy, temporarilyUnavailable)}</p>
-      <a href="/auth/login" referrerpolicy="no-referrer">{copy.backToLogin}</a>
+      <a href={loginHref} referrerpolicy="no-referrer">{copy.backToLogin}</a>
       {#if hostedProviderLink("status")}<a href={hostedProviderLink("status")} target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a>{/if}
     {:else if picker}
       <div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>
