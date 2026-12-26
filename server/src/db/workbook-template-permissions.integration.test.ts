@@ -48,7 +48,7 @@ describe("workbook_template SurrealDB access contract", () => {
     `).collect();
 
     const scripts = await loadTemplateScripts();
-    for (const name of ["011-workbook-template.surql", "012-workbook-template-package.surql", "016-template-quick-tasks.surql",
+    for (const name of ["011-workbook-template.surql", "012-workbook-template-package.surql", "014-template-sample-data.surql", "016-template-quick-tasks.surql",
       "063-template-flexible-array-elements.surql", "068-template-column-flexibility.surql", "093-casework-display-metadata.surql"]) {
       const script = scripts.find((candidate) => candidate.name === name);
       if (!script) throw new Error(`missing workspace migration: ${name}`);

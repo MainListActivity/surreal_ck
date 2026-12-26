@@ -48,7 +48,7 @@ describe("SurrealDB 3.2.3 DDL + DML transaction contract", () => {
 
     const rolledBack = await db.beginTransaction();
     await rolledBack.query(`DEFINE FIELD amount ON ${dataTable} TYPE option<number>`).collect();
-    await expect(rolledBack.insert(new Table(dataTable), { name: "bad", amount: "wrong" })).rejects.toThrow();
+    await expect((async () => await rolledBack.insert(new Table(dataTable), { name: "bad", amount: "wrong" }))()).rejects.toThrow();
     await rolledBack.cancel();
 
     const info = await db.query<[Array<{ fields: Record<string, string> }>]>(
