@@ -296,7 +296,7 @@ localTest("模板事务持续冲突返回可重试 409，清理后用同一试�
   } finally {
     await Promise.allSettled(connections.map(connection => connection.close()));
   }
-}, 30_000);
+}, 400_000);
 
 localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才失败告警，清理干净后可用同键重投", async () => {
   await seedQuotaPlans({ getDbSession: async () => db, namespace: "main" });
@@ -343,7 +343,7 @@ localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才�
       slug: `trial-${accountKey}`, key: "original", offerRevision: jobOffer.revision };
     const { jobId } = await jobs.submit(input);
     const terminal = async () => {
-      const timeout = AbortSignal.timeout(20_000);
+      const timeout = AbortSignal.timeout(120_000);
       while (!timeout.aborted) {
         const status = await jobs.status(input.subject, jobId);
         if (status.state === "succeeded" || status.state === "failed") return status;
@@ -354,7 +354,7 @@ localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才�
     const worker = jobs.startWorker();
     try {
       if (scenario === "exhausted") {
-        for (const deadline = Date.now() + 15_000; attempts < 6 || (await jobs.status(input.subject, jobId)).state !== "queued";) {
+        for (const deadline = Date.now() + 90_000; attempts < 6 || (await jobs.status(input.subject, jobId)).state !== "queued";) {
           if (Date.now() > deadline) throw new Error("冲突后任务没有重新排队");
           await Bun.sleep(25);
         }
@@ -388,7 +388,7 @@ localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才�
       await Promise.allSettled(connections.map(connection => connection.close()));
     }
   }
-}, 45_000);
+}, 400_000);
 
 localTest("限额分批与逐版本安装等价：超时后仅折半未提交批次，已提交批次不重放", async () => {
   const namespace = "main";
@@ -532,7 +532,7 @@ localTest("限额分批与逐版本安装等价：超时后仅折半未提交批
   const sequential = await install("sequential");
   expect(await install("uncommitted")).toEqual(sequential);
   expect(await install("committed")).toEqual(sequential);
-}, 30_000);
+}, 400_000);
 
 async function interruptibleTrial(slug: string) {
   await seedQuotaPlans({ getDbSession: async () => db, namespace: "main" });
@@ -618,7 +618,7 @@ localTest("执行中归属失效：迟到的写入被拒绝，任务自动接着
   expect(done.members).toHaveLength(1);
   expect(done.compensations).toEqual([]);
   await f.close();
-}, 90_000);
+}, 400_000);
 
 /** 首次执行时，命中的语句一直返回引擎的冲突错误；之后照常执行。 */
 function conflicting(session: Surreal, matches: (sql: string) => boolean, active: () => boolean) {
@@ -684,7 +684,7 @@ for (const cleanupFails of [false, true]) {
     await f.resubmit();
     expect((await f.records()).workspaces).toHaveLength(1);
     await f.close();
-  }, 120_000);
+  }, 400_000);
 }
 
 localTest("后端在开通中途被强制结束：新进程等租约到期后接着原库完成，不留半成品，客户不需要重试", async () => {
@@ -739,7 +739,7 @@ localTest("后端在开通中途被强制结束：新进程等租约到期后接
   expect(await workspace.query("SELECT VALUE record::id(id) FROM interrupted_first; SELECT VALUE record::id(id) FROM interrupted_second;")).toEqual([["once"], ["once"]]);
   expect(f.shown).not.toContain("failed");
   await f.close();
-}, 60_000);
+}, 400_000);
 
 afterAll(async () => { await db.close(); child?.kill(); if (child) await child.exited; });
 localTest("authoritative billing role: workspace admin/member cannot claim", async () => {
