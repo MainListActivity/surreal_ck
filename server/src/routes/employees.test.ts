@@ -197,6 +197,13 @@ describe("POST /api/workspaces/:slug/employees/:key/:action", () => {
     expect((await missing.fetch(post("/api/workspaces/acme/employees/ve_ab12/pause"))).status).toBe(404);
   });
 
+  test("退休收据未核实时返回明确的409而非成功",async()=>{
+    const app=appWith(stubLifecycle({kind:"retirement-unverified"}).lifecycle);
+    const result=await app.fetch(post("/api/workspaces/acme/employees/ve_ab12/retire"));
+    expect(result.status).toBe(409);
+    expect(await result.text()).toContain("employee-retirement-unverified");
+  });
+
   test("participant token 对员工状态操作同样 403", async () => {
     const { lifecycle, calls } = stubLifecycle({ kind: "ok", employee: okEmployee, created: false });
     const res = await appWith(lifecycle, participantUser).fetch(
