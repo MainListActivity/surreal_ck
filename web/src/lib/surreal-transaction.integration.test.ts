@@ -47,7 +47,7 @@ describe("SurrealDB 3.2.3 DDL + DML transaction contract", () => {
     expect(committedRows[1][0]?.table_name).toBe(`${dataTable}_committed`);
 
     const rolledBack = await db.beginTransaction();
-    await rolledBack.query(`DEFINE FIELD amount ON ${dataTable} TYPE number`).collect();
+    await rolledBack.query(`DEFINE FIELD amount ON ${dataTable} TYPE option<number>`).collect();
     await expect(rolledBack.insert(new Table(dataTable), { name: "bad", amount: "wrong" })).rejects.toThrow();
     await rolledBack.cancel();
 
