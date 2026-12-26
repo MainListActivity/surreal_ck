@@ -5,6 +5,7 @@
   import Logo from "../../components/Logo.svelte";
   import InviteVerificationHint from "../../components/InviteVerificationHint.svelte";
   import WorkspaceChoiceRows from "../../components/WorkspaceChoiceRows.svelte";
+  import WorkspaceAccessRecovery from "../../components/WorkspaceAccessRecovery.svelte";
   import type { WorkspaceListItem } from "@surreal-ck/shared/dto";
   import { freshSessionToken, handleCallback } from "../../lib/auth";
   import { localeTag } from "../../lib/i18n/locale";
@@ -256,11 +257,14 @@
         {:else if issue === "sessionExpired"}
           <a href="/auth/login" referrerpolicy="no-referrer">{copy.backToLogin}</a>
         {:else}
-          <InviteVerificationHint {language} />
-          <div class="startup-choices" use:pickerReady>
-            <WorkspaceChoiceRows workspaces={rows} labels={workspaceCopy} {checking} onchoose={(slug) => void choose(slug)} />
-          </div>
-          {#if rows.length === 0}<button type="button" class="workspace-recheck"
+          {#if issue === "forbidden"}<WorkspaceAccessRecovery />{/if}
+          {#if issue !== "forbidden" || rows.length > 0}
+            <InviteVerificationHint {language} />
+            <div class="startup-choices" use:pickerReady>
+              <WorkspaceChoiceRows workspaces={rows} labels={workspaceCopy} {checking} onchoose={(slug) => void choose(slug)} />
+            </div>
+          {/if}
+          {#if rows.length === 0 && issue !== "forbidden"}<button type="button" class="workspace-recheck"
             disabled={!canLoadCurrentChoices()} onclick={() => void recheckChoices()}>{issue === "membershipInactive" ? workspaceCopy.otherWorkspaces : workspaceCopy.retryWorkspaceChoices}</button>{/if}
         {/if}
       </div>

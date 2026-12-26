@@ -7,6 +7,7 @@
   import LazyScreen from "./components/LazyScreen.svelte";
   import QuotaToast from "./components/quota/QuotaToast.svelte";
   import WorkspaceTrialReminder from "./components/quota/WorkspaceTrialReminder.svelte";
+  import WorkspaceAccessRecovery from "./components/WorkspaceAccessRecovery.svelte";
   import { onMount, untrack } from "svelte";
   import type { InitialWorkspaces } from "./lib/initial-workspaces";
   import type { InitialStartup } from "./lib/startup-workspace";
@@ -192,6 +193,11 @@
     }
     if (!result.ok) {
       // 账号无任何 workspace 不是连接错误：交给 NoWorkspaceScreen 引导创建 / 提示邀请。
+      if (result.reason === "none" && slug !== undefined) {
+        wsState = "error";
+        wsError = { key: "workspaceForbidden" };
+        return;
+      }
       if (result.reason === "none") {
         wsCanCreate = result.canCreate;
         wsState = "empty";
@@ -328,7 +334,7 @@
       <button type="button" onclick={() => window.location.reload()}>{shellCopy.reloadPage}</button>
     {:else}
       <p>{shellCopy.workspaceForbidden}</p>
-      <button type="button" onclick={() => window.location.replace("/")}>{shellCopy.pages.back}</button>
+      <WorkspaceAccessRecovery />
     {/if}
   </main>
 {:else if route.kind === "login"}
@@ -459,7 +465,8 @@
   {:else if wsState === "error"}
     <main class="loading" lang={shellLang} aria-live="polite">
       <p>{wsErrorText}</p>
-      <button type="button" onclick={() => void logout()}>{shellCopy.signInAgain}</button>
+      {#if wsError?.key === "workspaceForbidden"}<WorkspaceAccessRecovery />
+      {:else}<button type="button" onclick={() => void logout()}>{shellCopy.signInAgain}</button>{/if}
     </main>
   {:else if route.kind === "editor"}
     {@const r = route}
