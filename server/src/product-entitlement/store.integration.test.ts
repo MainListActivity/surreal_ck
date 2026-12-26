@@ -11,8 +11,17 @@ import { env, overrideEnv } from "../env";
 import { ProductEntitlementService } from "./service";
 import { SurrealProductEntitlementStore } from "./store";
 
+import { Hono } from "hono";
+import type { MiddlewareHandler } from "hono";
+import type { PlatformOperatorCapability } from "@surreal-ck/shared/native-quota";
+import type { AppBindings } from "../hono-types";
+import { createProductEntitlementRoutes } from "../routes/product-entitlement";
+import { handleError } from "../middleware/error";
+import { HttpError } from "../http-error";
+
 const enabled = process.env.RUN_LOCAL_SURREALDB_PRODUCT_ENTITLEMENT_TESTS === "1";
 const localTest = test.skipIf(!enabled);
+const testTiKV = process.env.SURREAL_PRODUCT_PUBLICATION_TIKV === "1";
 let endpoint = "";
 let processHandle: ReturnType<typeof Bun.spawn> | null = null;
 const sessions: Surreal[] = [];
@@ -40,16 +49,27 @@ async function session(): Promise<Surreal> {
 
 beforeAll(async () => {
   if (!enabled) return;
-  const port = await freePort();
-  endpoint = `ws://127.0.0.1:${port}`;
-  processHandle = Bun.spawn([
-    "surreal", "start", "--no-banner", "--log", "none", "--bind", `127.0.0.1:${port}`,
-    "--user", "root", "--pass", "root", "memory",
-  ], { stdout: "ignore", stderr: "ignore" });
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    const ready = Bun.spawn(["surreal", "is-ready", "--endpoint", endpoint], { stdout: "ignore", stderr: "ignore" });
-    if (await ready.exited === 0) break;
-    await Bun.sleep(100);
+  if (testTiKV) {
+    // 与仓库 CI 排水夹具共用本机隔离入口，严禁把测试连接指向生产。
+    const http = new URL(process.env.SURREAL_PROVISIONING_TIKV_HTTP ?? "http://127.0.0.1:18099");
+    if (http.protocol !== "http:" || http.hostname !== "127.0.0.1") throw new Error("Expected local TiKV fixture");
+    const capability = await fetch(new URL("/capabilities", http), { redirect: "error" });
+    if (!capability.ok) throw new Error("Local TiKV fixture is unavailable");
+    const { storage } = await capability.json() as { storage?: { backend?: string; ready?: boolean } };
+    if (storage?.backend !== "tikv" || storage.ready !== true) throw new Error("Expected ready TiKV fixture");
+    endpoint = http.origin.replace(/^http/, "ws");
+  } else {
+    const port = await freePort();
+    endpoint = `ws://127.0.0.1:${port}`;
+    processHandle = Bun.spawn([
+      process.env.SURREAL_BINARY ?? "surreal", "start", "--no-banner", "--log", "none", "--bind", `127.0.0.1:${port}`,
+      "--user", "root", "--pass", "root", "memory",
+    ], { stdout: "ignore", stderr: "ignore" });
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const ready = Bun.spawn([process.env.SURREAL_BINARY ?? "surreal", "is-ready", "--endpoint", endpoint], { stdout: "ignore", stderr: "ignore" });
+      if (await ready.exited === 0) break;
+      await Bun.sleep(100);
+    }
   }
   const root = await session();
   await ensureSystemSchema(root, { namespace: "main" });
@@ -69,13 +89,327 @@ beforeAll(async () => {
     CREATE quota_subscription_item:team SET subscription = quota_subscription:team, workspace = workspace:team, plan_revision = quota_plan_revision:fixture,
       revision = 1, status = "active", effective_from = <datetime>"2026-09-01T00:00:00.000Z", effective_until = <datetime>"2026-10-01T00:00:00.000Z", correlation_id = "fixture-item";
   `).collect();
-});
+}, testTiKV ? 120_000 : 60_000);
 
 afterAll(async () => {
   await Promise.all(sessions.map((db) => db.close()));
   processHandle?.kill();
   if (processHandle) await processHandle.exited;
 });
+
+type PublishInput = Parameters<ProductEntitlementService["publishRevision"]>[1];
+function body(planKey: string, revision: number, key: string): PublishInput {
+  return { planKey, displayName: "合成产品", revision, resourceTemplateId: "quota_plan_revision:fixture",
+    collections: [{ key: `${planKey}_core`, label: "合成集合" }], actions: ["browse", "search", "read"],
+    aiActions: ["research"], features: [{ key: "audit_export", enabled: revision === 1, limit: null }],
+    reason: "本地合成一致性回归", idempotencyKey: key };
+}
+function appFor(db: Surreal, store = new SurrealProductEntitlementStore(async () => db, "main")) {
+  const requireOperator = (capability?: PlatformOperatorCapability): MiddlewareHandler<AppBindings> => async (c, next) => {
+    // 使用夹具已登记的真实能力，认证入口由合成身份代替；授权、路由校验及业务写入都走原实现。
+    const [capabilities] = await db.query<[PlatformOperatorCapability[]]>(`
+       SELECT VALUE capability FROM platform_operator_capability WHERE operator = platform_operator:ops AND status = "active";
+    `).collect();
+    if (capability && !capabilities.includes(capability)) throw new HttpError(403, "platform-operator-capability", "fixture denied");
+    c.set("platformOperator", { subject: "ops", capabilities });
+    await next();
+  };
+  return new Hono<AppBindings>().route("/", createProductEntitlementRoutes({
+    service: new ProductEntitlementService(store), requireOperator,
+  })).onError(handleError);
+}
+async function publish(app: ReturnType<typeof appFor>, input: PublishInput) {
+  return app.request("/api/ops/product-entitlements/revisions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) });
+}
+async function publicationState(db: Surreal, planKey: string, key: string) {
+  const [plan, versions, audits] = await db.query<[
+    Array<{ id: unknown; active_revision?: unknown; active_number?: number }>,
+    Array<{ revision: number; content_template: unknown; ai_template: unknown; feature_template: unknown }>,
+    Array<{ product_plan_revision?: unknown }>
+  ]>(`
+    SELECT id, active_revision, active_revision.revision AS active_number FROM product_plan WHERE plan_key=$planKey;
+    SELECT revision, content_template, ai_template, feature_template FROM product_plan_revision WHERE plan.plan_key=$planKey ORDER BY revision;
+    SELECT product_plan_revision FROM product_entitlement_audit WHERE actor_subject="ops" AND idempotency_key=$key;
+  `, { planKey, key }).collect();
+  return { plan, versions, audits };
+}
+async function templateCount(db: Surreal) {
+  const [content, ai, feature] = await db.query<[unknown[], unknown[], unknown[]]>(`
+    SELECT VALUE id FROM content_template_revision WHERE created_by_subject="ops";
+    SELECT VALUE id FROM ai_template_revision WHERE created_by_subject="ops";
+    SELECT VALUE id FROM feature_template_revision WHERE created_by_subject="ops";
+  `).collect();
+  return [content.length, ai.length, feature.length];
+}
+
+localTest("产品版本发布一致性：审计与生效版本同一提交", async () => {
+  const db = await session();
+  const app = appFor(db);
+  const key = "fixture-audit-denial-002";
+  const planKey = "fixture_atomic_audit";
+  expect((await publish(app, body(planKey, 1, "fixture-audit-seed-001"))).status).toBe(201);
+  const before = await publicationState(db, planKey, key);
+  const baselineTemplates = await templateCount(db);
+  expect(before.plan[0]?.active_number).toBe(1);
+  expect(before.versions).toHaveLength(1);
+  await db.query(`
+    DEFINE EVENT fixture_publication_audit ON TABLE product_entitlement_audit
+      WHEN $event="CREATE" AND $after.actor_subject="ops" AND $after.idempotency_key="fixture-audit-denial-002"
+      THEN { THROW "synthetic-audit-rejected"; };
+  `).collect();
+  try {
+    const response = await publish(app, body(planKey, 2, key));
+    expect(response.status).toBe(500);
+    expect(await publicationState(db, planKey, key)).toEqual(before);
+    expect(await templateCount(db)).toEqual(baselineTemplates);
+  } finally {
+    await db.query("REMOVE EVENT fixture_publication_audit ON TABLE product_entitlement_audit;").collect();
+  }
+  const retry = await publish(app, body(planKey, 2, key));
+  expect(retry.status).toBe(201);
+  const receipt = await retry.json();
+  const committed = await publicationState(db, planKey, key);
+  expect(committed.plan[0]?.active_number).toBe(2);
+  expect(committed.versions.map(r=>r.revision)).toEqual([1,2]);
+  expect(committed.audits).toHaveLength(1);
+  expect(String(committed.audits[0]?.product_plan_revision)).toBe(receipt.productPlanRevisionId);
+  expect(await templateCount(db)).toEqual(baselineTemplates.map(n=>n+1));
+  const replay = await publish(app, body(planKey, 2, key));
+  expect(replay.status).toBe(201);
+  expect(await replay.json()).toEqual(receipt);
+  expect(await publicationState(db, planKey, key)).toEqual(committed);
+  expect(await templateCount(db)).toEqual(baselineTemplates.map(n=>n+1));
+}, 30_000);
+
+localTest("产品版本发布一致性：模板和版本一起保存", async () => {
+  const db = await session();
+  const app = appFor(db);
+  const planKey = "fixture_atomic_templates";
+  const key = "fixture-revision-denial-001";
+  const counts = await templateCount(db);
+  const initial = await publicationState(db, planKey, key);
+  expect(initial.plan).toHaveLength(0);
+  await db.query(`
+    DEFINE EVENT fixture_publication_revision ON TABLE product_plan_revision
+      WHEN $event="CREATE" AND $after.correlation_id="fixture-revision-denial-001" THEN {
+        THROW "synthetic-revision-rejected";
+      };
+  `).collect();
+  try {
+    const response = await publish(app, body(planKey, 1, key));
+    expect(response.status).toBe(500);
+    expect(await publicationState(db, planKey, key)).toEqual(initial);
+    expect(await templateCount(db)).toEqual(counts);
+    const [collections] = await db.query<[unknown[]]>(
+      "SELECT VALUE id FROM content_collection WHERE collection_key=$key;", { key: `${planKey}_core` },
+    ).collect();
+    expect(collections).toHaveLength(0);
+  } finally {
+    await db.query("REMOVE EVENT fixture_publication_revision ON TABLE product_plan_revision;").collect();
+  }
+  expect((await publish(app, body(planKey, 1, key))).status).toBe(201);
+  const final = await publicationState(db, planKey, key);
+  expect(final.plan[0]?.active_number).toBe(1);
+  expect(final.versions).toHaveLength(1);
+  expect(final.audits).toHaveLength(1);
+  expect(await templateCount(db)).toEqual(counts.map(n=>n+1));
+}, 30_000);
+
+async function assertRootPublicationContract(db: Surreal) {
+  const planKey = "fixture_atomic_root_session";
+  const key = "fixture-root-publication-001";
+  const input = body(planKey, 1, key);
+  const counts = await templateCount(db);
+  const initial = await publicationState(db, planKey, key);
+  expect(initial.plan).toHaveLength(0);
+  // app.ts 的生产 wiring 同样不传入 session factory，使用真实 root manager 的独立作用域。
+  const app = appFor(db, new SurrealProductEntitlementStore());
+  await db.query(`
+    DEFINE EVENT fixture_root_publication ON TABLE product_entitlement_audit
+      WHEN $event="CREATE" AND $after.idempotency_key="fixture-root-publication-001" THEN {
+        THROW "synthetic-root-publication-rejected";
+      };
+  `).collect();
+  try {
+    expect((await publish(app, input)).status).toBe(500);
+    expect(await publicationState(db, planKey, key)).toEqual(initial);
+    expect(await templateCount(db)).toEqual(counts);
+  } finally {
+    await db.query("REMOVE EVENT fixture_root_publication ON TABLE product_entitlement_audit;").collect();
+  }
+  const result = await publish(app, input);
+  expect(result.status).toBe(201);
+  const receipt = await result.json();
+  const committed = await publicationState(db, planKey, key);
+  expect(committed.plan[0]?.active_number).toBe(1);
+  expect(committed.versions).toHaveLength(1);
+  expect(committed.audits).toHaveLength(1);
+  expect(String(committed.audits[0]?.product_plan_revision)).toBe(receipt.productPlanRevisionId);
+  expect(await templateCount(db)).toEqual(counts.map(n=>n+1));
+  const replay = await publish(app, input);
+  expect(replay.status).toBe(201);
+  expect(await replay.json()).toEqual(receipt);
+  expect(await publicationState(db, planKey, key)).toEqual(committed);
+}
+
+async function concurrentlyPublish(dbA: Surreal, dbB: Surreal, inputA: PublishInput, inputB: PublishInput) {
+  let participants = 0;
+  let release!: () => void;
+  const bothRead = new Promise<void>(resolve => { release = resolve; });
+  function coordinatedStore(db: Surreal) {
+    let observed = false;
+    return new SurrealProductEntitlementStore(async () => ({
+      query: async (sql, params) => db.query(sql, params).collect(),
+      async beginTransaction() {
+        const tx = await db.beginTransaction();
+        return {
+          async query(sql, params) {
+            const actual = await tx.query(sql, params).collect();
+            if (!observed && sql.includes("FROM product_entitlement_audit") && params?.idempotencyKey === inputA.idempotencyKey) {
+              observed = true;
+              expect(actual).toEqual([[]]);
+              if (++participants === 2) release();
+              await bothRead;
+            }
+            return actual;
+          },
+          commit: () => tx.commit(),
+          cancel: () => tx.cancel(),
+        };
+      },
+    }), "main");
+  }
+  const responses = await Promise.all([
+    publish(appFor(dbA, coordinatedStore(dbA)), inputA),
+    publish(appFor(dbB, coordinatedStore(dbB)), inputB),
+  ]);
+  expect(participants).toBe(2);
+  return responses;
+}
+
+localTest("产品版本发布一致性：同请求键并发内容不同", async () => {
+  const db = await session();
+  const a = await session();
+  const b = await session();
+  const key = "fixture-same-key-concurrent-001";
+  const planA = "fixture_atomic_concurrent_a";
+  const planB = "fixture_atomic_concurrent_b";
+  const counts = await templateCount(db);
+  const results = await concurrentlyPublish(a,b,body(planA,1,key),body(planB,1,key));
+  expect(results.map(r=>r.status).sort((x,y)=>x-y)).toEqual([201,409]);
+  const afterA = await publicationState(db,planA,key);
+  const afterB = await publicationState(db,planB,key);
+  const winner = results[0]?.status === 201 ? afterA : afterB;
+  const loser = results[0]?.status === 201 ? afterB : afterA;
+  expect(winner.plan[0]?.active_number).toBe(1);
+  expect(winner.versions).toHaveLength(1);
+  expect(winner.audits).toHaveLength(1);
+  expect(String(winner.plan[0]?.active_revision)).toBe(String(winner.audits[0]?.product_plan_revision));
+  expect(loser.plan).toHaveLength(0);
+  expect(loser.versions).toHaveLength(0);
+  expect(await templateCount(db)).toEqual(counts.map(n=>n+1));
+  const loserPlan = results[0]?.status === 201 ? planB : planA;
+  const [collections] = await db.query<[unknown[]]>(
+    "SELECT VALUE id FROM content_collection WHERE collection_key=$key;",{key:`${loserPlan}_core`},
+  ).collect();
+  expect(collections).toHaveLength(0);
+}, 30_000);
+
+localTest("产品版本发布一致性：同请求键并发内容相同", async () => {
+  const db = await session();
+  const a = await session();
+  const b = await session();
+  const key = "fixture-same-key-identical-001";
+  const planKey = "fixture_atomic_identical";
+  const counts = await templateCount(db);
+  const input = body(planKey,1,key);
+  const results = await concurrentlyPublish(a,b,input,input);
+  expect(results.map(r=>r.status)).toEqual([201,201]);
+  const [first,second] = await Promise.all(results.map(r=>r.json()));
+  expect(first).toEqual(second);
+  const final = await publicationState(db,planKey,key);
+  expect(final.plan).toHaveLength(1);
+  expect(final.versions).toHaveLength(1);
+  expect(final.audits).toHaveLength(1);
+  expect(String(final.plan[0]?.active_revision)).toBe(first.productPlanRevisionId);
+  expect(await templateCount(db)).toEqual(counts.map(n=>n+1));
+}, 30_000);
+
+localTest("产品版本发布一致性：真实数据库提交冲突后的完整重试", async () => {
+  const db = await session();
+  const competitor = await session();
+  const planKey = "fixture_atomic_commit";
+  const key = "fixture-real-commit-conflict-002";
+  expect((await publish(appFor(db),body(planKey,1,"fixture-real-commit-seed-001"))).status).toBe(201);
+  const initial = await publicationState(db,planKey,key);
+  const counts = await templateCount(db);
+  let attempts = 0;
+  let actualConflicts = 0;
+  const store = new SurrealProductEntitlementStore(async () => ({
+    query: async (sql,params) => db.query(sql,params).collect(),
+    async beginTransaction() {
+      const tx = await db.beginTransaction();
+      return {
+        query: async (sql,params) => tx.query(sql,params).collect(),
+        async commit() {
+          if (++attempts !== 1) return tx.commit();
+          // 在同一计划的独立连接真实提交后，首次提交必须由引擎判定冲突。
+          await competitor.query("UPDATE $plan SET display_name = '夹具竞争更新';", {plan:initial.plan[0]!.id}).collect();
+          const error = await tx.commit().then(()=>undefined,(cause: unknown)=>cause);
+          expect(isAtomicConflict(error)).toBe(true);
+          actualConflicts++;
+          expect(await publicationState(competitor,planKey,key)).toEqual(initial);
+          expect(await templateCount(competitor)).toEqual(counts);
+          throw error;
+        },
+        cancel: () => tx.cancel(),
+      };
+    },
+  }),"main");
+  expect((await publish(appFor(db,store),body(planKey,2,key))).status).toBe(201);
+  expect(attempts).toBe(2);
+  expect(actualConflicts).toBe(1);
+  const final = await publicationState(db,planKey,key);
+  expect(final.plan[0]?.active_number).toBe(2);
+  expect(final.versions).toHaveLength(2);
+  expect(final.audits).toHaveLength(1);
+  expect(await templateCount(db)).toEqual(counts.map(n=>n+1));
+}, 30_000);
+
+localTest("产品版本发布一致性：提交响应未知时凭同键读回", async () => {
+  const db = await session();
+  const planKey = "fixture_atomic_reply";
+  const key = "fixture-unknown-publish-reply-001";
+  const counts = await templateCount(db);
+  let attempts = 0;
+  const store = new SurrealProductEntitlementStore(async () => ({
+    query: async (sql,params) => db.query(sql,params).collect(),
+    async beginTransaction() {
+      const tx = await db.beginTransaction();
+      return {
+        query: async (sql,params) => tx.query(sql,params).collect(),
+        async commit() {
+          attempts++;
+          await tx.commit();
+          // 仅丢弃真实成功提交的驱动回执，不伪造存储结果。
+          throw new Error("synthetic publication reply unavailable");
+        },
+        cancel: () => tx.cancel(),
+      };
+    },
+  }),"main");
+  const original = await publish(appFor(db,store),body(planKey,1,key));
+  expect(original.status).toBe(500);
+  expect(attempts).toBe(1);
+  const committed = await publicationState(db,planKey,key);
+  expect(committed.plan[0]?.active_number).toBe(1);
+  expect(committed.audits).toHaveLength(1);
+  const replay = await publish(appFor(db),body(planKey,1,key));
+  expect(replay.status).toBe(201);
+  expect(await replay.json()).toEqual({productPlanRevisionId:String(committed.plan[0]?.active_revision)});
+  expect(await publicationState(db,planKey,key)).toEqual(committed);
+  expect(await templateCount(db)).toEqual(counts.map(n=>n+1));
+}, 30_000);
 
 describe("product entitlement surreal store", () => {
   localTest("订阅重算仅在权益指针变动时写审计", async () => {
@@ -175,6 +509,8 @@ describe("product entitlement surreal store", () => {
       } finally {
         patchedFork.mockRestore();
       }
+      // 使用刚刚恢复的真实作用域会话；与本用例共用一次根连接生命周期。
+      await assertRootPublicationContract(fixture);
     } finally {
       await closeRootConnection();
       overrideEnv(previousEnv);

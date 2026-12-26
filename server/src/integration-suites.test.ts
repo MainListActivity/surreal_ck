@@ -15,7 +15,7 @@ const SUITES: Record<string, number> = {
   "server/src/ai-allowance/service": 7,
   "server/src/quota/control-plane-store": 4,
   "server/src/quota/subscription-cascade": 6,
-  "server/src/product-entitlement/store": 5,
+  "server/src/product-entitlement/store": 11,
   "server/src/invitations/invite-store": 4,
   "server/src/db/workbook-template-permissions": 2,
   "server/src/db/workbook-trash": 2,
