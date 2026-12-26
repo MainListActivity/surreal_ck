@@ -568,12 +568,14 @@ async function interruptibleTrial(slug: string) {
     UPDATE pro_trial_claim SET lease_until = time::now() - 1s WHERE slug = $slug AND lease_until != NONE;
     UPDATE pro_trial_job SET available_at = time::now() - 1s WHERE slug = $slug AND state INSIDE ["queued", "running"];`, { slug });
   const records = async () => {
+    // operation 由 SDK 的编号写法生成，与 SQL 里转成文字的写法不同，必须用同一种写法比较。
+    const [claimIds] = await db.query<[unknown[]]>("SELECT VALUE id FROM pro_trial_claim WHERE slug = $slug;", { slug });
     const [workspaces, members, claims, compensations, info] = await db.query<[Array<{ db_name: string; status: string }>, unknown[], unknown[], unknown[], { databases: Record<string, unknown> }]>(`
       SELECT db_name, status, provisioning_stage FROM workspace WHERE slug = $slug;
       SELECT id FROM user_workspace_index WHERE workspace.slug = $slug;
       SELECT state, started_at, ends_at FROM pro_trial_claim WHERE slug = $slug;
-      SELECT id FROM workspace_provisioning_compensation WHERE operation = (SELECT VALUE <string>id FROM pro_trial_claim WHERE slug = $slug)[0];
-      INFO FOR NS;`, { slug });
+      SELECT id FROM workspace_provisioning_compensation WHERE operation INSIDE $operations;
+      INFO FOR NS;`, { slug, operations: claimIds.map(String) });
     return { workspaces, members, claims, compensations, databases: Object.keys(info.databases) };
   };
   const connections: Surreal[] = [];
