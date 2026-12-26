@@ -41,6 +41,7 @@ export async function retryAtomicConflict<T>(
   timeoutMs?: number,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const diagStart = performance.now(); const diagStack = new Error().stack?.split("\n").slice(2, 5).map(s => s.trim().replace(/\(.*\/src\//, "(")).join(" < ");
   let timeout: AtomicConflictTimeout | undefined;
   const deadline = timeoutMs === undefined ? undefined : new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
@@ -56,6 +57,7 @@ export async function retryAtomicConflict<T>(
         const operation = run();
         return await (deadline ? Promise.race([operation, deadline]) : operation);
       } catch (error) {
+        console.warn("[diag-conflict]", JSON.stringify({ attempt, maxAttempts, at: new Date().toISOString(), ms: Math.round(performance.now() - diagStart), atomic: isAtomicConflict(error), message: String(error).slice(0, 300), stack: diagStack }));
         if (timeout || attempt >= maxAttempts || (!isAtomicConflict(error) && !wasNotExecuted?.(error))) throw error;
         if (isRolledBackCommit(error)) {
           rolledBack += 1;
