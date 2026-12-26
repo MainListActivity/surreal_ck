@@ -2,7 +2,9 @@ import { test, expect } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { fixturePage } from "../fixture/runtime-config";
 
+const documentHtml = fixturePage("https://fixture.invalid", '<script type="module" src="/fixture.js"></script>');
 let js = "";
 test.beforeAll(async () => {
   const root = fileURLToPath(new URL("../../..", import.meta.url));
@@ -33,13 +35,13 @@ test.beforeAll(async () => {
 });
 
 test("real LoginRoute, same tab: three redirects, sticky fourth, manual retry and switch", async ({page})=>{
-  const login="http://fixture.invalid/auth/login"; let attempts=0;
+  const login="https://fixture.invalid/auth/login"; let attempts=0;
   await page.route("**/*",route=>{
     const url=new URL(route.request().url());
-    if(url.origin!=="http://fixture.invalid") return route.abort();
+    if(url.origin!=="https://fixture.invalid") return route.abort();
     if(url.pathname==="/fixture.js") return route.fulfill({contentType:"text/javascript",body:js});
     if(url.pathname==="/synthetic-idp") {attempts++;return route.fulfill({contentType:"text/html",body:"done"});}
-    if(url.pathname==="/auth/login") return route.fulfill({contentType:"text/html",body:'<body><script type="module" src="/fixture.js"></script></body>'});
+    if(url.pathname==="/auth/login") return route.fulfill({contentType:"text/html",body:documentHtml});
     return route.fulfill({contentType:"text/html",body:"isolated"});
   });
   for(let i=0;i<3;i++){await page.goto(login);await page.waitForURL("**/synthetic-idp");}
@@ -54,21 +56,21 @@ test("real LoginRoute, same tab: three redirects, sticky fourth, manual retry an
   await expect(page).toHaveURL(login+"?switchAccount=1");
   expect(await page.evaluate(()=>sessionStorage.getItem("fixture-switch-cleaned"))).toBe("1");
   if(await page.evaluate(()=>"credentialless" in HTMLIFrameElement.prototype)) {
-    await expect(page.locator("iframe")).toHaveAttribute("src","http://fixture.invalid/synthetic-switch");
+    await expect(page.locator("iframe")).toHaveAttribute("src","https://fixture.invalid/synthetic-switch");
   } else {await expect(page.locator("input[type=url]")).toBeVisible();}
   expect(attempts).toBe(4);
 });
 
 test("pending redirect: manual retry reloads the login document without replaying a callback", async ({ page }) => {
-  const login = "http://fixture.invalid/auth/login?slow=1&lang=zh";
+  const login = "https://fixture.invalid/auth/login?slow=1&lang=zh";
   let loads = 0;
   const other: string[] = [];
   await page.route("**/*", route => {
     const url = route.request().url();
-    if (url === "http://fixture.invalid/fixture.js") return route.fulfill({ contentType: "text/javascript", body: js });
+    if (url === "https://fixture.invalid/fixture.js") return route.fulfill({ contentType: "text/javascript", body: js });
     if (url === login) {
       loads++;
-      return route.fulfill({ contentType: "text/html", body: '<body><script type="module" src="/fixture.js"></script></body>' });
+      return route.fulfill({ contentType: "text/html", body: documentHtml });
     }
     if (route.request().resourceType() !== "image") other.push(url);
     return route.abort();
