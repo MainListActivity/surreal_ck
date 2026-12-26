@@ -8,8 +8,8 @@ export const PROVISIONING_REPAIR_MESSAGE = "旧版未完成的工作区需由运
 
 /** 数据库给出的冲突原文，只写日志，不返回客户端。 */
 export function conflictReason(error: unknown): string {
-  while (error instanceof Error && error.cause instanceof Error) error = error.cause;
-  return (error instanceof Error ? error.message : String(error)).slice(0, 500);
+  while (error instanceof Error && error.cause) error = error.cause;
+  return (error instanceof Error ? error.message : JSON.stringify(error) ?? String(error)).slice(0, 500);
 }
 
 export class WorkspaceProvisioningConflict extends Error {
