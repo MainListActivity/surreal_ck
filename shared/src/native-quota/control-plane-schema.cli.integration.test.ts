@@ -226,7 +226,7 @@ const compiledRule = `{
       `));
       const legacyEligibility = "SELECT * FROM ONLY pro_trial_eligibility:legacy_trial;";
       const before = JSON.parse(await runSurrealCli(legacyEligibility));
-      expect(await applyPendingMigrations(migrations)).toBe(13);
+      expect(await applyPendingMigrations(migrations)).toBe(migrations.length - 75);
       expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
         .toEqual([[migrations.at(-1)!.version]]);
       expect(JSON.parse(await runSurrealCli(legacyEligibility))).toEqual(before);
