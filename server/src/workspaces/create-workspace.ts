@@ -40,7 +40,7 @@ import {
   type ProvisioningWorkspaceRecord,
 } from "./provisioning-saga";
 import { evaluateWorkspaceScopeGate } from "./scope-gate";
-import { WORKSPACE_QUOTA_DEFINITION_FAILED, PROVISIONING_REPAIR_MESSAGE, WORKSPACE_PROVISIONING_REPAIR, WorkspaceProvisioningConflict } from "./provisioning-conflict";
+import { WORKSPACE_QUOTA_DEFINITION_FAILED, PROVISIONING_REPAIR_MESSAGE, WORKSPACE_PROVISIONING_REPAIR, WorkspaceProvisioningConflict, WorkspaceProvisioningOwnershipLost } from "./provisioning-conflict";
 import { ProvisioningBudget } from "./provisioning-budget";
 import { PROVISIONING_LEASE_TTL_SQL, serializeProvisioningQueries, startProvisioningHeartbeat } from "./provisioning-lease";
 import { runTrialDeliveryStage, trialStageQuery, TrialDeliveryStageError } from "./pro-trial-delivery-stage";
@@ -325,6 +325,19 @@ function fenceParams(ownership: ProvisioningExecution) {
   };
 }
 
+/** 归属失效时逐项记录判定条件：全部成立说明围栏误报，否则能看出是到期还是被接手。只读，失败不影响原结果。 */
+async function reportOwnershipLoss(systemDb: CreateWorkspaceClient, workspace: ProvisioningWorkspaceRecord, ownership: ProvisioningExecution): Promise<void> {
+  const facts = await systemDb.query(`
+    SELECT status, provisioning_stage AS stage, provisioning_operation = $operation AS same_operation,
+      provisioning_execution = $execution AS same_execution, provisioning_lease_until > time::now() AS lease_valid,
+      <string>provisioning_lease_until AS lease_until, <string>time::now() AS checked_at,
+      $trialClaim = NONE OR (SELECT VALUE lease = $trialLease AND lease_until > time::now() AND state = "provisioning"
+        FROM ONLY $trialClaim) AS trial_owned
+    FROM ONLY $workspace;`, { ...fenceParams(ownership), workspace: workspace.id })
+    .then(firstRow, () => "unavailable");
+  console.warn("[provisioning] ownership lost", { dbName: workspace.dbName, facts: facts ?? "missing" });
+}
+
 function assertProvisioningOwnership(systemDb: CreateWorkspaceClient, workspace: ProvisioningWorkspaceRecord, ownership: ProvisioningExecution) {
   return runProvisioningTransaction(systemDb, `
     BEGIN TRANSACTION;
@@ -573,7 +586,7 @@ function createSurrealControlPlane(
           COMMIT TRANSACTION;
         `, { ...fence, workspace: workspace.id });
         const row = transactionRow(result);
-        if (!row) throw new WorkspaceProvisioningConflict(new Error("workspace-provisioning-in-progress"));
+        if (!row) throw new WorkspaceProvisioningOwnershipLost(new Error("workspace-provisioning-in-progress"));
         return { kind: "reserved", workspace: provisioningWorkspaceFromRow(row, fallback), resumed: true };
       };
 
@@ -1306,7 +1319,10 @@ export function createWorkspaceCreator(
                 if (workspace && !options.controlPlane && !isFenceLost(cause)) {
                   await releaseProvisioningExecution(systemDb, workspace, ownership);
                 }
-                if (isFenceLost(cause)) throw new WorkspaceProvisioningConflict(cause);
+                if (isFenceLost(cause)) {
+                  if (workspace && !options.controlPlane) await reportOwnershipLoss(systemDb, workspace, ownership);
+                  throw new WorkspaceProvisioningOwnershipLost(cause);
+                }
                 throw cause;
               }
               if (workspace && !options.controlPlane) {

@@ -203,7 +203,6 @@ test("meeting lobby lazily loads roster administration for admins only", async (
   }
 });
 
-
 test("纯日期格式预览取消、失败、重新确认均不误提交", async ({ page, context, baseURL }) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -233,4 +232,24 @@ test("纯日期格式预览取消、失败、重新确认均不误提交", async
   await expect(modal).toHaveCount(0);
   await expect(page.locator("#app")).toHaveAttribute("data-calendar-writes", "1");
   expect(errors).toEqual([]);
+});
+
+test("workspace language is directly available on desktop and mobile and survives reload", async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: "mp_lang", value: "en", url: baseURL! }]);
+  await fixtures(page, baseURL!);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/e2e/mobile.html?home");
+  const desktop = page.locator(".sidebar-language select");
+  await expect(desktop).toBeVisible();
+  await desktop.selectOption("zh");
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+  await page.reload();
+  await expect(desktop).toHaveValue("zh");
+  await page.setViewportSize({ width: 375, height: 812 });
+  const mobile = page.locator(".mobile-language select");
+  await expect(mobile).toBeVisible();
+  await mobile.selectOption("en");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await page.reload();
+  await expect(mobile).toHaveValue("en");
 });

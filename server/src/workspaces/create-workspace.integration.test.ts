@@ -455,25 +455,42 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(await candidates(system)).toEqual([]);
   }, 480_000);
 
+  localTest("迁移已提交而检查点未写入时中断：正式模板逐条重跑后仍能完成开通", async () => {
+    let previous: { sql: string; params?: Record<string, unknown> } | undefined;
+    const replayed: number[] = [];
+    const result = await createWorkspaceCreator({
+      namespace, generateId: () => "replayed_templates", loadTemplatePackScripts: async () => [],
+      async getDbSession(database, ns) {
+        const db = await getDbSession(database, ns);
+        if (database === "_system") return db;
+        return { async query(sql, params) {
+          const checkpoint = sql.includes("UPSERT schema_version:current") && !/^\s*(?:DEFINE|ALTER|REMOVE)\b/mu.test(sql);
+          // 单独执行的迁移与检查点是两笔事务；写检查点前把迁移再执行一遍，等同于在两者之间中断后恢复。
+          if (checkpoint && previous) {
+            await db.query(previous.sql, previous.params);
+            replayed.push(Number(params?.version));
+          }
+          if (sql.includes("UPSERT schema_version:current")) previous = undefined;
+          else if (/^\s*(?:DEFINE|ALTER|REMOVE|INSERT|UPDATE(?! \$))\b/mu.test(sql)) previous = { sql, params };
+          return await db.query(sql, params);
+        } };
+      },
+    }).createWorkspace(manual("replayed-templates"));
+    expect(result).toMatchObject({ kind: "created", dbName: "ws_replayed_templates" });
+    expect(replayed).toContain(1);
+    expect(replayed).toContain(84);
+    expect(replayed).toContain(WORKSPACE_TEMPLATE_VERSION);
+  }, 180_000);
+
   test.skipIf(!RUN_INTEGRATION || !testTiKV)("真实开通路径先提交 106 字段迁移，再完成 107 workbook 索引", async () => {
-    let id = "";
-    let result: Awaited<ReturnType<ReturnType<typeof createWorkspaceCreator>["createWorkspace"]>> | undefined;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      id = `lifecycle${Date.now().toString(36)}${attempt}`;
-      const creator = createWorkspaceCreator({
-        namespace,
-        generateId: () => id,
-        getDbSession,
-        loadTemplateScripts: () => loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL }),
-        loadTemplatePackScripts: async () => [],
-      });
-      try {
-        result = await creator.createWorkspace(manual(id));
-        if (result.kind === "created") break;
-      } catch (error) {
-        if (attempt === 1) throw error;
-      }
-    }
+    const id = `lifecycle${Date.now().toString(36)}`;
+    const result = await createWorkspaceCreator({
+      namespace,
+      generateId: () => id,
+      getDbSession,
+      loadTemplateScripts: () => loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL }),
+      loadTemplatePackScripts: async () => [],
+    }).createWorkspace(manual(id));
     expect(result).toMatchObject({ kind: "created", dbName: `ws_${id}` });
     const db = sessions.get(`ws_${id}`);
     if (!db) throw new Error("provisioned workspace session missing");

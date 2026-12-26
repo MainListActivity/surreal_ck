@@ -15,11 +15,14 @@ import { fileURLToPath } from "node:url";
 import { NotFoundError, RecordId, Surreal } from "surrealdb";
 import { env } from "../env";
 import { registerPlatformContentSchemaLeaseTests } from "../content/schema-lease.integration-cases";
+import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { ensureSystemSchema } from "./system-schema";
 import { withStartupMigrationLease } from "./startup-migration-lease";
 
 const RUN = process.env.RUN_LOCAL_SURREALDB_MIGRATION_LEASE_TESTS === "1";
 const integrationTest = test.skipIf(!RUN);
+// 各用独立命名空间且互不依赖的长用例，同时跑以缩短时间。
+const independentTest = test.concurrent.skipIf(!RUN);
 const ENDPOINT = process.env.SURREAL_MIGRATION_LEASE_HTTP
   ?? process.env.SURREAL_PROVISIONING_TIKV_HTTP
   ?? "";
@@ -420,7 +423,7 @@ DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
 
 registerPlatformContentSchemaLeaseTests(RUN, ENDPOINT);
 
-integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115/116 补齐后与新建工作区完全一致", async () => {
+independentTest("缺建表语句的旧工作区：发布前比对能拦下，115/116 补齐后与新建工作区完全一致", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const { materializeWorkspaceMigrationSql } = await import("./workspace-migration-execution");
@@ -437,13 +440,14 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
     await session.query(`DEFINE DATABASE ${database}; CREATE workspace SET db_name = $database, slug = $database, name = 'Fixture',
       owner_subject = $database, status = 'active', quota_migration_state = 'cleanup_done';`, { database }).collect();
     await session.use({ namespace, database });
+    // 与正式升级一样整段重做写冲突；脚本内的 LET 跨语句使用，不能拆开执行。
     const executor = { use: (scope: { namespace: string; database: string }) => session.use(scope),
-      query: async (sql: string, params?: Record<string, unknown>) => session.query(sql, params).collect() };
+      query: (sql: string, params?: Record<string, unknown>) => retryAtomicConflict(() => session.query(sql, params).collect()) };
     for (const script of scripts.filter((entry) => entry.version <= version)) {
       const sql = change(script);
       if (!sql) continue;
-      await session.query(await materializeWorkspaceMigrationSql(executor, { ...script, sql })).collect();
-      await session.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version }).collect();
+      await executor.query(await materializeWorkspaceMigrationSql(executor, { ...script, sql }));
+      await executor.query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version });
     }
   };
   // 甲：010 整个没有生效，随后旧版 115 执行到一半。
@@ -514,7 +518,7 @@ integrationTest("缺建表语句的旧工作区：发布前比对能拦下，115
   await expect(db.query("UPDATE enterprise_ledger:kept SET identity_code = '';").collect()).rejects.toThrow();
 }, 900_000);
 
-integrationTest("单个工作区升级失败：只有它转为只读并断开成员连接，其他照常升级；修好后恢复；两个失败则整体停止", async () => {
+independentTest("单个工作区升级失败：只有它转为只读并断开成员连接，其他照常升级；修好后恢复；两个失败则整体停止", async () => {
   const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
   const { migrateAllWorkspaces } = await import("./migration-runner");
   const { materializeWorkspaceMigrationSql } = await import("./workspace-migration-execution");
@@ -531,14 +535,15 @@ integrationTest("单个工作区升级失败：只有它转为只读并断开成
   // 各工作区互不相关，各用一条连接同时建库。
   await Promise.all(names.map(async (database) => {
     const session = await createOrigin(namespace);
+    // 与正式升级一样整段重做写冲突；脚本内的 LET 跨语句使用，不能拆开执行。
     const executor = { use: (scope: { namespace: string; database: string }) => session.use(scope),
-      query: async (sql: string, params?: Record<string, unknown>) => session.query(sql, params).collect() };
+      query: (sql: string, params?: Record<string, unknown>) => retryAtomicConflict(() => session.query(sql, params).collect()) };
     await session.query(`DEFINE DATABASE ${database}; CREATE type::record("workspace", $database) SET db_name = $database, slug = $database,
       name = 'Fixture', owner_subject = $database, status = 'active', quota_migration_state = 'cleanup_done';`, { database }).collect();
     await session.use({ namespace, database });
     // 停在 115：失败时工作区里还没有 117 的写入开关，必须由打标记的步骤补上。
     for (const script of scripts.filter((entry) => entry.version < 116)) {
-      await session.query(await materializeWorkspaceMigrationSql(executor, script)).collect();
+      await executor.query(await materializeWorkspaceMigrationSql(executor, script));
     }
     await session.query(`UPSERT schema_version:current CONTENT { version: 115, applied_at: time::now() };
       UPSERT workspace_write_state:current SET hosted = false;
