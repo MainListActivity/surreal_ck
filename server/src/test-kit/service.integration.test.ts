@@ -34,10 +34,12 @@ import { runProvisioningConvergence } from "../workspaces/provisioning-convergen
 import { sideSuite } from "../../test/side-suite";
 
 const RUN_INTEGRATION = process.env.RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS === "1";
-// 真实建库的续跑用例最慢，且只用自己的邮箱、工作区和库：在独立命名空间里与其余用例同时跑。
-const suite = sideSuite({ file: import.meta.path, namespace: "test_kit_recovery", enabled: RUN_INTEGRATION, timeoutMs: 150_000 });
+// 真实建库的续跑用例最慢，且只用自己的邮箱、工作区和库：分成两份，各在独立命名空间里与其余用例同时跑。
+const suite = sideSuite({
+  file: import.meta.path, namespaces: ["test_kit_recovery", "test_kit_resume"], enabled: RUN_INTEGRATION, timeoutMs: 150_000,
+});
 const localTest = suite.main;
-const NAMESPACE = suite.inside ? "test_kit_recovery" : "main";
+const NAMESPACE = suite.inside ?? "main";
 const surrealBinary = process.env.SURREAL_BINARY ?? "surreal";
 const testTiKV = process.env.SURREAL_TEST_KIT_TIKV === "1";
 
@@ -939,7 +941,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await databases()).not.toContain("ws_kit_conflict");
   });
 
-  suite.side()("employee_trigger 冲突会重试；耗尽后清理开通产物并允许原请求重新提交", async () => {
+  suite.side("test_kit_recovery")("employee_trigger 冲突会重试；耗尽后清理开通产物并允许原请求重新提交", async () => {
     await seedQuotaPlans({ getDbSession: async () => db!, namespace: NAMESPACE });
     for (const name of ["template-once", "template-exhausted"]) {
       const args = provisionArgs(name);
@@ -1026,10 +1028,8 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       if (RUN_INTEGRATION) await seedQuotaPlans({ getDbSession: async () => db!, namespace: NAMESPACE });
     });
 
-    suite.side(8).each([
-      ["no-workspace"], ["reserved"], ["entitlement_resolved"], ["policy_applied"],
-      ["template_applied"], ["owner_seeded"], ["index_ready"], ["completed"],
-    ])("%s：恢复期间旧 reaper 不抢占，激活链接只交付一次", async (stage) => {
+    const title = "%s：恢复期间旧 reaper 不抢占，激活链接只交付一次";
+    const resume = async (stage: string) => {
       const sweep = {
         systemDb: queryClient(), dropDatabase: async () => { throw new Error("recovery must not purge"); },
         cancelIdpProvision: async () => { throw new Error("recovery must not cancel"); }, log: () => {},
@@ -1118,7 +1118,11 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       } finally {
         await Promise.allSettled(connections.map(connection => connection.close()));
       }
-    }, 150_000);
+    };
+    suite.side("test_kit_recovery", 3).each([["no-workspace"], ["reserved"], ["entitlement_resolved"]])(title, resume, 150_000);
+    suite.side("test_kit_resume", 5).each([
+      ["policy_applied"], ["template_applied"], ["owner_seeded"], ["index_ready"], ["completed"],
+    ])(title, resume, 150_000);
   });
 
   localTest("普通运营邀请重启后由后台完成原请求，保留一次性交付；无效输入明确失败", async () => {

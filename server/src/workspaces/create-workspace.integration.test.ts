@@ -41,10 +41,10 @@ const RUN_INTEGRATION =
 const surrealBinary = process.env.SURREAL_BINARY ?? "surreal";
 const testTiKV = process.env.SURREAL_PROVISIONING_TIKV === "1";
 // 新旧安装方式的整库比对最慢，且只看自己建的库：在独立命名空间里与其余用例同时跑。
-const suite = sideSuite({ file: import.meta.path, namespace: "template_parity", enabled: RUN_INTEGRATION && testTiKV, timeoutMs: 60_000 });
+const suite = sideSuite({ file: import.meta.path, namespaces: ["template_parity"], enabled: RUN_INTEGRATION && testTiKV, timeoutMs: 60_000 });
 const localTest = test.skipIf(!RUN_INTEGRATION || suite.inside);
 const tikvTest = suite.main;
-const namespace = suite.inside ? "template_parity" : "main";
+const namespace = suite.inside ?? "main";
 const migrationsUrl = new URL(
   "../../../shared/sql/system/",
   import.meta.url,
@@ -331,7 +331,7 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(await createWorkspaceCreator(creatorOptions).createWorkspace(input)).toMatchObject({ kind: "created" });
   }, 60_000);
 
-  suite.side()("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
+  suite.side("template_parity")("新库与逐条迁移的结构、数据、版本和原生配额一致", async () => {
     const loginIds = new Set<string>();
     const snapshot = async (serial: boolean, id = serial ? "serialtemplate" : "defaulttemplate", pooled?: string) => {
       const name = pooled ?? "ws_" + id;
