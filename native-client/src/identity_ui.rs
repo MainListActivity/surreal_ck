@@ -1187,10 +1187,19 @@ pub(crate) fn enterprise_identity(
                                     member.get_untracked(),
                                 )));
                             })
-                            .px_3()
-                            .py_2()
-                            .rounded(px(8.0))
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .p_2()
+                            .rounded(px(9.))
                             .bg(move || nsh_base::theme().card)
+                            .hover(|s| s.bg(nsh_base::theme().muted))
+                            .transition_colors()
+                            .duration(|| crate::motion::duration(150.))
+                            .child(ui::avatar(
+                                move || member.get().name.chars().take(1).collect(),
+                                40.,
+                            ))
                             .child(text(move || {
                                 let member = member.get();
                                 if member.pending {

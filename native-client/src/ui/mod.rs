@@ -94,15 +94,6 @@ pub fn search_field(value: Signal<String>, placeholder: &'static str) -> impl In
         )
 }
 
-/// 手写桌面入口没有NSH打包器的asset_base，内嵌同一原始SVG以免品牌图消失。
-/// 由原生SVG图像解码器渲染，不使用WebView或网络资源。
-/// 预览入口改用 brand_mark；正式更新门闩仍使用此函数。
-#[cfg_attr(manual_update_preview, allow(dead_code))]
-pub fn brand() -> ImageSrc {
-    ImageSrc::svg_markup(include_str!("../../assets/brand.svg"))
-}
-
-/// 品牌标：与 brand.svg 相同的 Logo.svelte 几何，提高内禀尺寸以免缩小平铺发糊。
 pub fn brand_mark(size: f32) -> impl IntoElement {
     crate::motion::cat(size)
 }
@@ -425,7 +416,7 @@ pub fn card() -> View {
     view()
         .gap_3()
         .p_4()
-        .rounded(px(12.0))
+        .rounded(px(18.0))
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().card)
@@ -459,11 +450,11 @@ pub fn entry_card(
 ) -> View {
     view()
         .flex_1()
-        .min_w(px(240.0))
+        .min_w(px(220.0))
         .flex_row()
         .gap_3()
         .p_4()
-        .rounded(px(12.0))
+        .rounded(px(18.0))
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().card)

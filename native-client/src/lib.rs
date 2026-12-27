@@ -690,11 +690,16 @@ pub fn Collaboration() -> impl IntoElement {
         .child(ui::page_header("通讯录", move || {
             identity.get().workspace_line()
         }))
-        .child(ui::card().child(ui::empty_state(
-            Icon::People,
-            move || first_screen::members_empty(&identity.get()).0.to_owned(),
-            move || first_screen::members_empty(&identity.get()).1,
-        )))
+        .child(when(
+            move || identity.get().members == 0,
+            move || {
+                ui::empty_state(
+                    Icon::People,
+                    move || first_screen::members_empty(&identity.get()).0.to_owned(),
+                    move || first_screen::members_empty(&identity.get()).1,
+                )
+            },
+        ))
         .child(directory);
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_diagnostics =
