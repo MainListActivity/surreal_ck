@@ -676,6 +676,59 @@ describe("OIDC SPA auth client", () => {
     expect(calls).toEqual(["local", "idp"]);
   });
 
+  for (const action of ["logout", "switchAccount"] as const) {
+    test(`explicit ${action} retires the initiating transport before asynchronous account cleanup`, async () => {
+      const storage = memoryStorage({ "oidc.access_token": "fixture-session", "oidc.exp": "1893456000" });
+      const shared = memoryStorage();
+      const tab = createBrowserTabSession({ shared: () => shared, tab: () => storage, revision: () => "fixture-revision" });
+      const calls: string[] = [];
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      tab.subscribe(() => {
+        calls.push("transport");
+        expect(storage.getItem("oidc.access_token")).toBeNull();
+      }, { beforeCleanup: true });
+      tab.subscribe(() => { calls.push("remote-only"); });
+      const auth = createAuthClient({
+        storage, tabSession: tab,
+        navigate: (url) => { calls.push(url); },
+        userManager: {
+          async getUser() {
+            calls.push("getUser");
+            if (action === "logout") {
+              entered.resolve();
+              await release.promise;
+            }
+            return null;
+          },
+          async removeUser() {
+            calls.push("removeUser");
+            if (action === "switchAccount") {
+              entered.resolve();
+              await release.promise;
+            }
+          },
+          async signoutRedirect() { calls.push("idp-signout"); },
+        },
+      });
+
+      const ending = auth[action]();
+      try {
+        await entered.promise;
+        expect(calls).toEqual(["transport", action === "logout" ? "getUser" : "removeUser"]);
+        expect(auth.getToken()).toBeNull();
+        expect(tab.check()).toBe(false);
+        expect(shared.getItem("ck.session.revision.v1")).toBe("fixture-revision");
+      } finally {
+        release.resolve();
+        await ending;
+      }
+      expect(calls).toEqual(action === "logout"
+        ? ["transport", "getUser", "removeUser", "idp-signout"]
+        : ["transport", "removeUser", "/auth/login?switchAccount=1"]);
+    });
+  }
+
   test("JJI-021 ma_hono 缺少 end_session_endpoint 时留在已退出的登录页", async () => {
     const storage = memoryStorage({ "oidc.access_token": "access-token", "oidc.exp": "1893456000" });
     const navigations: string[] = [];
