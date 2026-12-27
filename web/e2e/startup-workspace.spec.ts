@@ -1399,13 +1399,13 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
             await page.addInitScript(() => {
               if (window.top !== window) return;
               const stamps: Record<string, number> = {};
-              Object.defineProperty(window, "__loginTiming", { value: stamps });
+              const documentKind = location.pathname === "/auth/callback" ? "callback"
+                : location.pathname === "/auth/login" ? "login"
+                : location.pathname === "/" ? "root" : location.pathname.startsWith("/w/") ? "workspace" : "other";
+              Object.defineProperty(window, "__loginTiming", { value: { documentKind, stamps } });
               const mark = (name: string) => { stamps[name] ??= performance.timeOrigin + performance.now(); };
-              window.addEventListener("ck:mounted", () => {
-                if (location.pathname === "/auth/callback") mark("callbackMounted");
-                else if (location.pathname.startsWith("/w/")) mark("appMounted");
-                else mark("loginMounted");
-              });
+              let mounts = 0;
+              window.addEventListener("ck:mounted", () => mark("mount" + (++mounts)));
               const observe = () => {
                 if (document.querySelector(".workspace-shell")) mark("shellVisible");
                 if (document.querySelector(".conn-dot.connected")) mark("connectedVisible");
@@ -1473,11 +1473,25 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
             expect(submissions()).toBe(1);
             const warm = meter.rows.filter(row => row.warm);
             expect(new Set(warm.map(row => row.asset)).size).toBe(entry === "default" ? 3 : 0);
-            const dom = await page.evaluate(() => (window as unknown as { __loginTiming: Record<string, number> }).__loginTiming);
+            const dom = await page.evaluate(() => (window as unknown as { __loginTiming: { documentKind: string; stamps: Record<string, number> } }).__loginTiming);
             expect(dom).toBeDefined();
             expect(meter.rows.some(row => row.category === "callback")).toBe(true);
             expect(meter.rows.some(row => row.category === "token" && row.end !== undefined)).toBe(true);
-            expect(meter.rows.some(row => row.category === "startup" && row.end !== undefined)).toBe(true);
+            const requests = (category: LoginTimingRequest["category"]) => meter.rows.filter(row => row.category === category);
+            const completed = (category: LoginTimingRequest["category"]) => requests(category).filter(row => row.end !== undefined && !row.failed);
+            if (entry === "switch") {
+              // The normal account-switch callback returns to the authenticated
+              // root document. It prepares via list + selection, not the
+              // top-level callback's combined startup request.
+              expect(requests("startup")).toHaveLength(0);
+              expect(completed("workspaceList").length).toBeGreaterThan(0);
+              expect(requests("selection")).toHaveLength(1);
+              expect(completed("selection")).toHaveLength(1);
+            } else {
+              expect(requests("startup")).toHaveLength(1);
+              expect(completed("startup")).toHaveLength(1);
+              expect(requests("selection")).toHaveLength(0);
+            }
             expect(peer.stamps().filter(item => item.label === "authPeerReply")).toHaveLength(1);
             expect(peer.stamps().some(item => item.label === "writeReadReply")).toBe(true);
             expect(peer.stamps().some(item => item.label === "memberReadReply")).toBe(true);
@@ -1488,7 +1502,8 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
               http: meter.categories(submittedAt, cutoff),
               app: meter.group("App", submittedAt, ready), workspace: meter.group("WorkspaceScreen", submittedAt, ready),
               peer: peer.stamps().map(item => ({ label: item.label, ms: Math.round(item.time - submittedAt) })),
-              dom: Object.fromEntries(Object.entries(dom).map(([key, time]) => [key, Math.round(time - submittedAt)])),
+              documentKind: dom.documentKind,
+              dom: Object.fromEntries(Object.entries(dom.stamps).map(([key, time]) => [key, Math.round(time - submittedAt)])),
               stableReadyMs: ready - submittedAt, stableForMs: 1_000, memberReads: peer.members(),
               prewarmRequests: warm.length, prewarmBeforeForm: warm.filter(row => row.start <= formReady).length,
             }));
