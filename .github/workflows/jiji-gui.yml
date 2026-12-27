@@ -1,0 +1,41 @@
+name: Jiji paired desktop acceptance
+on:
+  push:
+    branches: [qa/jiji-gui-1227]
+permissions:
+  actions: read
+  contents: read
+concurrency: jiji-qa-pair
+jobs:
+  linux:
+    if: github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227'
+    runs-on: ubuntu-24.04
+    environment: jiji-gui-1227
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: 52125019702
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Prepare disposable desktops
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Run paired synthetic desktops
+        env:
+          QA_A: ${{ secrets.JIJI_QA_A }}
+          QA_B: ${{ secrets.JIJI_QA_B }}
+        run: bash scripts/native-client/qa-linux.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: paired-linux
+          retention-days: 1
+          path: evidence/
