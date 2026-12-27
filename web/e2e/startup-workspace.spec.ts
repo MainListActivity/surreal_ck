@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { CborCodec, Uuid } from "surrealdb";
 
 // Only browser fixtures on loopback. The routing test does not use a real identity, token or API.
@@ -90,10 +90,10 @@ function barrier() {
   return { promise, resolve };
 }
 
-async function prepareCallback(page: Page, origin: string, emailVerified?: boolean, profileEmail?: string) {
+async function prepareCallback(page: Page, origin: string, emailVerified?: boolean, profileEmail?: string, subject = "local-selector-fixture", target = alpha) {
   expect(new URL(origin).hostname).toBe("127.0.0.1");
   const exp = Math.floor(Date.now() / 1000) + 3600;
-  const identity = { sub: "local-selector-fixture", exp, iss: origin + "/idp", aud: "isolated-startup", email_verified: emailVerified };
+  const identity = { sub: subject, exp, iss: origin + "/idp", aud: "isolated-startup", email_verified: emailVerified };
   const accessToken = jwt(identity);
   await page.route("**/api/rum/**", r => r.fulfill({ status: 204 }));
   await page.route(origin + "/idp/authorize**", async r => {
@@ -108,7 +108,7 @@ async function prepareCallback(page: Page, origin: string, emailVerified?: boole
   } }));
   return {
     accessToken,
-    scoped: { accessToken: jwt({ ...identity, ns: "main", db: alpha.dbName, ac: "admin", RL: ["Owner"] }), expiresIn: 3600 },
+    scoped: { accessToken: jwt({ ...identity, ns: "main", db: target.dbName, ac: target.role, RL: [target.role === "admin" ? "Owner" : "Editor"] }), expiresIn: 3600 },
   };
 }
 
@@ -941,3 +941,156 @@ for (const language of ["en", "zh"] as const) {
     expect(switches).toBe(0);
   });
 }
+
+// Normal browser lifecycle coverage, using only isolated loopback API/SDK fixtures.
+async function prepareSessionTab(tab: Page, origin: string, target = alpha, subject = "local-selector-fixture") {
+  const identity = await prepareCallback(tab, origin, true, `${subject}@example.test`, subject, target);
+  await tab.route(origin + "/api/session/startup-workspace", r =>
+    r.fulfill({ json: { kind: "selected", target, ticket: identity.scoped } }));
+  await tab.route(origin + "/api/session/workspaces", r =>
+    r.fulfill({ json: { workspaces: [target], canCreate: false } }));
+  await tab.route(origin + "/api/session/switch-workspace", r =>
+    r.fulfill({ json: { ok: true, ...identity.scoped } }));
+  await tab.route(origin + "/api/session/workspace-selection-receipts/v1/status", r => r.fulfill({ status: 404 }));
+  await tab.route(origin + "/api/session/workspace-membership", r => r.fulfill({ json: { state: target.role } }));
+}
+async function sessionTabDatabase(tab: Page, observe?: (socket: WebSocketRoute) => void) {
+  const codec = new CborCodec({});
+  await tab.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+    observe?.(socket);
+    socket.onMessage(raw => {
+      if (typeof raw === "string") return;
+      const rpc = codec.decode(new Uint8Array(raw)) as { id: string; method: string; params?: readonly unknown[] };
+      const query = String(rpc.params?.[0] ?? "");
+      const rows = /workspace_write_state/iu.test(query) ? [{ key: "current", hosted: false }] : [];
+      const result = rpc.method === "version" ? "surrealdb-4.0.1"
+        : rpc.method === "live" || rpc.method === "attach" ? new Uuid("00000000-0000-4000-8000-000000000010")
+        : rpc.method === "query" ? query.split(";").filter(s => s.trim()).map(() => ({ status: "OK", time: "0ns", result: rows }))
+        : null;
+      socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
+    });
+  });
+}
+async function enterSessionTab(tab: Page) {
+  await tab.bringToFront();
+  await tab.goto("/", { waitUntil: "commit" });
+  await expect(tab.locator(".workspace-shell")).toBeVisible();
+  await expect(tab.locator("button.workspace-name")).toHaveText(alpha.name);
+}
+
+for (const language of ["en", "zh"] as const) {
+  test(`same-browser tabs follow explicit session ending (${language})`, async ({ page, context, browser, baseURL }) => {
+    const origin = baseURL!;
+    await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+    const second = await context.newPage();
+    await prepareSessionTab(page, origin);
+    await prepareSessionTab(second, origin);
+    await sessionTabDatabase(page);
+    // Mocked WebSocket routes do not produce Page's network WebSocket event.
+    // Observe the actual client-side open/close on the per-page mock server.
+    // Keep separate counters for a normal document reload: its old document
+    // is destroyed, while the currently connected document must explicitly close.
+    let secondConnections = { opened: 0, closed: 0 };
+    await sessionTabDatabase(second, socket => {
+      const counters = secondConnections;
+      counters.opened++;
+      let acknowledged = false;
+      socket.onClose((code, reason) => {
+        if (acknowledged) return;
+        acknowledged = true;
+        counters.closed++;
+        // With a mock onClose handler Playwright leaves forwarding to the
+        // handler. Acknowledge the close only after the client initiated it.
+        void socket.close({ code, reason }).catch(() => {});
+      });
+    });
+    await enterSessionTab(page);
+    await enterSessionTab(second);
+    await expect.poll(() => secondConnections.opened - secondConnections.closed).toBe(1);
+    // An ordinary refresh does not end the session in either tab.
+    secondConnections = { opened: 0, closed: 0 };
+    await second.reload({ waitUntil: "commit" });
+    await expect(second.locator(".workspace-shell")).toBeVisible();
+    await page.bringToFront();
+    await expect(page.locator(".workspace-shell")).toBeVisible();
+    await expect.poll(() => secondConnections.opened - secondConnections.closed).toBe(1);
+    const openedBeforeEnd = secondConnections.opened;
+    const separate = await browser.newContext();
+    try {
+      await separate.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+      const otherDevice = await separate.newPage();
+      await prepareSessionTab(otherDevice, origin);
+      await sessionTabDatabase(otherDevice);
+      await enterSessionTab(otherDevice);
+      if (language === "zh") {
+        // Exercise the application's existing unsaved-content indicator in
+        // the retiring view without adding or editing real records.
+        await second.bringToFront();
+        await second.locator(".workspace-shell").evaluate(el => el.setAttribute("data-unsaved", "true"));
+      }
+      // All future normal sign-ins from the initiating tab select a different
+      // isolated fixture workspace. The receiving tab must stay retired.
+      await prepareSessionTab(page, origin, beta, "local-new-session-fixture");
+      await page.bringToFront();
+      const action = language === "en" ? "Sign out" : "切换账号";
+      await page.getByRole("button", { name: action, exact: true }).click();
+      // A live background tab closes its retiring socket without a reload.
+      await expect.poll(() => secondConnections.closed).toBe(openedBeforeEnd);
+      await second.bringToFront();
+      const notice = language === "en" ? "Signed out in another tab" : "已在其他标签页退出";
+      await expect(second.getByRole("heading", { name: notice, exact: true })).toBeVisible();
+      await expect(second.locator(".workspace-shell")).toHaveCount(0);
+      await expect(second.getByRole("button", { name: language === "en" ? "Sign in again" : "重新登录", exact: true })).toBeEnabled();
+      if (language === "zh") await expect(second.getByText("此标签页有未保存的编辑。会话已结束，重新登录后请核对草稿。", { exact: true })).toBeVisible();
+      expect(await second.evaluate(() => Boolean(sessionStorage.getItem("oidc.access_token")))).toBe(false);
+      await page.bringToFront();
+      if (language === "en") await page.getByRole("button", { name: "Sign in again", exact: true }).click();
+      await expect(page.locator(".workspace-shell")).toBeVisible();
+      await expect(page.locator("button.workspace-name")).toHaveText(beta.name);
+      await second.bringToFront();
+      await second.reload({ waitUntil: "commit" });
+      await expect(second.getByRole("heading", { name: notice, exact: true })).toBeVisible();
+      await expect(second.locator(".workspace-shell")).toHaveCount(0);
+      expect(secondConnections.opened).toBe(openedBeforeEnd);
+      await otherDevice.bringToFront();
+      await otherDevice.reload({ waitUntil: "commit" });
+      await expect(otherDevice.locator(".workspace-shell")).toBeVisible();
+      await expect(otherDevice.locator("button.workspace-name")).toHaveText(alpha.name);
+    } finally {
+      await separate.close();
+    }
+  });
+}
+
+test("session ending during ordinary startup keeps the receiving view retired", async ({ page, context, baseURL }) => {
+  const origin = baseURL!;
+  const second = await context.newPage();
+  await context.addCookies([{ name: "mp_lang", value: "en", url: origin }]);
+  await prepareSessionTab(page, origin);
+  await prepareSessionTab(second, origin);
+  await sessionTabDatabase(page);
+  let sockets = 0;
+  await sessionTabDatabase(second, () => { sockets++; });
+  await enterSessionTab(page);
+  const entered = barrier(), release = barrier(), finished = barrier();
+  const identity = await prepareCallback(second, origin);
+  await second.route(origin + "/api/session/startup-workspace", async r => {
+    entered.resolve(); await release.promise;
+    try { await r.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }); }
+    catch { /* Ordinary in-flight startup may have been canceled by the retiring view. */ }
+    finally { finished.resolve(); }
+  });
+  await second.goto("/", { waitUntil: "commit" });
+  try {
+    await entered.promise;
+    await page.bringToFront();
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await second.bringToFront();
+    await expect(second.getByRole("heading", { name: "Signed out in another tab", exact: true })).toBeVisible();
+  } finally { release.resolve(); }
+  await finished.promise;
+  await second.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  await expect(second.getByRole("heading", { name: "Signed out in another tab", exact: true })).toBeVisible();
+  await expect(second.locator(".workspace-shell")).toHaveCount(0);
+  expect(sockets).toBe(0);
+});
