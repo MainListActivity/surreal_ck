@@ -6,7 +6,7 @@ import re
 import subprocess
 import urllib.request
 
-SITE = Path(__file__).resolve().parents[2] / "web/public/assetlinks.json"
+SITE = Path(__file__).resolve().parents[2] / "web/public/.well-known/assetlinks.json"
 DOMAIN = "https://l.maplayer.top/.well-known/assetlinks.json"
 
 

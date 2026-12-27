@@ -62,8 +62,6 @@
 /.well-known/assetlinks.json
   Cache-Control: no-store
   Content-Type: application/json
-/assetlinks.json
-  Cache-Control: no-store
 /native/android/callback
   Cache-Control: no-store
   ! Referrer-Policy

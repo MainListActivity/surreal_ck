@@ -61,6 +61,76 @@ jobs:
           name: jiji-workspace-android
           path: packages/
           if-no-files-found: error
+  sign:
+    needs: build
+    if: >-
+      always() && !cancelled() && needs.build.result == 'success' &&
+      github.event_name == 'push' && github.repository == 'MainListActivity/surreal_ck' &&
+      github.ref == 'refs/heads/feat/jiji-real-1227'
+    environment: jiji-sign-1227
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-android
+          path: input
+      - name: Check candidate checksum and package identity
+        run: |
+          set -eu
+          cd input
+          sha256sum -c SHA256SUMS.txt
+          tools="$ANDROID_HOME/build-tools/35.0.1"
+          test -x "$tools/apksigner" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.1'
+          "$tools/aapt" dump badging Jiji-android.apk | grep -F "package: name='top.maplayer.collaboration' "
+          "$tools/zipalign" -c -P 16 4 Jiji-android.apk
+      - name: Sign in a clean runner and verify the fixed certificate
+        env:
+          P12: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          NSH_KEYSTORE_PASSWORD: ${{ secrets.NSH_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ vars.ANDROID_KEY_ALIAS }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          test "$KEY_ALIAS" = jiji-release
+          test -n "$NSH_KEYSTORE_PASSWORD"
+          key=$(mktemp "$RUNNER_TEMP/jiji.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$P12" | base64 --decode > "$key"
+          unset P12
+          tools="$ANDROID_HOME/build-tools/35.0.1"
+          mkdir signed
+          "$tools/apksigner" sign --ks-type PKCS12 --ks "$key" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:NSH_KEYSTORE_PASSWORD --key-pass env:NSH_KEYSTORE_PASSWORD \
+            --v4-signing-enabled false --out signed/Jiji-android.apk input/Jiji-android.apk
+          unset NSH_KEYSTORE_PASSWORD
+          rm -f "$key"
+          cd signed
+          "$tools/zipalign" -c -P 16 4 Jiji-android.apk
+          digest=$("$tools/apksigner" verify --print-certs Jiji-android.apk | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}')
+          test "$digest" = 'e15927e237e1e0bccf18cada0ecf0ef0d73bb7b5701d39463acd4eddee6d28c6'
+          printf 'Verified certificate SHA-256 %s\n' "$digest"
+          sha256sum Jiji-android.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: jiji-signed-android
+          path: signed/
+          if-no-files-found: error
+  install:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-signed-android
+          path: packages
       - name: Install candidate and verify the foreground activity
         env:
           ANDROID_SMOKE_PROFILE: aosp-api35-low-resolution

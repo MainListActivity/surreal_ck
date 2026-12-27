@@ -5,7 +5,7 @@
 ## 固定签名与关联文件
 
 1. 使用独立长期保管的 PKCS#12 密钥库，单个 PrivateKeyEntry，建议 RSA 3072。密钥库和私钥使用相同密码。GitHub Secrets 的 ANDROID_KEYSTORE_BASE64 填文件的单行 Base64，NSH_KEYSTORE_PASSWORD 填密码。GitHub Variable ANDROID_KEY_ALIAS 填实际别名，推荐 jiji-release。仅在受信任发布流程使用，禁止在 PR、调试日志、命令参数、制品中放密钥或密码。
-2. 使用 `keytool -list -v -storetype PKCS12 -keystore jiji.p12 -alias jiji-release`，交互输入密码。取签名证书的 SHA-256 指纹。运行 `python3 scripts/native-client/app-links.py --write-fingerprint "$CERT_SHA256"`，提交生成的 web/public/assetlinks.json。只允许 top.maplayer.collaboration 的固定证书，未提供时保持空数组，不写测试证书。
+2. 使用 `keytool -list -v -storetype PKCS12 -keystore jiji.p12 -alias jiji-release`，交互输入密码。取签名证书的 SHA-256 指纹。运行 `python3 scripts/native-client/app-links.py --write-fingerprint "$CERT_SHA256"`，提交生成的 web/public/.well-known/assetlinks.json。只允许 top.maplayer.collaboration 的固定证书，未提供时保持空数组，不写测试证书。
 3. 发布后验证 https://l.maplayer.top/.well-known/assetlinks.json 以 HTTP 200 直接返回 JSON。运行 `python3 scripts/native-client/app-links.py --verify-apk "$APK" --live`，apksigner 放在 PATH。正式打包已自动比对仓库文件。测试签名包不得作为域名验证证据。
 4. 在专用新模拟器中安装相同 APK，设置 ANDROID_SERIAL 为模拟器序列号，运行 `bash scripts/native-client/verify-app-link.sh`。它不手工授予域名，不指定回调组件。再关闭“打开支持的链接”，确认点击登录只显示网页版提示。保留两种状态的截图。通过后再请总协调登记精确 HTTPS 回调，随后用合成账号验证真实登录。
 

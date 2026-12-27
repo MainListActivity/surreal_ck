@@ -20,11 +20,11 @@ class WorkspaceChecks(unittest.TestCase):
                 links["statement"](value)
 
     def test_association(self):
-        public = links["SITE"].parent
+        public = links["SITE"].parent.parent
         entries = json.loads(links["SITE"].read_text())
         if entries:
             self.assertEqual(entries, links["statement"](entries[0]["target"]["sha256_cert_fingerprints"][0]))
-        self.assertIn("/.well-known/assetlinks.json  /assetlinks.json  200", (public / "_redirects").read_text())
+        self.assertEqual(links["SITE"], public / ".well-known/assetlinks.json")
         page = (public / "native/android/callback.html").read_text()
         self.assertNotIn("<script", page)
         self.assertIn('rel="noreferrer"', page)

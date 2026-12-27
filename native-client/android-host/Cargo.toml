@@ -22,7 +22,7 @@ strip = "debuginfo"
 [features]
 default = ["app/android-auto-update"]
 # Manual channel for the separately assembled test-key APK only.
-workspace-test = ["app/github-manual-updates", "app/android-documents", "app/experimental-enterprise-meeting", "enterprise-collaboration"]
+workspace-test = ["app/github-manual-updates", "app/android-documents", "enterprise-collaboration"]
 android-native-oauth = ["app/android-native-oauth"]
 android-native-media = ["app/android-native-media"]
 experimental-native-roster-sfu = ["app/experimental-native-roster-sfu"]

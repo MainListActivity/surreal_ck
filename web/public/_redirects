@@ -11,5 +11,3 @@
 # 只匹配专属申报路径；目的必须用 Pages 无扩展名规范路径，否则 clean URL 会返回 308 并丢失邀请。
 /claims/:slug/:token  /claims-start  200
 /claims/:slug/:token/  /claims-start  200
-
-/.well-known/assetlinks.json  /assetlinks.json  200
