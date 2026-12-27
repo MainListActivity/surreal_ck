@@ -15,6 +15,7 @@ test("07h: 两个 tab 打开同一表格，tab A 编辑后 tab B 经 LIVE 自动
   const env = qaEnv();
   const { db } = await openAuthenticatedWorkspaceDb(a, { baseUrl: env.baseUrl, targetSlug: env.workspaceSlug });
   const name = "qa-07h-" + crypto.randomUUID();
+  const failures: unknown[] = [];
   let created: string | null = null;
   try {
     const [before] = await db.query<[unknown[]]>("SELECT VALUE id FROM workbook;");
@@ -43,9 +44,24 @@ test("07h: 两个 tab 打开同一表格，tab A 编辑后 tab B 经 LIVE 自动
       await edit(marker);
       await expect(b.locator(cell).filter({ hasText: marker })).toBeVisible({ timeout: 20_000 });
       console.log("07h LIVE confirmed");
-    } finally { await b.close(); }
-  } finally {
-    try { if (created) await trashCreated(a, db, created, name); }
-    finally { await db.close(); }
+    } finally { await b.close().catch(error => failures.push(error)); }
+  } catch (error) {
+    console.log("07h LIVE not confirmed");
+    failures.push(error);
   }
+  try {
+    if (created) {
+      await trashCreated(a, db, created, name);
+      console.log("07h CLEANUP verified");
+    } else {
+      console.log("07h CLEANUP no confirmed target");
+    }
+  } catch (error) {
+    console.log("07h CLEANUP failed", error instanceof Error && error.message === "QA_TRASH_BLOCKED_MEETING"
+      ? "QA_TRASH_BLOCKED_MEETING" : "QA_TRASH_NOT_VERIFIED");
+    failures.push(error);
+  }
+  await db.close().catch(error => failures.push(error));
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, "07h 多个步骤失败");
 });
