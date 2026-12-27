@@ -172,6 +172,7 @@ export function createEditorStore(deps: EditorDeps) {
   };
 
   let runtime: DataTableRuntime | null = null;
+  const pendingCreatesBySheet = new Map<string, Map<string, string>>();
   const legacyWatchers = new Map<(value: LegacyCreditorPresence) => void, () => void>();
 
   function bindLegacyWatchers() {
@@ -260,7 +261,7 @@ export function createEditorStore(deps: EditorDeps) {
   async function loadWorkbook(workbookId: string, sheetId?: string): Promise<void> {
     const generation = ++loadGeneration;
     const switchingWorkbook = !recordIdentityEquals(state.workbookId, workbookId);
-    if (switchingWorkbook) state.draftsBySheet = {};
+    if (switchingWorkbook) { state.draftsBySheet = {}; pendingCreatesBySheet.clear(); }
     if (switchingWorkbook || (sheetId && !recordIdentityEquals(sheetId, state.activeSheetId))) clearSaveFailure();
     state.saveConflict = null;
     pendingConflictPatch = null;
@@ -292,12 +293,15 @@ export function createEditorStore(deps: EditorDeps) {
       state.sheets = sheets;
       const active = sheets.find((s) => recordIdentityEquals(s.id, sheetId)) ?? sheets[0];
       state.activeSheetId = active.id;
+      let pendingCreateIds = pendingCreatesBySheet.get(active.id);
+      if (!pendingCreateIds) { pendingCreateIds = new Map(); pendingCreatesBySheet.set(active.id, pendingCreateIds); }
       const opened = await openDataTableRuntime({
         conn: deps.getConn(),
         workbookId,
         dataTableId: active.id,
         query: state.viewParams,
         quotaViewer: deps.getQuotaFailureViewer?.(),
+        pendingCreateIds,
         onChange: snapshot => { if (generation === loadGeneration) applyRuntimeSnapshot(snapshot); },
       });
       if (generation !== loadGeneration) {
@@ -709,7 +713,7 @@ export function createEditorStore(deps: EditorDeps) {
     clearSaveFailure();
     emit();
     try {
-      const result = await active.promoteDraft(values);
+      const result = await active.promoteDraft(values, draftId);
       if (runtime !== active || state.activeSheetId !== sheetId) return { promoted: false };
       if (result.status === "incomplete") return { promoted: false };
       if (result.status === "failed") {
@@ -747,19 +751,29 @@ export function createEditorStore(deps: EditorDeps) {
         const saved = !persistedPatches.length || await saveRows(persistedPatches);
         let failure = saved ? null : state.saveError;
         let issue = saved ? null : state.saveIssue;
+        let savedRows = saved ? persistedPatches.length : (issue?.savedRows ?? 0);
         let reconciled = state.saveReadback;
         for (const edit of draftEdits) {
           if (!sameSheet()) return false;
-          await commitDraftEdit(edit.draftId, edit.values);
+          if (issue?.code === "unconfirmed" || issue?.code === "workbook-archived") {
+            // Keep each remaining pasted draft's values in the existing bucket,
+            // but do not send new writes after a lifecycle refusal/unknown.
+            const remaining = recordDrafts.merge(sheetId, state.rows, state.draftsBySheet, edit.draftId, edit.values);
+            if (remaining) { state.rows = remaining.rows; state.draftsBySheet = remaining.draftsBySheet; }
+            continue;
+          }
+          const promoted = await commitDraftEdit(edit.draftId, edit.values);
+          if (promoted.promoted) savedRows++;
           reconciled ||= state.saveReadback;
-          if (!failure && state.saveError) {
+          if (state.saveError && (!failure || state.saveIssue?.code === "unconfirmed" || state.saveIssue?.code === "workbook-archived")) {
             failure = state.saveError;
             issue = state.saveIssue;
           }
         }
         if (!sameSheet()) return false;
         if (failure) {
-          failSave(issue ?? { code: "unknown" }, failure);
+          const base = issue ?? { code: "unknown" as const };
+          failSave(savedRows ? { ...base, savedRows } : base, savedRows ? undefined : failure);
           emit();
         } else if (reconciled) {
           state.saveReadback = true;
@@ -963,6 +977,7 @@ export function createEditorStore(deps: EditorDeps) {
     pendingConflictPatch = null;
     state.viewParams = { ...EMPTY_VIEW_PARAMS };
     state.draftsBySheet = {};
+    pendingCreatesBySheet.clear();
     emit();
   }
 

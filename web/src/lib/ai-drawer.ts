@@ -1,3 +1,4 @@
+import { isWorkbookWriteArchived, isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { waitUntilVisible } from "./idle-refresh";
 import { pendingRun, pendingRunKey } from "./ai-pending";
 import { apiNotice, notifyQuota } from "./quota/rejection";
@@ -114,6 +115,8 @@ export type PendingAiIntent = {
   proposal?: RowPatchProposal | RecordWriteProposal;
   /** 服务端已确认写入已提交，等待继续回复。 */
   writeCommitted?: true;
+  /** This attempt must be checked before any new decision. No persisted content is added. */
+  writeUnconfirmed?: true;
   /** 仅 kind === "await-write-confirm" 且 intent 是仪表盘草稿时携带，驱动草稿卡渲染（D3-05）。 */
   dashboardDraft?: DashboardDraftIntent;
   /** 仅 kind === "manual-research" 携带：人工检索 panel 的会话上下文（RR-012）。 */
@@ -704,7 +707,10 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
         return;
       }
       if (existing) {
-        if (payload.kind === "await-write-confirm" && payload.writeCommitted) existing.writeCommitted = true;
+        if (payload.kind === "await-write-confirm" && payload.writeCommitted) {
+          existing.writeCommitted = true;
+          delete existing.writeUnconfirmed;
+        }
         emitChange();
         return;
       }
@@ -932,7 +938,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
 
   async function resumeWrite(messageId: string, decision: "write-confirmed" | "write-rejected", suspendKey?: string): Promise<void> {
     const pending = findIntent(messageId, suspendKey, "await-write-confirm");
-    if (!pending || !canSendMessage() || (pending.writeCommitted && decision !== "write-confirmed")) return;
+    if (!pending || pending.writeUnconfirmed || !canSendMessage() || (pending.writeCommitted && decision !== "write-confirmed")) return;
     await resumePendingIntent(pending, { kind: decision }, true);
   }
 
@@ -953,6 +959,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
   }): Promise<RowPatchWriteResult> {
     const pending = findIntent(input.messageId, input.suspendKey, "await-write-confirm");
     const writeProposal = options.chatClient.writeProposal;
+    if (pending?.writeUnconfirmed) return { ok: false, message: aiZh.runtimeMessage.proposalUnconfirmed, unconfirmed: true };
     if (!pending?.proposal || pending.writeCommitted || !writeProposal) {
       return { ok: false, message: aiZh.runtimeMessage.proposalExpired };
     }
@@ -962,12 +969,22 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     state.sending = true;
     emitChange();
     try {
-      await writeProposal({ runId: pending.runId, suspendKey: input.suspendKey, intent: proposal, values: input.values });
+      const receipt = await writeProposal({ runId: pending.runId, suspendKey: input.suspendKey, intent: proposal, values: input.values });
+      if (!receipt || typeof receipt.created !== "boolean" || !receipt.written ||
+          typeof receipt.written !== "object" || Array.isArray(receipt.written)) {
+        throw { code: WORKBOOK_WRITE_UNCONFIRMED };
+      }
     } catch (error) {
       // 具名栅栏拒绝（已消费 / run 终态）标 stale：卡片显示为已处理终态，不诱导重试。
       const code = errorCode(error);
       const stale = code !== undefined && chatWriteFenceMessage(code) !== null;
-      // 其它错误同样上抛，卡片进 error 态可重试（写未发生，重试是安全的）。
+      if (isWorkbookWriteArchived(error)) return { ok: false, message: aiZh.runtimeMessage.proposalArchived };
+      // A lost receipt is not evidence of rollback. Keep the original proposal,
+      // and wait for authoritative recovery rather than repeating the mutation.
+      if (!stale && (isWriteOutcomeUnconfirmed(error) || httpStatus(error) === undefined)) {
+        if (isCurrentWorkspace(generation)) pending.writeUnconfirmed = true;
+        return { ok: false, message: aiZh.runtimeMessage.proposalUnconfirmed, unconfirmed: true };
+      }
       return { ok: false, message: aiErrorMessage(error), ...(stale ? { stale: true } : {}) };
     } finally {
       if (isCurrentWorkspace(generation)) {

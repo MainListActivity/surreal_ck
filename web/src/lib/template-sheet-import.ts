@@ -1,3 +1,4 @@
+import type { WriteIssue } from "./write-issue";
 import { isCreditorSubjectType, parseCreditorSubjectType } from "./professional-field-label";
 import { rosterEnglishHeaderAliases } from "./creditor-roster-headers";
 import { currentLocale } from "./i18n/locale";
@@ -33,6 +34,7 @@ export type TemplateImportRejectedRow = {
   field: string;
   reason: string;
   sourceCells: string[];
+  writeIssue?: WriteIssue;
 };
 
 export type NormalizeTemplateImportInput = {
@@ -57,12 +59,15 @@ export type TemplateImportExecutionInput = {
 export type TemplateImportExecutionResult = {
   importedCount: number;
   outcomeUnknownCount?: number;
+  writeIssue?: WriteIssue;
   rejected: TemplateImportRejectedRow[];
 };
 
 export type TemplateSheetImportControllerSnapshot = {
   mappings: TemplateImportMapping[];
   importedCount: number;
+  outcomeUnknownCount?: number;
+  writeIssue?: WriteIssue;
   rejected: TemplateImportRejectedRow[];
   importing: boolean;
   error: string | null;
@@ -81,6 +86,8 @@ export function createTemplateSheetImportController(input: {
     input.targets,
   );
   let importedCount = 0;
+  let outcomeUnknownCount = 0;
+  let writeIssue: WriteIssue | undefined;
   let rejected: TemplateImportRejectedRow[] = [];
   let importing = false;
   let error: string | null = null;
@@ -89,6 +96,8 @@ export function createTemplateSheetImportController(input: {
     return {
       mappings: mappings.map((mapping) => ({ ...mapping })),
       importedCount,
+      ...(outcomeUnknownCount ? { outcomeUnknownCount } : {}),
+      ...(writeIssue ? { writeIssue } : {}),
       rejected: rejected.map((row) => ({ ...row, sourceCells: [...row.sourceCells] })),
       importing,
       error,
@@ -117,12 +126,14 @@ export function createTemplateSheetImportController(input: {
   }
 
   async function execute(executionInput: TemplateImportExecutionInput, retry: boolean): Promise<void> {
-    if (importing) return;
+    if (importing || outcomeUnknownCount > 0 || writeIssue?.code === "unconfirmed") return;
     importing = true;
     error = null;
     try {
       const result = await input.importRows(executionInput);
       importedCount = retry ? importedCount + result.importedCount : result.importedCount;
+      outcomeUnknownCount = result.outcomeUnknownCount ?? 0;
+      writeIssue = result.writeIssue;
       rejected = result.rejected.map((row) => ({ ...row, sourceCells: [...row.sourceCells] }));
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);

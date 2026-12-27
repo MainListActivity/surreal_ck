@@ -1,3 +1,6 @@
+import { isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
+import { issueFromWriteCause, writeIssueText, type WriteIssue } from "./write-issue";
+import { currentLocale } from "./i18n/locale";
 import { notifyCapacityGaps } from "./quota/rejection";
 import {
   allocateProRataCents,
@@ -31,7 +34,7 @@ import { omitNullishSurrealFields } from "@surreal-ck/shared/surreal-values";
 import { DateTime } from "surrealdb";
 import type { ReconFinding, ReconRow } from "./claims-reconcile";
 import { quotaExceededMessage } from "./quota/presentation";
-import { toRecordId } from "./record-id";
+import { recordIdentityEquals, toRecordId } from "./record-id";
 import type { SurrealConn } from "./surreal";
 import { describeWriteError } from "./workbook-data";
 
@@ -458,6 +461,39 @@ function formatMultidimError(err: unknown, contextLabel: string): string {
   return message;
 }
 
+/** A derived table write retains its already-confirmed row count on failure.
+ * The original source rows remain unchanged; the caller must check before
+ * repeating a potentially committed operation. */
+export class MultidimWriteOutcomeError extends Error {
+  constructor(readonly issue: WriteIssue, cause: unknown) {
+    super(writeIssueText(issue, currentLocale.current), { cause });
+  }
+}
+function multidimWriteFailure(err: unknown, label: string, confirmed = 0): Error {
+  const raw = issueFromWriteCause(err, "data", { kind: "workspace_admin" });
+  // Preserve the existing, explicit legacy quota refusal even when the
+  // database wraps it as a transaction error. It is not a lost receipt.
+  const legacyQuota = /\bquota-(records|fields|sheets)-exceeded\b/iu.exec(describeWriteError(err))?.[1]?.toLowerCase();
+  const quotaIssue: WriteIssue | undefined = legacyQuota
+    ? { code: legacyQuota === "records" ? "record-limit" : legacyQuota === "fields" ? "field-limit" : "table-limit" }
+    : extractNativeQuotaError(err) ? raw : undefined;
+  const issue: WriteIssue = quotaIssue ?? (raw.code === "workbook-archived" ? raw
+    : raw.code === "network" || raw.code === "unknown" || isWriteOutcomeUnconfirmed(err) ? { code: "unconfirmed" } : raw);
+  if (confirmed || issue.code === "unconfirmed" || issue.code === "workbook-archived") {
+    return new MultidimWriteOutcomeError({ ...issue, ...(confirmed ? { savedRows: confirmed } : {}) }, err);
+  }
+  return new Error(formatMultidimError(err, label), { cause: err });
+}
+
+async function confirmMultidimRow(conn: Pick<SurrealConn, "query">, id: string, data: Record<string, unknown>) {
+  const rows = await conn.query<{id?: unknown}>("UPSERT $target MERGE $data; /* redact */", {
+    target: toRecordId(id), data,
+  });
+  if (!Array.isArray(rows) || rows.length !== 1 || !recordIdentityEquals(rows[0]?.id, id)) {
+    throw new Error(WORKBOOK_WRITE_UNCONFIRMED);
+  }
+}
+
 async function detectLegacyRecordQuota(conn: Pick<SurrealConn, "query">): Promise<boolean> {
   try {
     const result = await conn.query<boolean>("RETURN record::exists(workspace_resource_quota:current);");
@@ -714,7 +750,7 @@ export async function syncClaimsToMultidimSheets(
     try {
       await conn.query(txn.sql, txn.bindings);
     } catch (err) {
-      throw new Error(formatMultidimError(err, "债权管理台账多维表"), { cause: err });
+      throw multidimWriteFailure(err, "债权管理台账多维表");
     }
   }
 
@@ -731,7 +767,7 @@ export async function syncClaimsToMultidimSheets(
         { sheet: toRecordId(creditorsSheetId), column: gridColumnToStoredDef(REORG_GROUP_SUMMARY_COLUMN) },
       );
     } catch (err) {
-      throw new Error(formatMultidimError(err, "债权人表的重整表决组摘要"), { cause: err });
+      throw multidimWriteFailure(err, "债权人表的重整表决组摘要");
     }
   }
 
@@ -800,10 +836,7 @@ export async function syncClaimsToMultidimSheets(
         }),
       });
 
-      await conn.query("UPSERT $target MERGE $data; /* redact */", {
-        target: toRecordId(targetId),
-        data: creditorData,
-      });
+      await confirmMultidimRow(conn, targetId, creditorData);
       creditorIdByCode.set(normCode, targetId);
       syncedCreditors += 1;
     }
@@ -858,10 +891,7 @@ export async function syncClaimsToMultidimSheets(
             ...(reviewOpinion ? { review_opinion: reviewOpinion } : {}),
           });
 
-          await conn.query("UPSERT $target MERGE $data; /* redact */", {
-            target: toRecordId(itemRecordId),
-            data: claimData,
-          });
+          await confirmMultidimRow(conn, itemRecordId, claimData);
           syncedClaims += 1;
         }
       } else {
@@ -888,15 +918,12 @@ export async function syncClaimsToMultidimSheets(
           ...(reviewOpinion ? { review_opinion: reviewOpinion } : {}),
         });
 
-        await conn.query("UPSERT $target MERGE $data; /* redact */", {
-          target: toRecordId(singleId),
-          data: claimData,
-        });
+        await confirmMultidimRow(conn, singleId, claimData);
         syncedClaims += 1;
       }
     }
   } catch (err) {
-    throw new Error(formatMultidimError(err, "债权台账记录"), { cause: err });
+    throw multidimWriteFailure(err, "债权台账记录", syncedCreditors + syncedClaims);
   }
 
   return {
@@ -1008,7 +1035,7 @@ export async function writeDistributionSheet(
     try {
       await conn.query(ddlTxn.sql, ddlTxn.bindings);
     } catch (err) {
-      throw new Error(formatMultidimError(err, DISTRIBUTION_SHEET_LABEL), { cause: err });
+      throw multidimWriteFailure(err, DISTRIBUTION_SHEET_LABEL);
     }
   } else if (options.getWorkspaceQuotaView) {
     try {
@@ -1056,7 +1083,7 @@ COMMIT TRANSACTION;`,
       },
     );
   } catch (err) {
-    throw new Error(formatMultidimError(err, DISTRIBUTION_SHEET_LABEL), { cause: err });
+    throw multidimWriteFailure(err, DISTRIBUTION_SHEET_LABEL);
   }
 
   return {

@@ -408,3 +408,19 @@ describe("PG-1：stale 终态——服务端具名拒绝后零写入、不再可
     expect(attempts).toBe(2);
   });
 });
+
+test("丢失提案回执保留卡片但不重新写入或把原决定撤销", async () => {
+  let writes = 0, resumes = 0;
+  const card = createRowPatchCard({
+    proposal: proposal(),
+    write: async () => { writes++; return { ok: false, unconfirmed: true, message: "pending" }; },
+    resume: async () => { resumes++; },
+  });
+  await card.confirm();
+  expect(card.snapshot().status).toBe("unconfirmed");
+  await card.confirm();
+  await card.rejectAll();
+  expect(writes).toBe(1);
+  expect(resumes).toBe(0);
+  expect(card.snapshot().writeCommitted).toBe(false);
+});

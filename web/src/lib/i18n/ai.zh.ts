@@ -284,6 +284,8 @@ export const aiZh = {
     fenceConsumed: "这项确认已被处理，本次没有写入任何数据。",
     fenceEnded: "该次 AI 运行已结束，本次没有写入任何数据。",
     fenceNotPending: "这项确认已失效，本次没有写入任何数据。",
+    proposalArchived: "未保存：此工作簿已移入回收站。提案已保留，请等待管理员恢复后再核对。",
+    proposalUnconfirmed: "提案写入结果尚未确认。请先核对原次结果，不要重复确认或忽略。",
     proposalExpired: "这张提案卡已失效，请重新发起 AI 分析。",
     busy: "当前 AI 操作正在处理，请稍后重试。",
   },

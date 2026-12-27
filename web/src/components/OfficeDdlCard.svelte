@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { WORKBOOK_WRITE_ARCHIVED, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
+  import { writeIssueText } from "../lib/write-issue";
   import { officeCatalog, officeError, officeGeneratedText } from "../lib/i18n/office";
   import { getSurreal } from "../lib/surreal";
   import { canWriteSharedStructure } from "../lib/permissions.svelte";
@@ -69,7 +71,7 @@
     <p>{copy.ddlReason(officeGeneratedText(id, intent.rationale, copy))}</p>
     <p>{copy.ddlImpact(officeGeneratedText(id, intent.impact, copy))}</p>
     <pre aria-label={copy.actualDdl}>{intent.sql}</pre>
-    {#if intent.result}<p>{copy.ddlResult($officeCatalog.language === "zh" ? String(intent.result.message ?? intent.result.outcome ?? "") : copy.ddlStatus[intent.status])}</p>{/if}
+    {#if intent.result}<p>{copy.ddlResult(intent.result.code === WORKBOOK_WRITE_ARCHIVED ? writeIssueText({ code: "workbook-archived" }, $officeCatalog.language) : intent.result.code === WORKBOOK_WRITE_UNCONFIRMED ? writeIssueText({ code: "unconfirmed" }, $officeCatalog.language) : $officeCatalog.language === "zh" ? String(intent.result.message ?? intent.result.outcome ?? "") : copy.ddlStatus[intent.status])}</p>{/if}
     {#if admin && (intent.status === "requested" || intent.status === "approved")}
       <button disabled={busy} onclick={() => void act("approve")}>{copy.approveDdl}</button>
       <button disabled={busy} onclick={() => void act("reject")}>{copy.rejectDdl}</button>

@@ -24,8 +24,10 @@ import { authFetch } from "./api";
 import { omitNullishSurrealFields } from "@surreal-ck/shared/surreal-values";
 import { parseCsvRows } from "./csv-import";
 import type { SurrealConn } from "./surreal";
-import { toRecordId } from "./record-id";
+import { parseRecordIdentity, toRecordId } from "./record-id";
 import { assertSpreadsheetImportSize } from "./spreadsheet-import-limits";
+import { issueFromWriteCause, writeIssueText, type WriteIssue } from "./write-issue";
+import { currentLocale } from "./i18n/locale";
 
 export const CREDITOR_ROSTER_TABLE = "creditor_roster";
 export const ENTERPRISE_LEDGER_TABLE = "enterprise_ledger";
@@ -121,6 +123,7 @@ export type ClaimsImportRejectedRow = {
   rowNumber: number;
   field: string;
   reason: string;
+  writeIssue?: WriteIssue;
 };
 
 export type CreditorRosterRecord = {
@@ -152,6 +155,8 @@ export type LedgerValidateResult = {
 export type ClaimsImportWriteResult = {
   importedCount: number;
   rejected: ClaimsImportRejectedRow[];
+  outcomeUnknownCount?: number;
+  writeIssue?: WriteIssue;
   workbookId: RecordIdString | null;
   rosterSheetId: RecordIdString | null;
   ledgerSheetId: RecordIdString | null;
@@ -624,6 +629,66 @@ async function loadExistingIdentityCodes(conn: SurrealConn): Promise<Set<string>
   return new Set(rows.map((row) => String(row.identity_code ?? "").trim()).filter(Boolean));
 }
 
+/** Preserve the row receipts already received. Do not submit remaining rows
+ * when a write was refused by lifecycle or the original outcome is unknown. */
+async function writeClaimsRows<T>(
+  conn: SurrealConn,
+  table: string,
+  validated: { accepted: Array<{ rowNumber: number; record: T }>; rejected: ClaimsImportRejectedRow[] },
+  fields: (record: T) => Record<string, unknown>,
+  ensureWorkbook: () => Promise<ClaimsWorkbookRefs>,
+): Promise<ClaimsImportWriteResult> {
+  let importedCount = 0;
+  let outcomeUnknownCount = 0;
+  let writeIssue: WriteIssue | undefined;
+  let halted = false;
+  const rejected = [...validated.rejected];
+  for (const { rowNumber, record } of validated.accepted) {
+    let issue: WriteIssue | undefined;
+    if (halted) issue = { code: "not-submitted" };
+    else {
+      try {
+        const receipt = await conn.createRecord<{id?: unknown}>(table, fields(record));
+        // An absent acknowledgement is not proof of a rollback. Do not
+        // generate a new row to replace an unconfirmed submission.
+        if (parseRecordIdentity(receipt?.id)?.table.name !== table) issue = { code: "unconfirmed" };
+        else importedCount++;
+      } catch (cause) {
+        const classified = issueFromWriteCause(cause);
+        issue = classified.code === "network" || classified.code === "unknown"
+          ? { code: "unconfirmed" } : classified;
+      }
+    }
+    if (!issue) continue;
+    if (issue.code === "unconfirmed") outcomeUnknownCount++;
+    if (issue.code === "unconfirmed" || issue.code === "workbook-archived") {
+      halted = true;
+      writeIssue = issue;
+    } else writeIssue ??= issue;
+    rejected.push({ rowNumber, field: "", reason: writeIssueText(issue, currentLocale.current), writeIssue: issue });
+  }
+  let refs: ClaimsWorkbookRefs | undefined;
+  if (!halted) {
+    try {
+      refs = await ensureWorkbook();
+    } catch (cause) {
+      // The rows above were independently acknowledged. Failure to bind or
+      // read the workbook cannot erase the confirmed row count.
+      const classified = issueFromWriteCause(cause);
+      writeIssue = classified.code === "network" || classified.code === "unknown"
+        ? { code: "unconfirmed" } : classified;
+    }
+  }
+  return {
+    importedCount, rejected,
+    ...(outcomeUnknownCount ? { outcomeUnknownCount } : {}),
+    ...(writeIssue ? { writeIssue } : {}),
+    workbookId: refs?.workbookId ?? null,
+    rosterSheetId: refs?.rosterSheetId ?? null,
+    ledgerSheetId: refs?.ledgerSheetId ?? null,
+  };
+}
+
 export async function importCreditorRoster(
   conn: SurrealConn,
   data: ArrayBuffer | Uint8Array,
@@ -634,28 +699,8 @@ export async function importCreditorRoster(
   const source = `import:${crypto.randomUUID()}`;
   const validated = validateRosterRows(rows, existing, options.mapping);
 
-  for (const item of validated.accepted) {
-    await conn.createRecord(
-      CREDITOR_ROSTER_TABLE,
-      omitNullishSurrealFields({
-        subject_type: item.record.subject_type,
-        name: item.record.name,
-        identity_code: item.record.identity_code,
-        contact_name: item.record.contact_name,
-        contact_channel: item.record.contact_channel,
-        change_source: source,
-      }),
-    );
-  }
-
-  const refs = await options.ensureWorkbook();
-  return {
-    importedCount: validated.accepted.length,
-    rejected: validated.rejected,
-    workbookId: refs.workbookId,
-    rosterSheetId: refs.rosterSheetId,
-    ledgerSheetId: refs.ledgerSheetId,
-  };
+  return writeClaimsRows(conn, CREDITOR_ROSTER_TABLE, validated, (record) =>
+    omitNullishSurrealFields({ ...record, change_source: source }), options.ensureWorkbook);
 }
 
 export async function importEnterpriseLedger(
@@ -668,28 +713,8 @@ export async function importEnterpriseLedger(
   const source = `import:${crypto.randomUUID()}`;
   const validated = validateLedgerRows(rows, rosterCodes, options.mapping);
 
-  for (const item of validated.accepted) {
-    await conn.createRecord(
-      ENTERPRISE_LEDGER_TABLE,
-      omitNullishSurrealFields({
-        identity_code: item.record.identity_code,
-        principal: item.record.principal,
-        book_interest: item.record.book_interest,
-        contract_ref: item.record.contract_ref,
-        note: item.record.note,
-        change_source: source,
-      }),
-    );
-  }
-
-  const refs = await options.ensureWorkbook();
-  return {
-    importedCount: validated.accepted.length,
-    rejected: validated.rejected,
-    workbookId: refs.workbookId,
-    rosterSheetId: refs.rosterSheetId,
-    ledgerSheetId: refs.ledgerSheetId,
-  };
+  return writeClaimsRows(conn, ENTERPRISE_LEDGER_TABLE, validated, (record) =>
+    omitNullishSurrealFields({ ...record, change_source: source }), options.ensureWorkbook);
 }
 
 /** 测试与 UI 共用：把行号错误格式化成可读摘要。 */

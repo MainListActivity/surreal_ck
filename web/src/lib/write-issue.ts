@@ -1,3 +1,4 @@
+import { isWorkbookWriteArchived } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota/errors";
 import { mapQuotaFailure } from "@surreal-ck/shared/native-quota/failures";
 import type { CapacityGap, QuotaFailure, QuotaFailureViewer } from "@surreal-ck/shared/native-quota";
@@ -12,7 +13,7 @@ type FixedIssueCode =
   | "add-field-denied" | "structure-denied" | "write-denied"
   | "cell-conflict" | "stale" | "schema"
   | "network" | "preflight-connection" | "checking" | "unconfirmed" | "delete-unconfirmed"
-  | "session" | "missing" | "maintenance" | "field-in-use" | "confirm-removal" | "field-missing" | "rejected" | "unknown";
+  | "session" | "missing" | "maintenance" | "workbook-archived" | "not-submitted" | "field-in-use" | "confirm-removal" | "field-missing" | "rejected" | "unknown";
 /** savedRows：同一批更改里已经写入的行数，避免把部分成功说成全部没有保存。 */
 export type WriteIssue = Readonly<{ code: FixedIssueCode; savedRows?: number }> |
   Readonly<{ code: ResourceIssueCode; limit?: number; savedRows?: number }>;
@@ -71,6 +72,7 @@ export function issueFromWriteCause(
   surface: WriteSurface = "data",
   viewer: QuotaFailureViewer = { kind: "participant" },
 ): WriteIssue {
+  if (isWorkbookWriteArchived(error)) return { code: "workbook-archived" };
   if (extractNativeQuotaError(error)) return issueFromQuota(mapQuotaFailure(error, viewer));
   const seen = new Set<unknown>();
   for (let e = error; e && !seen.has(e); e = (e as { cause?: unknown }).cause) {
@@ -130,6 +132,8 @@ const zh = {
   "session": "会话已失效。请重新登录，再核对保存结果。",
   "missing": "没有保存：找不到要修改的数据。请刷新后核对记录和权限。",
   "maintenance": "没有保存：工作区暂时停止写入。请等待恢复后再试。",
+  "not-submitted": "本次未提交此项更改，请先核对前一项结果。",
+  "workbook-archived": "没有保存：此工作簿已移入回收站。请保留你的更改，待管理员恢复后重新核对。",
   "field-in-use": "该字段仍被视图或仪表盘使用。请先解除引用，再删除。",
   "confirm-removal": "删除该字段会清除已有数据。请先预览影响并确认。",
   "field-missing": "没有保存：这张表里没有要写入的字段。请刷新页面后再改；若再次出现，请联系支持。",
@@ -155,6 +159,8 @@ const en = {
   "session": "The session expired. Sign in again and check the result.",
   "missing": "Not saved: the data could not be found. Refresh to check the record and your access.",
   "maintenance": "Not saved: workspace writes are temporarily paused. Try again after they resume.",
+  "not-submitted": "This change was not submitted. Check the preceding result first.",
+  "workbook-archived": "Not saved: this workbook is in the trash. Keep your changes and check again after an admin restores it.",
   "field-in-use": "A view or dashboard still uses this field. Remove those references first.",
   "confirm-removal": "Deleting the field removes existing data. Review and confirm before deleting.",
   "field-missing": "Not saved: this table does not have a field the change needs. Refresh the page and try again; contact support if this recurs.",

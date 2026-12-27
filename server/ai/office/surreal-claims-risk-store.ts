@@ -1,3 +1,4 @@
+import { isWorkbookWriteArchived, isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_ARCHIVED, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { StringRecordId } from "surrealdb";
 import { loadBankruptcyDeadlineFacts } from "@surreal-ck/shared/bankruptcy-deadlines";
 import type {
@@ -16,6 +17,8 @@ function recordString(value: unknown): string {
 }
 
 function errorMessage(cause: unknown): string {
+  if (isWorkbookWriteArchived(cause)) return WORKBOOK_WRITE_ARCHIVED;
+  if (isWriteOutcomeUnconfirmed(cause)) return WORKBOOK_WRITE_UNCONFIRMED;
   const message = cause instanceof Error ? cause.message : String(cause);
   return message.slice(0, 500);
 }
@@ -49,7 +52,14 @@ export function createSurrealClaimsRiskStore(session: EmployeeQuerySession): Cla
         RETURN AFTER`,
         { checkDate },
       );
-      return rows[0] == null ? "completed" : "acquired";
+      if (rows.length === 1 && rows[0]?.status === "running") return "acquired";
+      if (rows.length === 0) {
+        const verified = await session.query<{ status: string }>(
+          "SELECT status FROM risk_check_run WHERE check_date = $checkDate LIMIT 2", { checkDate },
+        );
+        if (verified.length === 1 && verified[0]?.status === "completed") return "completed";
+      }
+      throw new Error(WORKBOOK_WRITE_UNCONFIRMED);
     },
 
     async loadEnabledWorkbooks(): Promise<ClaimsWorkbook[]> {
@@ -88,7 +98,7 @@ export function createSurrealClaimsRiskStore(session: EmployeeQuerySession): Cla
     async saveReminder(reminder: RiskReminder): Promise<boolean> {
       const toUser = await owner();
       if (!toUser) return false;
-      await session.query(
+      const saved = await session.query<{ id?: unknown }>(
         `INSERT INTO user_notification $content
          ON DUPLICATE KEY UPDATE dedupe_key = $input.dedupe_key
          RETURN AFTER`,
@@ -111,18 +121,20 @@ export function createSurrealClaimsRiskStore(session: EmployeeQuerySession): Cla
           },
         },
       );
+      if (saved.length !== 1 || saved[0]?.id == null) throw new Error(WORKBOOK_WRITE_UNCONFIRMED);
       return true;
     },
 
     async completeDailyRun(checkDate: string, checkedAt: Date): Promise<void> {
-      await session.query(
+      const saved = await session.query<{status?: unknown}>(
         `UPDATE risk_check_run SET
            status = "completed",
            completed_at = $checkedAt,
            error_message = NONE
-         WHERE check_date = $checkDate`,
+         WHERE check_date = $checkDate RETURN AFTER`,
         { checkDate, checkedAt },
       );
+      if (saved.length !== 1 || saved[0]?.status !== "completed") throw new Error(WORKBOOK_WRITE_UNCONFIRMED);
     },
 
     async failDailyRun(checkDate: string, cause: unknown): Promise<void> {
@@ -130,7 +142,7 @@ export function createSurrealClaimsRiskStore(session: EmployeeQuerySession): Cla
         `UPDATE risk_check_run SET
            status = "failed",
            error_message = $message
-         WHERE check_date = $checkDate`,
+         WHERE check_date = $checkDate AND status != "completed"`,
         { checkDate, message: errorMessage(cause) },
       );
     },

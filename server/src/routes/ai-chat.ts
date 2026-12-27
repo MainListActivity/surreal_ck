@@ -32,6 +32,7 @@ import {
   loadSuspendFence,
   releaseSuspendDecision,
 } from "../ai/write-fence";
+import { isWorkbookWriteArchived, isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_ARCHIVED, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { proposalWriteTargetFrom, writeProposalValues } from "../ai/proposal-write";
 import {
   AiStructuredIntentSchema,
@@ -585,6 +586,10 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           values: input.values,
         }),
       });
+    } catch (cause) {
+      if (isWorkbookWriteArchived(cause)) throw new HttpError(409, WORKBOOK_WRITE_ARCHIVED, "未保存：此工作簿已移入回收站。");
+      if (isWriteOutcomeUnconfirmed(cause)) throw new HttpError(503, WORKBOOK_WRITE_UNCONFIRMED, "提案写入结果待核对，请勿重复提交。");
+      throw cause;
     } finally {
       await closeCallerSessionQuietly(session);
     }

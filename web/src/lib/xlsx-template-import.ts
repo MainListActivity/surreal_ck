@@ -1,3 +1,4 @@
+import type { WriteIssue } from "./write-issue";
 import { editorRuntime } from "./i18n/editor-runtime";
 import type { ParsedXlsxSheet } from "./xlsx-import";
 import {
@@ -43,6 +44,7 @@ export async function importXlsxSheetIntoTemplate(input: {
   importedCount: number;
   skippedCount: number;
   outcomeUnknownCount?: number;
+  writeIssue?: WriteIssue;
   rejected: TemplateImportRejectedRow[];
 }> {
   if (input.sheet.status !== "ready") {
@@ -57,6 +59,7 @@ export async function importXlsxSheetIntoTemplate(input: {
     importedCount: result.importedCount,
     skippedCount: Math.max(0, result.rejected.length - (result.outcomeUnknownCount ?? 0)),
     ...(result.outcomeUnknownCount ? { outcomeUnknownCount: result.outcomeUnknownCount } : {}),
+    ...(result.writeIssue ? { writeIssue: result.writeIssue } : {}),
     rejected: result.rejected,
   };
 }

@@ -101,10 +101,10 @@ function setup(opts: {
       rec.updates.push({ id, patch });
       return { id, ...patch };
     }) as SurrealConn["updateRecord"],
-    createRecord: (async (table: string, data: Record<string, unknown>) => {
+    createRecord: (async (table: string, data: Record<string, unknown>, key?: string) => {
       rec.creates.push({ table, data });
       createSeq += 1;
-      return { id: `${table}:new${createSeq}`, ...data };
+      return { id: `${table}:${key ?? "new"+createSeq}`, ...data };
     }) as SurrealConn["createRecord"],
     deleteRecord: (async (id: string) => {
       rec.deletes.push(id);
@@ -420,7 +420,7 @@ describe("draft 晋升 — saveFromSource 把填齐的 draft 写库换真实 id"
 
     expect(rec.creates).toHaveLength(1);
     expect(rec.creates[0].data).toMatchObject({ name: "新行", amount: 9 });
-    expect(store.rows.map((r) => r.id)).toEqual(["ent_items:new1"]);
+    expect(store.rows.map((r) => r.id)).toEqual([expect.stringMatching(/^ent_items:new_[a-f0-9]{32}$/u)]);
     expect(store.pendingDraftCount).toBe(0);
   });
 
@@ -486,19 +486,19 @@ describe("粘贴溢出补行 — insertBlankRows 返回 id + 回填后 diff 认�
       paused = true;
       try { return await run(); } finally { paused = false; }
     };
-    conn.createRecord = (async (table, data) => {
+    conn.createRecord = (async (table, data, key) => {
       expect(paused).toBe(true);
-      if (data.amount === 5) throw new Error("synthetic write refused");
-      return create(table, data);
+      if (data.amount === 5) throw Object.assign(new Error("synthetic write refused"), { kind: "Thrown" });
+      return create(table, data, key);
     }) as SurrealConn["createRecord"];
     const inputs = ids.map((id, i) => ({ _id: id, name: `合成 ${i}`, amount: i }));
     expect(await store.saveFromSource(inputs)).toBe(false);
     expect(pauses).toBe(1);
     expect(rec.creates).toHaveLength(19);
     expect(store.pendingDraftCount).toBe(1);
-    expect(store.saveError).toContain("先刷新核对结果");
+    expect(store.saveError).toContain("数据库拒绝");
     expect(store.saveError).not.toContain("synthetic write refused");
-    expect(store.saveIssue).toEqual({ code: "unknown" });
+    expect(store.saveIssue).toEqual({ code: "rejected", savedRows: 19 });
     expect(paused).toBe(false);
   });
 

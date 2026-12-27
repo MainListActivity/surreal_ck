@@ -286,6 +286,8 @@ export const aiEn: AiMessages = {
     fenceConsumed: "This confirmation has already been processed. No data was written.",
     fenceEnded: "This AI run has ended. No data was written.",
     fenceNotPending: "This confirmation is no longer active. No data was written.",
+    proposalArchived: "Not saved: this workbook is in the trash. The proposal is retained; check again after an admin restores it.",
+    proposalUnconfirmed: "The proposal write is unconfirmed. Check the original result without confirming or dismissing it again.",
     proposalExpired: "This proposal expired. Start a new AI analysis.",
     busy: "An AI operation is in progress. Try again later.",
   },

@@ -1,3 +1,4 @@
+import { isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { DateTime } from "surrealdb";
 import { editorRuntime } from "./i18n/editor-runtime";
 import { nativeNotice, notifyQuota } from "./quota/rejection";
@@ -133,6 +134,7 @@ export type OpenDataTableRuntimeInput = {
   query: ViewParams;
   onChange?: (snapshot: DataTableRuntimeSnapshot) => void;
   quotaViewer?: QuotaFailureViewer;
+  pendingCreateIds?: Map<string, string>;
 };
 
 export type ImportCsvRowsInput = {
@@ -272,7 +274,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   });
 
   async function readSubmittedRow(id: string, cause: unknown) {
-    if (parseRecordIdentity(id)?.table.name !== meta.tableName || !isImportWriteUnconfirmed(cause)) return null;
+    if (parseRecordIdentity(id)?.table.name !== meta.tableName || !(isImportWriteUnconfirmed(cause) || isWriteOutcomeUnconfirmed(cause))) return null;
     return checkWrite(id);
   }
 
@@ -280,8 +282,13 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     return rows >= BULK_WRITE_MIN_ROWS ? withBulkWrites(conn, run) : run();
   }
 
-  function classifyRuntimeError(cause: unknown): DataTableRuntimeError {
+  function classifyRuntimeError(cause: unknown, submitted = false): DataTableRuntimeError {
     const result = classifyError(cause, quotaViewer);
+    if (submitted && !result.quotaFailure &&
+      (result.writeIssue?.code === "unknown" || result.writeIssue?.code === "network" ||
+       (!result.writeIssue && result.code === "unexpected" && isWriteOutcomeUnconfirmed(cause)))) {
+      return runtimeError("outcome-unknown", writeIssueText({ code: "unconfirmed" }, currentLocale.current), false);
+    }
     // 只有运行时知道参与者正在操作的表，可补充经裁剪后的资源名。
     if (result.quotaFailure && (quotaViewer.kind === "participant" || result.quotaFailure.code === "quota_conflict")) {
       notifyQuota(nativeNotice(result.quotaFailure));
@@ -827,10 +834,11 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
               return { ok: true, value: observed, reconciled: true } as RuntimeResult<GridRow>;
             }
           }
-          return { ok: false, error: classifyRuntimeError(cause) } as RuntimeResult<GridRow>;
+          return { ok: false, error: classifyRuntimeError(cause, true) } as RuntimeResult<GridRow>;
         }
       }))));
-      const failure = results.find((result) => !result.ok);
+      const failure = results.find((result) => !result.ok && result.error.code === "outcome-unknown")
+        ?? results.find((result) => !result.ok);
       if (failure && !failure.ok) {
         const savedRows = results.filter((result) => result.ok).length;
         if (!savedRows) return failure;
@@ -853,31 +861,63 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     }
   }
 
-  async function promoteDraft(values: Record<string, unknown>): Promise<DraftPromotionResult> {
+  // Only the current table runtime retains an unresolved create identity;
+  // the user's local draft remains in its existing draft bucket.
+  const pendingCreates = input.pendingCreateIds ?? new Map<string, string>();
+
+  async function promoteDraft(values: Record<string, unknown>, draftId = "form-create"): Promise<DraftPromotionResult> {
     const closed = ensureOpen();
     if (closed && !closed.ok) return { status: "failed", error: closed.error };
     const coerced = coerceValues(values, columns);
     const fieldErrors = validateValues(coerced, columns);
     if (Object.keys(fieldErrors).length) return { status: "incomplete", fieldErrors };
-    const recordKey = `new_${crypto.randomUUID().replaceAll("-", "")}`;
-    return runRecordMutation<DraftPromotionResult>(`create:${recordKey}`, async () => {
+    const requested = Object.fromEntries(columns
+      .filter(column => column.fieldType !== "formula" && column.key in values)
+      .map(column => [column.key, coerced[column.key]]));
+    const unknown = (): DraftPromotionResult => ({
+      status: "failed",
+      error: runtimeError("outcome-unknown", writeIssueText({ code: "unconfirmed" }, currentLocale.current), false),
+    });
+    return runRecordMutation<DraftPromotionResult>(`create:${draftId}`, async () => {
+      const pending = pendingCreates.get(draftId);
+      const verify = async (id: string): Promise<DraftPromotionResult> => {
+        const checked = await checkWrite(id);
+        if (!checked?.value) return unknown();
+        const observed = recordToGrid(checked.value, columns);
+        if (!confirmsUpdate(observed, id as RecordIdString, requested)) return unknown();
+        pendingCreates.delete(draftId);
+        integrateReturnedRecord(observed);
+        return { status: "promoted", record: observed, reconciled: true };
+      };
+      // Subsequent edits of the same unresolved draft only check the original
+      // identity. They cannot create another business row.
+      if (pending) return verify(pending);
+      if (conn.status !== "connected" || isWorkspaceConnectionWriteLocked(conn)) {
+        const issue: WriteIssue = { code: conn.status === "connected" ? "maintenance" : "preflight-connection" };
+        return { status: "failed", error: { ...runtimeError("unavailable", writeIssueText(issue, currentLocale.current), true), writeIssue: issue } };
+      }
+      const recordKey = `new_${crypto.randomUUID().replaceAll("-", "")}`;
+      const id = `${meta.tableName}:${recordKey}`;
       try {
         const raw = await conn.createRecord<Record<string, unknown>>(
           meta.tableName,
           { ...prepareRecordFields(coerced, columns), ...historySource("sheet") },
           recordKey,
         );
-        const created = recordToGrid(raw, columns);
-        integrateReturnedRecord(created);
-        return { status: "promoted", record: created } as DraftPromotionResult;
-      } catch (cause) {
-        const checked = await readSubmittedRow(`${meta.tableName}:${recordKey}`, cause);
-        if (checked?.value) {
-          const created = recordToGrid(checked.value, columns);
+        if (raw && confirmsUpdate(recordToGrid(raw, columns), id as RecordIdString, requested)) {
+          const created = recordToGrid(raw, columns);
           integrateReturnedRecord(created);
-          return { status: "promoted", record: created, reconciled: true } as DraftPromotionResult;
+          return { status: "promoted", record: created };
         }
-        return { status: "failed", error: classifyRuntimeError(cause) } as DraftPromotionResult;
+        pendingCreates.set(draftId, id);
+        return await verify(id);
+      } catch (cause) {
+        const failure = classifyRuntimeError(cause, true);
+        if (failure.code === "outcome-unknown" || isImportWriteUnconfirmed(cause)) {
+          pendingCreates.set(draftId, id);
+          return verify(id);
+        }
+        return { status: "failed", error: failure };
       }
     }).catch(cause => ({ status: "failed", error: classifyRuntimeError(cause) }));
   }
@@ -931,6 +971,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     let replayedCount = 0;
     let outcomeUnknownCount = 0;
     let writeIssue: WriteIssue | undefined;
+    let haltIssue: WriteIssue | undefined;
 
     if (input.batch) {
       for (const failure of normalized.rejected) {
@@ -980,31 +1021,50 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       }
       const original = input.batch && JSON.stringify([input.batch.id, input.batch.sheetName, record.rowNumber]);
       if (input.batch) {
-        const receipt = await readReceipt(input.batch, record.rowNumber).catch(cause => {
-          if (!retired) throw cause;
-          return null;
-        });
+        let receipt: Awaited<ReturnType<typeof readReceipt>>;
+        try {
+          receipt = await readReceipt(input.batch, record.rowNumber);
+        } catch {
+          // The row may belong to an earlier attempt. Without its receipt we
+          // cannot safely decide to write, nor discard confirmed earlier rows.
+          outcomeUnknownCount += 1;
+          writeIssue = { code: "unconfirmed" };
+          haltIssue = { code: "not-submitted" };
+          rejected.push({ rowNumber: record.rowNumber, field: editorRuntime().wholeRecord,
+            reason: writeIssueText(writeIssue, currentLocale.current), sourceCells: record.sourceCells, writeIssue });
+          continue;
+        }
         if (retired) {
           rejected.push({ rowNumber: record.rowNumber, field: editorRuntime().wholeRecord, reason: editorRuntime().tableClosed, sourceCells: record.sourceCells });
           continue;
         }
-        if (receipt?.status === "success") {
+        if (receipt?.status === "success" && parseRecordIdentity(receipt.target_record)?.table.name === meta.tableName) {
           if (original) unconfirmedImports.delete(original);
           importedCount += 1;
           replayedCount += 1;
           continue;
         }
-        if (receipt?.status === "outcome_unknown" || (original && unconfirmedImports.has(original))) {
+        if (receipt?.status === "outcome_unknown" || receipt?.status === "success" || (original && unconfirmedImports.has(original))) {
           outcomeUnknownCount += 1;
-          writeIssue ??= { code: "unconfirmed" };
+          writeIssue = { code: "unconfirmed" };
+          haltIssue = { code: "not-submitted" };
           rejected.push({
             rowNumber: record.rowNumber,
             field: editorRuntime().wholeRecord,
             reason: editorRuntime().pendingBatch,
             sourceCells: record.sourceCells,
+            writeIssue,
           });
           continue;
         }
+      }
+      if (haltIssue) {
+        const reason = writeIssueText(haltIssue, currentLocale.current);
+        rejected.push({ rowNumber: record.rowNumber, field: editorRuntime().wholeRecord, reason, sourceCells: record.sourceCells, writeIssue: haltIssue });
+        if (input.batch && !retired) await persistImportReceipt(conn, input.batch, record.rowNumber, {
+          status: "rejected", field: editorRuntime().wholeRecord, reason, sourceCells: record.sourceCells,
+        }).catch(() => undefined);
+        continue;
       }
       try {
         const raw = await runRecordMutation(`import:${record.rowNumber}:${crypto.randomUUID()}`, async () => {
@@ -1030,7 +1090,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
               },
             );
             const row = created[0];
-            if (!row) throw new Error(editorRuntime().missingImportResult);
+            if (created.length !== 1 || !row || !recordIdentityEquals(row.id, targetRecord)) throw new Error(WORKBOOK_WRITE_UNCONFIRMED);
             assertNotRetired();
             await persistImportReceipt(tx, input.batch!, record.rowNumber, {
               status: "success",
@@ -1041,23 +1101,27 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
             return row;
           }, { retryConflicts: true });
         });
+        if (parseRecordIdentity(raw?.id)?.table.name !== meta.tableName) throw new Error(WORKBOOK_WRITE_UNCONFIRMED);
         integrateReturnedRecord(recordToGrid(raw, columns));
         importedCount += 1;
       } catch (cause) {
         if (input.batch) {
           const verified = await readReceipt(input.batch, record.rowNumber).catch(() => null);
-          if (verified?.status === "success") {
+          if (verified?.status === "success" && parseRecordIdentity(verified.target_record)?.table.name === meta.tableName) {
             importedCount += 1;
             replayedCount += 1;
             continue;
           }
         }
-        const runtimeFailure = classifyRuntimeError(cause);
-        writeIssue ??= issueFromRuntime(runtimeFailure);
-        if (input.batch && runtimeFailure.code === "outcome-unknown") {
+        const runtimeFailure = classifyRuntimeError(cause, true);
+        const currentIssue = issueFromRuntime(runtimeFailure);
+        writeIssue ??= currentIssue;
+        if (runtimeFailure.code === "outcome-unknown") {
+          writeIssue = currentIssue;
+          haltIssue = { code: "not-submitted" };
           if (original) unconfirmedImports.add(original);
           outcomeUnknownCount += 1;
-          if (!retired) await persistImportReceipt(conn, input.batch, record.rowNumber, {
+          if (!retired && input.batch) await persistImportReceipt(conn, input.batch, record.rowNumber, {
             status: "outcome_unknown",
             reason: runtimeFailure.message,
             sourceCells: record.sourceCells,
@@ -1070,18 +1134,24 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
             sourceCells: record.sourceCells,
           }).catch(() => undefined);
         }
+        if (currentIssue.code === "workbook-archived") {
+          writeIssue = currentIssue;
+          haltIssue = { code: "not-submitted" };
+        }
         rejected.push({
           rowNumber: record.rowNumber,
           field: editorRuntime().wholeRecord,
           reason: runtimeFailure.message,
           sourceCells: record.sourceCells,
+          writeIssue: currentIssue,
         });
       }
     }
     // Keep actionable database failures ahead of local row-validation issues.
     return {
       importedCount, rejected,
-      ...(input.batch ? { replayedCount, outcomeUnknownCount } : {}),
+      ...(input.batch ? { replayedCount } : {}),
+      ...(input.batch || outcomeUnknownCount ? { outcomeUnknownCount } : {}),
       ...(writeIssue ? { writeIssue } : {}),
     };
   }
@@ -1090,22 +1160,29 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const closed = ensureOpen();
     if (closed) return closed;
     try {
-      await bulk(ids.length, () => Promise.all(ids.map((id) => runRecordMutation(String(id), async () => {
+      const results = await bulk(ids.length, () => Promise.all(ids.map((id) => runRecordMutation(String(id), async (): Promise<RuntimeResult<void>> => {
         try {
           await conn.deleteRecord(String(id));
         } catch (cause) {
           const checked = await readSubmittedRow(String(id), cause);
           if (checked && !checked.value) {
             // With row-level permissions, absence is visibility, not a deletion receipt.
-            throw new InvisibleAfterInterruptedDelete();
+            return { ok: false, error: classifyRuntimeError(new InvisibleAfterInterruptedDelete(), true) };
           }
-          throw cause;
+          return { ok: false, error: classifyRuntimeError(cause, true) };
         }
-        records = records.filter((record) => record.id !== String(id));
+        records = records.filter((record) => !recordIdentityEquals(record.id, id));
         legacyPresence?.committedRow(String(id), undefined, true);
+        return { ok: true, value: undefined };
       }))));
       emit();
       scheduleRefresh();
+      const failed = results.find(result => !result.ok && result.error.code === "outcome-unknown") ?? results.find(result => !result.ok);
+      if (failed && !failed.ok) {
+        const count = results.filter(result => result.ok).length;
+        const issue = { ...issueFromRuntime(failed.error), ...(count ? { savedRows: count } : {}) };
+        return { ok: false, error: { ...failed.error, writeIssue: issue, message: writeIssueText(issue, currentLocale.current) } };
+      }
       return { ok: true, value: undefined };
     } catch (cause) {
       return { ok: false, error: classifyRuntimeError(cause) };
@@ -1499,7 +1576,7 @@ async function persistImportReceipt(
   // 网络失败后补记「未知」不能覆盖一个已经提交的成功回执；
   // 未知也不能降级成可重试失败，只有真实成功事务可以收口。
   const keep = '(status = "success" OR (status = "outcome_unknown" AND $status != "success"))';
-  await writer.query(
+  const persisted = await writer.query<StoredImportBatchRow>(
     `INSERT INTO import_batch_row {
       batch: $batch,
       sheet_name: $sheetName,
@@ -1531,6 +1608,11 @@ async function persistImportReceipt(
       sourceCells: receipt.sourceCells ?? null,
     }),
   );
+  if (receipt.status === "success" &&
+    (!Array.isArray(persisted) || persisted.length !== 1 || persisted[0]?.status !== "success" ||
+      !recordIdentityEquals(persisted[0]?.target_record, receipt.targetRecord))) {
+    throw new Error(WORKBOOK_WRITE_UNCONFIRMED);
+  }
 }
 
 export function stableImportRecordKey(batchId: string, sheetName: string, rowNumber: number): string {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { dateImportHasTime, dateImportTimeHint } from "../../../lib/date-import-preview";
   import { modalDialog } from "../../../lib/modal-dialog";
+  import { writeIssueText } from "../../../lib/write-issue";
   import { localeTag } from "../../../lib/i18n/locale";
   import { creditorSubjectTypeIssue } from "../../../lib/i18n/claims-import";
   import { editorCatalog } from "../../../lib/i18n/editor";
@@ -178,8 +179,15 @@
             ...importInput,
             batch: { id: csvBatchId, sheetName: activeSheet.label },
           });
-          csvBatchStatus = await batchService.finishCsvAttempt(csvBatchId, activeSheet.label, activeSheet.id, result);
-          return result;
+          try {
+            csvBatchStatus = await batchService.finishCsvAttempt(csvBatchId, activeSheet.label, activeSheet.id, result);
+            return result;
+          } catch {
+            // Keep the actual row receipts shown even if the batch summary
+            // could not be updated. Never resubmit those rows.
+            csvBatchStatus = "outcome_unknown";
+            return { ...result, writeIssue: { code: "unconfirmed" } };
+          }
         },
       });
       view = controller.snapshot;
@@ -289,7 +297,7 @@
           {/if}
           {#if undoPreview}<section class="undo-preview"><h3>{copy.previewUndo}</h3>{#if undoPreview.status === "ready"}<p>{copy.undoCountPrefix} {undoPreview.deletableCount} {copy.undoCountSuffix}</p><button class="danger" type="button" disabled={undoDisabled} onclick={() => void confirmBatchUndo()}>{undoing ? copy.undoing : copy.confirmUndo}</button>{:else if undoPreview.status === "already_undone"}<p>{copy.batchUndone}</p>{:else}<ul>{#each undoPreview.blockers as blocker}<li>{$editorCatalog.language === "zh" ? blocker.message : copy.undoPreviewFailed}</li>{/each}</ul>{/if}</section>{/if}
           {#if fileError}<p class="error" role="alert">{fileError}</p>{/if}
-        {:else if view.importedCount > 0 || view.rejected.length > 0}
+        {:else if view.importedCount > 0 || view.rejected.length > 0 || view.writeIssue}
           {#if csvBatchId}<p class="batch-result">{copy.batch} {csvBatchId} · {csvBatchStatus === "outcome_unknown" ? copy.verifyReceipt : csvBatchStatus === "partial_failure" ? copy.partialFailure : csvBatchStatus === "undone" ? copy.undone : copy.resultSaved} {#if csvBatchStatus === "outcome_unknown"}<button type="button" onclick={() => void inspectBatch(csvBatchId!)}>{copy.xlsxRefreshBatch}</button>{:else if csvBatchStatus !== "undone"}<button type="button" onclick={() => void previewBatchUndo(csvBatchId)}>{copy.previewUndo}</button>{/if}</p>{/if}
           {#if csvBatchStatus === "outcome_unknown" && selectedBatch?.id === csvBatchId}
             <p class="batch-result" role="status">
@@ -301,8 +309,10 @@
           {#if fileError}<p class="error" role="alert">{fileError}</p>{/if}
           <div class="summary" aria-live="polite">
             <div><strong>{view.importedCount}</strong><span>{copy.successfulRecords}</span></div>
-            <div><strong>{view.rejected.length}</strong><span>{csvBatchStatus === "outcome_unknown" ? copy.verifyReceipt : copy.failedRecords}</span></div>
+            <div><strong>{Math.max(0, view.rejected.length - (view.outcomeUnknownCount ?? 0))}</strong><span>{copy.failedRecords}</span></div>
+            {#if view.outcomeUnknownCount}<div><strong>{view.outcomeUnknownCount}</strong><span>{copy.verifyReceipt}</span></div>{/if}
           </div>
+          {#if view.writeIssue}<p class="error" role="alert">{writeIssueText(view.writeIssue, $editorCatalog.language)}</p>{/if}
           {#if view.rejected.length > 0}
             <section class="rejections">
               <h3>{copy.rejectionReport}</h3>
@@ -310,7 +320,7 @@
                 <article>
                   <div class="reject-head">
                     <strong>{copy.sourceRowPrefix} {rejected.rowNumber} {copy.sourceRowSuffix} {activeTargets().find((target) => target.column.key === rejected.field)?.column.label ?? rejected.field}</strong>
-                    <span>{creditorSubjectTypeIssue(rejected.reason, $editorCatalog.language) ?? ($editorCatalog.language === "zh" ? rejected.reason : copy.importFailed)}</span>
+                    <span>{rejected.writeIssue ? writeIssueText(rejected.writeIssue, $editorCatalog.language) : creditorSubjectTypeIssue(rejected.reason, $editorCatalog.language) ?? ($editorCatalog.language === "zh" ? rejected.reason : copy.importFailed)}</span>
                   </div>
                   <div class="retry-fields">
                     {#each parsed.fields as field}
@@ -330,7 +340,7 @@
                 </article>
               {/each}
             </section>
-          {:else}
+          {:else if !view.writeIssue}
             <p class="done">{copy.allImported}</p>
           {/if}
           {#if view.error}<p class="error" role="alert">{$editorCatalog.language === "zh" ? view.error : copy.importFailed}</p>{/if}
@@ -367,14 +377,14 @@
         <button class="secondary" type="button" onclick={close}>{copy.close}</button>
         {#if parsed && controller && view}
           {#if view.rejected.length > 0}
-            <button class="primary" type="button" disabled={view.importing || csvBatchStatus === "outcome_unknown"} onclick={() => void retryRejected()}>
+            <button class="primary" type="button" disabled={view.importing || csvBatchStatus === "outcome_unknown" || !!view.outcomeUnknownCount || view.writeIssue?.code === "unconfirmed"} onclick={() => void retryRejected()}>
               {view.importing ? copy.retrying : copy.retryFailedRecords}
             </button>
           {:else if view.importedCount === 0}
             <button
               class="primary"
               type="button"
-              disabled={view.importing || view.mappings.every((mapping) => !mapping.targetKey)}
+              disabled={view.importing || view.writeIssue?.code === "unconfirmed" || view.mappings.every((mapping) => !mapping.targetKey)}
               onclick={() => void importAll()}
             >{view.importing ? copy.importing : copy.confirmImport}</button>
           {/if}

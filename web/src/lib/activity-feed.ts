@@ -1,3 +1,4 @@
+import { isRecordWriteActivityVerb } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import type { SurrealConn } from "./surreal";
 import { recordValueToString } from "./record-id";
 import { formatRelativeTime } from "./activity-panel";
@@ -97,7 +98,7 @@ export function aggregateActivity(rows: ActivityEventRow[]): ActivityFeedItem[] 
   const working: WorkingItem[] = [];
   for (const row of rows) {
     const ts = new Date(row.created_at);
-    const isRecord = row.verb === "record.write" || row.verb === "record.delete";
+    const isRecord = isRecordWriteActivityVerb(row.verb) || row.verb === "record.delete";
     const table = tableOf(row.target);
     const prev = working[working.length - 1];
     if (

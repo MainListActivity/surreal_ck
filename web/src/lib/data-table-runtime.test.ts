@@ -50,10 +50,10 @@ function runtimeHarness(
       rows[index] = { ...rows[index], ...patch };
       return { ...rows[index] };
     },
-    async createRecord(table: string, data: Record<string, unknown>) {
+    async createRecord(table: string, data: Record<string, unknown>, key?: string) {
       creates.push({ table, data });
       createSeq += 1;
-      const created = { id: `${table}:new${createSeq}`, ...data };
+      const created = { id: `${table}:${key ?? "new"+createSeq}`, ...data };
       if (table === "data_check_finding_event") {
         findingEvents.set(String(data.idempotency_key), created);
         return created;
@@ -630,7 +630,7 @@ describe("数据表运行时打开与记录入口", () => {
     expect((await runtime.promoteDraft({ amount: 1 })).status).toBe("incomplete");
     const promoted = await runtime.promoteDraft({ name: "乙", amount: 2 });
     expect(promoted.status).toBe("promoted");
-    if (promoted.status === "promoted") expect(promoted.record.id).toBe("ent_items:new1");
+    if (promoted.status === "promoted") expect(promoted.record.id).toMatch(/^ent_items:new_[a-f0-9]{32}$/u);
   });
 
   test("原表导入的拒绝由调用方消费，不从排序队列额外抛出未处理错误", async () => {
@@ -1218,4 +1218,24 @@ test("an ordinary receipt for a different typed numeric-text row never confirms 
     expect(writes).toBe(1);
     expect(reads).toBe(1);
   } finally { await runtime.close(); }
+});
+
+test("同一个未确认的新建草稿只核对原编号，不再次创建", async () => {
+  const h = runtimeHarness([]);
+  let writes = 0;
+  let submitted: string | undefined;
+  h.conn.createRecord = (async (_table: string, _data: Record<string, unknown>, key: string) => {
+    writes++;
+    submitted = key;
+    throw { code: "workbook-write-unconfirmed" };
+  }) as SurrealConn["createRecord"];
+  const original = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+  try {
+    const result = await original.promoteDraft({ name: "synthetic draft", amount: 1 }, "draft-local");
+    expect(result).toMatchObject({status:"failed",error:{code:"outcome-unknown"}});
+    expect(submitted).toBeTruthy();
+    const again = await original.promoteDraft({ name: "synthetic draft", amount: 1 }, "draft-local");
+    expect(again).toMatchObject({status:"failed",error:{code:"outcome-unknown"}});
+    expect(writes).toBe(1);
+  } finally { await original.close(); }
 });

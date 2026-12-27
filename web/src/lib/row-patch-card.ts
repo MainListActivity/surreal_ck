@@ -1,3 +1,4 @@
+import { aiZh } from "./i18n/ai.zh";
 import { chatWriteFenceMessage } from "@surreal-ck/shared";
 import type { RecordWriteProposal, RowPatchProposal } from "@surreal-ck/shared";
 
@@ -29,7 +30,7 @@ export type ConfirmableRecordProposal = RowPatchProposal | RecordWriteProposal;
  */
 export type RowPatchWriteResult =
   | { ok: true }
-  | { ok: false; message: string; stale?: boolean };
+  | { ok: false; message: string; stale?: boolean; unconfirmed?: boolean };
 
 export type RowPatchResumeDecision = { kind: "write-confirmed" | "write-rejected" };
 
@@ -43,7 +44,7 @@ export type RowPatchFieldView = {
 };
 
 export type RowPatchCardState = {
-  status: "pending" | "writing" | "rejecting" | "done" | "rejected" | "stale" | "error";
+  status: "pending" | "writing" | "rejecting" | "done" | "rejected" | "stale" | "error" | "unconfirmed";
   fields: RowPatchFieldView[];
   error: string | null;
   /**
@@ -59,6 +60,7 @@ export type RowPatchCardState = {
 export type RowPatchCardDeps = {
   proposal: ConfirmableRecordProposal;
   initiallyCommitted?: boolean;
+  initiallyUnconfirmed?: boolean;
   write: (values: Record<string, unknown>) => Promise<RowPatchWriteResult>;
   resume: (decision: RowPatchResumeDecision) => Promise<void>;
   onChange?: (state: RowPatchCardState) => void;
@@ -80,7 +82,7 @@ function duplicateFieldMessage(field: string): string {
 
 export function createRowPatchCard(deps: RowPatchCardDeps) {
   const state: RowPatchCardState = {
-    status: "pending",
+    status: deps.initiallyUnconfirmed ? "unconfirmed" : "pending",
     fields: deps.proposal.proposals.map((item) => ({
       field: item.field,
       currentValue: item.currentValue,
@@ -89,13 +91,13 @@ export function createRowPatchCard(deps: RowPatchCardDeps) {
       confidence: item.confidence,
       accepted: true,
     })),
-    error: null,
+    error: deps.initiallyUnconfirmed ? aiZh.runtimeMessage.proposalUnconfirmed : null,
     writeCommitted: deps.initiallyCommitted ?? false,
   };
 
   // 初始 fields 全部接受，提案自带的重复 field 此刻即已处于 accepted；
   // 构建时立即进入可见 error 态，不等用户 confirm 才暴露。
-  const initialDuplicate = state.writeCommitted ? null : findDuplicateAcceptedField(state.fields);
+  const initialDuplicate = state.writeCommitted || deps.initiallyUnconfirmed ? null : findDuplicateAcceptedField(state.fields);
   if (initialDuplicate !== null) {
     state.status = "error";
     state.error = duplicateFieldMessage(initialDuplicate);
@@ -176,9 +178,14 @@ export function createRowPatchCard(deps: RowPatchCardDeps) {
     emitChange();
 
     const values = Object.fromEntries(accepted.map((field) => [field.field, field.suggestedValue]));
-    const result = await deps.write(values);
+    let result: RowPatchWriteResult;
+    try {
+      result = await deps.write(values);
+    } catch {
+      result = { ok: false, message: aiZh.runtimeMessage.proposalUnconfirmed, unconfirmed: true };
+    }
     if (!result.ok) {
-      state.status = result.stale ? "stale" : "error";
+      state.status = result.stale ? "stale" : result.unconfirmed ? "unconfirmed" : "error";
       state.error = result.message;
       emitChange();
       return;

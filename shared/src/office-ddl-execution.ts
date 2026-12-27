@@ -1,3 +1,4 @@
+import { isWorkbookWriteArchived, isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_ARCHIVED, WORKBOOK_WRITE_UNCONFIRMED } from "./workbook-entity-lifecycle";
 import { StringRecordId } from "surrealdb";
 import {
   compileOfficeDdl, DDL_TERMINAL, normalizeOfficeDdl, officeDdlFingerprint,
@@ -112,10 +113,13 @@ export async function decideOfficeDdl(
     // transaction 保证 DDL 与回执原子性。网络错误仍可能是已提交但响应丢失，先回读。
     const current = await readOfficeDdl(conn, id);
     if (DDL_TERMINAL.has(current.status)) return current;
-    const message = cause instanceof Error ? cause.message : String(cause);
-    const unknown = /network|socket|disconnect|timeout|closed|connection/i.test(message);
+    const archived = isWorkbookWriteArchived(cause);
+    const raw = cause instanceof Error ? cause.message : String(cause);
+    const unknown = !archived && (isWriteOutcomeUnconfirmed(cause) || /network|socket|disconnect|timeout|closed|connection/i.test(raw));
+    const message = archived ? "此工作簿已移入回收站，结构变更未保存。" : unknown ? "结构变更结果待核对，不要重复执行。" : raw;
     await transition(conn, current, "executing", unknown ? "ambiguous" : "failed", {
       outcome: unknown ? "ambiguous" : "failed", message,
+      ...(archived ? { code: WORKBOOK_WRITE_ARCHIVED } : unknown ? { code: WORKBOOK_WRITE_UNCONFIRMED } : {}),
     });
   }
   return readOfficeDdl(conn, id);

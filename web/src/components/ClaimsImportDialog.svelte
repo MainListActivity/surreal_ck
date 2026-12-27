@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { writeIssueText } from "../lib/write-issue";
   import { dateImportHasTime, dateImportTimeHint } from "../lib/date-import-preview";
   import { localeTag } from "../lib/i18n/locale";
   import { claimsImportCatalog } from "../lib/i18n/claims-import";
@@ -65,6 +66,7 @@
   let downloadingRoster = $state(false);
   let error = $state<string | null>(null);
   let lastResult = $state<ClaimsImportWriteResult | null>(null);
+  const unconfirmed = $derived(lastResult?.writeIssue?.code === "unconfirmed");
   let lastKind = $state<ImportKind | null>(null);
   let pending = $state<PendingImport | null>(null);
   let mappingError = $state<string | null>(null);
@@ -136,7 +138,7 @@
 
   /** 解析文件并给出建议映射；不直接导入，先让用户确认列映射。 */
   async function prepareImport(kind: ImportKind, file: File | undefined) {
-    if (!file || busy) return;
+    if (!file || busy || unconfirmed) return;
     try {
       await prepareSource(kind, file.name, () => file.arrayBuffer());
     } finally {
@@ -148,7 +150,7 @@
   /** 把台账表的行转成 CSV，走与上传文件完全相同的映射确认与校验流程。 */
   async function prepareFromSheet() {
     const sheet = ledgerSheets.find((item) => item.id === sourceSheetId);
-    if (!sheet || busy) return;
+    if (!sheet || busy || unconfirmed) return;
     busy = true;
     try {
       const title = [sheet.workbookName, sheet.label].filter(Boolean).join(" / ");
@@ -213,7 +215,7 @@
   }
 
   async function confirmImport() {
-    if (!pending || busy) return;
+    if (!pending || busy || unconfirmed) return;
     const mapping = confirmedMapping(pending);
     if (!mapping) return;
     const item = pending;
@@ -229,7 +231,7 @@
         ? await importCreditorRoster(conn, item.data, options)
         : await importEnterpriseLedger(conn, item.data, options);
       lastResult = result;
-      await workbooksStore.load();
+      await workbooksStore.load().catch(() => { error = importCopy.listFailed; });
       onupdated?.();
     } catch (cause) {
       error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : importCopy.writeFailed;
@@ -299,10 +301,10 @@
           bind:this={rosterInput}
           type="file"
           accept={fileAccept}
-          disabled={busy}
+          disabled={busy || unconfirmed}
           onchange={handleRosterChange}
         />
-        <button type="button" class="primary" disabled={busy} onclick={() => rosterInput?.click()}>
+        <button type="button" class="primary" disabled={busy || unconfirmed} onclick={() => rosterInput?.click()}>
           <Upload size={14} />{busy && lastKind === "roster" ? importCopy.importing : importCopy.importRoster}
         </button>
       </div>
@@ -315,7 +317,7 @@
                 <option value={sheet.id}>{sheet.workbookName ? `${sheet.workbookName} / ` : ""}{sheet.label}</option>
               {/each}
             </select>
-            <button type="button" class="secondary-btn" disabled={busy || !sourceSheetId} onclick={() => void prepareFromSheet()}>
+            <button type="button" class="secondary-btn" disabled={busy || unconfirmed || !sourceSheetId} onclick={() => void prepareFromSheet()}>
               <FileSpreadsheet size={14} />{importCopy.importFromTable}
             </button>
           </div>
@@ -335,10 +337,10 @@
           bind:this={ledgerInput}
           type="file"
           accept={fileAccept}
-          disabled={busy}
+          disabled={busy || unconfirmed}
           onchange={handleLedgerChange}
         />
-        <button type="button" class="primary" disabled={busy} onclick={() => ledgerInput?.click()}>
+        <button type="button" class="primary" disabled={busy || unconfirmed} onclick={() => ledgerInput?.click()}>
           <Upload size={14} />{busy && lastKind === "ledger" ? importCopy.importing : importCopy.importLedger}
         </button>
       </div>
@@ -394,7 +396,7 @@
           <p class="status error" role="alert">{mappingError}</p>
         {/if}
         <div class="actions">
-          <button type="button" class="primary" disabled={busy} onclick={() => void confirmImport()}>
+          <button type="button" class="primary" disabled={busy || unconfirmed} onclick={() => void confirmImport()}>
             {importCopy.confirmImport}
           </button>
           <button type="button" class="secondary-btn" disabled={busy} onclick={cancelPending}>{importCopy.cancel}</button>
@@ -407,16 +409,24 @@
     {/if}
 
     {#if lastResult}
-      <div class="status" class:partial={lastResult.rejected.length > 0}>
-        {importCopy.importSummary(lastResult.importedCount, lastResult.rejected.length)}
+      <div class="status" class:partial={lastResult.rejected.length > 0 || !!lastResult.writeIssue}>
+        {importCopy.importSummary(lastResult.importedCount, lastResult.rejected.filter(row => !row.writeIssue).length)}
       </div>
-      {#if lastResult.rejected.length > 0 && lastResult.importedCount > 0}
+      {#if lastResult.writeIssue}
+        <p class="requirements-note" role="alert">{writeIssueText(lastResult.writeIssue, language)}</p>
+        <p>{importCopy.writeOutcomeSummary(
+          lastResult.rejected.filter(row => row.writeIssue && row.writeIssue.code !== "unconfirmed" && row.writeIssue.code !== "not-submitted").length,
+          lastResult.outcomeUnknownCount ?? 0,
+          lastResult.rejected.filter(row => row.writeIssue?.code === "not-submitted").length,
+        )}</p>
+      {/if}
+      {#if lastResult.rejected.length > 0 && lastResult.importedCount > 0 && !lastResult.writeIssue}
         <p class="requirements-note">{importCopy.partialHint}</p>
       {/if}
       {#if lastResult.rejected.length}
         <ul class="rejects">
           {#each lastResult.rejected.slice(0, 20) as row}
-            <li>{importCopy.row(row.rowNumber)} {fieldLabel(row.field)} · {row.field === "subject_type" ? importCopy.invalidSubjectType : language === "zh" ? row.reason : importCopy.rejectedRow}</li>
+            <li>{importCopy.row(row.rowNumber)} {fieldLabel(row.field)} · {row.writeIssue ? writeIssueText(row.writeIssue, language) : row.field === "subject_type" ? importCopy.invalidSubjectType : language === "zh" ? row.reason : importCopy.rejectedRow}</li>
           {/each}
           {#if lastResult.rejected.length > 20}
             <li>{importCopy.morePrefix} {lastResult.rejected.length} {importCopy.rejections}</li>

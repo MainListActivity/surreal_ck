@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { writeIssueText, type WriteIssue } from "../lib/write-issue";
   import { caseMoney } from "../lib/i18n/case-money";
   import { claimLabels, localizedClaimIdentityHint } from "../lib/i18n/claim-labels";
   import { claimsInterestErrorsEn } from "../lib/i18n/claims-interest-errors.en";
@@ -18,7 +19,7 @@
   } from "@surreal-ck/shared/claims-portal";
   import { authFetch, OidcExpiredError } from "../lib/api";
   import { recalculateSubmission, recalculateSubmissionItems, type ItemInterestOverride, type RecalculateItemsResult } from "../lib/claims-interest";
-  import { syncClaimsToMultidimSheets } from "../lib/claims-multidim-sync";
+  import { MultidimWriteOutcomeError, syncClaimsToMultidimSheets } from "../lib/claims-multidim-sync";
   import DistributionExecutionPanel from "./DistributionExecutionPanel.svelte";
   import {
     advanceClaimProgress,
@@ -103,6 +104,8 @@
   let itemRecalculation = $state<Extract<RecalculateItemsResult, { ok: true }> | null>(null);
   let actionBusy = $state(false);
   let syncBusy = $state(false);
+  let syncUnconfirmedIssue = $state<WriteIssue | null>(null);
+  const syncUnconfirmed = $derived(syncUnconfirmedIssue !== null);
   let syncNotice = $state<string | null>(null);
   let distOpen = $state(false);
   let downloadingId = $state<string | null>(null);
@@ -170,7 +173,7 @@
   }
 
   async function syncToMultidim() {
-    if (!isAdmin || syncBusy || busy || rows.length === 0) return;
+    if (!isAdmin || syncBusy || syncUnconfirmed || busy || rows.length === 0) return;
     syncBusy = true;
     syncNotice = null;
     error = null;
@@ -182,7 +185,10 @@
       );
       syncNotice = reviewCopy.syncResult(res.syncedCreditors, res.creditorsSheetLabel, res.syncedClaims, res.claimsSheetLabel);
     } catch (cause) {
-      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
+      if (cause instanceof MultidimWriteOutcomeError) {
+        if (cause.issue.code === "unconfirmed") syncUnconfirmedIssue = cause.issue;
+        else error = writeIssueText(cause.issue, language);
+      } else error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
     } finally {
       syncBusy = false;
     }
@@ -733,7 +739,7 @@
           <button
             type="button"
             class="primary sm"
-            disabled={busy || actionBusy || syncBusy || rows.length === 0}
+            disabled={busy || actionBusy || syncBusy || syncUnconfirmed || rows.length === 0}
             onclick={() => void syncToMultidim()}
           >
             <FileSpreadsheet size={13} />{syncBusy ? reviewCopy.syncing : reviewCopy.syncWorkbench}
@@ -792,6 +798,9 @@
 
     {#if error}
       <div class="status error" role="alert">{error}</div>
+    {/if}
+    {#if syncUnconfirmedIssue}
+      <div class="status error" role="alert">{writeIssueText(syncUnconfirmedIssue, language)}</div>
     {/if}
     {#if syncNotice}
       <div class="status ok" role="status">{syncNotice}</div>

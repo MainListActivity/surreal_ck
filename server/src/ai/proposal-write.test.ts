@@ -77,6 +77,7 @@ describe("writeProposalValues", () => {
     const { calls, tx: session } = tx([
       SHEET_ROW,
       RECORD_ROW,
+      [[{ id: "p1:v1", field_1: false, field_2: "原值" }]],
     ]);
 
     const outcome = await writeProposalValues(session, {
@@ -170,11 +171,21 @@ describe("writeProposalValues", () => {
       ],
     }]];
     const nestedRecord = [[{ id: "p1:v1", field_1: true }]];
-    const { tx: session } = tx([nestedSheet, nestedRecord]);
+    const { tx: session } = tx([nestedSheet, nestedRecord, [[{ id: "p1:v1", field_1: false }]]]);
     const outcome = await writeProposalValues(session, {
       target: { sheetId: "sheet:s1", recordId: "p1:v1", operation: "patch" },
       values: { field_1: false },
     });
     expect(Object.keys(outcome.written)).toEqual(["field_1"]);
   });
+});
+
+test("normal proposal cannot report a successful write without its row receipt", async () => {
+  for (const operation of ["patch", "create"] as const) {
+    const { tx: session } = tx(operation === "patch" ? [SHEET_ROW, RECORD_ROW, [[]]] : [SHEET_ROW, [[]]]);
+    await expect(writeProposalValues(session, {
+      target: { sheetId: "sheet:s1", recordId: "p1:v1", operation },
+      values: { field_1: false },
+    })).rejects.toMatchObject({ status: 409, code: "chat-write-receipt-missing" });
+  }
 });

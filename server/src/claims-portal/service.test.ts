@@ -604,6 +604,33 @@ describe("ClaimsPortalService", () => {
     expect(full.statement).toBe("说明");
   });
 
+  test("普通申报保存区分明确拒绝与未知回执，保留原行且不重发", async () => {
+    const { service, db, store } = makeService();
+    const workspaceDb = "ws_case_a", slug = "case-a", rosterId = "creditor_roster:r1";
+    const minted = await service.mintToken({ workspaceDb, slug, rosterId, createdBy: "user-1" });
+    await service.openSession({ workspaceDb, slug, tokenPlaintext: minted.tokenPlaintext, name: "张三", identityCode: "ID-001" });
+    const original = db.query.bind(db);
+    let mode: "refused" | "unconfirmed" = "refused";
+    let writes = 0;
+    db.query = async (sql, args) => {
+      if (!sql.startsWith("UPDATE $id SET") || !sql.includes("claim_items =")) return original(sql, args);
+      writes++;
+      if (mode === "refused") throw { code: "workbook-write-archived" };
+      await original(sql, args);
+      throw { code: "workbook-write-unconfirmed" };
+    };
+    const before = structuredClone(store.submissions);
+    await expect(service.saveDraft({ workspaceDb, rosterId, draft: { principal: 100 } }))
+      .rejects.toMatchObject({ status: 409, code: "workbook-write-archived" });
+    expect(store.submissions).toEqual(before);
+    mode = "unconfirmed";
+    await expect(service.saveDraft({ workspaceDb, rosterId, draft: { principal: 200 } }))
+      .rejects.toMatchObject({ status: 503, code: "workbook-write-unconfirmed" });
+    expect(writes).toBe(2);
+    expect(store.submissions).toHaveLength(1);
+    expect(store.submissions[0]?.principal).toBe(200);
+  });
+
   test("无附件时拒绝提交，有附件时补齐旧草稿的空本金并保留计息配置", async () => {
     const { service, store } = makeService();
     const minted = await service.mintToken({

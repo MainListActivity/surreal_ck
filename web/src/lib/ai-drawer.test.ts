@@ -1324,7 +1324,7 @@ describe("候选卡收口与重新提问", () => {
     expect(h.starts).toHaveLength(1);
     expect(h.session.snapshot().pendingIntents[0]?.dismissed).toBe(false);
 
-    write.resolve(undefined);
+    write.resolve({ written: { amount: 500 }, created: false });
     await expect(writing).resolves.toEqual({ ok: true });
     expect(h.session.canSendMessage()).toBe(true);
   });
@@ -1671,6 +1671,20 @@ describe("PG-1：同 run 第二次 suspend 与受栅栏确认写", () => {
     const result = await h.session.confirmProposalWrite({ messageId, suspendKey: "execute-one#0", values: { field_1: false } });
     expect(result.ok).toBe(true);
     expect(h.writes).toEqual([{ runId: "run-1", suspendKey: "execute-one#0", intent, values: { field_1: false } }]);
+  });
+
+  test("不完整回执保留原提案并停止重复确认或忽略", async () => {
+    const h = harness({ writeProposal: async () => ({}) });
+    const messageId = await connected(h);
+    const intent = { type: "row-patch-proposal", sheetId: "sheet:s1", recordId: "p1:v1", proposals: [] };
+    h.emit({ kind: "suspend", runId: "run-1", payload: { kind: "await-write-confirm", runId: "run-1", suspendKey: "execute-one#0", intent } });
+    const input = { messageId, suspendKey: "execute-one#0", values: { field_1: false } };
+    expect(await h.session.confirmProposalWrite(input)).toMatchObject({ ok: false, unconfirmed: true });
+    expect(await h.session.confirmProposalWrite(input)).toMatchObject({ ok: false, unconfirmed: true });
+    await h.session.resumeWrite(messageId, "write-rejected", "execute-one#0");
+    expect(h.writes).toHaveLength(1);
+    expect(h.resumes).toHaveLength(0);
+    expect(h.session.snapshot().pendingIntents[0]?.dismissed).toBe(false);
   });
 
   test("第二实例的迟到确认：服务端具名拒绝 → stale，且文案说明零写入", async () => {
