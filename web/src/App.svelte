@@ -291,6 +291,7 @@
     window.addEventListener("popstate", handlePopState);
 
     return () => {
+      workspaceEntry++;
       stopRefresh();
       window.removeEventListener("popstate", handlePopState);
     };

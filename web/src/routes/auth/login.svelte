@@ -11,7 +11,9 @@
 
   let { attempt }: { attempt?: Promise<boolean> } = $props();
   const query = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
-  const signedOut = query.get("signedOut") === "1";
+  const otherTab = query.get("otherTab") === "1";
+  const unsaved = otherTab && query.get("unsaved") === "1";
+  const signedOut = query.get("signedOut") === "1" || otherTab;
   const activation = typeof window !== "undefined" && window.location.hash.startsWith("#activated=")
     ? window.location.hash.slice("#activated=".length) : undefined;
   let switchingAccount = $state(query.get("switchAccount") === "1");
@@ -51,6 +53,7 @@
           await login(returnToFromLocation(), {
             bypassLocalSession: paused,
             force: signedOut,
+            explicitAfterRemoteEnd: otherTab && !automatic,
             activation,
             // Normal first opening can skip the issuer compatibility redirect.
             // An explicit retry still follows the established entry.
@@ -161,9 +164,14 @@
         {#if hostedProviderLink("status")}{@const href = hostedProviderLink("status")}<p class="message"><a {href} target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a></p>{/if}
         {#if switchingAccount}{@render privateWindowLogin()}{/if}
       {:else if signedOut}
-        <h1>{copy.signedOut}</h1>
+        {#if otherTab}
+          <h1>{copy.otherTabSignedOut}</h1>
+          {#if unsaved}<p class="message" role="status">{copy.otherTabUnsaved}</p>{/if}
+        {:else}
+          <h1>{copy.signedOut}</h1>
+        {/if}
         <button type="button" onclick={() => void startLogin()}>{copy.signInAgain}</button>
-        <p class="message"><a href="/auth/login?switchAccount=1">{copy.otherAccount}</a></p>
+        {#if !otherTab}<p class="message"><a href="/auth/login?switchAccount=1">{copy.otherAccount}</a></p>{/if}
       {:else if switchingAccount && !supportsIsolatedLogin}
         <h1>{copy.accountSwitch}</h1>
         {@render privateWindowLogin()}
