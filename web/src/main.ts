@@ -271,7 +271,7 @@ async function mountDefaultRoute() {
     rememberLoginLocale(window.location.search, navigator.languages, document.cookie);
     const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     window.history.replaceState(null, "", `/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
-    const attempt = returnTo === "/" && window.self === window.top
+    const attempt = returnTo === "/" && window.self === window.top && !browserTabSession?.requiresExplicitLogin()
       ? beginHomeLogin()
       : undefined;
     // 登录界面加载前也可能失败，原 Promise 交由界面展示错误。
@@ -302,7 +302,16 @@ if (runtime) {
     browserTabSession?.check();
     root.style.visibility = "";
   };
-  window.addEventListener("pageshow", revealIfCurrent);
+  window.addEventListener("pageshow", event => {
+    // Back from an interrupted account change can restore a suspended
+    // document. Never reveal a retired initiating view from the page cache.
+    if (event.persisted && browserTabSession?.locallyEnded() && !isPublicRoute(parseRoute(window.location.pathname))) {
+      root.style.visibility = "hidden";
+      window.location.replace("/auth/login?signedOut=1");
+      return;
+    }
+    revealIfCurrent();
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
       if (browserTabSession?.hasSession()) root.style.visibility = "hidden";

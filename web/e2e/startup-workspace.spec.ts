@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
-import { expect, test, type BrowserContext, type CDPSession, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type BrowserContext, type CDPSession, type Page, type Route, type WebSocketRoute } from "@playwright/test";
 import { CborCodec, RecordId, Uuid } from "surrealdb";
 
 // Only browser fixtures on loopback. The routing test does not use a real identity, token or API.
@@ -350,12 +350,18 @@ for (const language of ["zh", "en"] as const) {
     await expect(page.getByRole("button", { name: text.back })).toBeEnabled();
     await expect(page.locator("main")).not.toContainText(blockedSlug);
     await page.getByRole("button", { name: text.change }).click();
-    await expect(page).toHaveURL(origin + "/auth/login?switchAccount=1");
+    await expect(page).toHaveURL(origin + "/auth/login?signedOut=1");
     expect(await page.evaluate(() => sessionStorage.getItem("oidc.access_token"))).toBeNull();
     expect(sockets).toEqual([]);
-    // Chromium 建立隔离登录；旧工作区路径不再出现于新授权请求。
+    await expect(page.getByRole("heading", { name: language === "en" ? "You’re signed out" : "已退出登录", exact: true })).toBeVisible();
+    expect(authorizations).toHaveLength(0);
+    // A deliberately started top-level login has fresh PKCE and no old workspace destination.
+    await page.getByRole("button", { name: language === "en" ? "Sign in again" : "重新登录", exact: true }).click();
     await expect.poll(() => authorizations.length).toBe(1);
+    await expect(page).toHaveURL(/\/idp\/authorize\?/u);
     expect(authorizations[0].searchParams.get("prompt")).toBe("login");
+    expect(authorizations[0].searchParams.get("code_challenge_method")).toBe("S256");
+    expect(authorizations[0].searchParams.get("ui_locales")).toBe(language === "en" ? "en-US" : "zh-CN");
     expect(authorizations[0].href).not.toContain(blockedSlug);
   });
 }
@@ -1093,10 +1099,37 @@ for (const language of ["en", "zh"] as const) {
       expect(secondConnections.lastCloseAt - receivedAt).toBeGreaterThanOrEqual(0);
       expect(secondConnections.lastCloseAt - receivedAt).toBeLessThanOrEqual(1_000);
       acknowledgeClose.resolve();
+      // A new page opened before sign-in completes must ask for explicit sign-in too.
+      const freshPage = await context.newPage();
+      await prepareSessionTab(freshPage, origin, beta, "local-new-session-fixture");
+      await sessionTabDatabase(freshPage);
+      await freshPage.goto(origin + "/", { waitUntil: "commit" });
+      await expect(freshPage.getByRole("heading", { name: language === "en" ? "You’re signed out" : "已退出登录", exact: true })).toBeVisible();
+      await expect(freshPage.locator(".workspace-shell")).toHaveCount(0);
+      await freshPage.reload({ waitUntil: "commit" });
+      await expect(freshPage.getByRole("heading", { name: language === "en" ? "You’re signed out" : "已退出登录", exact: true })).toBeVisible();
       await page.bringToFront();
-      if (language === "en") await page.getByRole("button", { name: "Sign in again", exact: true }).click();
+      const signInAgain = language === "en" ? "Sign in again" : "重新登录";
+      const cancelableSignIn = (route: Route) => route.fulfill({ status: 200, contentType: "text/html",
+        body: '<title>Fixture sign-in</title><a href="/">Cancel sign-in</a>' });
+      await page.route(origin + "/idp/authorize**", cancelableSignIn);
+      // Normal cancellation at the simulated identity provider: return to the
+      // application without completing the sign-in request.
+      await page.getByRole("button", { name: signInAgain, exact: true }).click();
+      await page.getByRole("link", { name: "Cancel sign-in" }).click();
+      await expect(page.getByRole("heading", { name: language === "en" ? "You’re signed out" : "已退出登录", exact: true })).toBeVisible();
+      await expect(page.locator(".workspace-shell")).toHaveCount(0);
+      await page.unroute(origin + "/idp/authorize**", cancelableSignIn);
+      await page.getByRole("button", { name: signInAgain, exact: true }).click();
       await expect(page.locator(".workspace-shell")).toBeVisible();
       await expect(page.locator("button.workspace-name")).toHaveText(beta.name);
+      await freshPage.bringToFront();
+      await freshPage.goto(origin + "/", { waitUntil: "commit" });
+      await expect(freshPage.locator(".workspace-shell")).toBeVisible();
+      await expect(freshPage.locator("button.workspace-name")).toHaveText(beta.name);
+      await freshPage.reload({ waitUntil: "commit" });
+      await expect(freshPage.locator("button.workspace-name")).toHaveText(beta.name);
+      await freshPage.close();
       await second.bringToFront();
       await second.reload({ waitUntil: "commit" });
       await expect(second.getByRole("heading", { name: notice, exact: true })).toBeVisible();
@@ -1112,6 +1145,29 @@ for (const language of ["en", "zh"] as const) {
     }
   });
 }
+
+test("ordinary activated-account sign-in completes in the browser and survives a fresh page", async ({ page, context, baseURL }) => {
+  const origin = baseURL!;
+  await prepareSessionTab(page, origin);
+  await sessionTabDatabase(page);
+  await enterSessionTab(page);
+  const activatedSubject = "activated-fixture";
+  await prepareSessionTab(page, origin, beta, activatedSubject);
+  const nonce = randomUUID();
+  const proof = nonce + "." + createHash("sha256").update(nonce + ":" + activatedSubject).digest("base64url");
+  await page.goto(origin + "/auth/login#activated=" + proof, { waitUntil: "commit" });
+  await expect(page.locator(".workspace-shell")).toBeVisible();
+  await expect(page.locator("button.workspace-name")).toHaveText(beta.name);
+  await page.reload({ waitUntil: "commit" });
+  await expect(page.locator("button.workspace-name")).toHaveText(beta.name);
+  const freshPage = await context.newPage();
+  try {
+    await prepareSessionTab(freshPage, origin, beta, activatedSubject);
+    await sessionTabDatabase(freshPage);
+    await freshPage.goto(origin + "/", { waitUntil: "commit" });
+    await expect(freshPage.locator("button.workspace-name")).toHaveText(beta.name);
+  } finally { await freshPage.close(); }
+});
 
 test("session ending during ordinary startup keeps the receiving view retired", async ({ page, context, baseURL }) => {
   const origin = baseURL!;
@@ -1476,9 +1532,9 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
             const start = Date.now();
             const path = entry === "default" ? "/auth/login" : entry === "switch" ? "/auth/login?switchAccount=1" : "/";
             await page.goto(origin + path, { waitUntil: "commit", timeout: 90_000 });
-            const surface = entry === "switch" ? page.frameLocator("iframe") : page;
-            const field = surface.getByLabel("Fixture account");
-            const submit = surface.getByRole("button", { name: "Continue sign-in" });
+            if (entry === "switch") await page.getByRole("button", { name: "Sign in again", exact: true }).click({ timeout: 60_000 });
+            const field = page.getByLabel("Fixture account");
+            const submit = page.getByRole("button", { name: "Continue sign-in" });
             await expect(field).toBeEditable({ timeout: 60_000 });
             await expect(submit).toBeEnabled({ timeout: 60_000 });
             const formReady = Date.now();
