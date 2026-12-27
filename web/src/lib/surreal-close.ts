@@ -12,9 +12,12 @@ export async function closeSurrealBounded(
 ): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const closing = Promise.resolve()
-      .then(() => connection.close())
-      .then(() => undefined, () => undefined);
+    // Start the SDK close before yielding. The upper bound applies only to
+    // observing the peer's acknowledgement, not to starting local retirement.
+    let pending: Promise<unknown>;
+    try { pending = connection.close(); }
+    catch { return; }
+    const closing = Promise.resolve(pending).then(() => undefined, () => undefined);
     await Promise.race([
       closing,
       new Promise<void>((resolve) => {

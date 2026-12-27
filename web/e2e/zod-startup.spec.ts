@@ -1,6 +1,6 @@
 // The two prebuilt trees use identical public loopback runtime settings, as in startup-workspace.
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve } from "node:path";
@@ -168,7 +168,9 @@ async function attachSurrealFixture(context: BrowserContext) {
       if (rpc.method === "version") result = "surrealdb-4.0.1";
       if (rpc.method === "live" || rpc.method === "attach") result = new Uuid("00000000-0000-4000-8000-000000000010");
       if (rpc.method === "query") {
-        const rows = /workspace_write_state/i.test(parameters) ? [{ key: "current", hosted: false }]
+        const rows = /^\s*LIVE SELECT/iu.test(parameters) ? new Uuid(randomUUID())
+          : /SELECT id, lifecycle FROM \$wb/iu.test(parameters) ? [{ id: (rpc.params?.[1] as Record<string, unknown>)?.wb, lifecycle: "active" }]
+          : /workspace_write_state/i.test(parameters) ? [{ key: "current", hosted: false }]
           : /FROM sheet WHERE workbook/i.test(parameters)
             ? [{ id: new RecordId("sheet", "fixture"), label: "Fixture sheet", table_name: "fixture_rows", column_defs: [] }]
           : /SELECT name, template FROM/i.test(parameters) ? [{ name: "Fixture workbook" }]

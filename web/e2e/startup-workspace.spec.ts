@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { expect, test, type BrowserContext, type CDPSession, type Page, type WebSocketRoute } from "@playwright/test";
@@ -990,7 +990,17 @@ for (const language of ["en", "zh"] as const) {
     // Observe the actual client-side open/close on the per-page mock server.
     // Keep separate counters for a normal document reload: its old document
     // is destroyed, while the currently connected document must explicitly close.
-    let secondConnections = { opened: 0, closed: 0 };
+    await second.addInitScript(() => {
+      window.addEventListener("storage", (event) => {
+        // Record time only, never the shared value or any user/session data.
+        if (event.key === "ck.session.revision.v1") {
+          sessionStorage.setItem("fixture-session-end-at", String(Date.now()));
+        }
+      });
+    });
+    let secondConnections = { opened: 0, closed: 0, lastCloseAt: 0 };
+    let delayCloseAcknowledgement = false;
+    const acknowledgeClose = barrier();
     await sessionTabDatabase(second, socket => {
       const counters = secondConnections;
       counters.opened++;
@@ -999,16 +1009,18 @@ for (const language of ["en", "zh"] as const) {
         if (acknowledged) return;
         acknowledged = true;
         counters.closed++;
-        // With a mock onClose handler Playwright leaves forwarding to the
-        // handler. Acknowledge the close only after the client initiated it.
-        void socket.close({ code, reason }).catch(() => {});
+        counters.lastCloseAt = Date.now();
+        // Delay only the final retirement acknowledgement. The receiving view
+        // and the outgoing close request must not wait for this simulated peer.
+        const release = delayCloseAcknowledgement ? acknowledgeClose.promise : Promise.resolve();
+        void release.then(() => socket.close({ code, reason })).catch(() => {});
       });
     });
     await enterSessionTab(page);
     await enterSessionTab(second);
     await expect.poll(() => secondConnections.opened - secondConnections.closed).toBe(1);
     // An ordinary refresh does not end the session in either tab.
-    secondConnections = { opened: 0, closed: 0 };
+    secondConnections = { opened: 0, closed: 0, lastCloseAt: 0 };
     await second.reload({ waitUntil: "commit" });
     await expect(second.locator(".workspace-shell")).toBeVisible();
     await page.bringToFront();
@@ -1033,6 +1045,7 @@ for (const language of ["en", "zh"] as const) {
       await prepareSessionTab(page, origin, beta, "local-new-session-fixture");
       await page.bringToFront();
       const action = language === "en" ? "Sign out" : "切换账号";
+      delayCloseAcknowledgement = true;
       await page.getByRole("button", { name: action, exact: true }).click();
       // A live background tab closes its retiring socket without a reload.
       await expect.poll(() => secondConnections.closed).toBe(openedBeforeEnd);
@@ -1043,6 +1056,11 @@ for (const language of ["en", "zh"] as const) {
       await expect(second.getByRole("button", { name: language === "en" ? "Sign in again" : "重新登录", exact: true })).toBeEnabled();
       if (language === "zh") await expect(second.getByText("此标签页有未保存的编辑。会话已结束，重新登录后请核对草稿。", { exact: true })).toBeVisible();
       expect(await second.evaluate(() => Boolean(sessionStorage.getItem("oidc.access_token")))).toBe(false);
+      const receivedAt = await second.evaluate(() => Number(sessionStorage.getItem("fixture-session-end-at")));
+      expect(receivedAt).toBeGreaterThan(0);
+      expect(secondConnections.lastCloseAt - receivedAt).toBeGreaterThanOrEqual(0);
+      expect(secondConnections.lastCloseAt - receivedAt).toBeLessThanOrEqual(1_000);
+      acknowledgeClose.resolve();
       await page.bringToFront();
       if (language === "en") await page.getByRole("button", { name: "Sign in again", exact: true }).click();
       await expect(page.locator(".workspace-shell")).toBeVisible();
@@ -1057,6 +1075,7 @@ for (const language of ["en", "zh"] as const) {
       await expect(otherDevice.locator(".workspace-shell")).toBeVisible();
       await expect(otherDevice.locator("button.workspace-name")).toHaveText(alpha.name);
     } finally {
+      acknowledgeClose.resolve();
       await separate.close();
     }
   });
@@ -1513,4 +1532,200 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
       } finally { await context.close(); }
     });
   }
+}
+
+// Normal lifecycle transitions in a shared, isolated browser fixture. The
+// database model only contains one synthetic workbook and one synthetic row.
+function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed") {
+  const codec = new CborCodec({});
+  const workbook = new RecordId("workbook", "fixture_lifecycle");
+  const sheet = new RecordId("sheet", "fixture_lifecycle");
+  const row = new RecordId("ent_fixture_lifecycle", "row");
+  let lifecycle = "active";
+  let revision = 0;
+  let transitions = 0;
+  let rowValue = "Synthetic unchanged";
+  let editRequests = 0;
+  let readbacks = 0;
+  const acknowledgeReadback = barrier();
+  const subscribers = new Map<WebSocketRoute, Uuid>();
+  const record = () => ({ id: workbook, name: "Fixture lifecycle workbook", lifecycle, lifecycle_revision: revision });
+  const dataTable = { id: sheet, workbook, label: "Fixture sheet", table_name: "ent_fixture_lifecycle", column_defs: [{ key: "name", label: "Fixture name", field_type: "text", required: true }] };
+
+  function publish() {
+    for (const [socket, liveId] of subscribers) {
+      socket.send(Buffer.from(codec.encode({ result: { id: liveId, record: workbook, action: "UPDATE", result: { id: workbook, lifecycle } } })));
+    }
+  }
+
+  async function install(tab: Page, role: "admin" | "participant" = "admin") {
+    await tab.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+      socket.onClose((code, reason) => { subscribers.delete(socket); void socket.close({ code, reason }).catch(() => {}); });
+      socket.onMessage(async raw => {
+        if (typeof raw === "string") return;
+        const rpc = codec.decode(new Uint8Array(raw)) as { id: string; method: string; params?: readonly unknown[] };
+        const sql = String(rpc.params?.[0] ?? "");
+        const bindings = (rpc.params?.[1] ?? {}) as Record<string, unknown>;
+        let result: unknown = null;
+        let changed = false;
+        if (rpc.method === "version") result = "surrealdb-4.0.1";
+        else if (rpc.method === "live" || rpc.method === "attach") result = new Uuid(randomUUID());
+        else if (rpc.method === "query" || rpc.method === "query_stream") {
+          let rows: unknown = [];
+          if (/^\s*LIVE SELECT/iu.test(sql)) {
+            const liveId = new Uuid(randomUUID());
+            const values = Object.values(bindings);
+            if (values.some(value => String(value) === "workbook") && values.some(value => String(value) === String(workbook))) {
+              subscribers.set(socket, liveId);
+            }
+            rows = liveId;
+          } else if (/^\s*KILL/iu.test(sql)) {
+            if (Object.values(bindings).some(value => String(value) === String(subscribers.get(socket)))) subscribers.delete(socket);
+          } else if (/workspace_write_state/iu.test(sql)) rows = [{ key: "current", hosted: false }];
+          else if (/SELECT is_admin, disabled_at FROM user/iu.test(sql)) rows = [{ is_admin: role === "admin", disabled_at: null }];
+          else if (/SELECT id, lifecycle FROM \$wb/iu.test(sql)) rows = String(bindings.wb) === String(workbook) ? [{ id: workbook, lifecycle }] : [];
+          else if (/SELECT lifecycle_revision, lifecycle FROM \$id/iu.test(sql)) rows = String(bindings.id) === String(workbook) ? [record()] : [];
+          else if (/^\s*UPDATE \$id SET\s+lifecycle\s*=/iu.test(sql)) {
+            const next = /SET\s+lifecycle\s*=\s*'trash'/iu.test(sql) ? "trash" : "active";
+            if (String(bindings.id) === String(workbook) && bindings.revision === revision && next !== lifecycle) {
+              lifecycle = next;
+              revision++;
+              transitions++;
+              changed = true;
+              rows = [record()];
+            }
+          } else if (/FROM workbook WHERE lifecycle = NONE OR lifecycle = 'active'/iu.test(sql)) rows = lifecycle === "active" ? [record()] : [];
+          else if (/SELECT name, template FROM \$wb/iu.test(sql)) rows = [{ name: record().name }];
+          else if (/FROM sheet WHERE (?:workbook = \$wb|id = \$dataTable)/iu.test(sql)) rows = [dataTable];
+          else if (/SELECT count\(\) AS total FROM type::table/iu.test(sql)) rows = [{ total: 1 }];
+          else if (cellConfirmation && /^UPDATE ONLY \$record SET/iu.test(sql)) {
+            editRequests++;
+            if (cellConfirmation === "confirmed") rowValue = String(bindings.v0);
+            // Ordinary partial acknowledgement: the product must check the row,
+            // and must not claim success before the held read returns.
+            rows = { id: row };
+          } else if (cellConfirmation && /^SELECT \* FROM \$records/iu.test(sql)) {
+            readbacks++;
+            await acknowledgeReadback.promise;
+            rows = [{ id: row, name: rowValue }];
+          } else if (/SELECT \* FROM type::table/iu.test(sql)) rows = [{ id: row, name: rowValue }];
+          const statements = sql.split(";").filter(statement => statement.trim());
+          if (rpc.method === "query_stream") {
+            const send = (result: unknown) => socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
+            send({ stream: "begin", version: 1 });
+            for (const [index] of statements.entries()) {
+              const single = !Array.isArray(rows);
+              send(single ? { stream: "value", index, value: rows } : { stream: "rows", index, values: rows });
+              send({ stream: "finished", index, single, time: "0ns", type: rows instanceof Uuid ? "live" : "other" });
+            }
+            send({ stream: "end", results: statements.length });
+            if (changed) publish();
+            return;
+          }
+          result = statements.map(() => ({ status: "OK", time: "0ns", result: rows }));
+        }
+        socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
+        if (changed) publish();
+      });
+    });
+  }
+  return {
+    install, releaseReadback: acknowledgeReadback.resolve,
+    get transitions() { return transitions; }, get subscriptions() { return subscribers.size; },
+    get editRequests() { return editRequests; }, get readbacks() { return readbacks; },
+  };
+}
+
+for (const language of ["zh", "en"] as const) {
+  test(`opened workbook follows shared archive and restore lifecycle (${language})`, async ({ page, context, browser, baseURL }) => {
+    const origin = baseURL!;
+    const fixture = workbookLifecycleFixture();
+    const second = await context.newPage();
+    await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+    const memberContext = await browser.newContext();
+    try {
+      await memberContext.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+      const member = await memberContext.newPage();
+      await prepareSessionTab(page, origin);
+      await prepareSessionTab(second, origin);
+      await prepareSessionTab(member, origin, { ...alpha, role: "participant" }, "fixture-normal-member");
+      for (const tab of [page, second, member]) {
+        await fixture.install(tab, tab === member ? "participant" : "admin");
+        await enterSessionTab(tab);
+        const card = tab.locator(".workbook-card .card-main").filter({ hasText: "Fixture lifecycle workbook" });
+        await expect(card).toBeVisible();
+        await card.click();
+        await expect(tab.getByText("Synthetic unchanged", { exact: true })).toBeVisible();
+        await expect(tab.locator(".editor")).not.toHaveAttribute("inert", "");
+      }
+      await expect.poll(() => fixture.subscriptions).toBe(3);
+      await page.bringToFront();
+      await page.getByRole("button", { name: language === "zh" ? "返回" : "Back", exact: true }).first().click();
+      const article = page.locator(".workbook-card").filter({ hasText: "Fixture lifecycle workbook" });
+      await article.hover();
+      await article.locator(".more-trigger").hover();
+      page.once("dialog", async dialog => { expect(dialog.type()).toBe("confirm"); await dialog.accept(); });
+      await article.getByRole("menuitem", { name: language === "zh" ? "删除" : "Delete", exact: true }).click();
+      await expect(article).toHaveCount(0);
+      expect(fixture.transitions).toBe(1);
+      const notice = language === "zh" ? "此工作簿已移入回收站" : "This workbook has been moved to Trash";
+      const restore = language === "zh" ? "恢复工作簿" : "Restore workbook";
+      const home = language === "zh" ? "返回首页" : "Back to home";
+      for (const tab of [second, member]) {
+        await tab.bringToFront();
+        await expect(tab.getByText(notice, { exact: true })).toBeVisible();
+        await expect(tab.getByText(language === "zh" ? "只读" : "Read only", { exact: true })).toBeVisible();
+        await expect(tab.locator(".editor")).toHaveCount(0);
+        await expect(tab.getByText("Synthetic unchanged", { exact: true })).toHaveCount(0);
+        await expect(tab.getByRole("button", { name: home, exact: true })).toBeEnabled();
+      }
+      await expect(member.getByRole("button", { name: restore, exact: true })).toHaveCount(0);
+      await second.bringToFront();
+      await expect(second.getByRole("button", { name: restore, exact: true })).toBeEnabled();
+      await second.getByRole("button", { name: restore, exact: true }).click();
+      await expect(second.getByText("Synthetic unchanged", { exact: true })).toBeVisible();
+      await expect(second.getByText(notice, { exact: true })).toHaveCount(0);
+      await member.bringToFront();
+      await expect(member.getByText("Synthetic unchanged", { exact: true })).toBeVisible();
+      await expect(member.getByText(notice, { exact: true })).toHaveCount(0);
+      expect(fixture.transitions).toBe(2);
+    } finally { await memberContext.close(); }
+  });
+}
+
+
+for (const [language, confirmation] of [["zh", "unconfirmed"], ["en", "confirmed"]] as const) {
+  test(`ordinary cell save waits for a confirmed receipt (${language})`, async ({ page, context, baseURL }) => {
+    const origin = baseURL!;
+    const fixture = workbookLifecycleFixture(confirmation);
+    await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+    await prepareSessionTab(page, origin);
+    await fixture.install(page);
+    try {
+      await enterSessionTab(page);
+      await page.locator(".workbook-card .card-main").filter({ hasText: "Fixture lifecycle workbook" }).click();
+      const cell = page.locator("revo-grid .rgCell:not(.disabled)").filter({ hasText: "Synthetic unchanged" }).first();
+      await expect(cell).toBeVisible();
+      await cell.dblclick();
+      const input = page.locator("revogr-data input:visible, revogr-data textarea:visible, revo-grid input:visible, revo-grid textarea:visible").first();
+      await input.fill("Synthetic changed");
+      await input.press("Enter");
+      await expect.poll(() => fixture.readbacks).toBe(1);
+      const sync = page.locator(".doc-topbar .sync");
+      const savedLabel = language === "zh" ? "已保存" : "Saved";
+      await expect(sync).toContainText(language === "zh" ? "保存中…" : "Saving");
+      await expect(sync).not.toHaveText(savedLabel);
+      fixture.releaseReadback();
+      if (confirmation === "confirmed") {
+        await expect(page.getByText("Synthetic changed", { exact: true })).toBeVisible();
+        await expect(sync.getByRole("status")).toHaveText("Checked: the current data matches your submission");
+        await expect(sync).not.toContainText("Saving");
+      } else {
+        await expect(page.locator(".write-issue[data-write-issue=unconfirmed]")).toHaveText("保存结果仍未确认。请先核对原次结果，不要重复提交。");
+        await expect(sync).not.toHaveText(savedLabel);
+      }
+      expect(fixture.editRequests).toBe(1);
+      expect(fixture.readbacks).toBe(1);
+    } finally { fixture.releaseReadback(); }
+  });
 }

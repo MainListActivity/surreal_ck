@@ -33,6 +33,10 @@
   import { editorPath, type Route } from "../lib/route";
   import { referenceCache } from "../lib/reference-cache.svelte";
   import { getSurreal } from "../lib/surreal";
+  import { monitorWorkbookLifecycle, type WorkbookLifecycle } from "../lib/workbook-lifecycle";
+  import { isWorkspaceAdmin } from "../lib/permissions.svelte";
+  import { isWorkspaceWriteLocked } from "../lib/workspace-store.svelte";
+  import { workbooksStore } from "../lib/workbooks.svelte";
   import { isInsideEditorPopupTarget } from "../features/editor/lib/editor-ui";
   import { toolPanelFocus } from "../features/editor/lib/tool-panel-focus";
 
@@ -44,11 +48,78 @@
     sheetId?: string | null;
     onback?: () => void;
     onroute?: (path: string) => void;
+    onavailabilitychange?: (available: boolean) => void;
     selectedRecordId?: string | null;
   };
 
-  let { slug, workbookId, sheetId = null, selectedRecordId = null, onback, onroute }: Props = $props();
+  let { slug, workbookId, sheetId = null, selectedRecordId = null, onback, onroute, onavailabilitychange }: Props = $props();
   let viewportWidth = $state(1440);
+  const scope = $derived(`${slug}/${workbookId}`);
+  let checked = $state<{ scope: string; status: WorkbookLifecycle }>({ scope: "", status: "checking" });
+  const lifecycle = $derived(checked.scope === scope ? checked.status : "checking");
+  let watch: ReturnType<typeof monitorWorkbookLifecycle> | undefined;
+  let openedScope = $state<string | null>(null);
+  let openedRoute = "";
+  let restoring = $state(false);
+  let watchRetry = $state(0);
+  let restoreFailed = $state(false);
+  const canRestore = $derived(isWorkspaceAdmin() && !isWorkspaceWriteLocked());
+
+  function closeEditorUi() {
+    editorUi.closeAllPopups();
+    editorUi.closeFieldEditor();
+    editorUi.showShare = false;
+    editorUi.showTemplateImport = false;
+    editorUi.showDataCheck = false;
+    editorUi.panelOpen = false;
+    editorUi.closeReferencePanel();
+  }
+
+  $effect(() => {
+    const key = scope;
+    const id = workbookId;
+    void watchRetry;
+    checked = { scope: key, status: "checking" };
+    restoring = false;
+    restoreFailed = false;
+    try {
+      const monitor = untrack(() => monitorWorkbookLifecycle(getSurreal(), id, (status) => {
+        if ((status === "trash" || status === "missing") && openedScope === key) {
+          // End this editor's unsent work in the notification turn, before a
+          // later restore or asynchronous component teardown can revive it.
+          editorStore.reset(true);
+          void routeController.open({ kind: "home" });
+          openedScope = null;
+          openedRoute = "";
+          closeEditorUi();
+        }
+        checked = { scope: key, status };
+      }));
+      watch = monitor;
+      return () => { monitor.stop(); if (watch === monitor) watch = undefined; };
+    } catch {
+      checked = { scope: key, status: "unverified" };
+    }
+  });
+
+  $effect(() => onavailabilitychange?.(lifecycle === "active"));
+
+  async function restoreWorkbook() {
+    if (lifecycle !== "trash" || !canRestore || restoring) return;
+    const id = workbookId;
+    const key = scope;
+    restoring = true;
+    restoreFailed = false;
+    try {
+      const restored = await workbooksStore.restore(id);
+      if (key !== scope) return;
+      restoreFailed = !restored;
+      watch?.retry();
+    } finally {
+      if (key === scope) restoring = false;
+    }
+  }
+
 
   const routeController = createEditorRouteController({
     loadWorkbook: (id, nextSheetId) => editorStore.loadWorkbook(id, nextSheetId),
@@ -82,13 +153,27 @@
 
   $effect(() => {
     const route: Route = { kind: "editor", slug, workbookId, sheetId };
+    const key = scope;
+    const status = lifecycle;
     untrack(() => {
+      if (status === "trash" || status === "missing") {
+        if (openedScope === key) void routeController.open({ kind: "home" });
+        openedScope = null;
+        openedRoute = "";
+        closeEditorUi();
+        return;
+      }
+      if (status !== "active") return;
+      const nextRoute = `${key}/${sheetId ?? ""}`;
+      if (openedRoute === nextRoute) return;
+      openedRoute = nextRoute;
+      openedScope = key;
       void routeController.open(route);
     });
   });
 
   $effect(() => {
-    if (selectedRecordId && editorStore.rows.some((row) => row.id === selectedRecordId)) {
+    if (lifecycle === "active" && selectedRecordId && editorStore.rows.some((row) => row.id === selectedRecordId)) {
       editorUi.selectRow(selectedRecordId as import("@surreal-ck/shared").RecordIdString);
       editorUi.openPanel("detail");
     }
@@ -97,13 +182,14 @@
   // workbook 数据就绪后预取该 workbook 的 dashboard 页（直连列表 + 首页聚合）。
   $effect(() => {
     const currentWorkbookId = editorStore.workbook?.id;
-    if (!currentWorkbookId) return;
+    if (lifecycle !== "active" || !currentWorkbookId) return;
     untrack(() => {
       void dashboardStore.open({ workbookId: currentWorkbookId });
     });
   });
 
   $effect(() => {
+    if (lifecycle !== "active") return;
     const targets = editorStore.columns.flatMap(column =>
       column.fieldType === "reference" && column.referenceTable ? [column.referenceTable] : [],
     );
@@ -133,7 +219,28 @@
   });
 </script>
 
-<section class="editor" lang={localeTag($editorCatalog.language)}>
+{#if lifecycle !== "active"}
+  <section class="lifecycle-notice" role="status" lang={localeTag($editorCatalog.language)}>
+    {#if lifecycle === "trash"}
+      <strong>{copy.workbookInTrash}</strong>
+      <span>{copy.readOnly}</span>
+      {#if isWorkspaceAdmin()}
+        <button type="button" disabled={!canRestore || restoring} onclick={() => void restoreWorkbook()}>{restoring ? copy.saving : copy.restoreWorkbook}</button>
+        {#if restoreFailed}<span role="alert">{copy.restoreWorkbookFailed}</span>{/if}
+      {/if}
+    {:else if lifecycle === "missing"}
+      <strong>{copy.workbookUnavailable}</strong>
+    {:else if lifecycle === "unverified"}
+      <strong>{copy.workbookLifecycleUnverified}</strong>
+      <button type="button" onclick={() => { if (watch) watch.retry(); else watchRetry++; }}>{copy.retryWorkbookLifecycle}</button>
+    {:else}
+      <strong>{copy.checkingWorkbookLifecycle}</strong>
+    {/if}
+    <button type="button" onclick={() => onback?.()}>{copy.returnWorkspaceHome}</button>
+  </section>
+{/if}
+{#if lifecycle === "active" || ((lifecycle === "checking" || lifecycle === "unverified") && openedScope === scope)}
+<section class="editor" lang={localeTag($editorCatalog.language)} inert={lifecycle !== "active"}>
   <EditorTopbar workbookName={editorStore.workbook?.name ?? workbookId} {onback} />
 
   <div class="body">
@@ -190,7 +297,9 @@
     <RightPanel />
   </div>
 </section>
+{/if}
 
+{#if lifecycle === "active"}
 <!-- 首次打开才加载，之后保留实例，让弹窗自己处理关闭、草稿和进行中的任务。 -->
 <LazyScreen enabled={!!editorUi.editingFieldKey} load={() => import("../features/editor/modals/FieldsModal.svelte")}>
   {#snippet children(FieldsModal)}<FieldsModal />{/snippet}
@@ -204,8 +313,27 @@
 <LazyScreen enabled={!!editorUi.showDataCheck} load={() => import("../features/editor/modals/DataCheckDialog.svelte")}>
   {#snippet children(DataCheckDialog)}<DataCheckDialog />{/snippet}
 </LazyScreen>
+{/if}
 
 <style>
+  .lifecycle-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    padding: 18px 24px;
+    color: var(--text-1);
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .lifecycle-notice button {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 12px;
+    background: var(--surface);
+    color: var(--text-1);
+  }
+  .lifecycle-notice button:disabled { opacity: .55; }
   .editor {
     display: flex;
     min-height: 0;

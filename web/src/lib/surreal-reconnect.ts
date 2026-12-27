@@ -148,6 +148,9 @@ export function createWorkspaceConnection(
   let bulk: BulkLivePause | undefined;
   let cancelDrainPoll: (() => void) | undefined;
   let closed = false;
+  let immediateRetirement = false;
+  // Includes an old drain transport still waiting on its in-flight work.
+  const transports = new Set<Transport>();
   let terminal = false;
   let started = false;
   let recovering: Transport | undefined;
@@ -162,10 +165,12 @@ export function createWorkspaceConnection(
   const unavailable = () => new Error("SurrealDB connection is not available");
   const cancelled = () => new DOMException("SurrealDB connection closed", "AbortError");
   const visible = () => env.page?.visibilityState !== "hidden";
-  // Keep just the already scoped, tiny authority hint while hidden; ordinary
-  // business LIVE still pauses, and a hidden tab never dials a new transport.
+  // Keep only the tiny, already scoped authority/lifecycle hints while hidden;
+  // ordinary business LIVE still pauses, and a hidden tab never dials a new transport.
   const isMemberSignal = (entry: LiveEntry) => entry.table === WORKSPACE_MEMBER_RECHECK && !!entry.options.memberSubject;
-  const canReceiveLive = (entry: LiveEntry) => visible() || isMemberSignal(entry);
+  const isWorkbookSignal = (entry: LiveEntry) => entry.table === "workbook" && !!entry.options.workbookLifecycleId;
+  const isControlSignal = (entry: LiveEntry) => isMemberSignal(entry) || isWorkbookSignal(entry);
+  const canReceiveLive = (entry: LiveEntry) => visible() || isControlSignal(entry);
   const transport = () => {
     if (!current) throw unavailable();
     return current.conn;
@@ -176,7 +181,10 @@ export function createWorkspaceConnection(
     const result = run(attempt.conn);
     attempt.operations.add(result);
     void result.then(() => attempt.operations.delete(result), () => attempt.operations.delete(result));
-    return result;
+    return result.then((value) => {
+      if (immediateRetirement) throw cancelled();
+      return value;
+    });
   }
   let resolveReady!: () => void;
   let rejectReady!: (error: unknown) => void;
@@ -197,7 +205,9 @@ export function createWorkspaceConnection(
 
   function retire(attempt: Transport): Promise<true> {
     attempt.off();
-    attempt.closing ??= closeSurrealBounded(attempt.conn).then(() => true as const);
+    attempt.closing ??= closeSurrealBounded({
+      close: () => attempt.conn.close().finally(() => { transports.delete(attempt); }),
+    }).then(() => true as const);
     return attempt.closing;
   }
 
@@ -241,6 +251,7 @@ export function createWorkspaceConnection(
     const conn = factory();
     inheritWorkspaceWriteState(conn, workspaceConnection);
     const attempt: Transport = { conn, operations: new Set(), liveTasks: new Set(), off: conn.subscribe("disconnected", () => loseConnection(attempt)) };
+    transports.add(attempt);
     dialing = attempt;
     let authenticating = false;
     let transportConnected = false;
@@ -339,6 +350,7 @@ export function createWorkspaceConnection(
     const conn = factory();
     inheritWorkspaceWriteState(conn, workspaceConnection);
     const candidate: Transport = { conn, operations: new Set(), liveTasks: new Set(), off: conn.subscribe("disconnected", () => loseConnection(candidate)) };
+    transports.add(candidate);
     migrating = candidate;
     const token = activeToken;
     const lives = new Map<LiveEntry, { active: AbortController; stop?: StopLiveTable; messages: LiveMessage[]; overlap: NonNullable<LiveEntry["overlap"]> }>();
@@ -362,7 +374,7 @@ export function createWorkspaceConnection(
           } else if (!promoted && next.messages.length <= MAX_OVERLAP_EVENTS) {
             next.messages.push(message);
           }
-        }, { signal: next.active.signal, memberSubject: entry.options.memberSubject });
+        }, { signal: next.active.signal, memberSubject: entry.options.memberSubject, workbookLifecycleId: entry.options.workbookLifecycleId });
       }
       if (!valid() || conn.status !== "connected" ||
         [...entries].some((entry) => entry.stop && !lives.has(entry)) ||
@@ -386,7 +398,7 @@ export function createWorkspaceConnection(
         for (const message of next.messages) {
           if (!message.eventId || !next.overlap.seen.delete(message.eventId)) receiveLive(entry, message);
         }
-        if (isMemberSignal(entry)) entry.options.onSubscribed?.(true);
+        if (isControlSignal(entry)) entry.options.onSubscribed?.(true);
       }
       await Promise.allSettled(fromOld);
       await retire(old);
@@ -412,7 +424,7 @@ export function createWorkspaceConnection(
   }
 
   function stopOnTransport(attempt: Transport | undefined, stop: StopLiveTable | undefined) {
-    if (!attempt || !stop) return;
+    if (immediateRetirement || !attempt || !stop) return;
     try { return trackLiveTask(attempt, Promise.resolve(stop())); }
     catch (error) { return trackLiveTask(attempt, Promise.reject(error)); }
   }
@@ -420,12 +432,13 @@ export function createWorkspaceConnection(
   function stopLive(entry: LiveEntry) {
     const { active, stop, transport } = entry;
     entry.active = entry.stop = entry.transport = undefined;
+    if (immediateRetirement) { active?.abort(); return; }
     // If LIVE is still registering, let register() obtain its ID and await KILL itself.
     // Aborting before that ID exists can resolve kill() before the server creates the subscription.
     if (stop) void stopOnTransport(transport, stop)?.then(() => active?.abort());
   }
 
-  const muted = (entry: LiveEntry) => !!bulk && entry.table !== WORKSPACE_WRITE_STATE && !entry.options.memberSubject;
+  const muted = (entry: LiveEntry) => !!bulk && entry.table !== WORKSPACE_WRITE_STATE && !entry.options.memberSubject && !isWorkbookSignal(entry);
 
   async function prepareBulk(lease: BulkLivePause) {
     const attempt = current;
@@ -481,17 +494,17 @@ export function createWorkspaceConnection(
     }
   }
 
-  function pauseLives(notify = true, retainMemberSignal = false) {
+  function pauseLives(notify = true, retainControlSignals = false) {
     cancelLive?.();
     cancelLive = undefined;
     for (const entry of entries) {
-      if (retainMemberSignal && isMemberSignal(entry)) continue;
+      if (retainControlSignals && isControlSignal(entry)) continue;
       const wasActive = !!entry.stop;
       if (registering && registering === entry.active) registering = undefined;
       stopLive(entry);
       if (notify && wasActive) entry.options.onPaused?.();
     }
-    if (!retainMemberSignal) registering = undefined;
+    if (!retainControlSignals) registering = undefined;
   }
 
   function scheduleLives() {
@@ -524,7 +537,7 @@ export function createWorkspaceConnection(
         stop = await attempt.conn.liveTable(entry.table, (message) => {
           if (!isCurrent()) return;
           receiveLive(entry, message);
-        }, { signal: active.signal, memberSubject: entry.options.memberSubject });
+        }, { signal: active.signal, memberSubject: entry.options.memberSubject, workbookLifecycleId: entry.options.workbookLifecycleId });
       } catch {
         if (isCurrent()) {
           entry.active = undefined;
@@ -535,7 +548,7 @@ export function createWorkspaceConnection(
       }
       if (!isCurrent()) {
         // A completed in-flight registration must be removed before any bulk write.
-        try { await stop(); } finally { active.abort(); }
+        try { if (!immediateRetirement) await stop(); } finally { active.abort(); }
         return;
       }
       entry.stop = stop;
@@ -573,6 +586,35 @@ export function createWorkspaceConnection(
       pauseLives(true, true);
       scheduleLives();
     }
+  }
+
+  function closeWorkspace(immediate: boolean): Promise<true> {
+    if (closing) return closing;
+    closed = true;
+    immediateRetirement = immediate;
+    const attempts = immediate ? [...transports] : [current, dialing, migrating].filter((attempt): attempt is Transport => !!attempt);
+    current = dialing = recovering = undefined;
+    if (immediate) {
+      // Invalidate the old session first, then start native WebSocket close on
+      // every owned transport in this turn. Don't enqueue separate LIVE KILLs
+      // or wait for a graceful drain/handshake before retiring locally.
+      activeToken = "";
+      closing = Promise.all(attempts.map(retire)).then(() => true as const);
+      setWorkspaceWriteLocked(workspaceConnection, true);
+      bulk = undefined;
+    }
+    cancelPendingWriteRetries(workspaceConnection);
+    env.page?.removeEventListener("visibilitychange", visibilityChanged);
+    env.network?.removeEventListener("online", retryNow);
+    cancelReconnect?.();
+    cancelDrainPoll?.();
+    pauseLives(false);
+    for (const entry of entries) entry.remove();
+    rejectReady(cancelled());
+    changeStatus("disconnected");
+    listeners.clear();
+    closing ??= Promise.all(attempts.map(retire)).then(() => true as const);
+    return closing;
   }
 
   const workspaceConnection: SurrealConn = {
@@ -636,24 +678,8 @@ export function createWorkspaceConnection(
       activeToken = token;
       return result;
     },
-    close() {
-      if (closing) return closing;
-      closed = true;
-      cancelPendingWriteRetries(workspaceConnection);
-      env.page?.removeEventListener("visibilitychange", visibilityChanged);
-      env.network?.removeEventListener("online", retryNow);
-      cancelReconnect?.();
-      cancelDrainPoll?.();
-      const attempts = [current, dialing, migrating];
-      current = dialing = undefined;
-      pauseLives(false);
-      for (const entry of entries) entry.remove();
-      rejectReady(cancelled());
-      changeStatus("disconnected");
-      listeners.clear();
-      closing = Promise.all(attempts.map((attempt) => attempt && retire(attempt))).then(() => true as const);
-      return closing;
-    },
+    close() { return closeWorkspace(false); },
+    retireSession() { return closeWorkspace(true); },
     subscribe(event, listener) {
       const group = listeners.get(event) ?? new Set();
       listeners.set(event, group);

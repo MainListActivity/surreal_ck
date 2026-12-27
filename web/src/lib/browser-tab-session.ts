@@ -17,6 +17,7 @@ type TabEnvironment = {
 
 export function createBrowserTabSession(env: TabEnvironment) {
   const handlers = new Set<() => void>();
+  const beforeCleanup = new Set<() => void>();
   let remoteEnded = false;
   function read(storage: () => StorageView, key: string): string | null | undefined {
     try { return storage().getItem(key); } catch { return undefined; }
@@ -40,7 +41,9 @@ export function createBrowserTabSession(env: TabEnvironment) {
     for (const key of tabSessionKeys) remove(env.tab, key);
     remove(env.tab, loginKey);
     remove(env.tab, boundKey);
-    for (const handler of handlers) {
+    // The local transport is retired before draft preservation, view unmount
+    // and other cleanup hooks. These hooks still run once, synchronously.
+    for (const handler of [...beforeCleanup, ...handlers]) {
       try { handler(); } catch { /* One cleanup must not prevent the others. */ }
     }
     return true;
@@ -57,10 +60,11 @@ export function createBrowserTabSession(env: TabEnvironment) {
   return {
     check,
     hasSession,
-    subscribe(handler: () => void): () => void {
-      handlers.add(handler);
+    subscribe(handler: () => void, options?: { beforeCleanup: true }): () => void {
+      const group = options?.beforeCleanup ? beforeCleanup : handlers;
+      group.add(handler);
       if (remoteEnded) handler();
-      return () => handlers.delete(handler);
+      return () => group.delete(handler);
     },
     endHere(): void {
       // The initiating tab never consumes its own notification. The caller

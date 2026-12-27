@@ -266,6 +266,7 @@ export function createEditorStore(deps: EditorDeps) {
     pendingConflictPatch = null;
     const previousRuntime = runtime;
     runtime = null;
+    state.saving = false;
     bindLegacyWatchers();
     if (previousRuntime) await previousRuntime.close();
     if (generation !== loadGeneration) return;
@@ -278,6 +279,7 @@ export function createEditorStore(deps: EditorDeps) {
         fetchSheets(deps.getConn(), workbookId),
         fetchWorkbookMeta(deps.getConn(), workbookId),
       ]);
+      if (generation !== loadGeneration) return;
       state.workbook = workbook;
       if (!sheets.length) {
         state.sheets = [];
@@ -296,7 +298,7 @@ export function createEditorStore(deps: EditorDeps) {
         dataTableId: active.id,
         query: state.viewParams,
         quotaViewer: deps.getQuotaFailureViewer?.(),
-        onChange: applyRuntimeSnapshot,
+        onChange: snapshot => { if (generation === loadGeneration) applyRuntimeSnapshot(snapshot); },
       });
       if (generation !== loadGeneration) {
         await opened.close();
@@ -306,25 +308,24 @@ export function createEditorStore(deps: EditorDeps) {
       bindLegacyWatchers();
       applyRuntimeSnapshot(opened.snapshot);
     } catch (err) {
-      state.error = String(err);
+      if (generation === loadGeneration) state.error = String(err);
     } finally {
-      state.loading = false;
-      emit();
+      if (generation === loadGeneration) { state.loading = false; emit(); }
     }
   }
 
   /** 仅重查当前 sheet 的行，不动 sheet/columns/viewParams 结构。 */
   async function reloadRows(): Promise<void> {
-    if (!runtime || !state.activeSheetId) return;
+    const current = runtime;
+    if (!current || !state.activeSheetId) return;
     syncDraftBucket();
     state.error = null;
     emit();
     try {
-      await runtime.refresh();
-      applyRuntimeSnapshot(runtime.snapshot);
+      await current.refresh();
+      if (current === runtime) applyRuntimeSnapshot(current.snapshot);
     } catch (err) {
-      state.error = String(err);
-      emit();
+      if (current === runtime) { state.error = String(err); emit(); }
     }
   }
 
@@ -345,19 +346,23 @@ export function createEditorStore(deps: EditorDeps) {
     if (!state.workbook) return false;
     if (state.workbook.name === nextName) return true;
 
+    const generation = loadGeneration;
     state.saving = true;
     clearSaveFailure();
     emit();
     try {
       await deps.getConn().updateRecord(state.workbook.id, { name: nextName });
+      if (generation !== loadGeneration) return false;
       state.workbook = { ...state.workbook, name: nextName };
       return true;
     } catch (err) {
-      failSave(issueFromWriteCause(err, "structure", deps.getQuotaFailureViewer?.()));
+      if (generation === loadGeneration) failSave(issueFromWriteCause(err, "structure", deps.getQuotaFailureViewer?.()));
       return false;
     } finally {
-      state.saving = false;
-      emit();
+      if (generation === loadGeneration) {
+        state.saving = false;
+        emit();
+      }
     }
   }
 
@@ -372,21 +377,25 @@ export function createEditorStore(deps: EditorDeps) {
     if (!target) return false;
     if (target.label === nextLabel) return true;
 
+    const generation = loadGeneration;
     state.saving = true;
     clearSaveFailure();
     emit();
     try {
       await deps.getConn().updateRecord(sheetId, { label: nextLabel });
+      if (generation !== loadGeneration) return false;
       state.sheets = state.sheets.map((sheet) =>
         sheet.id === sheetId ? { ...sheet, label: nextLabel } : sheet,
       );
       return true;
     } catch (err) {
-      failSave(issueFromWriteCause(err, "structure", deps.getQuotaFailureViewer?.()));
+      if (generation === loadGeneration) failSave(issueFromWriteCause(err, "structure", deps.getQuotaFailureViewer?.()));
       return false;
     } finally {
-      state.saving = false;
-      emit();
+      if (generation === loadGeneration) {
+        state.saving = false;
+        emit();
+      }
     }
   }
 
@@ -466,11 +475,13 @@ export function createEditorStore(deps: EditorDeps) {
         return true;
       });
     } catch (err) {
-      failSave(issueFromWriteCause(err, "data", deps.getQuotaFailureViewer?.()));
+      if (runtime === current) failSave(issueFromWriteCause(err, "data", deps.getQuotaFailureViewer?.()));
       return false;
     } finally {
-      state.saving = false;
-      emit();
+      if (runtime === current) {
+        state.saving = false;
+        emit();
+      }
     }
   }
 
@@ -497,7 +508,8 @@ export function createEditorStore(deps: EditorDeps) {
   }
 
   async function importCsvRows(input: ImportCsvRowsInput): Promise<ImportCsvRowsResult> {
-    if (!runtime) {
+    const current = runtime;
+    if (!current) {
       return {
         importedCount: 0,
         rejected: input.rows.map((sourceCells, index) => ({
@@ -512,17 +524,20 @@ export function createEditorStore(deps: EditorDeps) {
     clearSaveFailure();
     emit();
     try {
-      const result = await runtime.importCsvRows(input);
+      const result = await current.importCsvRows(input);
+      if (runtime !== current) return result;
       if (result.writeIssue) failSave(result.writeIssue);
       else if (result.rejected.length) failSave({ code: "schema" });
-      applyRuntimeSnapshot(runtime.snapshot);
+      applyRuntimeSnapshot(current.snapshot);
       return result;
     } catch (cause) {
-      failSave(issueFromWriteCause(cause, "data", deps.getQuotaFailureViewer?.()));
+      if (runtime === current) failSave(issueFromWriteCause(cause, "data", deps.getQuotaFailureViewer?.()));
       throw cause;
     } finally {
-      state.saving = false;
-      emit();
+      if (runtime === current) {
+        state.saving = false;
+        emit();
+      }
     }
   }
 
@@ -617,12 +632,14 @@ export function createEditorStore(deps: EditorDeps) {
 
     if (!persisted.length) return true;
 
+    const current = runtime;
+    if (!current) return false;
     state.saving = true;
     clearSaveFailure();
     emit();
     try {
-      if (!runtime) return false;
-      const result = await runtime.deleteRecords(persisted);
+      const result = await current.deleteRecords(persisted);
+      if (current !== runtime) return false;
       if (!result.ok) {
         failRuntime(result.error);
         return false;
@@ -631,11 +648,10 @@ export function createEditorStore(deps: EditorDeps) {
       state.rows = state.rows.filter((row) => !removed.has(row.id));
       return true;
     } catch (err) {
-      failSave(issueFromWriteCause(err, "data", deps.getQuotaFailureViewer?.()));
+      if (current === runtime) failSave(issueFromWriteCause(err, "data", deps.getQuotaFailureViewer?.()));
       return false;
     } finally {
-      state.saving = false;
-      emit();
+      if (current === runtime) { state.saving = false; emit(); }
     }
   }
 
@@ -707,11 +723,10 @@ export function createEditorStore(deps: EditorDeps) {
       state.draftsBySheet = next.draftsBySheet;
       return { promoted: true, newId: promotedRow.id };
     } catch (err) {
-      failSave(issueFromWriteCause(err, "data", deps.getQuotaFailureViewer?.()));
+      if (active === runtime) failSave(issueFromWriteCause(err, "data", deps.getQuotaFailureViewer?.()));
       return { promoted: false };
     } finally {
-      state.saving = false;
-      emit();
+      if (active === runtime) { state.saving = false; emit(); }
     }
   }
 
@@ -767,12 +782,14 @@ export function createEditorStore(deps: EditorDeps) {
    * columns / sheets 元数据，并把已删列从行 values 中裁剪掉。
    */
   async function updateFields(columns: GridColumnDef[]): Promise<boolean> {
-    if (!runtime || !state.activeSheetId) return false;
+    const current = runtime;
+    if (!current || !state.activeSheetId) return false;
     state.saving = true;
     clearSaveFailure();
     emit();
     try {
-      const result = await runtime.updateFields(columns);
+      const result = await current.updateFields(columns);
+      if (current !== runtime) return false;
       if (!result.ok) {
         failRuntime(result.error, "structure");
         return false;
@@ -787,14 +804,13 @@ export function createEditorStore(deps: EditorDeps) {
           values: Object.fromEntries(Object.entries(draft.values).filter(([key]) => kept.has(key))),
         })),
       ]));
-      applyRuntimeSnapshot(runtime.snapshot);
+      applyRuntimeSnapshot(current.snapshot);
       return true;
     } catch (err) {
-      failSave(issueFromWriteCause(err, "structure", deps.getQuotaFailureViewer?.()));
+      if (current === runtime) failSave(issueFromWriteCause(err, "structure", deps.getQuotaFailureViewer?.()));
       return false;
     } finally {
-      state.saving = false;
-      emit();
+      if (current === runtime) { state.saving = false; emit(); }
     }
   }
 
@@ -863,14 +879,15 @@ export function createEditorStore(deps: EditorDeps) {
       applyRuntimeSnapshot(active.snapshot);
       return true;
     } finally {
-      state.saving = false;
-      emit();
+      if (active === runtime) { state.saving = false; emit(); }
     }
   }
 
   async function planFieldRemoval(key: string): Promise<FieldRemovalPlan | null> {
-    if (!runtime) return null;
-    const result = await runtime.planFieldRemoval(key);
+    const current = runtime;
+    if (!current) return null;
+    const result = await current.planFieldRemoval(key);
+    if (current !== runtime) return null;
     if (!result.ok) {
       failRuntime(result.error, "structure");
       emit();
@@ -880,12 +897,14 @@ export function createEditorStore(deps: EditorDeps) {
   }
 
   async function confirmFieldRemoval(token: string): Promise<boolean> {
-    if (!runtime || !state.activeSheetId) return false;
+    const current = runtime;
+    if (!current || !state.activeSheetId) return false;
     state.saving = true;
     clearSaveFailure();
     emit();
     try {
-      const result = await runtime.confirmFieldRemoval(token);
+      const result = await current.confirmFieldRemoval(token);
+      if (current !== runtime) return false;
       if (!result.ok) {
         failRuntime(result.error, "structure");
         return false;
@@ -898,11 +917,10 @@ export function createEditorStore(deps: EditorDeps) {
           values: Object.fromEntries(Object.entries(draft.values).filter(([key]) => kept.has(key))),
         })),
       ]));
-      applyRuntimeSnapshot(runtime.snapshot);
+      applyRuntimeSnapshot(current.snapshot);
       return true;
     } finally {
-      state.saving = false;
-      emit();
+      if (current === runtime) { state.saving = false; emit(); }
     }
   }
 
@@ -926,12 +944,13 @@ export function createEditorStore(deps: EditorDeps) {
   }
 
   /** 切 workspace / 离开工作簿：丢弃 drafts、退订 LIVE、状态归零。 */
-  function reset(): void {
+  function reset(retirePending = false): void {
     loadGeneration += 1;
     const previousRuntime = runtime;
     runtime = null;
     bindLegacyWatchers();
-    void previousRuntime?.close();
+    void previousRuntime?.close(retirePending ? { retirePending: true } : undefined);
+    state.saving = false;
     state.workbookId = null;
     state.workbook = null;
     state.activeSheetId = null;

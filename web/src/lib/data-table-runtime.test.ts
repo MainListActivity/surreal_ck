@@ -518,6 +518,39 @@ describe("数据表运行时打开与记录入口", () => {
     } finally { releaseWrites(); await runtime.close(); }
   });
 
+  test("archived editor retirement does not replay a queued cell edit", async () => {
+    const h = runtimeHarness([{ id: "ent_items:a", name: "Synthetic", amount: 1 }]);
+    const runtime = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let sent = 0;
+    const query = h.conn.query.bind(h.conn);
+    h.conn.query = async <T>(sql: string, bindings?: Record<string, unknown>) => {
+      if (sql.startsWith("UPDATE ONLY")) {
+        sent++;
+        if (sent === 1) { started.resolve(); await release.promise; }
+      }
+      return query<T>(sql, bindings);
+    };
+    try {
+      const inFlight = runtime.updateRecords([{ id: "ent_items:a", values: { amount: 2 } }]);
+      await started.promise;
+      const queued = runtime.updateRecords([{ id: "ent_items:a", values: { amount: 3 } }]);
+      const retired = runtime.close({ retirePending: true });
+      release.resolve();
+      await inFlight; // An already sent statement is not claimed to be rolled back.
+      await expect(queued).resolves.toMatchObject({ ok: false, error: { code: "closed" } });
+      await retired;
+      expect(sent).toBe(1);
+      const reopened = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+      try {
+        expect(reopened.snapshot.records[0]?.values.amount).toBe(2);
+        expect(await reopened.updateRecords([{ id: "ent_items:a", values: { amount: 4 } }])).toMatchObject({ ok: true });
+        expect(sent).toBe(2);
+      } finally { await reopened.close(); }
+    } finally { release.resolve(); await runtime.close(); }
+  });
+
   test("排序列写回及 LIVE 更新都原地合并，直到显式刷新或重新排序", async () => {
     const a = { id: "ent_items:a" as const, name: "甲", amount: 1 };
     const b = { id: "ent_items:b" as const, name: "乙", amount: 2 };
@@ -1093,3 +1126,49 @@ test("已有快照时刷新恰遇断线，保留网格并在重订阅后补快�
   expect(runtime.snapshot.records[0]?.values.name).toBe("during the gap");
   await runtime.close();
 });
+
+// An ordinary server response is not a save receipt unless the returned record
+// confirms the requested value. In either case only the original row is read.
+for (const persisted of [false, true]) {
+  test(`incomplete ordinary cell receipt ${persisted ? "confirmed" : "unconfirmed"} by readback`, async () => {
+    const h = runtimeHarness([{ id: "ent_items:receipt", name: "before", amount: 1 }]);
+    const runtime = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+    const query = h.conn.query.bind(h.conn);
+    const queried = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let attempts = 0;
+    let checks = 0;
+    h.conn.query = (async (sql: string, bindings?: Record<string, unknown>) => {
+      if (sql.startsWith("UPDATE ONLY")) {
+        attempts++;
+        if (persisted) await query(sql, bindings);
+        return [{ id: "ent_items:receipt" }];
+      }
+      if (sql === "SELECT * FROM $records") {
+        checks++;
+        queried.resolve();
+        await release.promise;
+      }
+      return query(sql, bindings);
+    }) as SurrealConn["query"];
+    try {
+      let settled = false;
+      const operation = runtime.updateRecords([{ id: "ent_items:receipt", values: { name: "after" } }])
+        .then(result => { settled = true; return result; });
+      await queried.promise;
+      expect(settled).toBe(false);
+      expect(runtime.snapshot.records[0]?.values.name).toBe("before");
+      release.resolve();
+      const result = await operation;
+      if (persisted) {
+        expect(result).toMatchObject({ ok: true, reconciled: true, value: [{ values: { name: "after" } }] });
+        expect(runtime.snapshot.records[0]?.values.name).toBe("after");
+      } else {
+        expect(result).toMatchObject({ ok: false, error: { code: "outcome-unknown" } });
+        expect(runtime.snapshot.records[0]?.values.name).toBe("before");
+      }
+      expect(attempts).toBe(1);
+      expect(checks).toBe(1);
+    } finally { release.resolve(); await runtime.close(); }
+  });
+}
