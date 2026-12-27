@@ -170,5 +170,5 @@ export const editorStore = {
   planFieldRemoval: (key: string) => store.planFieldRemoval(key),
   confirmFieldRemoval: (token: string) => store.confirmFieldRemoval(token),
   reorderFields: (orderedKeys: string[]) => store.reorderFields(orderedKeys),
-  reset: () => store.reset(),
+  reset: (retirePending = false) => store.reset(retirePending),
 };

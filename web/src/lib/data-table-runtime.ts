@@ -1,3 +1,4 @@
+import { DateTime } from "surrealdb";
 import { editorRuntime } from "./i18n/editor-runtime";
 import { nativeNotice, notifyQuota } from "./quota/rejection";
 import {
@@ -30,7 +31,7 @@ import {
 } from "./workbook-data";
 import { recordValueToString, toRecordId } from "./record-id";
 import { quotaExceededMessage } from "./quota/presentation";
-import { BULK_WRITE_MIN_ROWS, isWorkspaceConnectionWriteLocked, withBulkWrites, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
+import { BULK_WRITE_MIN_ROWS, cancelPendingWriteRetries, isWorkspaceConnectionWriteLocked, withBulkWrites, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
 import { isImportWriteUnconfirmed } from "./import-write-ack";
 import { createWriteReadbackBatch } from "./workspace-write-readback";
 import { issueFromRuntime, issueFromWriteCause, missingFieldRejection, writeIssueText, type WriteIssue } from "./write-issue";
@@ -223,6 +224,8 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   let refreshPromise: Promise<void> | null = null;
   let liveRevision = 0;
   let closePromise: Promise<void> | null = null;
+  let retired = false;
+  function assertNotRetired() { if (retired) throw new RuntimeRetiredError(); }
   let schemaTail: Promise<unknown> = Promise.resolve();
   const recordTails = new Map<string, Promise<unknown>>();
   // 严格结构表可能没有附带写入的字段；被数据库明确拒绝后，本次打开期间不再附带该字段。
@@ -384,6 +387,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     if (!column) return { ok: false, error: runtimeError("conflict", editorRuntime().schemaChanged, false) };
     try {
       const outcome = await conn.transaction(async (tx) => {
+        assertNotRetired();
         const existing = await tx.query<Record<string, unknown>>(
           "SELECT id FROM data_check_finding_event WHERE idempotency_key = $key LIMIT 1",
           { key: input.idempotencyKey },
@@ -405,20 +409,24 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         if (importFingerprint({ value: current.values[plan.fieldKey] ?? null }) !== plan.beforeFingerprint) {
           throw new RuntimeConflictError(editorRuntime().concurrentChange);
         }
+        assertNotRetired();
         const updatedRaw = await tx.updateRecord<Record<string, unknown>>(plan.recordId, {
           [plan.fieldKey]: wrapRecordField(plan.after, column),
           ...historySource("sheet"),
         });
+        assertNotRetired();
         await tx.updateRecord(input.findingId, {
           status: "pending_review",
           resolution_reason: undefined,
           resolved_at: undefined,
         });
+        assertNotRetired();
         await tx.createRecord("data_check_finding_event", {
           finding: toRecordId(input.findingId), kind: "repair_confirmed",
           idempotency_key: input.idempotencyKey, field: plan.fieldKey,
           before_value: plan.before, after_value: plan.after,
         });
+        assertNotRetired();
         return { raw: { ...raw, ...updatedRaw, [plan.fieldKey]: plan.after }, alreadyConfirmed: false };
       }, { retryConflicts: true });
       if (!outcome.raw) return { ok: false, error: runtimeError("not-found", editorRuntime().correctionUnreadable, false) };
@@ -560,7 +568,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const current = schemaTail
       .catch(() => undefined)
       .then(() => previous.catch(() => undefined))
-      .then(operation);
+      .then(() => { assertNotRetired(); return operation(); });
     // The caller owns the actual error. The ordering-only tail must settle
     // without a second rejected promise (otherwise a handled quota refusal
     // becomes an unhandled rejection carrying the raw database error).
@@ -575,7 +583,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const current = schemaTail
       .catch(() => undefined)
       .then(() => Promise.allSettled([...recordTails.values()]))
-      .then(operation);
+      .then(() => { assertNotRetired(); return operation(); });
     schemaTail = current.catch(() => undefined);
     return current;
   }
@@ -635,6 +643,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     source: string;
   }): Promise<unknown> {
     for (;;) {
+      assertNotRetired();
       const statement = buildRecordUpdateStatement(input);
       try {
         return await conn.query<Record<string, unknown>>(statement.sql, statement.bindings);
@@ -683,6 +692,36 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         conflict,
       },
     };
+  }
+
+  // RETURN AFTER must establish the persisted row and the values actually
+  // accepted. Never combine a partial receipt with the user's proposed values
+  // to manufacture evidence of a save.
+  function confirmsUpdate(row: GridRow, id: RecordIdString, changed: Record<string, unknown>): boolean {
+    if (row.id !== id) return false;
+    return Object.entries(changed).every(([key, expected]) => {
+      const actual = row.values[key];
+      if (expected == null || actual == null) return expected == null && actual == null;
+      const column = columns.find(candidate => candidate.key === key);
+      if (column?.fieldType === "date") {
+        try {
+          const asExactDate = (value: unknown): DateTime | undefined => value instanceof DateTime ? value
+            : value instanceof Date ? new DateTime(value)
+            : typeof value === "string" ? new DateTime(value) : undefined;
+          const left = asExactDate(actual);
+          const right = asExactDate(expected);
+          if (!left || !right) return false;
+          const [leftSeconds, leftNanos] = left.toCompact();
+          const [rightSeconds, rightNanos] = right.toCompact();
+          return leftSeconds === rightSeconds && leftNanos === rightNanos;
+        } catch { return false; }
+      }
+      return sameValue(coerceGridFieldValue(actual, column), expected);
+    });
+  }
+
+  function unconfirmedUpdate(): RuntimeResult<GridRow> {
+    return { ok: false, error: runtimeError("outcome-unknown", writeIssueText({ code: "unconfirmed" }, currentLocale.current), false) };
   }
 
   async function updateRecords(
@@ -748,8 +787,17 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           if (!raw) {
             return await conflictAfterGuardMiss({ recordId: patch.id, changed, baseValues });
           }
-          const mergedRaw = { id: patch.id, ...previous.values, ...changed, ...raw };
-          const updated = recordToGrid(mergedRaw, columns);
+          const updated = recordToGrid(raw, columns);
+          if (!confirmsUpdate(updated, patch.id, changed)) {
+            // An incomplete or different receipt triggers only a bounded read
+            // of the original row, never a replay of the attempted write.
+            const checked = await checkWrite(patch.id);
+            if (!checked?.value) return unconfirmedUpdate();
+            const observed = recordToGrid(checked.value, columns);
+            if (!confirmsUpdate(observed, patch.id, changed)) return unconfirmedUpdate();
+            integrateReturnedRecord(observed, previous, publishChange);
+            return { ok: true, value: observed, reconciled: true } as RuntimeResult<GridRow>;
+          }
           integrateReturnedRecord(updated, previous, publishChange);
           return { ok: true, value: updated } as RuntimeResult<GridRow>;
         } catch (cause) {
@@ -757,7 +805,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           if (checked?.value) {
             const observed = recordToGrid(checked.value, columns);
             // Confirm the visible value, not authorship of the original COMMIT.
-            if (Object.keys(changed).every(key => sameValue(observed.values[key] ?? null, changed[key] ?? null))) {
+            if (confirmsUpdate(observed, patch.id, changed)) {
               integrateReturnedRecord(observed, previous, publishChange);
               return { ok: true, value: observed, reconciled: true } as RuntimeResult<GridRow>;
             }
@@ -795,7 +843,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const fieldErrors = validateValues(coerced, columns);
     if (Object.keys(fieldErrors).length) return { status: "incomplete", fieldErrors };
     const recordKey = `new_${crypto.randomUUID().replaceAll("-", "")}`;
-    return runRecordMutation(`create:${recordKey}`, async () => {
+    return runRecordMutation<DraftPromotionResult>(`create:${recordKey}`, async () => {
       try {
         const raw = await conn.createRecord<Record<string, unknown>>(
           meta.tableName,
@@ -814,7 +862,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         }
         return { status: "failed", error: classifyRuntimeError(cause) } as DraftPromotionResult;
       }
-    });
+    }).catch(cause => ({ status: "failed", error: classifyRuntimeError(cause) }));
   }
 
   function importCsvRows(input: ImportCsvRowsInput): Promise<ImportCsvRowsResult> {
@@ -869,6 +917,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
 
     if (input.batch) {
       for (const failure of normalized.rejected) {
+        if (retired) break;
         await persistImportReceipt(conn, input.batch, failure.rowNumber, {
           status: "rejected",
           field: failure.field,
@@ -884,6 +933,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       const deadline = Date.now() + 135_000;
       let recovered = false;
       while (true) {
+        assertNotRetired();
         try {
           const receipt = await loadImportReceipt(conn, batch, rowNumber);
           if (recovered) {
@@ -907,9 +957,20 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     }
 
     for (const record of normalized.records) {
+      if (retired) {
+        rejected.push({ rowNumber: record.rowNumber, field: editorRuntime().wholeRecord, reason: editorRuntime().tableClosed, sourceCells: record.sourceCells });
+        continue;
+      }
       const original = input.batch && JSON.stringify([input.batch.id, input.batch.sheetName, record.rowNumber]);
       if (input.batch) {
-        const receipt = await readReceipt(input.batch, record.rowNumber);
+        const receipt = await readReceipt(input.batch, record.rowNumber).catch(cause => {
+          if (!retired) throw cause;
+          return null;
+        });
+        if (retired) {
+          rejected.push({ rowNumber: record.rowNumber, field: editorRuntime().wholeRecord, reason: editorRuntime().tableClosed, sourceCells: record.sourceCells });
+          continue;
+        }
         if (receipt?.status === "success") {
           if (original) unconfirmedImports.delete(original);
           importedCount += 1;
@@ -937,6 +998,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
             );
           }
           return conn.transaction(async (tx) => {
+            assertNotRetired();
             const targetRecord = toRecordId(
               `${meta.tableName}:${stableImportRecordKey(input.batch!.id, input.batch!.sheetName, record.rowNumber)}`,
             );
@@ -952,11 +1014,13 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
             );
             const row = created[0];
             if (!row) throw new Error(editorRuntime().missingImportResult);
+            assertNotRetired();
             await persistImportReceipt(tx, input.batch!, record.rowNumber, {
               status: "success",
               targetRecord,
               targetUpdatedAt: row.updated_at,
             });
+            assertNotRetired();
             return row;
           }, { retryConflicts: true });
         });
@@ -976,12 +1040,12 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         if (input.batch && runtimeFailure.code === "outcome-unknown") {
           if (original) unconfirmedImports.add(original);
           outcomeUnknownCount += 1;
-          await persistImportReceipt(conn, input.batch, record.rowNumber, {
+          if (!retired) await persistImportReceipt(conn, input.batch, record.rowNumber, {
             status: "outcome_unknown",
             reason: runtimeFailure.message,
             sourceCells: record.sourceCells,
           }).catch(() => undefined);
-        } else if (input.batch) {
+        } else if (!retired && input.batch) {
           await persistImportReceipt(conn, input.batch, record.rowNumber, {
             status: "rejected",
             field: editorRuntime().wholeRecord,
@@ -1037,7 +1101,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   ): Promise<RuntimeResult<GridColumnDef[]>> {
     const closed = ensureOpen();
     if (closed) return closed as RuntimeResult<GridColumnDef[]>;
-    return runSchemaMutation(async () => {
+    return runSchemaMutation<RuntimeResult<GridColumnDef[]>>(async () => {
       if (!nextColumns.length) {
         return { ok: false, error: runtimeError("validation", editorRuntime().lastField, false) };
       }
@@ -1086,6 +1150,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       }
       try {
         const apply = () => conn.transaction(async (tx) => {
+          assertNotRetired();
           const allRows = await tx.query<Record<string, unknown>>(`SELECT * FROM ${meta.tableName}`);
           const changedRemoval = removed.find((column) =>
             allRows.filter((row) => row[column.key] !== undefined && row[column.key] !== null).length
@@ -1107,17 +1172,22 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           }
 
           for (const schema of schemas) {
+            assertNotRetired();
             await tx.query(
               `DEFINE FIELD OVERWRITE ${schema.fieldName} ON TABLE ${meta.tableName} ${schema.definition}`,
             );
           }
           for (const column of removed) {
+            assertNotRetired();
             if (column.fieldType !== "formula") await tx.query(`UPDATE ${meta.tableName} UNSET ${column.key}`);
+            assertNotRetired();
             await tx.query(`REMOVE FIELD IF EXISTS ${column.key} ON TABLE ${meta.tableName}`);
           }
+          assertNotRetired();
           await tx.updateRecord(meta.id, {
             column_defs: normalized.map(gridColumnToStoredDef),
           });
+          assertNotRetired();
         }, { retryConflicts: true });
         // UPDATE UNSET 涉及整个物理表，不能按预览中非空单元格数估算通知数量。
         await (removed.some((column) => column.fieldType !== "formula") ? withBulkWrites(conn, apply) : apply());
@@ -1136,7 +1206,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         }
         return { ok: false, error: classifyRuntimeError(cause) };
       }
-    });
+    }).catch(cause => ({ ok: false, error: classifyRuntimeError(cause) }));
   }
 
   function updateFields(nextColumns: GridColumnDef[]): Promise<RuntimeResult<GridColumnDef[]>> {
@@ -1189,7 +1259,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     if (!plan || plan.preview.token !== token) {
       return { ok: false, error: runtimeError("conflict", editorRuntime().calendarFormatChanged, false) };
     }
-    return runSchemaMutation(async () => {
+    return runSchemaMutation<RuntimeResult<GridColumnDef[]>>(async () => {
       const { fieldKey, dateFormat } = plan.preview;
       const column = columns.find((candidate) => candidate.key === fieldKey);
       if (!column || !isCalendarFormatChange(column, { ...column, dateFormat })) {
@@ -1198,6 +1268,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       try {
         let next: GridColumnDef[] = [];
         await conn.transaction(async (tx) => {
+          assertNotRetired();
           const schema = await tx.query<StoredDataTable>(
             "SELECT column_defs, table_name FROM sheet WHERE id = $dataTable AND workbook = $workbook",
             { dataTable: toRecordId(meta.id), workbook: toRecordId(input.workbookId) });
@@ -1212,7 +1283,9 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           }
           // Format metadata only: no DEFINE/UPDATE of business records and no value conversion.
           const updated = stored.map((field) => field.key === fieldKey ? { ...field, date_format: dateFormat } : field);
+          assertNotRetired();
           await tx.updateRecord(meta.id, { column_defs: updated });
+          assertNotRetired();
           next = updated.map(storedColumnToDTO);
         }, { retryConflicts: true });
         columns = next;
@@ -1225,7 +1298,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         }
         return { ok: false, error: classifyRuntimeError(cause) };
       }
-    });
+    }).catch(cause => ({ ok: false, error: classifyRuntimeError(cause) }));
   }
 
   async function planFieldRemoval(fieldKey: string): Promise<RuntimeResult<FieldRemovalPlan>> {
@@ -1300,7 +1373,11 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     return error ? { ok: false, error } : { ok: true, value: undefined };
   }
 
-  async function close(): Promise<void> {
+  async function close(options?: { retirePending: true }): Promise<void> {
+    if (options?.retirePending && !retired) {
+      retired = true;
+      cancelPendingWriteRetries(conn);
+    }
     if (closePromise) return closePromise;
     closePromise = (async () => {
       if (status === "closed") return;
@@ -1720,6 +1797,7 @@ function classifyError(
   cause: unknown,
   quotaViewer: QuotaFailureViewer,
 ): DataTableRuntimeError {
+  if (cause instanceof RuntimeRetiredError) return runtimeError("closed", editorRuntime().tableClosed, false);
   if (extractNativeQuotaError(cause)) {
     const failure = mapQuotaFailure(cause, quotaViewer);
     const code =
@@ -1761,5 +1839,6 @@ function classifyError(
   };
 }
 
+class RuntimeRetiredError extends Error {}
 class RuntimeConflictError extends Error {}
 class InvisibleAfterInterruptedDelete extends Error {}

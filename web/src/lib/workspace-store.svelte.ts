@@ -99,6 +99,9 @@ browserTabSession?.subscribe(() => {
   entryEpoch++;
   entered = null;
   void closeSurreal().catch(() => {});
+}, { beforeCleanup: true });
+
+browserTabSession?.subscribe(() => {
   memberMonitor?.stop();
   writeMonitor?.stop();
   writeStatus = "checking";

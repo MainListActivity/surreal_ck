@@ -51,6 +51,7 @@ const SUITES: Record<string, number> = {
   "web/src/lib/import-batch": 1,
   "web/src/lib/member-team-joint": 1,
   "web/src/lib/surreal-transaction": 1,
+  "web/src/lib/workbook-lifecycle": 1,
   "web/src/lib/workbook-quota-precheck": 6,
   "web/src/lib/workbook-template-instantiation": 15,
 };

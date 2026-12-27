@@ -81,7 +81,11 @@
   const supportEnabled = hostedProviderEnabled();
   let supportOpen = $state(false);
   let aiDrawerOpen = $state(false);
+  let editorActiveScope = $state<string | null>(null);
   let aiContextOverride = $state<AiDrawerContextSnapshot | null>(null);
+  $effect(() => {
+    if (route.kind !== "editor" && editorActiveScope !== null) editorActiveScope = null;
+  });
   const shellCopy = $derived($shellCatalog.messages);
   const shellLanguage = $derived($shellCatalog.language);
   const shellLang = $derived(localeTag(shellLanguage));
@@ -490,6 +494,7 @@
     </main>
   {:else if route.kind === "editor"}
     {@const r = route}
+    {@const editorScope = `${r.slug}/${r.workbookId}`}
     <div class="app-with-ai">
       <main class="editor-shell app-main">
         {@render writeStatusBanner()}
@@ -502,11 +507,17 @@
               sheetId={r.sheetId}
               onback={() => navigatePage(r.slug, "home")}
               onroute={navigateTo}
+              onavailabilitychange={(available) => {
+                if (route.kind !== "editor" || `${route.slug}/${route.workbookId}` !== editorScope) return;
+                editorActiveScope = available ? editorScope : null;
+                if (!available) aiDrawerOpen = false;
+              }}
               selectedRecordId={new URLSearchParams(window.location.search).get("record")}
             />
           {/snippet}
         </LazyScreen>
       </main>
+      {#if editorActiveScope === editorScope}
       <LazyScreen load={() => import("./components/AiDrawer.svelte")} enabled={aiDrawerOpen || hasPendingRun(r.slug)}>
         {#snippet children(AiDrawer)}
           <AiDrawer
@@ -520,6 +531,7 @@
       </LazyScreen>
       {#if !aiDrawerOpen}
         <AiLauncher onclick={openAiDrawer} />
+      {/if}
       {/if}
     </div>
   {:else if route.kind === "content-reader"}

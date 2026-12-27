@@ -30,6 +30,21 @@ describe("browser-local session lifecycle", () => {
     expect(elsewhere.getItem("oidc.access_token")).toBe("fixture");
     expect(Object.values(shared.snapshot())).toEqual(["revision-fixture"]);
   });
+  test("transport retirement runs before ordinary cleanup while every preservation hook still runs once", () => {
+    const shared = storage(), local = mockSession();
+    const receiver = tab(shared, local);
+    const order: string[] = [];
+    receiver.subscribe(() => { order.push("preserve"); });
+    receiver.subscribe(() => { order.push("view"); });
+    receiver.subscribe(() => {
+      order.push("transport");
+      expect(local.getItem("oidc.access_token")).toBeNull();
+    }, { beforeCleanup: true });
+    tab(shared, storage()).endHere();
+    expect(receiver.check()).toBe(true);
+    expect(receiver.check()).toBe(true);
+    expect(order).toEqual(["transport", "preserve", "view"]);
+  });
   test("normal sign-in, reload and ordinary session updates do not advance the revision", () => {
     const shared = storage(), local = storage(), manager = tab(shared, local);
     expect(manager.beginLogin()).toBe(true);

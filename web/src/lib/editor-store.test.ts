@@ -950,3 +950,33 @@ for (const mode of ["patch", "update", "create"] as const) {
     });
   });
 }
+
+
+test("a retired workbook ignores a late ordinary edit result after restoration", async () => {
+  const { store, conn, setRows } = setup({ rows: [{ id: "ent_items:a", name: "Before" }] });
+  await store.loadWorkbook("workbook:wb1");
+  const originalQuery = conn.query;
+  let started!: () => void;
+  let finish!: () => void;
+  const dispatched = new Promise<void>(resolve => { started = resolve; });
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  conn.query = (async (sql: string, bindings?: Record<string, unknown>) => {
+    if (/^UPDATE ONLY \$record SET/i.test(sql)) {
+      started();
+      await pending;
+      return [{ id: "ent_items:a", name: "Late result" }];
+    }
+    return originalQuery(sql, bindings);
+  }) as SurrealConn["query"];
+  const oldEdit = store.saveRows([{ id: "ent_items:a", values: { name: "Late result" } }]);
+  await dispatched;
+  store.reset(true);
+  setRows([{ id: "ent_items:a", name: "Restored state" }]);
+  await store.loadWorkbook("workbook:wb1");
+  expect(store.rows[0]?.values.name).toBe("Restored state");
+  finish();
+  expect(await oldEdit).toBe(false);
+  expect(store.rows[0]?.values.name).toBe("Restored state");
+  expect(store.saveError).toBeNull();
+  expect(store.saving).toBe(false);
+});

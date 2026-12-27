@@ -64,7 +64,7 @@ function fixture(random = () => 0.5) {
   let connect = async () => {};
   let use = async () => {};
   let authenticate = async () => {};
-  let register = async (_table: string, _signal?: AbortSignal, _subject?: string) => {};
+  let register = async (_table: string, _signal?: AbortSignal, _subject?: string, _workbook?: string) => {};
   let kill = async (_table: string) => {};
 
   class FakeSocket extends EventTarget {
@@ -115,7 +115,7 @@ function fixture(random = () => 0.5) {
         liveTable: (async (table: string, listener: (message: LiveMessage) => void, options?: LiveTableOptions) => {
           registrations.push({ table, at: clock.now });
           this.handlers.set(table, listener);
-          await register(table, options?.signal, options?.memberSubject);
+          await register(table, options?.signal, options?.memberSubject, options?.workbookLifecycleId);
           return () => { kills.push(table); return kill(table); };
         }) as SurrealConn["liveTable"],
         async query<T>(sql: string) {
@@ -187,6 +187,46 @@ test("drain authenticates and registers before retiring old socket, merging over
   expect(old.status).toBe("disconnected");
   expect(next.status).toBe("connected");
   await conn.close();
+});
+
+test("session retirement starts transport close in the same turn", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const ready = conn.liveTable("entries", () => {});
+  await f.clock.advance(200);
+  await ready;
+  const closeAck = Promise.withResolvers<true>();
+  const close = mock(() => closeAck.promise);
+  const raw = f.sockets[0]!;
+  raw.conn.close = close;
+  const closing = f.client.closeSurreal();
+  const immediate = { calls: close.mock.calls.length, status: conn.status, authenticated: conn.isAuthenticatedWith?.(config.rawToken) };
+  expect(f.kills).toEqual([]);
+  await expect(conn.query("RETURN NONE;")).rejects.toThrow("not available");
+  closeAck.resolve(true);
+  await closing;
+  expect(immediate).toEqual({ calls: 1, status: "disconnected", authenticated: false });
+});
+
+test("session retirement closes a drain's old and replacement transports without waiting for business work", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const work = Promise.withResolvers<unknown[]>();
+  const old = f.sockets[0]!;
+  old.conn.query = (() => work.promise) as SurrealConn["query"];
+  const inFlight = conn.query("RETURN NONE;").then(() => "completed", () => "retired");
+  old.draining = true;
+  await f.clock.advance(2_000);
+  const replacement = f.sockets[1]!;
+  expect(replacement.status).toBe("connected");
+  expect(old.status).toBe("connected");
+  const closing = f.client.closeSurreal();
+  expect(old.status).toBe("disconnected");
+  expect(replacement.status).toBe("disconnected");
+  expect(conn.status).toBe("disconnected");
+  work.resolve([]);
+  expect(await inFlight).toBe("retired");
+  await closing;
 });
 
 test("指数退避带有有界抖动，超过 60 秒时截断", () => {
@@ -745,5 +785,42 @@ test("仅本人权限提示留在背景旧链路；切页不会重复注册或�
   expect(registrations.map(({ table }) => table)).toEqual(["workspace_member_recheck", "entries", "entries"]);
   expect(dials).toHaveLength(1);
   expect(subscribed).toHaveBeenCalledTimes(1);
+  await conn.close();
+});
+
+
+test("workbook lifecycle notices stay registered during ordinary background and bulk work", async () => {
+  const f = fixture();
+  const registrations: Array<string | undefined> = [];
+  f.setRegister(async (table, _signal, _subject, workbook) => {
+    if (table === "workbook") registrations.push(workbook);
+  });
+  const conn = await f.client.connectSurreal(config);
+  setWorkspaceWriteLocked(conn, false);
+  const lifecycle = mock(() => {});
+  const business = mock(() => {});
+  const ready = conn.liveTable("workbook", lifecycle, { workbookLifecycleId: "workbook:fixture" });
+  const rows = conn.liveTable("entries", business);
+  await f.clock.advance(250);
+  await Promise.all([ready, rows]);
+  const emit = () => f.sockets.at(-1)!.handlers.get("workbook")?.({ action: "UPDATE", value: { id: "workbook:fixture", lifecycle: "trash" } });
+  await conn.withBulkWrites!(async () => {
+    expect(f.kills).toEqual(["entries"]);
+    emit();
+  });
+  await f.clock.advance(250);
+  f.page.setVisibility("hidden");
+  await f.clock.advance(250);
+  emit();
+  expect(lifecycle).toHaveBeenCalledTimes(2);
+  expect(registrations).toEqual(["workbook:fixture"]);
+  expect(f.kills).toEqual(["entries", "entries"]);
+  f.page.setVisibility("visible");
+  await f.clock.advance(250);
+  expect(registrations).toEqual(["workbook:fixture"]);
+  expect(f.dials).toHaveLength(1);
+  f.sockets[0]!.cut();
+  await f.clock.advance(3_000);
+  expect(registrations).toEqual(["workbook:fixture", "workbook:fixture"]);
   await conn.close();
 });
