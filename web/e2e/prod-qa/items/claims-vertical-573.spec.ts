@@ -10,11 +10,12 @@ import {
   formatRecordId,
   resolveExactCreatedWorkbookId,
 } from "../helpers/claims-import";
+import { trashCreated } from "../helpers/trash-created";
 import { qaEnv } from "../helpers/env";
 import { QaCleanup, loginRole, roleCredentials, roleEnvNames } from "../helpers/roles";
 import { skipUnlessSelected, skipUnlessWrite } from "../helpers/session";
 import { enterWritableWorkspace } from "../helpers/workspace";
-import { deleteWorkbookExact, openAuthenticatedWorkspaceDb } from "../helpers/workspace-db";
+import { openAuthenticatedWorkspaceDb } from "../helpers/workspace-db";
 
 test("claims-token: 债权人门户有效 token 只读核验", async ({ browser }) => {
   const token = process.env.QA_CREDITOR_TOKEN;
@@ -86,7 +87,7 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
     existingWorkbookIds = new Set(
       (existingRows ?? []).map((row) => formatRecordId(row.id)).filter(Boolean),
     );
-    cleanup.register("精确删除本次创建的 QA 工作簿", async () => {
+    cleanup.register("本次工作簿移入回收站并核对", async () => {
       const cleanupDb = db ?? (await openAuthenticatedWorkspaceDb(page, {
         baseUrl: qaEnv().baseUrl,
         targetSlug: targetSlug || undefined,
@@ -106,7 +107,7 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
         exactNameCandidateIds,
       });
       if (!targetWorkbookId) return;
-      await deleteWorkbookExact(cleanupDb, targetWorkbookId);
+      await trashCreated(page, cleanupDb, targetWorkbookId, runWorkbookName);
     });
 
     // 案件办理也有“导入”按钮。只使用首页工作簿导入入口触发的文件选择器。
@@ -147,34 +148,51 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
       .first();
     await expect(confirmBtn).toBeVisible({ timeout: 15_000 });
     await expect(confirmBtn).toBeEnabled({ timeout: 15_000 });
-    await confirmBtn.click();
+    // 从确认导入到名册数据可见共用一个预算，不能逐步重置超时。
+    const started = performance.now();
+    const remaining = () => {
+      const ms = 30_000 - (performance.now() - started);
+      if (ms <= 0) throw new Error("573 导入到页面可用超过 30 秒");
+      return Math.ceil(ms);
+    };
+    let ready = false;
+    try {
+      await confirmBtn.click({ timeout: remaining() });
 
-    await expect(dialog.locator("#xlsx-import-title")).toContainText(/Excel 导入完成|Excel import complete/i, {
-      timeout: 60_000,
-    });
+      await expect(dialog.locator("#xlsx-import-title")).toContainText(/Excel 导入完成|Excel import complete/i, {
+        timeout: remaining(),
+      });
 
-    const openWorkbookBtn = dialog
-      .locator("footer button")
-      .filter({ hasText: /进入工作簿|Open workbook/i })
-      .first();
-    await expect(openWorkbookBtn).toBeVisible({ timeout: 15_000 });
-    await openWorkbookBtn.click();
+      const openWorkbookBtn = dialog
+        .locator("footer button")
+        .filter({ hasText: /进入工作簿|Open workbook/i })
+        .first();
+      await expect(openWorkbookBtn).toBeVisible({ timeout: remaining() });
+      await openWorkbookBtn.click({ timeout: remaining() });
 
-    await page.waitForURL(/\/w\/[^/?#]+\/wb\/[^/?#]+/, { timeout: 30_000 });
-    createdWorkbookId = extractWorkbookIdFromUrl(page.url());
-    expect(createdWorkbookId, "进入工作簿后 URL 应包含有效 workbook ID").not.toBeNull();
+      await page.waitForURL(/\/w\/[^/?#]+\/wb\/[^/?#]+/, { timeout: remaining() });
+      createdWorkbookId = extractWorkbookIdFromUrl(page.url());
+      expect(createdWorkbookId, "进入工作簿后 URL 应包含有效 workbook ID").not.toBeNull();
 
-    // 若侧边栏处于折叠态则先展开，再切到「债权人名册」sheet 读回数据行。
-    const collapsedTrigger = page.locator("aside.workbook-nav.collapsed button.collapsed-trigger").first();
-    if ((await collapsedTrigger.count()) > 0 && (await collapsedTrigger.isVisible())) {
-      await collapsedTrigger.click();
+      // 若侧边栏处于折叠态则先展开，再切到「债权人名册」sheet 读回数据行。
+      const collapsedTrigger = page.locator("aside.workbook-nav.collapsed button.collapsed-trigger").first();
+      if (await collapsedTrigger.isVisible()) {
+        await collapsedTrigger.click({ timeout: remaining() });
+      }
+      const rosterTab = page.locator("aside.workbook-nav .nav-item").filter({ hasText: "债权人名册" }).first();
+      await expect(rosterTab).toBeVisible({ timeout: remaining() });
+      await rosterTab.click({ timeout: remaining() });
+      await expect(rosterTab).toHaveClass(/\bactive\b/, { timeout: remaining() });
+
+      await expect(page.locator("body")).toContainText("测试债权人甲", { timeout: remaining() });
+      remaining();
+      ready = true;
+    } finally {
+      const elapsedMs = Math.round(performance.now() - started);
+      const result = `573 import_to_ready elapsed_ms=${elapsedMs} ready=${ready} limit_ms=30000`;
+      console.log(result);
+      test.info().annotations.push({ type: "note", description: result });
     }
-    const rosterTab = page.locator("aside.workbook-nav .nav-item").filter({ hasText: "债权人名册" }).first();
-    await expect(rosterTab).toBeVisible({ timeout: 20_000 });
-    await rosterTab.click();
-    await expect(rosterTab).toHaveClass(/\bactive\b/, { timeout: 15_000 });
-
-    await expect(page.locator("body")).toContainText("测试债权人甲", { timeout: 20_000 });
   } catch (error) {
     testError = error;
     throw error;

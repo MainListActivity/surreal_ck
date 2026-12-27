@@ -11,7 +11,7 @@ import {
 } from "../helpers/claims-import";
 import { QaCleanup } from "../helpers/roles";
 import {
-  deleteWorkbookExact,
+  readCleanupWorkbook,
   openAuthenticatedWorkspaceDb,
   type SurrealDbLike,
   verifyOneOffCleanupPostcondition,
@@ -259,7 +259,7 @@ test("fixture: 一次性清理前后核对严格校验 ID、名称与其余工�
   })).toThrow(/快照发生变化/);
 });
 
-test("fixture: 真实 SurrealDB RecordId 角括号序列化可正常规范化并用于精确删除", async () => {
+test("fixture: 真实 SurrealDB RecordId 角括号序列化可正常规范化并用于只读核对", async () => {
   const targetRid = new RecordId("workbook", "9e2164216dbf538d");
   expect(targetRid.toString()).toBe("workbook:⟨9e2164216dbf538d⟩");
   expect(formatRecordId(targetRid)).toBe("workbook:9e2164216dbf538d");
@@ -291,13 +291,12 @@ test("fixture: 真实 SurrealDB RecordId 角括号序列化可正常规范化并
     async close() {},
     async query<T extends unknown[] = unknown[]>(sql: string, bindings?: Record<string, unknown>) {
       if (bindings && "workbookId" in bindings) boundIds.push(bindings.workbookId);
-      if (sql.includes("FROM sheet WHERE")) return [[{ id: new RecordId("sheet", "s1"), table_name: "ent_t1" }]] as unknown as T;
-      if (sql.includes("SELECT id FROM $workbookId")) return [[]] as unknown as T;
-      return [[]] as unknown as T;
+      expect(sql).toBe("SELECT name, lifecycle FROM $workbookId;");
+      return [[{ name: "synthetic", lifecycle: "trash" }]] as unknown as T;
     },
   };
-  await deleteWorkbookExact(fakeDb, "workbook:9e2164216dbf538d");
-  expect(boundIds.length).toBeGreaterThanOrEqual(4);
+  expect((await readCleanupWorkbook(fakeDb, "workbook:9e2164216dbf538d")).lifecycle).toBe("trash");
+  expect(boundIds).toHaveLength(1);
   for (const bound of boundIds) {
     expect(bound).toBeInstanceOf(RecordId);
     const rid = bound as RecordId;

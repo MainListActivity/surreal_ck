@@ -1,7 +1,7 @@
 // prod-qa 数据库直连辅助：先进入目标工作区并等待目标库票据，再严格按 connect -> authenticate -> use 建连。
 import type { Page } from "@playwright/test";
 import { RecordId, Surreal } from "surrealdb";
-import { extractWorkspaceSlugFromUrl, formatRecordId, isSafeEntityTableName, isSafeWorkbookId } from "./claims-import";
+import { extractWorkspaceSlugFromUrl, formatRecordId, isSafeWorkbookId } from "./claims-import";
 
 export interface SurrealDbLike {
   connect(url: string, opts?: { reconnect?: boolean }): Promise<unknown>;
@@ -168,34 +168,15 @@ export async function openAuthenticatedWorkspaceDb<T extends SurrealDbLike = Sur
   }
 }
 
-export async function deleteWorkbookExact(db: SurrealDbLike, workbookId: string): Promise<void> {
-  const normalizedId = formatRecordId(workbookId);
-  if (!isSafeWorkbookId(normalizedId)) {
-    throw new Error(`非法工作簿 ID 格式：${workbookId}`);
-  }
-  const workbookRecordId = new RecordId("workbook", normalizedId.slice("workbook:".length));
-  const [sheetRows] = await db.query<[Array<{ id?: unknown; table_name?: unknown }>]>(
-    "SELECT id, table_name FROM sheet WHERE workbook = $workbookId;",
-    { workbookId: workbookRecordId },
+export async function readCleanupWorkbook(db: SurrealDbLike, workbookId: string) {
+  const id = formatRecordId(workbookId);
+  if (!isSafeWorkbookId(id)) throw new Error("非法工作簿 ID");
+  const [rows] = await db.query<[Array<{ name: string; lifecycle?: string }>]>(
+    "SELECT name, lifecycle FROM $workbookId;",
+    { workbookId: new RecordId("workbook", id.slice("workbook:".length)) },
   );
-  for (const row of sheetRows ?? []) {
-    const tableName = typeof row.table_name === "string" ? row.table_name : "";
-    if (!tableName) continue;
-    if (!isSafeEntityTableName(tableName)) {
-      throw new Error(`异常实体表名，拒绝删除：${tableName}`);
-    }
-    await db.query(`REMOVE TABLE IF EXISTS ${tableName};`);
-  }
-  await db.query("DELETE sheet WHERE workbook = $workbookId;", { workbookId: workbookRecordId });
-  await db.query("DELETE dashboard_page WHERE workbook = $workbookId;", { workbookId: workbookRecordId });
-  await db.query("DELETE $workbookId;", { workbookId: workbookRecordId });
-  const [remaining] = await db.query<[Array<{ id?: unknown }>]>(
-    "SELECT id FROM $workbookId;",
-    { workbookId: workbookRecordId },
-  );
-  if ((remaining ?? []).length > 0) {
-    throw new Error(`工作簿 ${workbookId} 删除后仍存在`);
-  }
+  if (rows.length !== 1) throw new Error("工作簿不存在或不唯一");
+  return rows[0]!;
 }
 
 export function buildWorkbookSnapshots(
