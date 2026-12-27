@@ -139,7 +139,7 @@ const zh = {
     history: "查看发布说明",
     platformsLabel: "各平台直接下载",
     notes: [
-      { title: "安装前", description: "macOS 版未经 Apple 公证，Windows 版未签名，Android 使用测试签名。安装前请核对 SHA-256。" },
+      { title: "安装前", description: "macOS 版无开发者签名，未经 Apple 公证，Windows 版未签名，Android 使用测试签名。安装前请核对 SHA-256。" },
       { title: "使用环境", description: "Linux 需要 GTK 4.14 和 GStreamer。暂不支持 iPhone、iPad 和 ChromeOS，可使用网页版。" },
     ],
   },
@@ -223,7 +223,7 @@ const en = {
     history: "Release notes",
     platformsLabel: "Direct downloads",
     notes: [
-      { title: "Before installing", description: "The Mac app is not notarized, Windows is unsigned and Android uses a test key. Verify the SHA-256 checksum before installation." },
+      { title: "Before installing", description: "The Mac app has no Developer ID signature or notarization, Windows is unsigned and Android uses a test key. Verify the SHA-256 checksum before installation." },
       { title: "Requirements", description: "Linux requires GTK 4.14 and GStreamer. Use the web app on iPhone, iPad or ChromeOS." },
     ],
   },

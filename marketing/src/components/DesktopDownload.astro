@@ -12,8 +12,6 @@ interface Props {
 
 const { locale, webUrl, compact = false } = Astro.props;
 const t = chromeCopy[locale].download;
-const available: ReadonlySet<string> = new Set(["linux", "macos", "android"]);
-const pending = locale === "zh" ? "安装验证中，暂未开放下载" : "Installation checks pending";
 ---
 <section id="download" class:list={["desktop-download", {compact}]} aria-labelledby="download-title">
   <div class="container download-inner">
@@ -36,18 +34,11 @@ const pending = locale === "zh" ? "安装验证中，暂未开放下载" : "Inst
       <ul class="platform-list" aria-label={t.platformsLabel}>
         {downloads.map((item) => (
           <li>
-            {available.has(item.id) ? (
             <a href={assetUrl(item.asset)} data-platform={item.id} data-name={item.name}>
               <MonitorDown size={17} />
               <span><strong>{item.name}</strong><small>{item.detail}</small></span>
               <Download size={16} />
             </a>
-            ) : (
-              <div class="pending-platform">
-                <MonitorDown size={17} />
-                <span><strong>{item.name}</strong><small>{pending}</small></span>
-              </div>
-            )}
           </li>
         ))}
       </ul>
@@ -134,7 +125,6 @@ const pending = locale === "zh" ? "安装验证中，暂未开放下载" : "Inst
 
   [data-client-download][hidden] { display: none; }
   .download-history + .download-history { margin-inline-start: 16px; }
-  .pending-platform,
   .platform-list a {
     text-decoration: none;
     display: grid;
