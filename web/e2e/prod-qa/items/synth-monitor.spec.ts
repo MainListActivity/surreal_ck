@@ -13,6 +13,8 @@ import {
   resolveSynthWorkbookName,
 } from "../helpers/synth-workbook";
 
+test.skip(process.env.ITEM === "all-including-write", "登录巡检使用独立工作区和固定工作簿");
+
 const LOCALE = process.env.QA_LOCALE === "en" ? "en" : "zh";
 test.use({ locale: LOCALE === "en" ? "en-US" : "zh-CN" });
 

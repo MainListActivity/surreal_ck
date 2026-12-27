@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+test.skip(process.env.ITEM === "all-including-write", "营销站本地构建测试，需专用服务");
+
 const base = process.env.GATE_MARKETING_URL ?? "http://127.0.0.1:18881";
 const transactionId = "txn_" + "a".repeat(26);
 const reference = "b".repeat(64);
