@@ -1,9 +1,6 @@
 name: Jiji UI preview packages
 on:
   workflow_dispatch:
-  push:
-    branches: [feat/jiji-preview-bundles-1226, feat/jiji-win-window-1226]
-    paths: ['native-client/**', '.github/workflows/jiji-ui-preview.yml']
 permissions:
   contents: read
 jobs:
@@ -11,7 +8,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.ref_name == 'feat/jiji-win-window-1226' && '[{"target":"windows","os":"windows-2022"}]' || '[{"target":"linux","os":"ubuntu-24.04"},{"target":"android","os":"ubuntu-24.04"},{"target":"windows","os":"windows-2022"},{"target":"macos","os":"macos-15-intel"}]') }}
+        include:
+          - { target: linux, os: ubuntu-24.04 }
+          - { target: android, os: ubuntu-24.04 }
+          - { target: windows, os: windows-2022 }
+          - { target: macos, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     defaults:
@@ -113,6 +114,8 @@ jobs:
           "$tools/apksigner" verify --verbose packages/Jiji-android.apk
           "$tools/zipalign" -c -P 16 4 packages/Jiji-android.apk
           "$tools/aapt" dump badging packages/Jiji-android.apk | grep -F "package: name='top.maplayer.collaboration.preview'"
+      - name: Record package digest
+        run: python -c "import hashlib,pathlib; [print(hashlib.file_digest(p.open('rb'), 'sha256').hexdigest(), p.name) for p in pathlib.Path('packages').glob('Jiji-*')]"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: jiji-preview-${{ matrix.target }}
