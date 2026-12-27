@@ -1,3 +1,4 @@
+import { purgeTestKitTrial } from "./purge-trial";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
 import { readFile } from "node:fs/promises";
@@ -283,6 +284,36 @@ describe("试用就绪资格初始化与重放（真实公司 fork）", () => {
     expect(await kit(peer).status(actor, { email: email(name) })).toMatchObject({ status: "completed" });
     expect(await snapshot(name)).toEqual(before);
   }, 30_000);
+
+  test("清理只处理已认领测试主体的个人试用记录，保留其他账户和非测试资格", async () => {
+    const name = "purge-trial";
+    const bid = (await initialize(name)).accounts[0]!.id;
+    const other = (await initialize("keep-trial")).accounts[0]!.id;
+    const params = { origin, trialSubject: subject(name), personal: key(name), bids: [bid, other], bid, other };
+    await system.query(`
+      LET $start = time::now(); CREATE pro_trial_claim:cleanup SET billing_account=$bid, subject=$trialSubject, name="Synthetic", slug="kit-cleanup",
+        request_key="cleanup", started_at=$start, ends_at=$start+7d, offer={fixture:true}, state="active";
+      CREATE pro_trial_slot:cleanup SET billing_account=$bid, current_claim=pro_trial_claim:cleanup;
+      CREATE pro_trial_job:cleanup SET subject=$trialSubject,account_key=$personal,request_key="cleanup",
+        offer_revision="fixture",name="Synthetic",slug="kit-cleanup",state="succeeded";
+    `, params).collect();
+    const clean = () => system.query(`BEGIN; ${purgeTestKitTrial} COMMIT;`, params).collect();
+    const counts = async () => (await inspector.query<unknown[][]>(`
+      SELECT id FROM pro_trial_claim:cleanup; SELECT id FROM pro_trial_slot:cleanup;
+      SELECT id FROM pro_trial_job:cleanup; SELECT id FROM pro_trial_eligibility WHERE billing_account=$bid;
+      SELECT id FROM pro_trial_eligibility WHERE billing_account=$other;
+    `, params).collect()).map(rows => rows.length);
+    await clean();
+    expect(await counts()).toEqual([1,1,1,1,1]);
+    await system.query(`UPDATE test_subject SET purge_in_progress=true WHERE subject=$trialSubject;
+      UPDATE pro_trial_eligibility SET approved_by="operator" WHERE billing_account=$bid;`,params).collect();
+    await clean();
+    expect(await counts()).toEqual([1,1,1,1,1]);
+    await system.query('UPDATE pro_trial_eligibility SET approved_by="test-kit" WHERE billing_account=$bid;',params).collect();
+    await clean();
+    await clean();
+    expect(await counts()).toEqual([0,0,0,0,1]);
+  });
 
   test("真实本地试用领取后，开通状态重放不改消费证据且原领取仍可恢复", async () => {
     const name = "full-claim";

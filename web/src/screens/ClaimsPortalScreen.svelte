@@ -36,7 +36,7 @@
     type CreditorPayoutAccount,
     type PublishedClaimDecision,
   } from "@surreal-ck/shared/claims-portal";
-  import { buildPortalInterestDraft, hasCompleteClaimRateSegment } from "../lib/claims-interest";
+  import { buildPortalInterestDraft, hasCompleteClaimRateSegment } from "../lib/claims-portal-interest";
   import { claimUploadKey, confirmedClaimAttachment } from "../lib/claims-attachment-upload";
   import {
     claimsPortalDraftNamespace,

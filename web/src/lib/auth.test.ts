@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { ErrorResponse, ErrorTimeout, OidcClient } from "oidc-client-ts";
 import { hostedLogoutEndpoint, createAuthClient, createCkInteractiveRedirectSettings, invalidateRenewal, createOidcUserManagerSettings, isSignInTemporarilyUnavailable, parseUserFromToken } from "./auth";
 import { selectLocale } from "./i18n/locale";
+import { createBrowserTabSession } from "./browser-tab-session";
 
 /** 测试用 JWT 整形（refresh 需从 access token 解 sub 锁原身份）。 */
 const fakeJwt = (payload: Record<string, unknown>): string => {
@@ -1009,4 +1010,68 @@ test("activation replaces the previous identity and rejects a different account 
   sub = "new";
   expect(await auth.handleCallback(callback)).toEqual({ ok: true, returnTo: "/" });
   expect(auth.getToken()).toBe(fakeJwt({ sub }));
+});
+
+
+test("browser retirement cancels pending renewal without another remote logout", async () => {
+  const shared = memoryStorage();
+  const storage = memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": String(Date.now() / 1000 + 240) });
+  const tabSession = createBrowserTabSession({ shared: () => shared, tab: () => storage, revision: () => "receiver" });
+  const sender = createBrowserTabSession({ shared: () => shared, tab: () => memoryStorage(), revision: () => "sender" });
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let remoteLogout = 0;
+  const client = createAuthClient({ storage, tabSession, navigate: () => {},
+    userManager: { async signoutRedirect() { remoteLogout++; } }, renewalEnabled: async () => true,
+    silentRenew: async () => ({ kind: "renewed", accessToken: "fixture", expiresIn: 300, idToken: null }),
+    renewalCapture: () => ({ current: () => true, rescope: async () => { entered.resolve(); await release.promise; return { kind: "ok", accessToken: "late-fixture", expiresIn: 300 }; } }),
+  });
+  const pending = client.refresh();
+  await entered.promise;
+  sender.endHere();
+  expect(tabSession.check()).toBe(true);
+  release.resolve();
+  expect(await pending).toBeNull();
+  expect(client.getToken()).toBeNull();
+  expect(remoteLogout).toBe(0);
+  expect(shared.length).toBe(1);
+});
+
+test("a retired sign-in callback is discarded, including when a new local login already finished", async () => {
+  const shared = memoryStorage(), storage = memoryStorage();
+  const tabSession = createBrowserTabSession({ shared: () => shared, tab: () => storage, revision: () => "receiver" });
+  const sender = createBrowserTabSession({ shared: () => shared, tab: () => memoryStorage(), revision: () => "sender" });
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let callbacks = 0;
+  const fresh = fakeJwt({ sub: "new-fixture" });
+  const client = createAuthClient({ storage, tabSession, userManager: {
+    async signinRedirect() {},
+    async signinRedirectCallback() {
+      if (++callbacks === 1) { started.resolve(); await release.promise; return { access_token: ACCESS_WITH_SUB, expires_in: 3600 }; }
+      return { access_token: fresh, expires_in: 3600 };
+    },
+  } });
+  await client.login("/");
+  const pending = client.handleCallback("https://app.example.test/auth/callback?code=old-fixture&state=old-fixture");
+  await started.promise;
+  sender.endHere();
+  expect(tabSession.check()).toBe(true);
+  await client.login("/", { force: true, explicitAfterRemoteEnd: true });
+  expect(await client.handleCallback("https://app.example.test/auth/callback?code=new-fixture&state=new-fixture")).toEqual({ ok: true, returnTo: "/" });
+  release.resolve();
+  expect(await pending).toEqual({ ok: false, error: "session_ended_elsewhere" });
+  expect(client.getToken()).toBe(fresh);
+  expect(shared.length).toBe(1);
+});
+
+
+test("ordinary expiry and recovery remain local to the current browser tab", async () => {
+  const shared = memoryStorage(), storage = memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": "1" });
+  const peerStorage = memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": "1893456000" });
+  const tabSession = createBrowserTabSession({ shared: () => shared, tab: () => storage, revision: () => "current" });
+  const peer = createBrowserTabSession({ shared: () => shared, tab: () => peerStorage, revision: () => "peer" });
+  const client = createAuthClient({ storage, tabSession, navigate: () => {}, renewalEnabled: async () => false });
+  expect(await client.refresh()).toBeNull();
+  expect(shared.length).toBe(0);
+  expect(peer.check()).toBe(false);
+  expect(peerStorage.getItem("oidc.access_token")).toBe(ACCESS_WITH_SUB);
 });

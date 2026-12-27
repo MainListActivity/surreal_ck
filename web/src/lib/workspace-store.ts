@@ -49,6 +49,7 @@ export type WorkspaceState = {
   readonly currentWorkspace: CurrentWorkspace | null;
   readonly connectionState: ConnectionState;
   enterWorkspace(input: EnterWorkspaceInput): Promise<void>;
+  endSession(): void;
   /** 个人中心保存 display_name 后回写，让首页和侧栏同步刷新。 */
   setCurrentUserDisplayName(displayName: string | null): void;
   /** 工作区设置保存 name 后回写，让侧栏、标题等消费方同步刷新；未签入时 no-op。 */
@@ -120,6 +121,14 @@ export function createWorkspaceState(options: WorkspaceStateOptions): WorkspaceS
         currentUser = { ...currentUser, email: profile.email, displayName: profile.displayName };
         emitChange();
       }).catch(() => { /* 读取失败时继续使用登录身份派生默认名。 */ });
+    },
+    endSession() {
+      profileRevision++;
+      for (const off of unsubscribe) off();
+      unsubscribe = [];
+      currentUser = null;
+      currentWorkspace = null;
+      setConnectionState("closed");
     },
     setCurrentUserDisplayName(displayName) {
       // 即使 currentUser 尚未从 token 初始化（解析失败的兜底），保存后也要让消费方

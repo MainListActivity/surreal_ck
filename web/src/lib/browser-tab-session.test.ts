@@ -1,0 +1,63 @@
+import { describe, expect, test } from "bun:test";
+import { createBrowserTabSession, tabSessionKeys } from "./browser-tab-session";
+
+function storage(seed: Record<string, string> = {}) {
+  const values = new Map(Object.entries(seed));
+  return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); }, snapshot: () => Object.fromEntries(values) };
+}
+const mockSession = () => storage({ "oidc.access_token": "fixture", "oidc.exp": "123", "workspace.books.v1": "fixture-books" });
+function tab(shared: ReturnType<typeof storage>, local: ReturnType<typeof storage>, revision = "revision-fixture") {
+  return createBrowserTabSession({ shared: () => shared, tab: () => local, revision: () => revision });
+}
+
+describe("browser-local session lifecycle", () => {
+  test("explicit retirement is scoped to shared browser storage, durable on reload and never includes identity", () => {
+    const shared = storage(), old = mockSession(), elsewhere = mockSession();
+    const sender = tab(shared, storage()), receiver = tab(shared, old), otherDevice = tab(storage(), elsewhere);
+    let notices = 0;
+    receiver.subscribe(() => notices++);
+    expect(receiver.check()).toBe(false);
+    sender.endHere();
+    expect(Object.values(shared.snapshot())).toEqual(["revision-fixture"]);
+    // No storage callback was delivered: resume/reload must still check before using the session.
+    expect(receiver.check()).toBe(true);
+    expect(receiver.check()).toBe(true);
+    expect(notices).toBe(1);
+    for (const key of tabSessionKeys) expect(old.getItem(key)).toBeNull();
+    expect(tab(shared, old).check()).toBe(true);
+    expect(otherDevice.check()).toBe(false);
+    expect(elsewhere.getItem("oidc.access_token")).toBe("fixture");
+    expect(Object.values(shared.snapshot())).toEqual(["revision-fixture"]);
+  });
+  test("normal sign-in, reload and ordinary session updates do not advance the revision", () => {
+    const shared = storage(), local = storage(), manager = tab(shared, local);
+    expect(manager.beginLogin()).toBe(true);
+    const captured = manager.captureCallback()!;
+    expect(manager.commitLogin(captured)).toBe(true);
+    local.setItem("oidc.access_token", "fixture-one");
+    expect(manager.finishLogin(captured)).toBe(true);
+    expect(manager.check()).toBe(false);
+    local.setItem("oidc.access_token", "fixture-two");
+    expect(tab(shared, local).check()).toBe(false);
+    expect(shared.snapshot()).toEqual({});
+  });
+  test("late callbacks cannot replace a subsequent explicitly signed-in session", () => {
+    const shared = storage(), local = storage(), manager = tab(shared, local);
+    expect(manager.beginLogin()).toBe(true);
+    const old = manager.captureCallback()!;
+    tab(shared, storage()).endHere();
+    expect(manager.check()).toBe(true);
+    expect(manager.beginLogin()).toBe(false);
+    expect(manager.beginLogin(true)).toBe(true);
+    const fresh = manager.captureCallback()!;
+    expect(fresh).not.toBe(old);
+    expect(manager.callbackCurrent(old)).toBe(false);
+    expect(manager.commitLogin(fresh)).toBe(true);
+    local.setItem("oidc.access_token", "new-fixture");
+    expect(manager.finishLogin(fresh)).toBe(true);
+    expect(manager.callbackCurrent(old)).toBe(false);
+    expect(manager.check()).toBe(false);
+    expect(local.getItem("oidc.access_token")).toBe("new-fixture");
+  });
+});
