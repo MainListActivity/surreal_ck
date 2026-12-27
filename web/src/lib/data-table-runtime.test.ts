@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CallTerminatedError, DateTime, Surreal } from "surrealdb";
+import { CallTerminatedError, DateTime, RecordId, Surreal } from "surrealdb";
 import { formatDateValue, calendarDateGroupKey, CALENDAR_DATE_REVIEW } from "@surreal-ck/shared/date-format";
 import { gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
 import type { GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
@@ -1172,3 +1172,50 @@ for (const persisted of [false, true]) {
     } finally { release.resolve(); await runtime.close(); }
   });
 }
+
+test("a generated row's bare route and typed receipt confirm the same saved value once", async () => {
+  const raw = "ent_items:1234abcd5678ef90";
+  const actual = new RecordId("ent_items", "1234abcd5678ef90");
+  const h = runtimeHarness([{ id: String(actual), name: "before", amount: 1 }]);
+  const runtime = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+  const query = h.conn.query.bind(h.conn);
+  let writes = 0;
+  let reads = 0;
+  h.conn.query = (async (sql: string, bindings?: Record<string, unknown>) => {
+    if (sql.startsWith("UPDATE ONLY")) {
+      writes++;
+      await query(sql, bindings);
+      return [{ id: actual }]; // incomplete acknowledgement
+    }
+    if (sql === "SELECT * FROM $records") reads++;
+    return query(sql, bindings);
+  }) as SurrealConn["query"];
+  try {
+    const result = await runtime.updateRecords([{ id: raw, values: { name: "after" } }]);
+    expect(result).toMatchObject({ ok: true, reconciled: true, value: [{ values: { name: "after" } }] });
+    expect(runtime.snapshot.records[0]?.values.name).toBe("after");
+    expect(writes).toBe(1);
+    expect(reads).toBe(1);
+  } finally { await runtime.close(); }
+});
+
+test("an ordinary receipt for a different typed numeric-text row never confirms a numeric row", async () => {
+  const h = runtimeHarness([{ id: "ent_items:12345", name: "before", amount: 1 }]);
+  const runtime = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+  const query = h.conn.query.bind(h.conn);
+  let writes = 0;
+  let reads = 0;
+  const different = { id: new RecordId("ent_items", "12345"), name: "after", amount: 1 };
+  h.conn.query = (async (sql: string, bindings?: Record<string, unknown>) => {
+    if (sql.startsWith("UPDATE ONLY")) { writes++; return [different]; }
+    if (sql === "SELECT * FROM $records") { reads++; return [different]; }
+    return query(sql, bindings);
+  }) as SurrealConn["query"];
+  try {
+    const result = await runtime.updateRecords([{ id: "ent_items:12345", values: { name: "after" } }]);
+    expect(result).toMatchObject({ ok: false, error: { code: "outcome-unknown" } });
+    expect(runtime.snapshot.records[0]?.values.name).toBe("before");
+    expect(writes).toBe(1);
+    expect(reads).toBe(1);
+  } finally { await runtime.close(); }
+});

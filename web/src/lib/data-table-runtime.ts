@@ -29,7 +29,7 @@ import {
   prepareRecordFields,
   wrapRecordField,
 } from "./workbook-data";
-import { recordValueToString, toRecordId } from "./record-id";
+import { parseRecordIdentity, recordIdentityEquals, recordValueToString, toRecordId } from "./record-id";
 import { quotaExceededMessage } from "./quota/presentation";
 import { BULK_WRITE_MIN_ROWS, cancelPendingWriteRetries, isWorkspaceConnectionWriteLocked, withBulkWrites, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
 import { isImportWriteUnconfirmed } from "./import-write-ack";
@@ -261,13 +261,18 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   const checkWrite = createWriteReadbackBatch(conn, writeReadback.signal, async (ids) => {
     // Target primary record IDs directly: do not scan the table or perform N queries.
     const rows = await conn.query<Record<string, unknown>>(
-      "SELECT * FROM $records", { records: ids.map(toRecordId) },
+      "SELECT * FROM $records", { records: ids.map(id => parseRecordIdentity(id) ?? toRecordId(id)) },
     );
-    return new Map(rows.map((row) => [String(row.id), row]));
+    const verified = new Map<string, Record<string, unknown>>();
+    for (const id of ids) {
+      const matching = rows.filter(row => recordIdentityEquals(row.id, id));
+      if (matching.length === 1) verified.set(id, matching[0]!);
+    }
+    return verified;
   });
 
   async function readSubmittedRow(id: string, cause: unknown) {
-    if (!id.startsWith(meta.tableName + ":") || !isImportWriteUnconfirmed(cause)) return null;
+    if (parseRecordIdentity(id)?.table.name !== meta.tableName || !isImportWriteUnconfirmed(cause)) return null;
     return checkWrite(id);
   }
 
@@ -595,7 +600,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     source: string;
   }): { sql: string; bindings: Record<string, unknown> } {
     const prepared = mapNullsToSurrealNone(prepareRecordPatch(input.changed, columns));
-    const bindings: Record<string, unknown> = { record: toRecordId(input.recordId) };
+    const bindings: Record<string, unknown> = { record: parseRecordIdentity(input.recordId) ?? toRecordId(input.recordId) };
     const assignments: string[] = [];
     const columnByKey = new Map(columns.map((column) => [column.key, column]));
     Object.entries(prepared).forEach(([key, value], index) => {
@@ -698,7 +703,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   // accepted. Never combine a partial receipt with the user's proposed values
   // to manufacture evidence of a save.
   function confirmsUpdate(row: GridRow, id: RecordIdString, changed: Record<string, unknown>): boolean {
-    if (row.id !== id) return false;
+    if (!recordIdentityEquals(row.id, id)) return false;
     return Object.entries(changed).every(([key, expected]) => {
       const actual = row.values[key];
       if (expected == null || actual == null) return expected == null && actual == null;
@@ -715,6 +720,14 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           const [rightSeconds, rightNanos] = right.toCompact();
           return leftSeconds === rightSeconds && leftNanos === rightNanos;
         } catch { return false; }
+      }
+      if (column?.fieldType === "reference") {
+        const value = coerceGridFieldValue(actual, column);
+        if (Array.isArray(value) || Array.isArray(expected)) {
+          return Array.isArray(value) && Array.isArray(expected) && value.length === expected.length &&
+            value.every((item, index) => recordIdentityEquals(item, expected[index]));
+        }
+        return recordIdentityEquals(value, expected);
       }
       return sameValue(coerceGridFieldValue(actual, column), expected);
     });
@@ -737,8 +750,12 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       else if (!ensureOpen()) emit();
     };
     try {
-      const results = await bulk(patches.length, () => Promise.all(patches.map((patch) => runRecordMutation(patch.id, async () => {
-        const previous = records.find((record) => record.id === patch.id);
+      const results = await bulk(patches.length, () => Promise.all(patches.map((patch) => runRecordMutation(parseRecordIdentity(patch.id)?.toString() ?? patch.id, async () => {
+        // The ordinary grid key finds a candidate cheaply; the SDK's typed
+        // identity (not display text) is what actually confirms the record.
+        const candidate = records.find((record) => record.id === patch.id);
+        const previous = candidate && recordIdentityEquals(candidate.id, patch.id)
+          ? candidate : records.find((record) => recordIdentityEquals(record.id, patch.id));
         if (!previous) {
           return { ok: false, error: runtimeError("not-found", editorRuntime().missingRecord(patch.id), false) } as RuntimeResult<GridRow>;
         }
