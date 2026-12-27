@@ -2,7 +2,7 @@ name: Jiji UI preview packages
 on:
   workflow_dispatch:
   push:
-    branches: [feat/jiji-preview-bundles-1226]
+    branches: [feat/jiji-preview-bundles-1226, feat/jiji-win-window-1226]
     paths: ['native-client/**', '.github/workflows/jiji-ui-preview.yml']
 permissions:
   contents: read
@@ -11,11 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: linux, os: ubuntu-24.04 }
-          - { target: android, os: ubuntu-24.04 }
-          - { target: windows, os: windows-2022 }
-          - { target: macos, os: macos-15-intel }
+        include: ${{ fromJSON(github.ref_name == 'feat/jiji-win-window-1226' && '[{"target":"windows","os":"windows-2022"}]' || '[{"target":"linux","os":"ubuntu-24.04"},{"target":"android","os":"ubuntu-24.04"},{"target":"windows","os":"windows-2022"},{"target":"macos","os":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     defaults:
@@ -61,6 +57,27 @@ jobs:
           if p.poll() is not None: raise SystemExit('unexpected exit')
           p.terminate()
           PY
+      - if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          $original = Get-FileHash packages/Jiji-windows-x64.exe
+          Copy-Item packages/Jiji-windows-x64.exe "$env:LOCALAPPDATA/Jiji.exe"
+          if ((Get-FileHash "$env:LOCALAPPDATA/Jiji.exe").Hash -ne $original.Hash) { throw 'checksum' }
+          $original.Hash
+          $p = Start-Process "$env:LOCALAPPDATA/Jiji.exe" -PassThru
+          Start-Sleep 12
+          $p.Refresh()
+          if ($p.HasExited -or !$p.Responding -or !$p.MainWindowHandle) { throw 'no responsive window' }
+          Add-Type -AssemblyName System.Windows.Forms
+          $s = [Drawing.Bitmap]::new([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width,[Windows.Forms.Screen]::PrimaryScreen.Bounds.Height)
+          [Drawing.Graphics]::FromImage($s).CopyFromScreen(0,0,0,0,$s.Size)
+          $s.Save("$PWD/windows.png",[Drawing.Imaging.ImageFormat]::Png)
+          $p.Kill()
+      - if: matrix.target == 'windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: window-check
+          path: windows.png
       - if: matrix.target == 'macos'
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
