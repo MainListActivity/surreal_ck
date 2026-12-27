@@ -14,9 +14,9 @@ fn main() -> impl std::process::Termination {
             title: "吉吉 · 团队协作（交互预览）".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "top.maplayer.collaboration.preview".to_owned(),
-            // Keep the composer above the taskbar on 1024 × 768 Windows desktops.
+            // Leave room for the Windows work area and runner window cascade on 1024 × 768 desktops.
             size: if cfg!(target_os = "windows") {
-                (980, 640)
+                (980, 560)
             } else {
                 (1366, 900)
             },

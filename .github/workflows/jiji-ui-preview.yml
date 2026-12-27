@@ -69,6 +69,22 @@ jobs:
           $p.Refresh()
           if ($p.HasExited -or !$p.Responding -or !$p.MainWindowHandle) { throw 'no responsive window' }
           Add-Type -AssemblyName System.Windows.Forms
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class NativeWindow {
+              [StructLayout(LayoutKind.Sequential)]
+              public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+              [DllImport("user32.dll")]
+              public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+          }
+          '@
+          $rect = [NativeWindow+RECT]::new()
+          if (![NativeWindow]::GetWindowRect($p.MainWindowHandle, [ref]$rect)) { throw 'window bounds unavailable' }
+          $work = [Windows.Forms.Screen]::FromHandle($p.MainWindowHandle).WorkingArea
+          if ($rect.Left -lt $work.Left -or $rect.Top -lt $work.Top -or $rect.Right -gt $work.Right -or $rect.Bottom -gt $work.Bottom) {
+            throw "window outside work area: window=$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom) work=$($work.Left),$($work.Top),$($work.Right),$($work.Bottom)"
+          }
           $s = [Drawing.Bitmap]::new([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width,[Windows.Forms.Screen]::PrimaryScreen.Bounds.Height)
           [Drawing.Graphics]::FromImage($s).CopyFromScreen(0,0,0,0,$s.Size)
           $s.Save("$PWD/windows.png",[Drawing.Imaging.ImageFormat]::Png)
