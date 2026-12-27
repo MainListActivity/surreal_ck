@@ -1587,13 +1587,12 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
             const requests = (category: LoginTimingRequest["category"]) => meter.rows.filter(row => row.category === category);
             const completed = (category: LoginTimingRequest["category"]) => requests(category).filter(row => row.end !== undefined && !row.failed);
             if (entry === "switch") {
-              // The normal account-switch callback returns to the authenticated
-              // root document. It prepares via list + selection, not the
-              // top-level callback's combined startup request.
-              expect(requests("startup")).toHaveLength(0);
-              expect(completed("workspaceList").length).toBeGreaterThan(0);
-              expect(requests("selection")).toHaveLength(1);
-              expect(completed("selection")).toHaveLength(1);
+              // Account switching now follows the ordinary top-level login
+              // callback. Complete one combined startup with no extra selection.
+              expect(requests("startup")).toHaveLength(1);
+              expect(completed("startup")).toHaveLength(1);
+              expect(requests("selection")).toHaveLength(0);
+              expect(completed("selection")).toHaveLength(0);
             } else {
               expect(requests("startup")).toHaveLength(1);
               expect(completed("startup")).toHaveLength(1);
