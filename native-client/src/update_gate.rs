@@ -62,7 +62,7 @@ pub(super) fn mount(
                                     .justify_center()
                                     .items_center()
                                     .gap_4()
-                                    .child(image(ui::brand()).w(px(64.0)).h(px(64.0)))
+                                    .child(ui::brand_mark(64.))
                                     .child(text("吉吉 · 安全更新").text_size(px(24.0)))
                                     .child(text(move || state.get().reason()))
                                     .child(when(

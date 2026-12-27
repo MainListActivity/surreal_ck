@@ -31,6 +31,7 @@ pub enum Page {
     Messages,
     Meeting,
     Members,
+    Files,
     Settings,
     Diagnostics,
 }
@@ -514,6 +515,7 @@ mod tests {
         for page in [
             Page::Meeting,
             Page::Members,
+            Page::Files,
             Page::Settings,
             Page::Diagnostics,
         ] {

@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 //! 交互设计专用入口。与生产 App 使用不同的应用 ID，不读正式会话。
 #[cfg(target_os = "linux")]
 use nsh_platform_linux as platform;
@@ -13,7 +14,12 @@ fn main() -> impl std::process::Termination {
             title: "吉吉 · 团队协作（交互预览）".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "top.maplayer.collaboration.preview".to_owned(),
-            size: (1366, 900),
+            // Keep the composer above the taskbar on 1024 × 768 Windows desktops.
+            size: if cfg!(target_os = "windows") {
+                (900, 510)
+            } else {
+                (1366, 900)
+            },
             ..Default::default()
         },
     )
