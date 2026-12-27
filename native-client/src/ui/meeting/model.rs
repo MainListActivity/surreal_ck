@@ -13,7 +13,7 @@ pub enum UnavailableReason {
 impl UnavailableReason {
     pub fn message(&self) -> &'static str {
         match self {
-            Self::VersionDisabled => "此版本未启用会议功能，请使用已启用会议的企业包。",
+            Self::VersionDisabled => "此版本的会议功能即将推出。",
             Self::SignedOut => "请先登录企业账号，再发起或加入会议。",
             Self::NoWorkspace => "请先选择工作区，再发起或加入会议。",
             Self::SchemaNotMigrated => "当前工作区尚未迁移会议 schema，请联系管理员。",

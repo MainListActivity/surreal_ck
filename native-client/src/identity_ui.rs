@@ -516,7 +516,7 @@ fn start(
                             #[cfg(feature = "experimental-enterprise-signaling")]
                             {
                                 gate.invalidate(gate.epoch);
-                                let _ = out.send((gate.epoch, Event::Cleared("登录已过期，正在停止实验聊天…".into()))).await;
+                                let _ = out.send((gate.epoch, Event::Cleared("登录已过期，正在断开团队会话…".into()))).await;
                             }
                             #[cfg(feature = "experimental-enterprise-signaling")]
                             let close = enterprise_chat::shutdown(&mut chat_worker).await;
@@ -959,11 +959,7 @@ pub(crate) fn enterprise_identity(
     });
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
     let chat_panel = view();
-    let account = view()
-        .gap_2()
-        .p_3()
-        .border_1()
-        .border_color(move || nsh_base::theme().border)
+    let account = ui::card()
         .child(
             text(move || {
                 if state.get().signed_in {
@@ -974,7 +970,7 @@ pub(crate) fn enterprise_identity(
             })
             .font_weight(FontWeight::BOLD),
         )
-        .child(text(move || state.get().status))
+        .child(ui::note(move || state.get().status))
         .child(
             view()
                 .flex_row()
@@ -1729,7 +1725,7 @@ mod enterprise_chat {
             let result = shutdown(slot).await;
             let confirmed = result.is_ok();
             let message = match result {
-                Ok(None) => "实验聊天已停止。".into(),
+                Ok(None) => "团队会话已断开。".into(),
                 Ok(Some(warning)) => format!("本地聊天已停止；远端结束状态未确认：{warning}"),
                 Err(error) => format!("聊天关闭未确认：{error}。请退出应用确认断开。"),
             };
@@ -2190,13 +2186,9 @@ mod enterprise_chat {
         let invite = commands.clone();
         let accept = commands.clone();
         let reject = commands.clone();
-        view()
-            .gap_2()
-            .p_3()
-            .border_1()
-            .border_color(move || nsh_base::theme().border)
-            .child(text("团队会话").font_weight(FontWeight::BOLD))
-            .child(text(move || {
+        ui::card()
+            .child(ui::page_title("团队会话"))
+            .child(ui::note(move || {
                 if !state.get().directory.can_chat {
                     "当前工作区暂不可用。".to_owned()
                 } else {
@@ -2217,7 +2209,7 @@ mod enterprise_chat {
                         },
                         move || send_action(state, &enable, Action::Enable),
                     ))
-                    .child(ui::action(
+                    .child(ui::secondary(
                         "断开会话",
                         move || {
                             matches!(
@@ -2239,7 +2231,7 @@ mod enterprise_chat {
                     let reject = reject.clone();
                     view()
                         .gap_2()
-                        .child(text("发起会话"))
+                        .child(ui::section_label("发起会话"))
                         .child(
                             virtual_list(
                                 move || state.get().directory.chat_members.len(),
@@ -2298,7 +2290,7 @@ mod enterprise_chat {
                             .estimated_item_size(px(54.0))
                             .h(px(130.0)),
                         )
-                        .child(text("收到的邀请"))
+                        .child(ui::section_label("收到的邀请"))
                         .child(when(
                             move || state.get().chat.invitations.is_empty(),
                             || text("暂无会话邀请。"),

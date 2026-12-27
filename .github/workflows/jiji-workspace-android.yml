@@ -14,7 +14,7 @@ jobs:
         include:
           - { target: android, os: ubuntu-24.04 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 80
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -61,3 +61,15 @@ jobs:
           name: jiji-workspace-android
           path: packages/
           if-no-files-found: error
+      - name: Install candidate and verify the foreground activity
+        env:
+          ANDROID_SMOKE_PROFILE: aosp-api35-low-resolution
+        run: |
+          (cd packages && sha256sum -c SHA256SUMS.txt)
+          bash scripts/native-client/android-install-smoke.sh packages/Jiji-android.apk "$RUNNER_TEMP/workspace-smoke"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: jiji-android-launch
+          path: ${{ runner.temp }}/workspace-smoke/*
+          if-no-files-found: warn

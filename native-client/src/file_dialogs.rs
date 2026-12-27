@@ -5,13 +5,12 @@ use nsh_core::{
     prelude::*,
 };
 use std::path::PathBuf;
-pub const RECEIVE_UNAVAILABLE: &str =
-    "此平台的安全文件接收尚未通过原生验证，接收暂未启用；仍可发送文件。";
+pub const RECEIVE_UNAVAILABLE: &str = "文件接收即将推出。目前可以发送文件。";
 pub fn receive_unavailable_reason() -> &'static str {
     if available() {
         RECEIVE_UNAVAILABLE
     } else {
-        "当前平台文件宿主未启用，文件发送与接收暂不可用。"
+        "此平台的文件收发即将推出。"
     }
 }
 fn receive_size_limit(android: bool) -> u64 {

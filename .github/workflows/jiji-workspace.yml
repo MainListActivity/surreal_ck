@@ -35,7 +35,7 @@ jobs:
           python-version: '3.12'
       - run: mkdir packages
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb imagemagick
+        run: sudo apt-get update && sudo apt-get install -y clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb imagemagick fonts-noto-cjk
 
       - name: Public PKCE configuration
         run: |
@@ -59,7 +59,7 @@ jobs:
               cp native-client/target/release/surreal-collaboration Jiji/Jiji
               cp native-client/preview/assets/Lucide-LICENSE Jiji/
               ldd Jiji/Jiji | tee deps.txt
-              ! grep -q 'not found' deps.txt
+              if grep -q 'not found' deps.txt; then exit 1; fi
               tar czf packages/Jiji-linux-x64.tar.gz Jiji
               mkdir installed
               tar xzf packages/Jiji-linux-x64.tar.gz -C installed
