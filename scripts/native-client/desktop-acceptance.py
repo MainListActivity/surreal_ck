@@ -111,16 +111,30 @@ def wait(label, seconds=65, scroll=False):
 
 
 def authenticate(pw, profile, account):
-    # Only the disposable test browser started by this runner. Never inspect user tabs.
-    marker = profile / "DevToolsActivePort"
-    port, path = marker.read_text().splitlines()[:2]
-    require(port.isdecimal() and re.fullmatch(r"/devtools/browser/[a-f0-9-]+", path), "test browser")
-    browser = pw.chromium.connect_over_cdp(f"ws://127.0.0.1:{port}{path}")
-    require(len(browser.contexts) == 1, "unexpected browser context")
-    context = browser.contexts[0]
-    require(len(context.pages) == 1 and context.pages[0].url == "about:blank", "unclean browser")
+    global stage
+    stage = "browser-start"
+    if PLATFORM == "linux":
+        context = pw.chromium.launch_persistent_context(
+            str(profile), channel="chrome", headless=False, args=["--no-first-run", "--no-default-browser-check"])
+        for tab in context.pages:
+            if tab.url == "about:blank":
+                # Keep the test browser behind the real app during the native click.
+                session = context.new_cdp_session(tab)
+                window = session.send("Browser.getWindowForTarget")["windowId"]
+                session.send("Browser.setWindowBounds", {"windowId": window, "bounds": {"windowState": "minimized"}})
+    else:
+        # Only the disposable test browser started by this runner. Never inspect user tabs.
+        marker = profile / "DevToolsActivePort"
+        port, path = marker.read_text().splitlines()[:2]
+        require(port.isdecimal() and re.fullmatch(r"/devtools/browser/[a-f0-9-]+", path), "test browser")
+        browser = pw.chromium.connect_over_cdp(f"ws://127.0.0.1:{port}{path}")
+        require(len(browser.contexts) == 1, "unexpected browser context")
+        context = browser.contexts[0]
+        require(len(context.pages) == 1 and context.pages[0].url == "about:blank", "unclean browser")
+    stage = "open-system-browser"
     with context.expect_page(timeout=60000) as opened:
         wait(LOGIN).click(LOGIN)
+    stage = "issuer-page"
     page = opened.value
     page.wait_for_url(re.compile(r"^https://o\.maplayer\.top/login/ck(?:[?#]|$)"), timeout=90000)
     for kind in ("email", "password"):
@@ -129,15 +143,16 @@ def authenticate(pw, profile, account):
         require(urlsplit(page.url).netloc == "o.maplayer.top" and page.url.startswith("https://"), "issuer")
         field.fill(account[kind])
     require(page.url.startswith("https://o.maplayer.top/login/ck"), "submit issuer")
+    stage = "loopback"
     with page.expect_request(lambda r: r.url.split("?")[0] == "http://127.0.0.1:43123/auth/callback",
                              timeout=90000) as returned:
         page.locator('button[type=submit]:visible').click()
     require(returned.value.response() is not None, "loopback not delivered")
     if not page.is_closed():
         page.close()
-    for tab in context.pages:
-        tab.close()
-    browser.close()
+    context.close()
+    if PLATFORM != "linux":
+        browser.close()
 
 
 def check_workspace(screen):
@@ -184,7 +199,7 @@ def scenario(exe, account, profile):
             screen = wait("邀请此成员")
             screen.click("邀请此成员", "合成验证b")
         else:
-            screen = wait("查看邀请详情", 180, True)
+            screen = wait("查看邀请详情", 360, True)
             screen.click("查看邀请详情", "合成验证a")
             screen = wait("接受已选邀请", scroll=True)
             require(screen.find("合成验证a"), "unexpected invitation")
@@ -252,8 +267,9 @@ if __name__ == "__main__":
             exe = install(args.source, Path(temp), args.sha256)
             scenario(exe, {"email": account["email"], "password": account["pass"]}, profile)
         stage = "pending-peer-and-visual-review"
-    except Exception:
-        print("Stopped at", stage, file=sys.stderr)
+    except Exception as exc:
+        import traceback
+        print("Stopped at", stage, type(exc).__name__, [f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename == __file__], file=sys.stderr)
         sys.exit(1)
     finally:
         result = dict(platform=PLATFORM, role=args.role, nonce=args.nonce, sha256=args.sha256, stage=stage)

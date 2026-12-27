@@ -7,8 +7,8 @@ permissions:
   contents: read
 concurrency: jiji-qa-pair
 jobs:
-  linux:
-    if: github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227'
+  linux-pair:
+    if: ${{ !cancelled() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
     runs-on: ubuntu-24.04
     environment: jiji-gui-1227
     timeout-minutes: 18
@@ -36,6 +36,185 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
+          name: linux-both
+          retention-days: 1
+          path: evidence/
+  round:
+    needs: linux-pair
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    outputs:
+      nonce: ${{ steps.nonce.outputs.id }}
+    steps:
+      - id: nonce
+        run: python3 -c 'import secrets; print("id="+"".join(secrets.choice("23456789") for _ in range(8)))' >> "$GITHUB_OUTPUT"
+  linux:
+    needs: round
+    if: ${{ !cancelled() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
+    runs-on: ubuntu-24.04
+    environment: jiji-gui-1227
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: 52125019702
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Prepare disposable desktops
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Run paired synthetic desktops
+        env:
+          ROUND: ${{ needs.round.outputs.nonce }}
+          QA_B: ${{ secrets.JIJI_QA_B }}
+        run: |
+          set -eu
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/peer.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA_B" > "$JIJI_FIXTURE_FILE"
+          unset QA_B
+          xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/native-client/qa-linux.sh b
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
           name: paired-linux
+          retention-days: 1
+          path: evidence/
+
+  windows:
+    needs: round
+    if: ${{ !cancelled() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
+    runs-on: windows-2022
+    environment: jiji-gui-1227
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-windows
+          run-id: 52125019702
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Prepare Windows test desktop
+        run: |
+          choco install tesseract --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw 'ocr' }
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP/ocr"
+          foreach ($lang in @("chi_sim", "eng")) {
+            Invoke-WebRequest "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/$lang.traineddata" -OutFile "$dir/$lang.traineddata"
+          }
+          python -m pip install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Check Windows workspace session
+        env:
+          QA_A: ${{ secrets.JIJI_QA_A }}
+          ROUND: ${{ needs.round.outputs.nonce }}
+        run: ./scripts/native-client/qa-windows.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: paired-windows
+          retention-days: 1
+          path: evidence/
+  mac-round:
+    needs: [linux, windows]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    outputs:
+      nonce: ${{ steps.nonce.outputs.id }}
+    steps:
+      - id: nonce
+        run: python3 -c 'import secrets; print("id="+"".join(secrets.choice("23456789") for _ in range(8)))' >> "$GITHUB_OUTPUT"
+  mac-peer:
+    needs: mac-round
+    if: ${{ !cancelled() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
+    runs-on: ubuntu-24.04
+    environment: jiji-gui-1227
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: 52125019702
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Prepare disposable desktops
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Run paired synthetic desktops
+        env:
+          ROUND: ${{ needs.mac-round.outputs.nonce }}
+          QA_B: ${{ secrets.JIJI_QA_B }}
+        run: |
+          set -eu
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/peer.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA_B" > "$JIJI_FIXTURE_FILE"
+          unset QA_B
+          xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/native-client/qa-linux.sh b
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mac-peer-linux
+          retention-days: 1
+          path: evidence/
+
+  macos:
+    needs: mac-round
+    if: ${{ !cancelled() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
+    runs-on: macos-15
+    environment: jiji-gui-1227
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-macos
+          run-id: 52125019702
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Prepare isolated Apple desktop
+        run: |
+          brew install tesseract tesseract-lang
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Exercise universal DMG
+        env:
+          QA_A: ${{ secrets.JIJI_QA_A }}
+          ROUND: ${{ needs.mac-round.outputs.nonce }}
+          JIJI_ISOLATED_RUNNER: '1'
+        run: |
+          set -eu
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA_A" > "$JIJI_FIXTURE_FILE"
+          unset QA_A
+          export JIJI_TEST_PROFILE="$RUNNER_TEMP/qa-browser"
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir="$JIJI_TEST_PROFILE" --no-first-run --no-default-browser-check --disable-sync --remote-debugging-address=127.0.0.1 --remote-debugging-port=0 about:blank >/dev/null 2>&1 &
+          for i in {1..30}; do test ! -s "$JIJI_TEST_PROFILE/DevToolsActivePort" || break; sleep 1; done
+          "$RUNNER_TEMP/qa/bin/python" scripts/native-client/desktop-acceptance.py --source packages --role a --nonce "$ROUND" --sha256 f6229c12546e6be1608c3bf4581b6a17b6c1e010facdaa2b4bb73cc8335822db --evidence evidence/a
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: paired-macos
           retention-days: 1
           path: evidence/

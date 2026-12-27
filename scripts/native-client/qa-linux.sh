@@ -17,7 +17,7 @@ if [[ $# == 0 ]]; then
   run_side b 92 & peer=$!
   for i in {1..160}; do
     if [[ -f evidence/b/03-workspace.png ]]; then break; fi
-    kill -0 "$peer" || exit 1
+    if ! kill -0 "$peer" 2>/dev/null; then wait "$peer"; exit 1; fi
     sleep 1
   done
   test -f evidence/b/03-workspace.png
@@ -34,13 +34,20 @@ cat > "$XDG_DATA_HOME/applications/qa.desktop" <<END
 [Desktop Entry]
 Type=Application
 Name=QA
-Exec=/usr/bin/google-chrome --user-data-dir=$JIJI_TEST_PROFILE %u
+Exec=$HOME/qa-browser %u
 MimeType=x-scheme-handler/https;
 END
 printf '[Default Applications]\nx-scheme-handler/https=qa.desktop\n' > "$XDG_CONFIG_HOME/mimeapps.list"
-export BROWSER="/usr/bin/google-chrome --user-data-dir=$JIJI_TEST_PROFILE %s"
+cat > "$HOME/qa-browser" <<'END'
+#!/bin/bash
+set -eu
+[[ "$1" == https://o.maplayer.top/* ]] || exit 1
+exec /usr/bin/google-chrome --user-data-dir="$JIJI_TEST_PROFILE" "$1" >/dev/null 2>&1
+END
+chmod 700 "$HOME/qa-browser"
+export BROWSER="$HOME/qa-browser"
 openbox >/dev/null 2>&1 &
-google-chrome --no-first-run --no-default-browser-check --disable-sync --disable-background-networking --user-data-dir="$JIJI_TEST_PROFILE" --remote-debugging-address=127.0.0.1 --remote-debugging-port=0 about:blank >/dev/null 2>&1 &
-sleep 5
-test -s "$JIJI_TEST_PROFILE/DevToolsActivePort"
+export XDG_SESSION_TYPE=x11
+export XDG_CURRENT_DESKTOP=GNOME
+export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/qa-browsers"
 python scripts/native-client/desktop-acceptance.py --source packages --role "$1" --nonce "$ROUND" --sha256 "$DIGEST" --evidence "evidence/$1"
