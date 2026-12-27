@@ -45,6 +45,7 @@ mod roster_media;
     feature = "experimental-native-roster-sfu"
 ))]
 mod roster_ui;
+mod shell;
 #[cfg_attr(manual_update_preview, allow(dead_code))]
 mod startup;
 mod ui;
@@ -230,7 +231,7 @@ pub fn Collaboration() -> impl IntoElement {
         }
     });
     let submit_message = send_message.clone();
-    let wide = || window().width >= px(960.0);
+    let wide = || !shell::narrow();
     // 有连接、正在关闭或媒体尚未确认关闭时，才在顶部显示状态条和停止按钮。
     let session_alert = move || session.get().failed();
     #[cfg(feature = "experimental-enterprise-meeting")]
@@ -426,7 +427,7 @@ pub fn Collaboration() -> impl IntoElement {
                     move || !connected.get() && !files.can_export(),
                     |style| style.hidden(),
                 )
-                .child(files.panel(file_commands, connected)),
+                .child(files.panel(file_commands.clone(), connected)),
         )
         .child(
             virtual_list(
@@ -850,38 +851,37 @@ pub fn Collaboration() -> impl IntoElement {
         .child(call.view(call_commands, connected))
         .child(diagnostics);
     let nav = move || {
-        view()
-            .gap_1()
-            .items_center()
-            .child(ui::nav_item(
-                "消息",
-                Icon::Chat,
-                move || page.get() == Page::Messages,
-                move || page.set(Page::Messages),
-            ))
-            .child(ui::nav_item(
-                "会议",
-                Icon::Video,
-                move || page.get() == Page::Meeting,
+        shell::rail(
+            move || match page.get() {
+                Page::Messages => "消息",
+                Page::Meeting => "会议",
+                Page::Members => "通讯录",
+                Page::Files => "文件",
+                Page::Settings | Page::Diagnostics => "设置",
+            },
+            move |target| {
+                page.set(match target {
+                    "会议" => {
+                        #[cfg(feature = "experimental-enterprise-meeting")]
+                        minimized.set(false);
+                        Page::Meeting
+                    }
+                    "通讯录" => Page::Members,
+                    "文件" => Page::Files,
+                    "设置" => Page::Settings,
+                    _ => Page::Messages,
+                })
+            },
+            || 0,
+            when(
+                move || wide() && identity.get().signed_in,
                 move || {
-                    #[cfg(feature = "experimental-enterprise-meeting")]
-                    minimized.set(false);
-                    page.set(Page::Meeting);
+                    button()
+                        .accessibility_label("账号")
+                        .on_press(move || account_open.set(!account_open.get_untracked()))
+                        .child(ui::avatar(|| "我".to_owned(), 36.))
                 },
-            ))
-            .child(ui::nav_item(
-                "通讯录",
-                Icon::People,
-                move || page.get() == Page::Members,
-                move || page.set(Page::Members),
-            ))
-    };
-    let settings_nav = move || {
-        ui::nav_item(
-            "设置",
-            Icon::Gear,
-            move || matches!(page.get(), Page::Settings | Page::Diagnostics),
-            move || page.set(Page::Settings),
+            ),
         )
     };
     let mic_commands = commands.clone();
@@ -1073,8 +1073,29 @@ pub fn Collaboration() -> impl IntoElement {
                                     page.set(Page::Members);
                                 },
                             ))
-                            .child(nav().flex_row())
-                            .child(settings_nav())
+                            .child(each(
+                                || {
+                                    vec![
+                                        ("消息", Page::Messages),
+                                        ("会议", Page::Meeting),
+                                        ("通讯录", Page::Members),
+                                        ("文件", Page::Files),
+                                        ("设置", Page::Settings),
+                                    ]
+                                },
+                                |(name, _)| *name,
+                                move |item, _| {
+                                    let (name, target) = item.get_untracked();
+                                    ui::secondary(
+                                        name,
+                                        || false,
+                                        move || {
+                                            quick_jump.set(false);
+                                            page.set(target);
+                                        },
+                                    )
+                                },
+                            ))
                             .child(ui::secondary(
                                 "关闭快速跳转",
                                 || false,
@@ -1088,34 +1109,7 @@ pub fn Collaboration() -> impl IntoElement {
                 .flex_1()
                 .flex_row()
                 .style_when(onboarding, |style| style.hidden())
-                .child(when(wide, move || {
-                    view()
-                        .w(px(ui::RAIL_WIDTH))
-                        .min_w(px(ui::RAIL_WIDTH))
-                        .pt(px(18.))
-                        .pb(px(24.))
-                        .gap(px(13.))
-                        .items_center()
-                        .border_r_1()
-                        .border_color(move || theme().sidebar_border)
-                        .bg(move || theme().sidebar)
-                        .child(ui::brand_mark(ui::RAIL_BRAND))
-                        .child(view().h(px(10.0)))
-                        .child(nav())
-                        .child(view().flex_1())
-                        .child(settings_nav())
-                        .child(when(
-                            move || identity.get().signed_in,
-                            move || {
-                                button()
-                                    .accessibility_label("账号")
-                                    .on_press(move || {
-                                        account_open.set(!account_open.get_untracked())
-                                    })
-                                    .child(ui::avatar(|| "我".to_owned(), 30.0))
-                            },
-                        ))
-                }))
+                .child(when(wide, nav))
                 .child(when(
                     move || wide() && page.get().shows_conversation_column() && !team_messages(),
                     move || {
@@ -1162,6 +1156,20 @@ pub fn Collaboration() -> impl IntoElement {
                                         ))
                                         .child(meeting_page)
                                         .child(members_page)
+                                        .child(
+                                            view()
+                                                .gap_4()
+                                                .style_when(
+                                                    move || page.get() != Page::Files,
+                                                    |s| s.hidden(),
+                                                )
+                                                .child(ui::page_title("文件"))
+                                                .child(when(
+                                                    move || !connected.get() && !files.can_export(),
+                                                    || ui::note(|| "连接会话后可收发文件".into()),
+                                                ))
+                                                .child(files.panel(file_commands, connected)),
+                                        )
                                         .child(settings_page)
                                         .child(diagnostics_page),
                                 ),
@@ -1187,22 +1195,7 @@ pub fn Collaboration() -> impl IntoElement {
         )
         .child(meeting_mini_bar)
         .child(account_panel)
-        .child(when(
-            move || !wide() && !onboarding(),
-            move || {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_around()
-                    .px_2()
-                    .py_1()
-                    .border_t_1()
-                    .border_color(move || theme().sidebar_border)
-                    .bg(move || theme().sidebar)
-                    .child(nav().flex_row())
-                    .child(settings_nav())
-            },
-        ))
+        .child(when(move || !wide() && !onboarding(), nav))
 }
 
 fn bubble_fill(mine: bool) -> AdaptiveColor {

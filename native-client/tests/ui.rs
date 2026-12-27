@@ -350,3 +350,14 @@ fn manual_update_preview_opens_and_offers_sources() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn files_navigation_uses_the_live_transfer_state() -> Result<(), String> {
+    let mut app = collaboration(1366., 900.)?;
+    app.press("文件")?;
+    app.wait_for("连接会话后可收发文件")?;
+    assert!(!app.shows("产品设计组"));
+    assert!(!app.shows("吉吉协作主视觉.webp"));
+    app.press("消息")?;
+    app.wait_for(SEARCH)
+}

@@ -2,11 +2,6 @@
 pub mod icons;
 pub mod meeting;
 
-/// 左侧图标导航的总宽度。
-pub const RAIL_WIDTH: f32 = 84.0;
-/// 导航项尺寸：图标在上、短标签在下。
-pub const RAIL_NAV: f32 = 58.0;
-pub const RAIL_BRAND: f32 = 46.0;
 /// 消息页会话栏宽度，其余空间给聊天内容。
 pub const SESSION_COLUMN: f32 = 300.0;
 /// 设置、通讯录、会议等内容页的最大宽度，避免长行。
@@ -210,60 +205,6 @@ pub fn radio(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().foreground),
         )
-}
-
-/// 导航项：线框图标在上、短标签在下；选中为金色圆角块。
-/// 可访问名称即标签文字，桌面侧栏与窄屏底栏共用。
-pub fn nav_item(
-    label: &'static str,
-    icon: Icon,
-    selected: impl Fn() -> bool + Copy + 'static,
-    press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .accessibility_label(label)
-        .on_press(press)
-        .w(px(RAIL_NAV))
-        .h(px(61.))
-        .gap_1()
-        .items_center()
-        .justify_center()
-        .rounded(px(16.0))
-        // 不设 .selected()：平台层会为 a11y selected 状态绘制系统选中色块
-        // （GTK/macos 均把 :selected 渲染成深色系统色，压住元素自定义 bg），
-        // 选中态完全由显式样式表达——金色圆角块 + 深色图标与文字。
-        .bg(move || {
-            if selected() {
-                theme().primary
-            } else {
-                rgba(0x00000000).to_hsla().into()
-            }
-        })
-        .hover(|s| s.opacity(0.85))
-        .active(|s| {
-            s.opacity(0.85)
-                .scale(if reduce_motion() { 1. } else { 0.975 })
-        })
-        .transition()
-        .duration(|| crate::motion::duration(150.))
-        .child(
-            image(move || icon.src(if selected() { INK } else { MUTED }))
-                .w(px(24.0))
-                .h(px(24.0)),
-        )
-        .child(
-            text(label)
-                .text_size(px(12.0))
-                .text_color(move || nav_label(selected())),
-        )
-}
-
-fn nav_label(selected: bool) -> AdaptiveColor {
-    if selected {
-        theme().primary_foreground
-    } else {
-        theme().muted_foreground
-    }
 }
 
 fn emphasis(on: bool) -> AdaptiveColor {

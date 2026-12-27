@@ -331,100 +331,45 @@ impl Ui {
         ids
     }
 }
-fn narrow() -> bool {
-    window().width <= px(820.)
-}
+#[path = "../../src/shell.rs"]
+mod shell;
+use shell::narrow;
 fn rail(u: Ui) -> impl IntoElement {
-    let mut bar = view()
-        .items_center()
-        .gap_3()
-        .py_4()
-        .w(px(84.))
-        .style_when(narrow, |s| s.flex_row().w_full().justify_around().py_1())
-        .bg(rgba(GRAY).to_hsla())
-        .child(when(
-            || !narrow(),
-            move || {
-                button()
-                    .on_press(move || u.go("消息"))
-                    .mb_4()
-                    .child(cat(46.))
-            },
-        ));
-    for (name, asset) in [
-        ("消息", icon!("message-circle-more")),
-        ("会议", icon!("video")),
-        ("通讯录", icon!("users")),
-        ("文件", icon!("folder-closed")),
-    ] {
-        bar = bar.child(
+    let profile = view().child(when(
+        || !narrow(),
+        move || {
             button()
-                .accessibility_label(name)
-                .on_press(move || u.go(name))
-                .w(px(58.))
-                .h(px(61.))
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .rounded(px(16.))
-                .style_when(move || u.page.get() == name, |s| s.bg(rgba(GOLD).to_hsla()))
-                .hover(|s| s.opacity(0.85))
-                .active(|s| s.scale(if reduce_motion() { 1. } else { 0.975 }))
-                .transition()
-                .duration(|| motion::duration(150.))
-                .child(svg(asset, 24.))
-                .child(text(name).text_size(px(12.)))
-                .child(when(
-                    move || name == "消息" && u.chats.get().iter().any(|c| c.unread > 0),
-                    move || {
-                        view()
-                            .absolute()
-                            .top(px(-3.))
-                            .right(px(-2.))
-                            .rounded_full()
-                            .px_1()
-                            .bg(rgba(0xfa5c57ff).to_hsla())
-                            .child(
-                                text(move || {
-                                    u.chats
-                                        .get()
-                                        .iter()
-                                        .map(|c| c.unread)
-                                        .sum::<u8>()
-                                        .to_string()
-                                })
-                                .text_color(rgba(WHITE).to_hsla())
-                                .text_size(px(12.)),
-                            )
-                    },
-                )),
-        );
-    }
-    bar.child(when(|| !narrow(), || view().flex_1()))
-        .child(tool("设置", icon!("settings"), move || u.open("设置")))
-        .child(when(
-            || !narrow(),
-            move || {
-                button()
-                    .on_press(move || {
-                        u.person.set(3);
-                        u.open("成员资料")
-                    })
-                    .child(view().rounded_full().overflow_hidden().child(face(3, 42.)))
-                    .child(
-                        view()
-                            .absolute()
-                            .bottom(px(0.))
-                            .right(px(0.))
-                            .w(px(13.))
-                            .h(px(13.))
-                            .border_2()
-                            .border_color(rgba(GRAY).to_hsla())
-                            .rounded_full()
-                            .bg(rgba(0x33be82ff).to_hsla()),
-                    )
-            },
-        ))
+                .on_press(move || {
+                    u.person.set(3);
+                    u.open("成员资料")
+                })
+                .child(view().rounded_full().overflow_hidden().child(face(3, 42.)))
+                .child(
+                    view()
+                        .absolute()
+                        .bottom(px(0.))
+                        .right(px(0.))
+                        .w(px(13.))
+                        .h(px(13.))
+                        .border_2()
+                        .border_color(rgba(GRAY).to_hsla())
+                        .rounded_full()
+                        .bg(rgba(0x33be82ff).to_hsla()),
+                )
+        },
+    ));
+    shell::rail(
+        move || u.page.get(),
+        move |name| {
+            if name == "设置" {
+                u.open(name)
+            } else {
+                u.go(name)
+            }
+        },
+        move || u.chats.get().iter().map(|c| usize::from(c.unread)).sum(),
+        profile,
+    )
 }
 fn sessions(u: Ui) -> impl IntoElement {
     let mut filters = view().flex_row().gap_2();
@@ -1453,6 +1398,17 @@ pub fn App() -> impl IntoElement {
     view()
         .flex_1()
         .p_safe_area()
+        .child(
+            view()
+                .bg(rgba(0xfff6d3ff).to_hsla())
+                .py_1()
+                .items_center()
+                .child(
+                    text("体验模式 · 示例数据，消息和会议仅在本机模拟")
+                        .text_size(px(12.))
+                        .text_color(rgba(INK).to_hsla()),
+                ),
+        )
         .bg(rgba(WHITE).to_hsla())
         .text_color(rgba(INK).to_hsla())
         .child(

@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 //! 交互设计专用入口。与生产 App 使用不同的应用 ID，不读正式会话。
 #[cfg(target_os = "linux")]
 use nsh_platform_linux as platform;

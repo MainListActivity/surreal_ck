@@ -6,7 +6,6 @@ pub enum Icon {
     Chat,
     Video,
     People,
-    Gear,
     Send,
     Search,
     Link,
@@ -24,9 +23,6 @@ impl Icon {
             }
             Icon::People => {
                 r#"<circle cx="9" cy="8.2" r="2.4"/><path d="M4.6 17.4c.4-2.6 2.3-4.2 4.4-4.2s4 1.6 4.4 4.2"/><circle cx="16.2" cy="9" r="2"/><path d="M14.8 17.4c.3-1.8 1.5-3.2 3.1-3.4 1.6.3 2.8 1.6 3.1 3.4"/>"#
-            }
-            Icon::Gear => {
-                r#"<circle cx="12" cy="12" r="3"/><path d="M12 4.6v1.8M12 17.6v1.8M4.6 12h1.8M17.6 12h1.8M6.8 6.8l1.3 1.3M15.9 15.9l1.3 1.3M17.2 6.8l-1.3 1.3M8.1 15.9l-1.3 1.3"/>"#
             }
             Icon::Send => {
                 r#"<path d="M4.5 11.6 19 5.5 14.2 19.2l-2.6-5.3Z"/><path d="M11.6 13.9 19 5.5"/>"#
