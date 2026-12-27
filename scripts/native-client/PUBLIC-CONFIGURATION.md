@@ -12,7 +12,7 @@ python scripts/native-client/check-public-inputs.py --platform android --require
 python scripts/native-client/test_public_inputs.py
 ```
 
-macOS、Windows、Linux 仅接受带固定非零端口的 IP loopback，匹配桌面 receiver。Android 仅接受宿主 Java `AuthUri` 的精确 `top.maplayer.collaboration:/auth/callback`，不能用 `://auth`、Web callback、附加路径或桌面 loopback 替代。此 URI 仍是待批准登记的候选，不因本地检查通过就已获登记。必须启用并打包 `android-native-oauth` 宿主后才有接收能力。
+macOS、Windows、Linux 仅接受带固定非零端口的 IP loopback，匹配桌面 receiver。Android 仅接受宿主 Java `AuthUri` 的精确 `https://l.maplayer.top/native/android/callback`，不能用 `://auth`、Web callback、附加路径或桌面 loopback 替代。此 URI 仍是待批准登记的候选，不因本地检查通过就已获登记。必须启用并打包 `android-native-oauth` 宿主后才有接收能力。
 
 脚本仅读取九个公开身份白名单字段及 `SURREAL_UPDATE_CONFIG_JSON`，输出字段存在性和身份哈希，不输出输入值。全部缺失在普通模式标记 `absent-blocked`；部分/非法输入失败。正式配置检查使用 `--require-configured`：缺失身份或更新配置均失败。结构有效仍标记 `configured-unverified`，不能替代真实 client 登记、更新策略验签、真实登录或发布 readiness 验收。不得以 fixture 配置解锁正式包。
 

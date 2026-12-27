@@ -1,0 +1,262 @@
+"""Run once per side on disposable, dedicated GUI runners. No real user profiles."""
+import argparse
+import csv
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+import pyautogui as gui
+from playwright.sync_api import sync_playwright
+
+LOGIN = "在浏览器中登录"
+COMPOSE = "输入消息"
+PLATFORM = {"linux": "linux", "win32": "windows", "darwin": "macos"}[sys.platform]
+ASSET = {"linux": "Jiji-linux-x64.tar.gz", "windows": "Jiji-windows-x64.exe",
+         "macos": "Jiji-macos-universal.dmg"}[PLATFORM]
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def install(source, root, digest):
+    package = source / ASSET
+    with package.open("rb") as stream:
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == digest, "SHA256")
+    if PLATFORM == "linux":
+        with tarfile.open(package) as archive:
+            archive.extractall(root, filter="data")
+        return root / "Jiji/Jiji"
+    if PLATFORM == "windows":
+        return Path(shutil.copy2(package, root / "Jiji.exe"))
+    mount = root / "mount"
+    mount.mkdir()
+    subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mount, package], check=True)
+    try:
+        app = root / "吉吉.app"
+        subprocess.run(["ditto", mount / app.name, app], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+        return app / "Contents/MacOS/surreal-collaboration"
+    finally:
+        subprocess.run(["hdiutil", "detach", mount], check=True)
+
+
+def compact(s):
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", s.lower())
+
+
+class Screen:
+    def __init__(self):
+        self.image = gui.screenshot()
+        self.scale = gui.size().width / self.image.width
+        buf = io.BytesIO()
+        self.image.save(buf, format="PNG")
+        result = subprocess.run(["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "11", "tsv"],
+                                input=buf.getvalue(), capture_output=True, check=True, timeout=20)
+        self.lines = {}
+        for row in csv.DictReader(io.StringIO(result.stdout.decode()), delimiter="\t", quoting=csv.QUOTE_NONE):
+            if row["level"] != "5" or not row["text"]:
+                continue
+            key = tuple(row[k] for k in ("block_num", "par_num", "line_num"))
+            self.lines.setdefault(key, []).append(row)
+
+    def matches(self, label):
+        for words in self.lines.values():
+            chars = [(char, word) for word in words for char in compact(word["text"])]
+            line = "".join(char for char, _ in chars)
+            for match in re.finditer(re.escape(compact(label)), line):
+                first, last = chars[match.start()][1], chars[match.end() - 1][1]
+                x = (int(first["left"]) + int(last["left"]) + int(last["width"])) / 2
+                y = int(last["top"]) + int(last["height"]) / 2
+                yield round(x * self.scale), round(y * self.scale)
+
+    def find(self, label):
+        return next(self.matches(label), None)
+
+    def click(self, label, near=None):
+        hits = list(self.matches(label))
+        if near:
+            row = self.find(near)
+            require(row, "missing target row")
+            hits = [hit for hit in hits if abs(row[1] - hit[1]) < 36]
+        require(len(hits) == 1, "missing or ambiguous control")
+        gui.click(*hits[0])
+
+    def save(self, name):
+        require(not self.find("密码") and not self.find("localhost") and not self.find("127.0.0.1"), "browser visible")
+        self.image.save(args.evidence / (name + ".png"))
+
+
+def wait(label, seconds=65, scroll=False):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        time.sleep(.6)
+        screen = Screen()
+        if screen.find(label):
+            return screen
+        if scroll and screen.find("消息"):
+            gui.scroll(-3, x=gui.size().width // 2, y=gui.size().height // 2)
+    raise RuntimeError("screen timeout")
+
+
+def authenticate(pw, profile, account):
+    # Only the disposable test browser started by this runner. Never inspect user tabs.
+    marker = profile / "DevToolsActivePort"
+    port, path = marker.read_text().splitlines()[:2]
+    require(port.isdecimal() and re.fullmatch(r"/devtools/browser/[a-f0-9-]+", path), "test browser")
+    browser = pw.chromium.connect_over_cdp(f"ws://127.0.0.1:{port}{path}")
+    require(len(browser.contexts) == 1, "unexpected browser context")
+    context = browser.contexts[0]
+    require(len(context.pages) == 1 and context.pages[0].url == "about:blank", "unclean browser")
+    with context.expect_page(timeout=60000) as opened:
+        wait(LOGIN).click(LOGIN)
+    page = opened.value
+    page.wait_for_url(re.compile(r"^https://o\.maplayer\.top/login/ck(?:[?#]|$)"), timeout=90000)
+    for kind in ("email", "password"):
+        field = page.locator(f'input[type={kind}]:visible')
+        field.wait_for()
+        require(urlsplit(page.url).netloc == "o.maplayer.top" and page.url.startswith("https://"), "issuer")
+        field.fill(account[kind])
+    require(page.url.startswith("https://o.maplayer.top/login/ck"), "submit issuer")
+    with page.expect_request(lambda r: r.url.split("?")[0] == "http://127.0.0.1:43123/auth/callback",
+                             timeout=90000) as returned:
+        page.locator('button[type=submit]:visible').click()
+    require(returned.value.response() is not None, "loopback not delivered")
+    if not page.is_closed():
+        page.close()
+    for tab in context.pages:
+        tab.close()
+    browser.close()
+
+
+def check_workspace(screen):
+    require(screen.find("吉吉客户端合成测试a") and not screen.find("吉吉客户端合成测试b"),
+            "wrong workspace")
+
+
+def scenario(exe, account, profile):
+    def launch():
+        return subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    global stage
+    proc = launch()
+    try:
+        stage = "login"
+        wait(LOGIN).save("01-open")
+        with sync_playwright() as pw:
+            authenticate(pw, profile, account)
+        stage = "workspace"
+        deadline = time.monotonic() + 80
+        target = "吉吉客户端合成测试a"
+        while time.monotonic() < deadline:
+            time.sleep(1)
+            screen = Screen()
+            if screen.find("进入此工作区") and screen.find(target):
+                screen.save("02-choose")
+                screen.click("进入此工作区", target)
+                break
+            if screen.find("连接团队会话"):
+                if screen.find(target):
+                    break
+                screen.click("吉吉客户端合成测试b")
+        else:
+            raise RuntimeError("No test workspace")
+        screen = wait("连接团队会话")
+        if screen.find("关闭账号面板"):
+            screen.click("关闭账号面板")
+        screen = wait("连接团队会话")
+        check_workspace(screen)
+        screen.save("03-workspace")
+        stage = "invite"
+        screen.click("连接团队会话")
+        if args.role == "a":
+            screen = wait("邀请此成员")
+            screen.click("邀请此成员", "合成验证b")
+        else:
+            screen = wait("查看邀请详情", 180, True)
+            screen.click("查看邀请详情", "合成验证a")
+            screen = wait("接受已选邀请", scroll=True)
+            require(screen.find("合成验证a"), "unexpected invitation")
+            screen.click("接受已选邀请")
+        stage = "exchange"
+        outgoing = ("alpha" if args.role == "a" else "bravo") + args.nonce
+        incoming = ("bravo" if args.role == "a" else "alpha") + args.nonce
+        screen = wait(COMPOSE, 120, True)
+        screen.click(COMPOSE)
+        gui.write(outgoing, interval=.07)
+        wait(outgoing)
+        gui.press("enter")
+        screen = wait(incoming, 120)
+        require(screen.find(outgoing) and screen.find(COMPOSE) and not screen.find("失败"), "delivery")
+        screen.save("04-exchange")
+        # Acknowledgements are sent only after the peer marker was actually seen.
+        screen.click(COMPOSE)
+        gui.write("ack" + outgoing, interval=.07)
+        wait("ack" + outgoing)
+        gui.press("enter")
+        screen = wait("ack" + incoming, 90)
+        screen.save("04-peer-confirmed")
+        stage = "pages"
+        for index, name in enumerate(("通讯录", "会议", "文件", "设置", "消息"), 5):
+            screen = wait(name)
+            hits = sorted(screen.matches(name))
+            require(hits[0][0] < gui.size().width * .32, "navigation")
+            gui.click(*hits[0])
+            time.sleep(1)
+            wait(name).save(f"{index:02}-{name}")
+        stage = "logout"
+        wait("吉吉客户端合成测试a").click("吉吉客户端合成测试a")
+        wait("退出登录").click("退出登录")
+        wait(LOGIN).save("10-logout")
+        gui.hotkey("command", "q") if PLATFORM == "macos" else gui.hotkey("alt", "f4")
+        proc.wait(timeout=20)
+        proc = launch()
+        screen = wait(LOGIN)
+        require(not screen.find(incoming) and not screen.find("合成测试"), "stale session")
+        screen.save("11-reopen")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--role", choices=["a", "b"], required=True)
+    parser.add_argument("--nonce", required=True)
+    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--source", required=True, type=Path)
+    parser.add_argument("--evidence", required=True, type=Path)
+    args = parser.parse_args()
+    args.evidence.mkdir(parents=True, exist_ok=False)
+    stage = "setup"
+    try:
+        require(os.environ.get("JIJI_ISOLATED_RUNNER") == "1", "disposable desktop only")
+        require(re.fullmatch("[23456789]{8}", args.nonce), "invalid test label")
+        account = json.loads(Path(os.environ.pop("JIJI_FIXTURE_FILE")).read_text())
+        require(re.fullmatch(r"qa-jiji-real-[a-z0-9-]{1,25}-" + args.role + r"@qa\.maplayer\.top",
+                             account["email"]), "non-test account")
+        profile = Path(os.environ["JIJI_TEST_PROFILE"])
+        with tempfile.TemporaryDirectory() as temp:
+            exe = install(args.source, Path(temp), args.sha256)
+            scenario(exe, {"email": account["email"], "password": account["pass"]}, profile)
+        stage = "pending-peer-and-visual-review"
+    except Exception:
+        print("Stopped at", stage, file=sys.stderr)
+        sys.exit(1)
+    finally:
+        result = dict(platform=PLATFORM, role=args.role, nonce=args.nonce, sha256=args.sha256, stage=stage)
+        result["screens"] = {p.stem: hashlib.sha256(p.read_bytes()).hexdigest()
+                             for p in args.evidence.glob("*.png")}
+        (args.evidence / "result.json").write_text(json.dumps(result))

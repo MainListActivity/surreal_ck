@@ -110,15 +110,18 @@ def verify_auth_component(component):
         }:
             raise ValueError("OAuth callback activity attributes differ from audited ingress")
         filters = list(component)
-        if len(filters) != 1 or filters[0].tag != "intent-filter" or filters[0].attrib:
+        if len(filters) != 1 or filters[0].tag != "intent-filter" or filters[0].attrib != {A + "autoVerify": "true"}:
             raise ValueError("OAuth callback requires one exact intent filter")
         entries = [(node.tag, tuple(sorted(node.attrib.items()))) for node in filters[0]]
         expected = [(tag, ((A + key, value),)) for tag, key, value in [
             ("action", "name", "android.intent.action.VIEW"),
             ("category", "name", "android.intent.category.DEFAULT"),
             ("category", "name", "android.intent.category.BROWSABLE"),
-            ("data", "scheme", "top.maplayer.collaboration"),
         ]]
+        expected.append(("data", tuple(sorted({
+            A + "scheme": "https", A + "host": "l.maplayer.top",
+            A + "path": "/native/android/callback",
+        }.items()))))
         if sorted(entries) != sorted(expected) or any(list(node) for node in filters[0]):
             raise ValueError("OAuth callback filter differs from audited scheme")
     elif name == AUTH_PROVIDER:

@@ -51,7 +51,7 @@ jobs:
           set -a
           source native-client/config/enterprise-public.env
           set +a
-          export SURREAL_CK_NATIVE_REDIRECT_URI=top.maplayer.collaboration:/auth/callback
+          export SURREAL_CK_NATIVE_REDIRECT_URI=https://l.maplayer.top/native/android/callback
           JIJI_WORKSPACE_TEST=1 bash scripts/native-client/package.sh android
           cp dist/native-client/android/SurrealCK-android-test-key.apk packages/Jiji-android.apk
           cd packages

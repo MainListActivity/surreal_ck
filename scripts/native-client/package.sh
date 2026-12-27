@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 # Run from repository root. The native client is a Rust-root NSH app.
 target=${1:?usage: package.sh linux|macos|android}
@@ -79,7 +80,10 @@ case "$target" in
       --manifest-fragment native-media-platform/android/auth-manifest.xml \
       ${roster[@]+"${roster[@]}"} \
       "${signing[@]}"
-    "$tools/apksigner" verify --verbose --print-certs "$out/SurrealCK-android-$status.apk" > "$out/apk-verification.txt" ;;
+    "$tools/apksigner" verify --verbose --print-certs "$out/SurrealCK-android-$status.apk" > "$out/apk-verification.txt"
+    if [[ "$status" == release-key ]]; then
+      python scripts/native-client/app-links.py --apksigner "$tools/apksigner" --verify-apk "$out/SurrealCK-android-$status.apk"
+    fi ;;
   linux)
     archive=$(find "$out/raw" -maxdepth 1 -name '*.tar.gz' -print -quit)
     test -n "$archive"

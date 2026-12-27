@@ -2,11 +2,11 @@
   <application>
     <provider android:name="top.maplayer.collaboration.auth.AuthInitProvider" android:authorities="top.maplayer.collaboration.auth-init" android:exported="false" android:initOrder="90" />
     <activity android:name="top.maplayer.collaboration.auth.AuthCallbackActivity" android:exported="true" android:noHistory="true" android:excludeFromRecents="true">
-      <intent-filter>
+      <intent-filter android:autoVerify="true">
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="android.intent.category.BROWSABLE" />
-        <data android:scheme="top.maplayer.collaboration" />
+        <data android:scheme="https" android:host="l.maplayer.top" android:path="/native/android/callback" />
       </intent-filter>
     </activity>
   </application>

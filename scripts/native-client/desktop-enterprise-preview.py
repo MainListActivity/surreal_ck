@@ -64,12 +64,12 @@ def identity_inputs(environ, target=None):
             raise ValueError('拒绝占位 client ID')
         redirect = url(value('NATIVE_REDIRECT_URI'), require_host=False)
         loopback = redirect.scheme == 'http' and redirect.hostname in ('127.0.0.1', '::1') and redirect.port not in (None, 0)
-        custom = '.' in redirect.scheme and redirect.path.startswith('/')
-        if (not loopback and not custom) or redirect.path in ('', '/'):
+        app_link = value('NATIVE_REDIRECT_URI') == 'https://l.maplayer.top/native/android/callback'
+        if (not loopback and not app_link) or redirect.path in ('', '/'):
             raise ValueError('无效原生 redirect')
         if target in ('macos', 'windows', 'linux') and not loopback:
             raise ValueError('桌面宿主仅支持固定端口 IP loopback callback')
-        if target == 'android' and value('NATIVE_REDIRECT_URI') != 'top.maplayer.collaboration:/auth/callback':
+        if target == 'android' and value('NATIVE_REDIRECT_URI') != 'https://l.maplayer.top/native/android/callback':
             raise ValueError('Android callback 必须匹配已打包宿主契约')
         mode = value('OIDC_TOKEN_MODE') if value('OIDC_TOKEN_MODE') is not None else 'confidential-proxy'
         if mode not in ('confidential-proxy', 'public-pkce-discovery'):

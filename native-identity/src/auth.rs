@@ -38,13 +38,12 @@ impl IdentityConfig {
     ) -> Result<Self> {
         let issuer = https_base(issuer)?;
         let api_base = https_base(api_base)?;
+        let app_link = redirect_uri == "https://l.maplayer.top/native/android/callback";
         let redirect_uri = Url::parse(redirect_uri).map_err(|_| IdentityError::Configuration)?;
         let loopback = redirect_uri.scheme() == "http"
             && matches!(redirect_uri.host_str(), Some("127.0.0.1" | "[::1]"))
             && redirect_uri.port().is_some_and(|port| port != 0);
-        let private_scheme =
-            redirect_uri.scheme().contains('.') && !redirect_uri.cannot_be_a_base();
-        if (!loopback && !private_scheme)
+        if (!loopback && !app_link)
             || !redirect_uri.username().is_empty()
             || redirect_uri.password().is_some()
             || redirect_uri.query().is_some()
