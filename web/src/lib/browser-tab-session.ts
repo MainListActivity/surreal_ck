@@ -34,6 +34,11 @@ export function createBrowserTabSession(env: TabEnvironment) {
   }
   function hasSession(): boolean { return Boolean(read(env.tab, accessKey)); }
   function pendingLogin(): string | null | undefined { return read(env.tab, loginKey); }
+  function runCleanup(hooks: Iterable<() => void>): void {
+    for (const handler of [...hooks]) {
+      try { handler(); } catch { /* One cleanup must not prevent the others. */ }
+    }
+  }
   function retireRemote(): true {
     if (remoteEnded) return true;
     remoteEnded = true;
@@ -43,9 +48,7 @@ export function createBrowserTabSession(env: TabEnvironment) {
     remove(env.tab, boundKey);
     // The local transport is retired before draft preservation, view unmount
     // and other cleanup hooks. These hooks still run once, synchronously.
-    for (const handler of [...beforeCleanup, ...handlers]) {
-      try { handler(); } catch { /* One cleanup must not prevent the others. */ }
-    }
+    runCleanup([...beforeCleanup, ...handlers]);
     return true;
   }
   function check(): boolean {
@@ -67,12 +70,14 @@ export function createBrowserTabSession(env: TabEnvironment) {
       return () => group.delete(handler);
     },
     endHere(): void {
-      // The initiating tab never consumes its own notification. The caller
-      // has already retired its local access before advancing the revision.
+      // The caller has already cleared local authentication. Retire this
+      // tab's transport too, before broadcasting or awaiting account cleanup.
+      // Ordinary remote-only listeners must not show the other-tab notice here.
       remove(env.tab, loginKey);
       remove(env.tab, boundKey);
       remove(env.tab, noticeKey);
       remoteEnded = false;
+      runCleanup(beforeCleanup);
       try { write(env.shared, revisionKey, env.revision()); } catch { /* local logout must still complete */ }
     },
     beginLogin(explicitAfterRemoteEnd = false): boolean {

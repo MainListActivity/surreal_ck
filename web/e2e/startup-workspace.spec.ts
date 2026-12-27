@@ -985,7 +985,28 @@ for (const language of ["en", "zh"] as const) {
     const second = await context.newPage();
     await prepareSessionTab(page, origin);
     await prepareSessionTab(second, origin);
-    await sessionTabDatabase(page);
+    await page.addInitScript(() => {
+      document.addEventListener("click", event => {
+        const button = event.target instanceof Element ? event.target.closest("button") : null;
+        const label = button?.textContent?.trim();
+        if (label === "Sign out" || label === "切换账号") {
+          // Capture the actual ordinary button event, not Playwright's scheduling.
+          sessionStorage.setItem("fixture-local-end-at", String(Date.now()));
+        }
+      }, true);
+    });
+    const firstConnections = { opened: 0, closed: 0, lastCloseAt: 0 };
+    await sessionTabDatabase(page, socket => {
+      firstConnections.opened++;
+      let acknowledged = false;
+      socket.onClose((code, reason) => {
+        if (acknowledged) return;
+        acknowledged = true;
+        firstConnections.closed++;
+        firstConnections.lastCloseAt = Date.now();
+        socket.close({ code, reason });
+      });
+    });
     // Mocked WebSocket routes do not produce Page's network WebSocket event.
     // Observe the actual client-side open/close on the per-page mock server.
     // Keep separate counters for a normal document reload: its old document
@@ -1046,7 +1067,18 @@ for (const language of ["en", "zh"] as const) {
       await page.bringToFront();
       const action = language === "en" ? "Sign out" : "切换账号";
       delayCloseAcknowledgement = true;
-      await page.getByRole("button", { name: action, exact: true }).click();
+      const button = page.getByRole("button", { name: action, exact: true });
+      await expect(button).toBeEnabled();
+      await expect.poll(() => firstConnections.opened - firstConnections.closed).toBe(1);
+      const firstClosedBeforeEnd = firstConnections.closed;
+      await button.click();
+      // The initiating tab must close its own transport too. Observe the
+      // isolated per-page server's close event, not a UI loading indicator.
+      await expect.poll(() => firstConnections.closed).toBe(firstClosedBeforeEnd + 1);
+      const localEndAt = await page.evaluate(() => Number(sessionStorage.getItem("fixture-local-end-at")));
+      expect(localEndAt).toBeGreaterThan(0);
+      expect(firstConnections.lastCloseAt - localEndAt).toBeGreaterThanOrEqual(0);
+      expect(firstConnections.lastCloseAt - localEndAt).toBeLessThanOrEqual(1_000);
       // A live background tab closes its retiring socket without a reload.
       await expect.poll(() => secondConnections.closed).toBe(openedBeforeEnd);
       await second.bringToFront();
