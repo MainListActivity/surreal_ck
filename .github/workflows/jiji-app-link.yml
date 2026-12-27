@@ -1,0 +1,46 @@
+name: Jiji signed Android routing
+on:
+  push:
+    branches: [feat/jiji-real-1227]
+    paths: ['.github/workflows/jiji-app-link.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '17984167921'
+          merge-multiple: true
+          run-id: 52127429572
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify original APK and live association
+        run: |
+          echo '5b4ed8612e34cb9da361f3be958ef6783c139a3f9a8516c27d7ce95df2532aa6  candidate/Jiji-android.apk' | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.1"
+          test -x "$tools/apksigner" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.1'
+          python3 scripts/native-client/app-links.py --apksigner "$tools/apksigner" --verify-apk candidate/Jiji-android.apk --live
+      - name: Verify signed app and callback without approving domains manually
+        env:
+          ANDROID_SMOKE_PROFILE: google-api35
+          ANDROID_I_WANT_MY_TCG: 'yes'
+          JIJI_VERIFY_LINK: '1'
+        run: |
+          cmd=(bash scripts/native-client/android-install-smoke.sh candidate/Jiji-android.apk "$RUNNER_TEMP/check")
+          if [[ -c /dev/kvm && $(stat -c %G /dev/kvm) == kvm ]]; then
+            sudo -u "$(id -un)" -g kvm env PATH="$PATH" ANDROID_HOME="$ANDROID_HOME" JAVA_HOME="$JAVA_HOME" ANDROID_SMOKE_PROFILE=google-api35 ANDROID_I_WANT_MY_TCG=yes JIJI_VERIFY_LINK=1 "${cmd[@]}"
+          else
+            "${cmd[@]}"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: signed-link-evidence
+          path: ${{ runner.temp }}/check/*

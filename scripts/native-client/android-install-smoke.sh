@@ -176,3 +176,8 @@ printf '%s\n' "$screen_status" > "$evidence/screenshot.png.status"
 capture ui-dump.txt 20 "$adb" -s "$serial" shell uiautomator dump /sdcard/surreal-collaboration-ci.xml
 capture ui-pull.txt 15 "$adb" -s "$serial" pull /sdcard/surreal-collaboration-ci.xml "$evidence/ui.xml"
 # The EXIT handler collects final logs and writes a passed/partial report.
+if [[ "${JIJI_VERIFY_LINK:-0}" == 1 ]]; then
+  export ANDROID_SERIAL="$serial"
+  export PATH="$ANDROID_HOME/platform-tools:$PATH"
+  bash "$script_dir/verify-app-link.sh" 2>&1 | tee "$evidence/app-link.txt"
+fi

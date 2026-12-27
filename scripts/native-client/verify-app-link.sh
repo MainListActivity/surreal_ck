@@ -6,7 +6,7 @@ set -euo pipefail
 pkg=top.maplayer.collaboration
 url=https://l.maplayer.top/native/android/callback
 adb shell pm verify-app-links --re-verify "$pkg"
-for attempt in {1..30}; do
+for attempt in {1..90}; do
   if adb shell pm get-app-links --user cur "$pkg" | grep -Eq '^[[:space:]]*l\.maplayer\.top: verified[[:space:]]*$'; then
     break
   fi
@@ -24,6 +24,7 @@ for other in "$url/extra" "top.maplayer.collaboration:/auth/callback"; do
   if grep -Eq "$component" <<< "$resolved"; then exit 1; fi
 done
 launch=$(adb shell am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url?state=unmatched")
+printf "%s\n" "$launch"
 grep -q '^Status: ok' <<< "$launch"
 grep -Eq '^Activity: top\.maplayer\.collaboration/(top\.maplayer\.collaboration)?\.auth\.AuthCallbackActivity' <<< "$launch"
 echo "Verified routing only. Real IdP login remains pending."
