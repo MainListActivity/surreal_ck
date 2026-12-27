@@ -18,7 +18,7 @@ export function detectDownload(ua: string, touchPoints: number, platform: string
   // iPadOS can identify as a desktop Mac. Android also reports Linux.
   if (/iPhone|iPod|iPad|CrOS|Windows Phone/i.test(ua)) return;
   if (/Android/i.test(ua)) return /armv7|i686/i.test(ua) ? undefined : "android";
-  if (/Macintosh|Mac OS X/i.test(ua) || platform === "MacIntel")
+  if (/Macintosh|Mac OS X/i.test(ua))
     return touchPoints > 1 ? undefined : "macos";
   if (/Windows NT/i.test(ua) && /Win64|x64|WOW64/i.test(ua)) return "windows";
   if (/Linux/i.test(ua) && /x86_64|amd64/i.test(ua + " " + platform)) return "linux";

@@ -6,6 +6,8 @@ describe("客户端下载", () => {
     ["Macintosh; Intel Mac OS X 10_15_7", 0, "MacIntel", "macos"],
     ["Windows NT 10.0; Win64; x64", 0, "Win32", "windows"],
     ["X11; Linux x86_64", 0, "Linux x86_64", "linux"],
+    ["X11; Linux x86_64", 0, "MacIntel", "linux"],
+    ["Windows NT 10.0; Win64; x64", 0, "MacIntel", "windows"],
     ["Linux; Android 14; K", 5, "Linux armv8l", "android"],
     ["Linux; Android 13; x86_64", 5, "Linux x86_64", "android"],
     ["Macintosh; Intel Mac OS X 10_15_7", 5, "MacIntel", undefined],
