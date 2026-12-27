@@ -1,3 +1,4 @@
+import { purgeTestKitTrial } from "../test-kit/purge-trial";
 import { duringWorkspaceRemoval } from "../db/workspace-removal";
 // 测试主体到期清理：到期 workspace 连库删除，到期 test_subject 摘除运营能力与残留索引。
 // 平台内容（platform_content 库与该主体写过的内容记录）不删除。
@@ -726,6 +727,8 @@ export async function purgeTestSubject(deps:TestSubjectReaperDeps, subject:strin
       IF array::len((SELECT id FROM user_workspace_index WHERE subject=$subject OR workspace IN $wids OR db_name IN $names OR
           ($kit AND $email!=NONE AND subject=NONE AND email!=NONE AND string::lowercase(email)=$email AND workspace.test_expires_at!=NONE) LIMIT 1))>0
         { THROW 'purge_subject_index_still_present'; };
+      LET $trialSubject = $subject;
+      ${purgeTestKitTrial}
       DELETE quota_subscription_item WHERE subscription IN (SELECT VALUE id FROM quota_subscription WHERE billing_account IN $bids);
       DELETE quota_subscription WHERE billing_account IN $bids;
       DELETE billing_account_member WHERE billing_account IN $bids;

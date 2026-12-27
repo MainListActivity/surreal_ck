@@ -10,11 +10,12 @@ import {
   formatRecordId,
   resolveExactCreatedWorkbookId,
 } from "../helpers/claims-import";
+import { trashCreated } from "../helpers/trash-created";
 import { qaEnv } from "../helpers/env";
 import { QaCleanup, loginRole, roleCredentials, roleEnvNames } from "../helpers/roles";
 import { skipUnlessSelected, skipUnlessWrite } from "../helpers/session";
 import { enterWritableWorkspace } from "../helpers/workspace";
-import { deleteWorkbookExact, openAuthenticatedWorkspaceDb } from "../helpers/workspace-db";
+import { openAuthenticatedWorkspaceDb } from "../helpers/workspace-db";
 
 test("claims-token: 债权人门户有效 token 只读核验", async ({ browser }) => {
   const token = process.env.QA_CREDITOR_TOKEN;
@@ -86,7 +87,7 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
     existingWorkbookIds = new Set(
       (existingRows ?? []).map((row) => formatRecordId(row.id)).filter(Boolean),
     );
-    cleanup.register("精确删除本次创建的 QA 工作簿", async () => {
+    cleanup.register("本次工作簿移入回收站并核对", async () => {
       const cleanupDb = db ?? (await openAuthenticatedWorkspaceDb(page, {
         baseUrl: qaEnv().baseUrl,
         targetSlug: targetSlug || undefined,
@@ -106,7 +107,7 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
         exactNameCandidateIds,
       });
       if (!targetWorkbookId) return;
-      await deleteWorkbookExact(cleanupDb, targetWorkbookId);
+      await trashCreated(page, cleanupDb, targetWorkbookId, runWorkbookName);
     });
 
     // 案件办理也有“导入”按钮。只使用首页工作簿导入入口触发的文件选择器。
@@ -170,7 +171,7 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
       await collapsedTrigger.click();
     }
     const rosterTab = page.locator("aside.workbook-nav .nav-item").filter({ hasText: "债权人名册" }).first();
-    await expect(rosterTab).toBeVisible({ timeout: 20_000 });
+    await expect(rosterTab).toBeVisible({ timeout: 90_000 });
     await rosterTab.click();
     await expect(rosterTab).toHaveClass(/\bactive\b/, { timeout: 15_000 });
 

@@ -1,3 +1,4 @@
+import { purgeTestKitTrial } from "./purge-trial";
 import { StringRecordId } from "surrealdb";
 import { testKitInviteKey } from "./provision-state";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
@@ -128,6 +129,8 @@ async function expire(d: Deps, subject: string, existing?: string) {
     `BEGIN; ${controls}
     IF array::len((SELECT id FROM test_subject WHERE subject=$s AND origin=$origin AND expiry_claim=$claim AND purge_in_progress=true))!=1
       { THROW 'expiry_claim_lost'; };
+    LET $trialSubject = $s;
+    ${purgeTestKitTrial}
     DELETE quota_subscription_item WHERE subscription IN (SELECT VALUE id FROM quota_subscription WHERE billing_account IN $bids);
     DELETE quota_subscription WHERE billing_account IN $bids;
     DELETE billing_account_member WHERE billing_account IN $bids AND subject=$s;
