@@ -9,6 +9,13 @@ export default defineConfig({
   timeout: 120_000,
   retries: 0,
   workers: 1,
+  // 557 结束后房间仍在保留期，工作区的回收站保护仍会生效。整组写验收最后才建会。
+  ...(process.env.ITEM === "all-including-write" ? {
+    projects: [
+      { name: "workspace", testIgnore: [/items\/a11y-gate\.spec\.ts/, /guest-waiting-room-557\.spec\.ts$/] },
+      { name: "guest", testMatch: /items\/guest-waiting-room-557\.spec\.ts$/ },
+    ],
+  } : {}),
   reporter: process.env.CI ? [["github"], ["html", { open: "never" }], ["list"]] : [["list"]],
   use: {
     baseURL: process.env.QA_BASE_URL ?? "https://l.maplayer.top",

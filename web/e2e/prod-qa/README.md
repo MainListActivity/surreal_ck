@@ -24,13 +24,13 @@ node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts e2e/
 | #577 匿名可验部分 | `items/anon-i18n-577.spec.ts` | 否 | 无（匿名） |
 | D45 切换器 panel 冒烟 | `items/d45-workspace-switcher.spec.ts` | 否 | `QA_LOGIN_EMAIL` / `QA_LOGIN_PASSWORD` |
 | #580 RecordPicker | `items/record-picker-580.spec.ts` | 否（只读检索+核验，不选中写入） | 同上；QA 工作区需含引用字段的工作簿 |
-| 07h LIVE 跨 tab | `items/live-cross-tab-07h.spec.ts` | **是**（编辑单元格并还原） | 同上 + `QA_ENABLE_WRITE=1` |
+| 07h LIVE 跨 tab | `items/live-cross-tab-07h.spec.ts` | **是**（新建专用工作簿，编辑后移入回收站，独立读回） | 同上 + `QA_ENABLE_WRITE=1` |
 | AI 慢模型静默期 | `items/ai-silent-period.spec.ts` | **是**（消耗 AI 额度） | 同上 + `QA_ENABLE_WRITE=1` |
 | AI-006/007 提案卡与快照 | `items/ai-proposal-cards.spec.ts` | **是**（触发提案；不点确认） | 同上 + `QA_ENABLE_WRITE=1` |
 | #511 断线续读 | `items/reconnect-resume-511.spec.ts` | **是**（AI run + CDP 断网） | 同上 + `QA_ENABLE_WRITE=1` |
 | #550 试用单次消费 | `items/trial-single-use-550.spec.ts` | **是**（一次性消费，不可复跑） | 同上 + `QA_ENABLE_WRITE=1`；QA 账号须未消费过试用 |
 | #551 额度用尽停转写 | `items/transcription-quota-551.spec.ts` | **是** | 同上 + `QA_ENABLE_WRITE=1`；需运营预置接近用尽的配额帧 |
-| #557 访客等候室 | `items/guest-waiting-room-557.spec.ts` | **是**（建会议+准入，结束清理） | 主账号 + 匿名访客 context（无需账号）+ `QA_ENABLE_WRITE=1` |
+| #557 访客等候室 | `items/guest-waiting-room-557.spec.ts` | **是**（建会议+准入，结束会议；整组最后跑，房间到期前可能阻止回收站操作） | 主账号 + 匿名访客 context（无需账号）+ `QA_ENABLE_WRITE=1` |
 | VO04 办公室页 | `items/vo04-office-page.spec.ts` | 否 | 主账号 + `QA_MEMBER_EMAIL`/`QA_MEMBER_PASSWORD` |
 | /ops/ 配额页 | `items/ops-quota-readonly.spec.ts` | 否（严格只读，路由层拦截一切非 GET/HEAD） | `QA_OPS_EMAIL`/`QA_OPS_PASSWORD`；匿名子项无需凭证 |
 | MCP OAuth | `items/mcp-oauth.spec.ts` | 否（只到授权页，不点授权） | discovery 匿名；授权页用主账号 |
