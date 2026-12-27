@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "top.maplayer.collaboration",
+      "sha256_cert_fingerprints": [
+        "E1:59:27:E2:37:E1:E0:BC:CF:18:CA:DA:0E:CF:0E:F0:D7:3B:B7:B5:70:1D:39:46:3A:CD:4E:DD:EE:6D:28:C6"
+      ]
+    }
+  }
+]
