@@ -742,7 +742,7 @@ independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
         return result;
       } };
     const migrated = await migrateAllWorkspaces(client, { namespace, loadScripts: async () => scripts });
-    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 117 }, { from: 108, to: 117 }]);
+    expect(migrated.migrated.map(x => ({ from: x.fromVersion, to: x.toVersion }))).toEqual([{ from: 108, to: 118 }, { from: 108, to: 118 }]);
     expect(Object.keys(ddlMs).sort()).toEqual(legacyWorkspaces.slice().sort());
     console.info("[settlement-migration] concurrent 109 DDL + legacy write ms", ddlMs);
     await old.use({ namespace, database: "_system" });
@@ -751,7 +751,7 @@ independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     expect((await migrateAllWorkspaces(old, { namespace, readinessOnly: true, loadScripts: async () => oldScripts })).migrated).toEqual([]);
     for (const database of legacyWorkspaces) {
       await old.use({ namespace, database });
-      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[117]]);
+      expect(await old.query("SELECT VALUE version FROM schema_version:current;").collect()).toEqual([[118]]);
       expect(await old.query("UPDATE roster_meeting:legacy_during SET status='closed' RETURN VALUE status;").collect()).toEqual([["closed"]]);
     }
     // Separate real TiKV sessions compete for the same protected receipt.
@@ -848,6 +848,79 @@ independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
     expect(await basisCounts()).toEqual([1, 1, 64]);
   } finally { await rm(oldDir, { recursive: true, force: true }); }
 }, 900_000);
+
+independentTest("工作区118退休收据：旧数据、DDL后检查点前中断、独立会话续迁及重启", async () => {
+  const { loadTemplateScripts } = await import("@surreal-ck/shared/workspace-template");
+  const { migrateAllWorkspaces } = await import("./migration-runner");
+  const namespace=`retirement_receipt_${RUN_ID}`;
+  const database="ws_retirement_118";
+  const first=await createOrigin(namespace);
+  await ensureSystemSchema(first,{namespace});
+  await first.query(`DEFINE DATABASE ${database};
+    CREATE workspace:retirement SET db_name=$database,slug=$database,name='Synthetic migration fixture',
+      owner_subject='fixture-owner',status='active',quota_migration_state='cleanup_done';`,{database}).collect();
+  const scripts=await loadTemplateScripts({oidcJwksUrl:env.OIDC_JWKS_URL});
+  expect(scripts.at(-1)?.version).toBe(118);
+  const baseline=await migrateAllWorkspaces(first,{namespace,loadScripts:async()=>scripts.filter(x=>x.version<=117)});
+  expect(baseline.migrated.map(({toVersion})=>toVersion)).toEqual([117]);
+  await first.use({namespace,database});
+  await first.query(`CREATE user:owner SET email='owner@example.invalid',subject='fixture-owner',kind='human',is_admin=true;
+    CREATE user:pending SET email='pending@example.invalid',subject='fixture-pending',kind='virtual',virtual_profile={};
+    CREATE user:staff SET email='staff@example.invalid',subject='fixture-staff',kind='virtual',virtual_profile={status:'active'};
+    CREATE user:paused SET email='paused@example.invalid',subject='fixture-paused',kind='virtual',virtual_profile={status:'paused'};
+    CREATE user:legacy SET email='legacy@example.invalid',subject='fixture-legacy',kind='virtual',virtual_profile={status:'retired'},disabled_at=d'2025-01-01T00:00:00Z';
+    CREATE workbook:retained SET name='Synthetic pre-existing workbook';`).collect();
+  const snapshot=async (db:Surreal)=>JSON.stringify(await db.query(`SELECT id,email,subject,kind,is_admin,virtual_profile,disabled_at FROM user ORDER BY id;
+    SELECT id,name FROM workbook:retained; SELECT count() AS n FROM employee_credential GROUP ALL;`).collect());
+  const version=async(db:Surreal)=>await db.query("SELECT VALUE version FROM schema_version:current;").collect();
+  const fields=async(db:Surreal)=>{
+    const [user,receipt,inventory]=await db.query<[Record<string,unknown>,Record<string,unknown>,Record<string,unknown>]>(
+      "INFO FOR TABLE user; INFO FOR TABLE employee_retirement_receipt; INFO FOR DB;").collect();
+    return {user:Object.fromEntries(Object.entries(user.fields as Record<string,unknown>).filter(([name])=>name.includes("retirement_"))),receipt:receipt.fields,
+      table:(inventory.tables as Record<string,unknown>).employee_retirement_receipt};
+  };
+  const before=await snapshot(first);
+  let ddlFinished=false,interrupted=0;
+  const interruption=new Error("synthetic checkpoint interruption");
+  const interruptedClient={use:(scope:{namespace:string;database:string})=>first.use(scope),
+    query:async(sql:string,params?:Record<string,unknown>)=>{
+      if(params?.version===118&&sql.startsWith("UPSERT schema_version:current")){
+        expect(ddlFinished).toBeTrue();interrupted++;throw interruption;
+      }
+      const result=await first.query(sql,params).collect();
+      if(sql.includes("DEFINE TABLE IF NOT EXISTS employee_retirement_receipt"))ddlFinished=true;
+      return result;
+    }};
+  const failure=await migrateAllWorkspaces(interruptedClient,{namespace,loadScripts:async()=>scripts,holdFailures:false}).then(()=>null,(error:unknown)=>error);
+  expect(failure).toBeInstanceOf(Error);
+  expect((failure as Error).message).toBe(`workspace migration failed on ${database} (0/1 migrated before failure)`);
+  expect((failure as Error).cause).toBe(interruption);
+  expect(interrupted).toBe(1);
+  const inspect=await createOrigin(namespace);await inspect.use({namespace,database});
+  expect(await version(inspect)).toEqual([[117]]);
+  const applied=await fields(inspect);
+  expect(Object.keys(applied.user).sort()).toEqual(["virtual_profile.retirement_id","virtual_profile.retirement_source"]);
+  for(const definition of Object.values(applied.user)) expect(String(definition)).toMatch(/FOR create, update NONE|FOR create NONE, FOR update NONE/);
+  expect(Object.keys(applied.receipt as Record<string,unknown>).sort()).toEqual(["employee","outcome","retirement_id","source","verified_at"]);
+  expect(String(applied.table)).toContain("PERMISSIONS NONE");
+  expect(await snapshot(inspect)).toBe(before);
+  expect(await inspect.query("SELECT id FROM employee_retirement_receipt;").collect()).toEqual([[]]);
+  const resumed=await createOrigin(namespace);
+  const done=await migrateAllWorkspaces(resumed,{namespace,loadScripts:async()=>scripts,holdFailures:false});
+  expect(done.migrated.map(({fromVersion,toVersion})=>[fromVersion,toVersion])).toEqual([[117,118]]);
+  await inspect.use({namespace,database});expect(await version(inspect)).toEqual([[118]]);expect(await fields(inspect)).toEqual(applied);expect(await snapshot(inspect)).toBe(before);
+  const [checkpoint]=await inspect.query("SELECT version,applied_at FROM schema_version:current;").collect();
+  const reboot=await createOrigin(namespace);let writes=0,summaryWrites=0;
+  const rebootClient={use:(scope:{namespace:string;database:string})=>reboot.use(scope),query:async(sql:string,params?:Record<string,unknown>)=>{
+    if(sql.includes("DEFINE TABLE IF NOT EXISTS employee_retirement_receipt")||(sql.startsWith("UPSERT schema_version:current")&&params?.version===118))writes++;
+    if(sql.includes("last_migration_version = $version")&&params?.version===118)summaryWrites++;
+    return reboot.query(sql,params).collect();
+  }};
+  expect((await migrateAllWorkspaces(rebootClient,{namespace,loadScripts:async()=>scripts,holdFailures:false})).migrated).toEqual([]);
+  expect(writes).toBe(0);expect(summaryWrites).toBe(1);await reboot.use({namespace,database});expect(await version(reboot)).toEqual([[118]]);
+  expect((await reboot.query("SELECT version,applied_at FROM schema_version:current;").collect())[0]).toEqual(checkpoint);expect(await snapshot(reboot)).toBe(before);
+  console.info("[employee-retirement-migration] 117 DDL committed / checkpoint interrupted / 118 resumed / restart skipped; existing rows unchanged");
+},900_000);
 
 
 independentTest("成员清理附加定义在检查点前中断后可恢复，旧记录不补写", async () => {

@@ -74,6 +74,8 @@ function resultToResponse(result: Exclude<EmployeeLifecycleResult, { kind: "ok" 
       return new HttpError(400, "employee-role-not-found", "office_role key 不存在");
     case "invalid-transition":
       return new HttpError(409, "employee-invalid-transition", `员工当前状态 ${result.status} 不允许该操作`);
+    case "retirement-unverified":
+      return new HttpError(409, "employee-retirement-unverified", "员工退休收尾尚未核实，请重试或联系管理员核对");
     case "employee-id-invalid":
       return new HttpError(400, "employee-id-invalid", "员工 id 格式不合法");
   }
