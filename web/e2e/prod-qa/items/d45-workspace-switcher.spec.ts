@@ -1,10 +1,12 @@
 // D45：SideNav 工作区切换 panel 冒烟。只读：打开 panel、列表渲染、Escape/再点关闭。
 import { expect } from "@playwright/test";
+import { gotoConfiguredWorkspace } from "../helpers/workspace";
 import { qaEnv } from "../helpers/env";
 import { test } from "../helpers/session";
 
 test("d45: 工作区切换 panel 打开、列出工作区、可关闭", async ({ authedPage, consoleErrors }) => {
   const page = authedPage;
+  await gotoConfiguredWorkspace(page);
   const trigger = page.locator("button.workspace-name");
   await expect(trigger, "SideNav 应有工作区名按钮").toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("region").and(page.locator(".workspace-switcher-panel"))).toHaveCount(0);

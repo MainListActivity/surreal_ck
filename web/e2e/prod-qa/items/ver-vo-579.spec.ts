@@ -7,7 +7,7 @@
 import { expect, test } from "@playwright/test";
 import { loginRole, roleEnvNames } from "../helpers/roles";
 import { skipUnlessSelected, skipUnlessWrite } from "../helpers/session";
-import { enterWritableWorkspace } from "../helpers/workspace";
+import { enterWritableWorkspace, gotoConfiguredWorkspace } from "../helpers/workspace";
 
 test("ver-vo-office: 办公室页员工运行时状态只读核验", async ({ browser }) => {
   test.setTimeout(180_000);
@@ -17,7 +17,8 @@ test("ver-vo-office: 办公室页员工运行时状态只读核验", async ({ br
     return;
   }
   const page = session!.page;
-  await page.waitForTimeout(3_000);
+  await gotoConfiguredWorkspace(page);
+  await expect(page.locator("button.workspace-name")).toBeVisible({ timeout: 45_000 });
 
   const officeNav = page.locator("nav button").filter({ hasText: /办公室|Office/ }).first();
   if ((await officeNav.count()) === 0) {
@@ -53,7 +54,8 @@ test("ver-vo-participant-403: 普通成员侧员工管理动作不可见", async
     return;
   }
   const page = member!.page;
-  await page.waitForTimeout(3_000);
+  await gotoConfiguredWorkspace(page);
+  await expect(page.locator("button.workspace-name")).toBeVisible({ timeout: 45_000 });
 
   const officeNav = page.locator("nav button").filter({ hasText: /办公室|Office/ }).first();
   if ((await officeNav.count()) > 0) {
