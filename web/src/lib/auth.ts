@@ -8,6 +8,7 @@ import { get } from "svelte/store";
 import { silentRenewal, type SilentRenewalOutcome } from "./silent-renew";
 import { requestSignal, retryDelay } from "./renewal-http";
 import { locale, localeTag } from "./i18n/locale";
+import { browserTabSession, type BrowserTabSession } from "./browser-tab-session";
 
 export type AuthSession = {
   accessToken: string;
@@ -19,10 +20,13 @@ type AuthLoginOptions = {
   force?: boolean;
   bypassLocalSession?: boolean;
   preferCkInteractiveEndpoint?: boolean;
+  /** Only an explicit click on the other-tab signed-out screen may continue. */
+  explicitAfterRemoteEnd?: boolean;
 };
 
 type AuthClientOptions = {
   storage?: Storage;
+  tabSession?: BrowserTabSession;
   now?: () => Date;
   userManager?: AuthUserManager;
   interactiveRedirectManager?: () => Pick<AuthUserManager, "signinRedirect"> | undefined;
@@ -527,8 +531,20 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
     await userManager?.removeUser?.().catch(() => {});
   }
 
-  async function prepareAccountSwitch(): Promise<void> {
+  function explicitSessionEnd(): void {
+    const alreadyRemote = options.tabSession?.check();
     endLocalSession();
+    if (!alreadyRemote) options.tabSession?.endHere();
+  }
+
+  options.tabSession?.subscribe(() => {
+    runSessionPreservers();
+    endLocalSession();
+    void removeOidcUser();
+  });
+
+  async function prepareAccountSwitch(): Promise<void> {
+    explicitSessionEnd();
     await removeOidcUser();
   }
 
@@ -537,12 +553,13 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
   }
 
   function isCurrentAuthenticated(): boolean {
+    if (options.tabSession?.check()) return false;
     const session = readStoredSession(storage);
     return Boolean(session && session.expiresAt * 1000 > now().getTime());
   }
 
   async function refreshOnce(token: string, expiresAt: number, epoch: number, signal: AbortSignal): Promise<string | null> {
-    const same = () => !signal.aborted && !sessionEnding && epoch === renewalEpoch && storage?.getItem(ACCESS_TOKEN_KEY) === token;
+    const same = () => !options.tabSession?.check() && !signal.aborted && !sessionEnding && epoch === renewalEpoch && storage?.getItem(ACCESS_TOKEN_KEY) === token;
     const keep = async () => {
       if (!same()) return null;
       if (expiresAt > now().getTime()) return token;
@@ -602,9 +619,11 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
   }
   return {
     getToken() {
+      if (options.tabSession?.check()) return null;
       return storage?.getItem(ACCESS_TOKEN_KEY) ?? null;
     },
     getSession() {
+      if (options.tabSession?.check()) return null;
       return readStoredSession(storage);
     },
     async getUserClaims(token) {
@@ -645,14 +664,29 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         return { ok: false, error: "OIDC client is not configured" };
       }
 
+      const endedElsewhere = () => ({ ok: false as const, error: "session_ended_elsewhere" });
+      const callbackRevision = options.tabSession?.captureCallback();
+      if (callbackRevision === null) return endedElsewhere();
+      const currentCallback = () => callbackRevision === undefined || options.tabSession?.callbackCurrent(callbackRevision) === true;
+      async function discardedCallback() {
+        // A genuinely retired tab may have received an SDK user late. Never
+        // clear a newer login on the same tab because an older task returned.
+        if (options.tabSession?.check()) await removeOidcUser();
+        return endedElsewhere();
+      }
       try {
         const user = (await userManager.signinRedirectCallback(currentUrl)) as User;
-        if (!await matchesActivation(user)) {
-          await prepareAccountSwitch();
+        if (!currentCallback()) return discardedCallback();
+        const activationMatches = await matchesActivation(user);
+        if (!currentCallback()) return discardedCallback();
+        if (!activationMatches) {
+          endLocalSession();
+          await removeOidcUser();
           const activationRetry = user.state && typeof user.state === "object" && "activation" in user.state
             && typeof user.state.activation === "string" ? user.state.activation : undefined;
           return { ok: false, error: "activation_account_mismatch", activationRetry };
         }
+        if (callbackRevision !== undefined && !options.tabSession?.commitLogin(callbackRevision)) return discardedCallback();
         const accessToken = persistUser(storage, user, now);
         if (!accessToken) {
           const problem = sessionProblem(user, now);
@@ -662,8 +696,12 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
           };
         }
 
+        if (callbackRevision !== undefined && !options.tabSession?.finishLogin(callbackRevision)) return discardedCallback();
+        if (options.tabSession?.check()) return discardedCallback();
+        sessionEnding = false;
         return { ok: true, returnTo: returnToFromState(user.state) };
       } catch (error) {
+        if (!currentCallback()) return discardedCallback();
         clearStoredSession(storage);
         return {
           ok: false,
@@ -673,6 +711,7 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       }
     },
     async refresh({ force = false } = {}) {
+      if (options.tabSession?.check()) return null;
       const token = storage?.getItem(ACCESS_TOKEN_KEY) ?? null;
       const exp = Number(storage?.getItem(EXP_KEY));
       if (!token || !Number.isFinite(exp)) return null;
@@ -690,12 +729,12 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       finally { activeRenewals.delete(controller); if (pending?.promise === promise) pending = undefined; }
     },
     storeAccessToken(accessToken, expiresIn) {
-      if (sessionEnding) return null;
+      if (sessionEnding || options.tabSession?.check()) return null;
       invalidateRenewal();
       return persistAccessToken(storage, accessToken, now, expiresIn);
     },
     async logout() {
-      endLocalSession();
+      explicitSessionEnd();
       const user = await userManager?.getUser?.().catch(() => null);
       await removeOidcUser();
       try {
@@ -719,6 +758,7 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         ? new OidcClient(userManager.settings, userManager.metadataService)
         : undefined);
       if (!oidcClient) throw new Error("OIDC client is not configured");
+      if (options.tabSession && !options.tabSession.beginLogin()) throw new Error("session_ended_elsewhere");
       // ma_hono 会复用 IdP cookie。账号切换页把授权请求放进隔离的登录窗口。
       const request = await oidcClient.createSigninRequest({
         request_type: "si:r",
@@ -729,11 +769,13 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       return request.url;
     },
     requireAuthenticatedRoute(path = currentPath()) {
+      if (options.tabSession?.check()) return false;
       if (isAuthRoute(path) || isCurrentAuthenticated()) return true;
       navigate(loginUrl(path));
       return false;
     },
-    async login(returnTo = currentPath(), { force, bypassLocalSession, preferCkInteractiveEndpoint, activation } = {}) {
+    async login(returnTo = currentPath(), { force, bypassLocalSession, preferCkInteractiveEndpoint, activation, explicitAfterRemoteEnd } = {}) {
+      if (options.tabSession?.check() && !explicitAfterRemoteEnd) throw new Error("session_ended_elsewhere");
       if (activation !== undefined) {
         await prepareAccountSwitch();
         force = true;
@@ -747,12 +789,13 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         ? (interactiveRedirectManager?.() ?? userManager)
         : userManager;
       if (!redirectManager?.signinRedirect) throw new Error("OIDC client is not configured");
+      if (options.tabSession && !options.tabSession.beginLogin(explicitAfterRemoteEnd)) throw new Error("session_ended_elsewhere");
       await redirectManager.signinRedirect({ state: { returnTo: dest, ...(activation !== undefined && { activation }) }, ui_locales: localeTag(get(locale)), ...(force && { prompt: "login" }) });
     },
   };
 }
 
-const defaultAuth = createAuthClient();
+const defaultAuth = createAuthClient({ tabSession: browserTabSession });
 
 export function getToken(): string | null {
   return defaultAuth.getToken();

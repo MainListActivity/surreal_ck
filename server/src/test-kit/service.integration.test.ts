@@ -645,6 +645,32 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     q("SELECT * FROM quota_notification_delivery WHERE notification = type::record('quota_notification_outbox', $slug);", { slug }),
   ]);
 
+  localTest("试用清理闭环：正式 purge 移除四张表且保留旁户资格", async () => {
+    const subject = "sub-cleantrial";
+    const service = kit();
+    for (const name of ["cleantrial", "othertrial"]) {
+      expect(await service.provision(AGENT, { ...provisionArgs(name), trialReady: true })).toMatchObject({ status: "completed" });
+    }
+    const params = { subject, personal: "personal:" + subject };
+    await db!.query(`
+      LET $account=(SELECT VALUE id FROM ONLY billing_account WHERE account_key=$personal LIMIT 1);
+      LET $at=time::now();
+      CREATE pro_trial_claim:cleantrial SET billing_account=$account, subject=$subject, name="Synthetic", slug="kit-cleantrial",
+        request_key="cleantrial", started_at=$at, ends_at=$at+7d, offer={fixture:true}, state="active";
+      CREATE pro_trial_slot:cleantrial SET billing_account=$account, current_claim=pro_trial_claim:cleantrial;
+      CREATE pro_trial_job:cleantrial SET subject=$subject,account_key=$personal,request_key="cleantrial",
+        offer_revision="fixture",name="Synthetic",slug="kit-cleantrial",state="succeeded";
+    `,params).collect();
+    const [bid] = await q("SELECT id FROM billing_account WHERE account_key=$personal;", params);
+    await service.purge(AGENT, {subject, confirm:"purge " + subject});
+    expect(await q("SELECT * FROM pro_trial_eligibility WHERE billing_account=$bid;", {bid:bid!.id})).toHaveLength(0);
+    expect(await q("SELECT * FROM pro_trial_claim:cleantrial;")).toHaveLength(0);
+    expect(await q("SELECT * FROM pro_trial_job:cleantrial;")).toHaveLength(0);
+    expect(await q("SELECT * FROM pro_trial_slot:cleantrial;")).toHaveLength(0);
+    expect(await q('SELECT * FROM pro_trial_eligibility WHERE billing_account.account_key="personal:sub-othertrial";')).toHaveLength(1);
+    await service.purge(AGENT, {subject:"sub-othertrial", confirm:"purge sub-othertrial"});
+  }, 30_000);
+
   localTest("跨 agent 到期：关闭零副作用、受保护/真实成员跳过、租约和公司告警", async () => {
     const start=new Date(Date.now()+10*DAY);
     const ids=["expiry-a","expiry-b","expiry-protected","expiry-unmarked","expiry-mixed","expiry-fails"];

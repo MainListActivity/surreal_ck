@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
-import { expect, test, type Page } from "@playwright/test";
-import { CborCodec, Uuid } from "surrealdb";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
+import { expect, test, type BrowserContext, type CDPSession, type Page, type WebSocketRoute } from "@playwright/test";
+import { CborCodec, RecordId, Uuid } from "surrealdb";
 
 // Only browser fixtures on loopback. The routing test does not use a real identity, token or API.
 const jwt = (claims: Record<string, unknown>) => [
@@ -90,10 +90,10 @@ function barrier() {
   return { promise, resolve };
 }
 
-async function prepareCallback(page: Page, origin: string, emailVerified?: boolean, profileEmail?: string) {
+async function prepareCallback(page: Page, origin: string, emailVerified?: boolean, profileEmail?: string, subject = "local-selector-fixture", target = alpha) {
   expect(new URL(origin).hostname).toBe("127.0.0.1");
   const exp = Math.floor(Date.now() / 1000) + 3600;
-  const identity = { sub: "local-selector-fixture", exp, iss: origin + "/idp", aud: "isolated-startup", email_verified: emailVerified };
+  const identity = { sub: subject, exp, iss: origin + "/idp", aud: "isolated-startup", email_verified: emailVerified };
   const accessToken = jwt(identity);
   await page.route("**/api/rum/**", r => r.fulfill({ status: 204 }));
   await page.route(origin + "/idp/authorize**", async r => {
@@ -108,7 +108,7 @@ async function prepareCallback(page: Page, origin: string, emailVerified?: boole
   } }));
   return {
     accessToken,
-    scoped: { accessToken: jwt({ ...identity, ns: "main", db: alpha.dbName, ac: "admin", RL: ["Owner"] }), expiresIn: 3600 },
+    scoped: { accessToken: jwt({ ...identity, ns: "main", db: target.dbName, ac: target.role, RL: [target.role === "admin" ? "Owner" : "Editor"] }), expiresIn: 3600 },
   };
 }
 
@@ -940,4 +940,577 @@ for (const language of ["en", "zh"] as const) {
     expect(sockets).toBe(2);
     expect(switches).toBe(0);
   });
+}
+
+// Normal browser lifecycle coverage, using only isolated loopback API/SDK fixtures.
+async function prepareSessionTab(tab: Page, origin: string, target = alpha, subject = "local-selector-fixture") {
+  const identity = await prepareCallback(tab, origin, true, `${subject}@example.test`, subject, target);
+  await tab.route(origin + "/api/session/startup-workspace", r =>
+    r.fulfill({ json: { kind: "selected", target, ticket: identity.scoped } }));
+  await tab.route(origin + "/api/session/workspaces", r =>
+    r.fulfill({ json: { workspaces: [target], canCreate: false } }));
+  await tab.route(origin + "/api/session/switch-workspace", r =>
+    r.fulfill({ json: { ok: true, ...identity.scoped } }));
+  await tab.route(origin + "/api/session/workspace-selection-receipts/v1/status", r => r.fulfill({ status: 404 }));
+  await tab.route(origin + "/api/session/workspace-membership", r => r.fulfill({ json: { state: target.role } }));
+}
+async function sessionTabDatabase(tab: Page, observe?: (socket: WebSocketRoute) => void) {
+  const codec = new CborCodec({});
+  await tab.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+    observe?.(socket);
+    socket.onMessage(raw => {
+      if (typeof raw === "string") return;
+      const rpc = codec.decode(new Uint8Array(raw)) as { id: string; method: string; params?: readonly unknown[] };
+      const query = String(rpc.params?.[0] ?? "");
+      const rows = /workspace_write_state/iu.test(query) ? [{ key: "current", hosted: false }] : [];
+      const result = rpc.method === "version" ? "surrealdb-4.0.1"
+        : rpc.method === "live" || rpc.method === "attach" ? new Uuid("00000000-0000-4000-8000-000000000010")
+        : rpc.method === "query" ? query.split(";").filter(s => s.trim()).map(() => ({ status: "OK", time: "0ns", result: rows }))
+        : null;
+      socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
+    });
+  });
+}
+async function enterSessionTab(tab: Page) {
+  await tab.bringToFront();
+  await tab.goto("/", { waitUntil: "commit" });
+  await expect(tab.locator(".workspace-shell")).toBeVisible();
+  await expect(tab.locator("button.workspace-name")).toHaveText(alpha.name);
+}
+
+for (const language of ["en", "zh"] as const) {
+  test(`same-browser tabs follow explicit session ending (${language})`, async ({ page, context, browser, baseURL }) => {
+    const origin = baseURL!;
+    await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+    const second = await context.newPage();
+    await prepareSessionTab(page, origin);
+    await prepareSessionTab(second, origin);
+    await sessionTabDatabase(page);
+    // Mocked WebSocket routes do not produce Page's network WebSocket event.
+    // Observe the actual client-side open/close on the per-page mock server.
+    // Keep separate counters for a normal document reload: its old document
+    // is destroyed, while the currently connected document must explicitly close.
+    let secondConnections = { opened: 0, closed: 0 };
+    await sessionTabDatabase(second, socket => {
+      const counters = secondConnections;
+      counters.opened++;
+      let acknowledged = false;
+      socket.onClose((code, reason) => {
+        if (acknowledged) return;
+        acknowledged = true;
+        counters.closed++;
+        // With a mock onClose handler Playwright leaves forwarding to the
+        // handler. Acknowledge the close only after the client initiated it.
+        void socket.close({ code, reason }).catch(() => {});
+      });
+    });
+    await enterSessionTab(page);
+    await enterSessionTab(second);
+    await expect.poll(() => secondConnections.opened - secondConnections.closed).toBe(1);
+    // An ordinary refresh does not end the session in either tab.
+    secondConnections = { opened: 0, closed: 0 };
+    await second.reload({ waitUntil: "commit" });
+    await expect(second.locator(".workspace-shell")).toBeVisible();
+    await page.bringToFront();
+    await expect(page.locator(".workspace-shell")).toBeVisible();
+    await expect.poll(() => secondConnections.opened - secondConnections.closed).toBe(1);
+    const openedBeforeEnd = secondConnections.opened;
+    const separate = await browser.newContext();
+    try {
+      await separate.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+      const otherDevice = await separate.newPage();
+      await prepareSessionTab(otherDevice, origin);
+      await sessionTabDatabase(otherDevice);
+      await enterSessionTab(otherDevice);
+      if (language === "zh") {
+        // Exercise the application's existing unsaved-content indicator in
+        // the retiring view without adding or editing real records.
+        await second.bringToFront();
+        await second.locator(".workspace-shell").evaluate(el => el.setAttribute("data-unsaved", "true"));
+      }
+      // All future normal sign-ins from the initiating tab select a different
+      // isolated fixture workspace. The receiving tab must stay retired.
+      await prepareSessionTab(page, origin, beta, "local-new-session-fixture");
+      await page.bringToFront();
+      const action = language === "en" ? "Sign out" : "切换账号";
+      await page.getByRole("button", { name: action, exact: true }).click();
+      // A live background tab closes its retiring socket without a reload.
+      await expect.poll(() => secondConnections.closed).toBe(openedBeforeEnd);
+      await second.bringToFront();
+      const notice = language === "en" ? "Signed out in another tab" : "已在其他标签页退出";
+      await expect(second.getByRole("heading", { name: notice, exact: true })).toBeVisible();
+      await expect(second.locator(".workspace-shell")).toHaveCount(0);
+      await expect(second.getByRole("button", { name: language === "en" ? "Sign in again" : "重新登录", exact: true })).toBeEnabled();
+      if (language === "zh") await expect(second.getByText("此标签页有未保存的编辑。会话已结束，重新登录后请核对草稿。", { exact: true })).toBeVisible();
+      expect(await second.evaluate(() => Boolean(sessionStorage.getItem("oidc.access_token")))).toBe(false);
+      await page.bringToFront();
+      if (language === "en") await page.getByRole("button", { name: "Sign in again", exact: true }).click();
+      await expect(page.locator(".workspace-shell")).toBeVisible();
+      await expect(page.locator("button.workspace-name")).toHaveText(beta.name);
+      await second.bringToFront();
+      await second.reload({ waitUntil: "commit" });
+      await expect(second.getByRole("heading", { name: notice, exact: true })).toBeVisible();
+      await expect(second.locator(".workspace-shell")).toHaveCount(0);
+      expect(secondConnections.opened).toBe(openedBeforeEnd);
+      await otherDevice.bringToFront();
+      await otherDevice.reload({ waitUntil: "commit" });
+      await expect(otherDevice.locator(".workspace-shell")).toBeVisible();
+      await expect(otherDevice.locator("button.workspace-name")).toHaveText(alpha.name);
+    } finally {
+      await separate.close();
+    }
+  });
+}
+
+test("session ending during ordinary startup keeps the receiving view retired", async ({ page, context, baseURL }) => {
+  const origin = baseURL!;
+  const second = await context.newPage();
+  await context.addCookies([{ name: "mp_lang", value: "en", url: origin }]);
+  await prepareSessionTab(page, origin);
+  await prepareSessionTab(second, origin);
+  await sessionTabDatabase(page);
+  let sockets = 0;
+  await sessionTabDatabase(second, () => { sockets++; });
+  await enterSessionTab(page);
+  const entered = barrier(), release = barrier(), finished = barrier();
+  const identity = await prepareCallback(second, origin);
+  await second.route(origin + "/api/session/startup-workspace", async r => {
+    entered.resolve(); await release.promise;
+    try { await r.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }); }
+    catch { /* Ordinary in-flight startup may have been canceled by the retiring view. */ }
+    finally { finished.resolve(); }
+  });
+  await second.goto("/", { waitUntil: "commit" });
+  try {
+    await entered.promise;
+    await page.bringToFront();
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await second.bringToFront();
+    await expect(second.getByRole("heading", { name: "Signed out in another tab", exact: true })).toBeVisible();
+  } finally { release.resolve(); }
+  await finished.promise;
+  await second.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  await expect(second.getByRole("heading", { name: "Signed out in another tab", exact: true })).toBeVisible();
+  await expect(second.locator(".workspace-shell")).toHaveCount(0);
+  expect(sockets).toBe(0);
+});
+
+
+// Same loopback login and workspace fixtures as the functional tests. Unlike a
+// mounted SPA or a redirect document, this IdP fixture includes an editable
+// field and an actionable submit button. No live identity or data is used.
+const loginProbeNetwork = { latency: 400, downloadThroughput: 50_000, uploadThroughput: 50_000, offline: false };
+const staticProbePath = /^\/assets\/[\w.-]+-[\w-]{8}\.(?:js|css)$/u;
+
+async function prepareLoginProbe(page: Page, origin: string) {
+  const identity = await prepareCallback(page, origin);
+  let destination: string | undefined;
+  let submitted = 0;
+  await page.route(origin + "/idp/authorize**", async route => {
+    const request = new URL(route.request().url());
+    const callback = new URL("/auth/callback", origin);
+    callback.searchParams.set("code", "selector-fixture-code");
+    callback.searchParams.set("state", request.searchParams.get("state")!);
+    destination = callback.href;
+    await route.fulfill({ status: 200, contentType: "text/html", body:
+      '<title>Fixture sign-in</title><form action="/idp/fixture-continue"><label>Fixture account<input name="example" required></label><button type="submit">Continue sign-in</button></form>' });
+  });
+  await page.route(origin + "/idp/fixture-continue**", async route => {
+    submitted++;
+    expect(destination).toBeDefined();
+    await route.fulfill({ status: 302, headers: { location: destination! } });
+  });
+  await page.route(origin + "/api/session/workspaces", route =>
+    route.fulfill({ json: { workspaces: [alpha], canCreate: false } }));
+  await page.route(origin + "/api/session/switch-workspace", route =>
+    route.fulfill({ json: { ok: true, ...identity.scoped } }));
+  await page.route(origin + "/api/session/workspace-membership", route =>
+    route.fulfill({ json: { state: "admin" } }));
+  await page.route(origin + "/api/session/workspace-selection-receipts/v1/status", route =>
+    route.fulfill({ status: 404 }));
+  await page.route(origin + "/api/session/startup-workspace", route =>
+    route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }));
+  // Existing healthy loopback and no-active-trial read-only fixture shapes.
+  await page.route(origin + "/api/health", route => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ json: { status: "ok", surrealdb: "up" } });
+  });
+  await page.route(origin + "/api/workspaces/" + alpha.slug + "/pro-trial/reminder", route => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ body: "null", contentType: "application/json" });
+  });
+  // Ordinary read-only summary for this synthetic workspace; no case exists
+  // in either workbook-list variant. Keep the request and normal UI path.
+  await page.route(origin + "/api/workspaces/" + alpha.slug + "/creditor-announcements/progress", route => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ json: { progress: {
+      publishedAnnouncements: 0, latestFilingDeadline: null, rosterSize: 0,
+      externalSubmitted: 0, needsInfo: 0, pendingDecision: 0, publishedDecisions: 0,
+      rosterMeetingCount: 0, openRosterMeetingCount: 0, latestOpenMeeting: null,
+    } } });
+  });
+  return () => submitted;
+}
+
+// Fixed event labels only. These are timings at the simulated SDK peer, not
+// a network handshake or authenticated production database duration.
+type ProbeStamp = { label: string; time: number };
+async function prepareLoginTimingSocket(context: BrowserContext, populated: boolean) {
+  const codec = new CborCodec({});
+  let liveSequence = 0;
+  let memberReads = 0;
+  let stamps: ProbeStamp[] = [];
+  const liveId = () => new Uuid("00000000-0000-4000-8000-" + String(++liveSequence).padStart(12, "0"));
+  const workbookName = "Example workbook";
+  function queryLabel(statement: string) {
+    if (/^\s*SELECT \* FROM workbook WHERE lifecycle = NONE OR lifecycle = 'active' ORDER BY updated_at DESC\s*$/iu.test(statement)) return "firstList";
+    if (/^\s*SELECT is_admin, disabled_at FROM user WHERE id = fn::current_user\(\) AND kind = 'human' LIMIT 1\s*$/iu.test(statement)) return "memberRead";
+    if (/workspace_write_state/iu.test(statement)) return /^\s*LIVE\s+SELECT\b/iu.test(statement) ? "writeSubscription" : "writeRead";
+    return undefined;
+  }
+  function queryResult(statement: string) {
+    if (/^\s*LIVE\s+SELECT\b/iu.test(statement)) return liveId();
+    switch (queryLabel(statement)) {
+      case "firstList": return populated ? [{
+        id: new RecordId("workbook", "example"), name: workbookName,
+        lifecycle: "active", updated_at: "2026-01-01T00:00:00Z",
+      }] : [];
+      case "writeRead": return [{ key: "current", hosted: false }];
+      case "memberRead": memberReads++; return [{ is_admin: true, disabled_at: null }];
+      default: return /workspace_member/iu.test(statement) ? [{ role: "admin", active: true, subject: "local-selector-fixture" }] : [];
+    }
+  }
+  await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+    const series = stamps;
+    const mark = (label: string) => series.push({ label, time: Date.now() });
+    mark("socketPeerOpened");
+    socket.onMessage(raw => {
+      if (typeof raw === "string") return;
+      const rpc = codec.decode(new Uint8Array(raw)) as { id: string; method: string; params?: readonly unknown[] };
+      const send = (result: unknown) => socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
+      if (rpc.method === "authenticate") mark("authPeerRequest");
+      const statements = String(rpc.params?.[0] ?? "").split(";").filter(statement => statement.trim());
+      const labels = statements.map(queryLabel);
+      if (rpc.method === "query_stream" || rpc.method === "query") {
+        for (const label of labels) if (label) mark(label + "Request");
+      }
+      if (rpc.method === "query_stream") {
+        send({ stream: "begin", version: 1 });
+        for (const [index, statement] of statements.entries()) {
+          const result = queryResult(statement);
+          const single = result instanceof Uuid;
+          send(single ? { stream: "value", index, value: result } : { stream: "rows", index, values: result });
+          send({ stream: "finished", index, single, time: "0ns", type: single ? "live" : "other" });
+        }
+        send({ stream: "end", results: statements.length });
+      } else {
+        const result = rpc.method === "version" ? "surrealdb-4.0.1"
+          : rpc.method === "live" || rpc.method === "attach" ? liveId()
+          : rpc.method === "query" ? statements.map(statement => ({ status: "OK", time: "0ns", result: queryResult(statement) }))
+          : null;
+        send(result);
+      }
+      if (rpc.method === "authenticate") mark("authPeerReply");
+      if (rpc.method === "query_stream" || rpc.method === "query") {
+        for (const label of labels) if (label) mark(label + "Reply");
+      }
+    });
+  });
+  return {
+    reset() { stamps = []; memberReads = 0; },
+    members: () => memberReads,
+    stamps: () => stamps,
+    workbookName,
+  };
+}
+
+type LoginTimingRequest = {
+  asset?: string;
+  category?: "callback" | "token" | "startup" | "workspaceList" | "selection" | "member" | "caseProgress" | "trialReminder";
+  warm: boolean;
+  start: number;
+  stamp: number;
+  headers?: number;
+  end?: number;
+  decoded: number;
+  encoded: number;
+  transfer: number;
+  cached: boolean;
+  revalidated: boolean;
+  failed: boolean;
+};
+const loginTimingBytes = new Map<string, {raw: number; gzip: number; br: number}>();
+function staticTimingBytes(path: string) {
+  const cached = loginTimingBytes.get(path);
+  if (cached) return cached;
+  const data = readFileSync(new URL("../dist/startup-e2e" + path, import.meta.url));
+  const bytes = { raw: data.length, gzip: gzipSync(data, { level: 9 }).length,
+    br: brotliCompressSync(data, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length };
+  loginTimingBytes.set(path, bytes);
+  return bytes;
+}
+// Only inspect the static JS closure from the two actual built route chunks.
+// Dynamic imports and non-JS resources stay in the aggregate, not this group.
+function staticTimingClosure(root: string) {
+  const paths = new Set<string>();
+  function visit(path: string) {
+    if (paths.has(path)) return;
+    paths.add(path);
+    const source = readFileSync(new URL("../dist/startup-e2e" + path, import.meta.url), "utf8");
+    for (const [, relative] of source.matchAll(/(?:\bfrom\s*|\bimport\s*)["']\.\/([\w.-]+\.js)["']/gu)) {
+      const next = "/assets/" + relative;
+      if (staticProbePath.test(next)) visit(next);
+    }
+  }
+  visit(root);
+  return paths;
+}
+
+// Observe the existing browser events; do not intercept or alter any asset.
+// Never publish URL, request/response body, token, header value, or identity.
+function loginTimingMeter(cdp: CDPSession, origin: string) {
+  const active = new Map<string, LoginTimingRequest>();
+  const rows: LoginTimingRequest[] = [];
+  cdp.on("Network.requestWillBeSent", event => {
+    const url = new URL(event.request.url);
+    if (url.origin !== origin) return;
+    const previous = active.get(event.requestId);
+    if (previous && event.redirectResponse) {
+      previous.end = previous.start + (event.timestamp - previous.stamp) * 1000;
+      previous.transfer = event.redirectResponse.encodedDataLength;
+    }
+    const asset = staticProbePath.test(url.pathname) ? url.pathname : undefined;
+    const path = url.pathname;
+    let category: LoginTimingRequest["category"];
+    if (event.type === "Document" && path === "/auth/callback") category = "callback";
+    else if (path === "/api/auth/token") category = "token";
+    else if (path === "/api/session/startup-workspace") category = "startup";
+    else if (path === "/api/session/workspaces") category = "workspaceList";
+    else if (path === "/api/session/switch-workspace") category = "selection";
+    else if (path === "/api/session/workspace-membership") category = "member";
+    else if (path.endsWith("/creditor-announcements/progress")) category = "caseProgress";
+    else if (path.endsWith("/pro-trial/reminder")) category = "trialReminder";
+    const row: LoginTimingRequest = {
+      asset, category, warm: !!asset && event.type === "Fetch",
+      start: event.wallTime * 1000, stamp: event.timestamp, decoded: 0, encoded: 0, transfer: 0,
+      cached: false, revalidated: false, failed: false,
+    };
+    active.set(event.requestId, row);
+    rows.push(row);
+  });
+  cdp.on("Network.requestServedFromCache", event => {
+    const row = active.get(event.requestId);
+    if (row) row.cached = true;
+  });
+  cdp.on("Network.responseReceived", event => {
+    const row = active.get(event.requestId);
+    if (row) {
+      row.headers = row.start + (event.timestamp - row.stamp) * 1000;
+      row.cached ||= !!event.response.fromDiskCache || !!event.response.fromPrefetchCache;
+      row.revalidated ||= event.response.status === 304;
+    }
+  });
+  cdp.on("Network.dataReceived", event => {
+    const row = active.get(event.requestId);
+    if (row) { row.decoded += event.dataLength; row.encoded += event.encodedDataLength; }
+  });
+  cdp.on("Network.loadingFinished", event => {
+    const row = active.get(event.requestId);
+    if (row) {
+      row.end = row.start + (event.timestamp - row.stamp) * 1000;
+      row.transfer = event.encodedDataLength;
+    }
+    active.delete(event.requestId);
+  });
+  cdp.on("Network.loadingFailed", event => {
+    const row = active.get(event.requestId);
+    if (row) row.failed = true;
+    active.delete(event.requestId);
+  });
+  function summarize(start: number, end: number, selected: LoginTimingRequest[]) {
+    const completed = selected.filter(row => row.end !== undefined && row.end <= end + 5);
+    const assets = [...new Set(selected.flatMap(row => row.asset ? [row.asset] : []))];
+    const fileBytes = assets.reduce((total, path) => {
+      const bytes = staticTimingBytes(path);
+      return { raw: total.raw + bytes.raw, gzip: total.gzip + bytes.gzip, br: total.br + bytes.br };
+    }, { raw: 0, gzip: 0, br: 0 });
+    return {
+      ms: Math.round(end - start), started: selected.length, completed: completed.length,
+      pendingOrFailed: selected.length - completed.length, failed: selected.filter(row => row.failed).length,
+      staticRequests: selected.filter(row => row.asset).length, uniqueStatic: assets.length,
+      cachedStatic: selected.filter(row => row.asset && row.cached).length,
+      revalidatedStatic: selected.filter(row => row.asset && row.revalidated).length,
+      completedDecoded: completed.reduce((sum, row) => sum + row.decoded, 0),
+      completedEncoded: completed.reduce((sum, row) => sum + row.encoded, 0),
+      completedTransfer: completed.reduce((sum, row) => sum + row.transfer, 0),
+      fileBytes,
+    };
+  }
+  function phase(start: number, end: number) {
+    return summarize(start, end, rows.filter(row => row.start >= start - 5 && row.start <= end + 5));
+  }
+  function offset(time: number | undefined, reference: number) {
+    return time === undefined ? null : Math.round(time - reference);
+  }
+  function categories(reference: number, cutoff: number) {
+    return rows.filter(row => row.category && row.start <= cutoff).map(row => ({
+      category: row.category, start: offset(row.start, reference),
+      headers: offset(row.headers, reference), end: offset(row.end, reference), failed: row.failed,
+    }));
+  }
+  function group(prefix: "App" | "WorkspaceScreen", reference: number, cutoff: number) {
+    const root = rows.find(row => row.asset?.startsWith("/assets/" + prefix + "-"));
+    if (!root?.asset) return null;
+    const paths = staticTimingClosure(root.asset);
+    const groupRows = rows.filter(row => row.asset && paths.has(row.asset) && row.start <= cutoff);
+    const firstCompletions = [...paths].map(path => groupRows.filter(row => row.asset === path && row.end !== undefined && row.end <= cutoff && !row.failed)
+      .sort((a, b) => a.end! - b.end!)[0]?.end);
+    return {
+      rootStart: offset(root.start, reference), rootEnd: offset(root.end, reference),
+      firstClosureStart: offset(Math.min(...groupRows.map(row => row.start)), reference),
+      closureComplete: firstCompletions.every(t => t !== undefined) ? offset(Math.max(...firstCompletions as number[]), reference) : null,
+      closureFiles: paths.size, closureCompletedFiles: firstCompletions.filter(t => t !== undefined).length,
+      aggregate: summarize(reference, cutoff, groupRows),
+    };
+  }
+  return { rows, phase, categories, group };
+}
+
+// For the existing 15-minute Chromium job, measure one fresh/repeat pair in
+// each condition without overlapping contexts or reducing any existing tests.
+// The repeat is not assumed cached. This is a first sample, not a 3-run median.
+for (const entry of ["default", "switch", "anonymous"] as const) {
+  for (const populated of [false, true]) {
+    test(`login startup timing: ${entry} / ${populated ? "workbook" : "empty"}`, async ({ browser, baseURL }) => {
+      test.setTimeout(180_000);
+      const origin = baseURL!;
+      expect(new URL(origin).hostname).toBe("127.0.0.1");
+      const context = await browser.newContext({ locale: "en-US", viewport: { width: 375, height: 812 }, serviceWorkers: "block" });
+      try {
+        const peer = await prepareLoginTimingSocket(context, populated);
+        for (const profile of ["cold-context", "repeat-context"] as const) {
+          peer.reset();
+          await context.clearCookies();
+          const page = await context.newPage();
+          try {
+            const submissions = await prepareLoginProbe(page, origin);
+            // Observe existing app mount and first DOM availability, not
+            // component internals. Store only timing labels in this test.
+            await page.addInitScript(() => {
+              if (window.top !== window) return;
+              const stamps: Record<string, number> = {};
+              const documentKind = location.pathname === "/auth/callback" ? "callback"
+                : location.pathname === "/auth/login" ? "login"
+                : location.pathname === "/" ? "root" : location.pathname.startsWith("/w/") ? "workspace" : "other";
+              Object.defineProperty(window, "__loginTiming", { value: { documentKind, stamps } });
+              const mark = (name: string) => { stamps[name] ??= performance.timeOrigin + performance.now(); };
+              let mounts = 0;
+              window.addEventListener("ck:mounted", () => mark("mount" + (++mounts)));
+              const observe = () => {
+                if (document.querySelector(".workspace-shell")) mark("shellVisible");
+                if (document.querySelector(".conn-dot.connected")) mark("connectedVisible");
+                const button = document.querySelector<HTMLButtonElement>(".qa-brand");
+                if (button && !button.disabled) mark("blankEnabled");
+                const card = document.querySelector<HTMLButtonElement>(".workbook-card .card-main, .workbook-table .list-row");
+                if (card && !card.disabled) mark("cardEnabled");
+              };
+              new MutationObserver(observe).observe(document, { attributes: true, childList: true, subtree: true });
+              observe();
+            });
+            const cdp = await context.newCDPSession(page);
+            const meter = loginTimingMeter(cdp, origin);
+            await cdp.send("Network.enable");
+            await cdp.send("Network.setCacheDisabled", { cacheDisabled: false });
+            await cdp.send("Network.emulateNetworkConditions", loginProbeNetwork);
+            const start = Date.now();
+            const path = entry === "default" ? "/auth/login" : entry === "switch" ? "/auth/login?switchAccount=1" : "/";
+            await page.goto(origin + path, { waitUntil: "commit", timeout: 90_000 });
+            const surface = entry === "switch" ? page.frameLocator("iframe") : page;
+            const field = surface.getByLabel("Fixture account");
+            const submit = surface.getByRole("button", { name: "Continue sign-in" });
+            await expect(field).toBeEditable({ timeout: 60_000 });
+            await expect(submit).toBeEnabled({ timeout: 60_000 });
+            const formReady = Date.now();
+            await field.fill("example");
+            const submittedAt = Date.now();
+            await submit.click({ timeout: 60_000 });
+            await expect(page).toHaveURL(origin + "/w/" + alpha.slug, { timeout: 90_000 });
+            await expect(page.locator(".workspace-shell")).toBeVisible({ timeout: 90_000 });
+            await expect(page.locator(".conn-dot.connected")).toHaveCount(1, { timeout: 90_000 });
+            await expect(page.getByRole("button", { name: /Blank workbook/u })).toBeEnabled({ timeout: 90_000 });
+            await expect.poll(() => peer.members(), { timeout: 90_000 }).toBeGreaterThan(0);
+            await expect.poll(() => peer.stamps().some(item => item.label === "firstListReply"), { timeout: 90_000 }).toBe(true);
+            const card = page.locator(".workbook-card .card-main, .workbook-table .list-row");
+            if (populated) {
+              await expect(card).toHaveCount(1, { timeout: 90_000 });
+              await expect(card).toContainText(peer.workbookName);
+              await expect(card).toBeEnabled();
+            } else {
+              await expect(card).toHaveCount(0);
+              await expect(page.locator(".workspace-content .empty")).toBeVisible();
+            }
+            await expect(page.locator(".workspace-content .state-msg.error")).toHaveCount(0);
+            await expect(page.locator(".conn-dot.connected")).toHaveCount(1);
+            await expect(page.getByRole("button", { name: /Blank workbook/u })).toBeEnabled();
+            const ready = Date.now();
+            const stable = await page.evaluate(expectCard => new Promise<boolean>(resolve => {
+              const isReady = () => {
+                const button = document.querySelector<HTMLButtonElement>(".qa-brand");
+                const cards = document.querySelectorAll<HTMLButtonElement>(".workbook-card .card-main, .workbook-table .list-row");
+                return !!document.querySelector(".workspace-shell") && !!document.querySelector(".conn-dot.connected")
+                  && !!button && !button.disabled && cards.length === (expectCard ? 1 : 0)
+                  && (!expectCard || !cards[0].disabled)
+                  && (expectCard || !!document.querySelector(".workspace-content .empty"))
+                  && !document.querySelector(".workspace-content .state-msg.error");
+              };
+              const observer = new MutationObserver(() => { if (!isReady()) finish(false); });
+              const timer = setTimeout(() => finish(isReady()), 1_000);
+              function finish(ok: boolean) { clearTimeout(timer); observer.disconnect(); resolve(ok); }
+              observer.observe(document.documentElement, { attributes: true, childList: true, subtree: true });
+              if (!isReady()) finish(false);
+            }), populated);
+            expect(stable).toBe(true);
+            expect(submissions()).toBe(1);
+            const warm = meter.rows.filter(row => row.warm);
+            expect(new Set(warm.map(row => row.asset)).size).toBe(entry === "default" ? 3 : 0);
+            const dom = await page.evaluate(() => (window as unknown as { __loginTiming: { documentKind: string; stamps: Record<string, number> } }).__loginTiming);
+            expect(dom).toBeDefined();
+            expect(meter.rows.some(row => row.category === "callback")).toBe(true);
+            expect(meter.rows.some(row => row.category === "token" && row.end !== undefined)).toBe(true);
+            const requests = (category: LoginTimingRequest["category"]) => meter.rows.filter(row => row.category === category);
+            const completed = (category: LoginTimingRequest["category"]) => requests(category).filter(row => row.end !== undefined && !row.failed);
+            if (entry === "switch") {
+              // The normal account-switch callback returns to the authenticated
+              // root document. It prepares via list + selection, not the
+              // top-level callback's combined startup request.
+              expect(requests("startup")).toHaveLength(0);
+              expect(completed("workspaceList").length).toBeGreaterThan(0);
+              expect(requests("selection")).toHaveLength(1);
+              expect(completed("selection")).toHaveLength(1);
+            } else {
+              expect(requests("startup")).toHaveLength(1);
+              expect(completed("startup")).toHaveLength(1);
+              expect(requests("selection")).toHaveLength(0);
+            }
+            expect(peer.stamps().filter(item => item.label === "authPeerReply")).toHaveLength(1);
+            expect(peer.stamps().some(item => item.label === "writeReadReply")).toBe(true);
+            expect(peer.stamps().some(item => item.label === "memberReadReply")).toBe(true);
+            const cutoff = Date.now();
+            console.log("LOGIN_TIMING_MEASURE", JSON.stringify({
+              entry, data: populated ? "workbook" : "empty", profile, browser: browser.version(), network: loginProbeNetwork,
+              loginForm: meter.phase(start, formReady), afterSubmit: meter.phase(submittedAt, ready), full: meter.phase(start, ready),
+              http: meter.categories(submittedAt, cutoff),
+              app: meter.group("App", submittedAt, ready), workspace: meter.group("WorkspaceScreen", submittedAt, ready),
+              peer: peer.stamps().map(item => ({ label: item.label, ms: Math.round(item.time - submittedAt) })),
+              documentKind: dom.documentKind,
+              dom: Object.fromEntries(Object.entries(dom.stamps).map(([key, time]) => [key, Math.round(time - submittedAt)])),
+              stableReadyMs: ready - submittedAt, stableForMs: 1_000, memberReads: peer.members(),
+              prewarmRequests: warm.length, prewarmBeforeForm: warm.filter(row => row.start <= formReady).length,
+            }));
+            await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
+          } finally { await page.close(); }
+        }
+      } finally { await context.close(); }
+    });
+  }
 }

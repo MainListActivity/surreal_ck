@@ -1,3 +1,4 @@
+import { browserSessionZh } from "./browser-session.zh";
 import { supportZh } from "./support.zh";
 
 export const shellZh = {
@@ -74,6 +75,8 @@ export const shellZh = {
   reloadPage: "重新加载",
   retry: "重试",
   signedOut: "已退出登录",
+  otherTabSignedOut: browserSessionZh.otherTabSignedOut,
+  otherTabUnsaved: browserSessionZh.otherTabUnsaved,
   signInAgain: "重新登录",
   otherAccount: "使用其他账号",
   redirecting: "正在前往安全登录…",

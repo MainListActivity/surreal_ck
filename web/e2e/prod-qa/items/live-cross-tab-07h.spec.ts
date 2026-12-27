@@ -1,67 +1,51 @@
-// 07h e2e 冒烟：LIVE 跨 tab 同步。写操作（在 QA 工作区编辑一个单元格）——默认不跑，需 QA_ENABLE_WRITE=1。
 import { expect } from "@playwright/test";
+import { RecordId } from "surrealdb";
+import { extractWorkbookIdFromUrl, formatRecordId } from "../helpers/claims-import";
+import { qaEnv } from "../helpers/env";
 import { skipUnlessWrite, test } from "../helpers/session";
 import { enterWritableWorkspace } from "../helpers/workspace";
+import { openAuthenticatedWorkspaceDb } from "../helpers/workspace-db";
+import { trashCreated } from "../helpers/trash-created";
 
 test.beforeEach(() => skipUnlessWrite());
 
-test("07h: 两个 tab 打开同一表格，tab A 编辑后 tab B 经 LIVE 自动更新", async ({ authedPage }) => {
-  const pageA = authedPage;
+test("07h: 两个 tab 打开同一表格，tab A 编辑后 tab B 经 LIVE 自动更新", async ({ authedPage: a }) => {
   test.setTimeout(240_000);
-  await enterWritableWorkspace(pageA);
-
-  // 打开首个工作簿/表格
-  const workbookEntry = pageA
-    .locator('[data-testid*="workbook"], .workbook-card, .doc-card, a[href*="workbook"]')
-    .first();
-  if ((await workbookEntry.count()) === 0) {
-    test.skip(true, "QA 工作区首页未找到工作簿入口");
+  await enterWritableWorkspace(a);
+  const env = qaEnv();
+  const { db } = await openAuthenticatedWorkspaceDb(a, { baseUrl: env.baseUrl, targetSlug: env.workspaceSlug });
+  const name = "qa-07h-" + crypto.randomUUID();
+  let created: string | null = null;
+  try {
+    const [before] = await db.query<[unknown[]]>("SELECT VALUE id FROM workbook;");
+    await a.locator("button.qa.qa-brand").click();
+    await a.waitForURL(url => !!extractWorkbookIdFromUrl(url.href), { timeout: 60_000 });
+    const id = extractWorkbookIdFromUrl(a.url());
+    if (!id || before.map(formatRecordId).includes(id)) throw new Error("07h 未能确认新工作簿");
+    await db.query("UPDATE $id SET name = $name;", { id: new RecordId("workbook", id.slice(9)), name });
+    created = id;
+    const cell = "revogr-data .rgRow .rgCell:not(.disabled)";
+    await a.locator("button.grid-footer").click();
+    await expect(a.locator(cell).first()).toBeVisible();
+    const edit = async (value: string) => {
+      await a.locator(cell).first().dblclick();
+      await a.locator("revogr-data input, revogr-data textarea, revo-grid input, revo-grid textarea").first().fill(value);
+      await a.keyboard.press("Enter");
+    };
+    // “添加新记录”先创建本地空行。填值提交后才有可供另一标签读取的记录。
+    await edit(name);
+    // 通过同源窗口打开，浏览器在创建时复制当前标签页的 sessionStorage。
+    const [b] = await Promise.all([a.waitForEvent("popup"), a.evaluate(() => { window.open(location.href, "_blank"); })]);
+    try {
+      await expect(b.locator(cell).filter({ hasText: name })).toBeVisible({ timeout: 45_000 });
+      expect(extractWorkbookIdFromUrl(b.url())).toBe(id);
+      const marker = "qa07h-" + Date.now();
+      await edit(marker);
+      await expect(b.locator(cell).filter({ hasText: marker })).toBeVisible({ timeout: 20_000 });
+      console.log("07h LIVE confirmed");
+    } finally { await b.close(); }
+  } finally {
+    try { if (created) await trashCreated(a, db, created, name); }
+    finally { await db.close(); }
   }
-  await workbookEntry.click();
-  await pageA.waitForTimeout(4_000);
-  const tableUrl = pageA.url();
-
-  // tab B 打开同一 URL（同 context 新页面，共享登录态）
-  const pageB2 = await pageA.context().newPage();
-  await pageB2.goto(tableUrl);
-  await pageB2.waitForTimeout(4_000);
-
-  // 在 tab A 找一个可编辑文本单元格：双击进入编辑写入带时间戳的值
-  const marker = `qa07h-${Date.now()}`;
-  const cell = pageA.locator(".revogr-data .rgRow .rgCell").nth(1);
-  if ((await cell.count()) === 0) {
-    test.skip(true, "网格无数据单元格——QA 工作区需有带数据的表");
-  }
-  await cell.dblclick();
-  await pageA.waitForTimeout(500);
-  const editor = pageA.locator(".revogr-data input, .revogr-data textarea, [contenteditable='true']").first();
-  if ((await editor.count()) === 0) {
-    test.skip(true, "单元格未进入编辑态（可能列只读或类型不支持）");
-  }
-  await editor.fill(marker);
-  await pageA.keyboard.press("Enter");
-  await pageA.waitForTimeout(1_000);
-
-  // tab B 应在 LIVE 推送后出现该值（不刷新）
-  const deadline = Date.now() + 20_000;
-  let synced = false;
-  while (Date.now() < deadline) {
-    const text = await pageB2.locator(".revogr-data").textContent().catch(() => "");
-    if (text?.includes(marker)) {
-      synced = true;
-      break;
-    }
-    await pageB2.waitForTimeout(1_000);
-  }
-  expect(synced, `tab B 应在 20s 内经 LIVE 收到 tab A 的编辑「${marker}」（不刷新页面）`).toBe(true);
-
-  // 还原：把单元格改回空（减少对 QA 数据的污染）
-  await cell.dblclick();
-  await pageA.waitForTimeout(500);
-  const editor2 = pageA.locator(".revogr-data input, .revogr-data textarea, [contenteditable='true']").first();
-  if ((await editor2.count()) > 0) {
-    await editor2.fill("");
-    await pageA.keyboard.press("Enter");
-  }
-  await pageB2.close();
 });

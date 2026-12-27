@@ -528,3 +528,8 @@ export function connectSurreal(input: SurrealConnectInput): Promise<SurrealConn>
 export function getSurreal(): SurrealConn {
   return defaultClient.getSurreal();
 }
+
+/** Retire both an established connection and any connection still opening. */
+export function closeSurreal(): Promise<void> {
+  return defaultClient.closeSurreal();
+}

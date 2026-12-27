@@ -3,11 +3,12 @@ import { clearBooks } from "./auth";
 import { referenceCache } from "./reference-cache.svelte";
 import { loginLoop } from "./login-loop";
 import { getToken, getUserClaims, refresh } from "./auth";
-import { configureSessionDrafts } from "./session-draft";
+import { configureSessionDrafts, resetSessionDraftNamespace } from "./session-draft";
+import { browserTabSession } from "./browser-tab-session";
 import { loadCurrentUser } from "./profile-data";
 import { configureRenewalCapture, invalidateRenewal } from "./auth";
 import { atomicRescopeRenewal, workspaceClaims } from "./renewal-rescope";
-import { connectSurreal, getSurreal } from "./surreal";
+import { closeSurreal, connectSurreal, getSurreal } from "./surreal";
 import { monitorMembership, type CurrentMembership, type MembershipChange } from "./workspace-membership";
 import { api } from "./api";
 import { monitorWorkspaceWriteState, type WorkspaceWriteStatus } from "./workspace-write-state";
@@ -94,6 +95,20 @@ const state = createWorkspaceState({
 let entryEpoch = 0;
 let entered = $state.raw<{ conn: ReturnType<typeof getSurreal>; dbName: string; slug?: string } | null>(null);
 
+browserTabSession?.subscribe(() => {
+  entryEpoch++;
+  entered = null;
+  void closeSurreal().catch(() => {});
+  memberMonitor?.stop();
+  writeMonitor?.stop();
+  writeStatus = "checking";
+  membershipChange = null;
+  reconnectNotice.reset();
+  referenceCache.reset();
+  resetSessionDraftNamespace();
+  state.endSession();
+});
+
 /** Display the last authenticated workspace while its same proxy retries. Never an authorization/no-op check. */
 export function getEnteredWorkspace(): CurrentWorkspace | null {
   const ws = getCurrentWorkspace();
@@ -115,7 +130,7 @@ export function isEnteredWorkspace(target: {slug: string; dbName: string}, token
 }
 
 export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> {
-  if (input.current && !input.current()) throw new DOMException("Workspace entry superseded", "AbortError");
+  if (browserTabSession?.check() || input.current && !input.current()) throw new DOMException("Workspace entry superseded", "AbortError");
   invalidateRenewal();
   reconnectNotice.reset();
   const epoch = ++entryEpoch;
