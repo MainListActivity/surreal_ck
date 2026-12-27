@@ -24,9 +24,7 @@ test.beforeAll(async () => {
             if(location.search.includes("slow=1"))return new Promise(()=>{});
             location.assign("/synthetic-idp");
           }
-          export async function prepareAccountSwitch(){sessionStorage.setItem("fixture-switch-cleaned","1");}
-          export async function createAccountSwitchUrl(){return location.origin+"/synthetic-switch";}
-          export async function handleCallback(){return {ok:false,error:"unused"};}`;
+          export async function switchAccount(){sessionStorage.setItem("fixture-switch-cleaned","1");location.assign("/auth/login?signedOut=1");}`;
       },
     }, svelte()], build:{ write:false,minify:false,rolldownOptions:{input:"fixture-entry",output:{codeSplitting:false}} }});
   const bundles=Array.isArray(output)?output:[output];
@@ -53,12 +51,13 @@ test("real LoginRoute, same tab: three redirects, sticky fourth, manual retry an
   await page.goto(login); await expect(page.getByRole("heading",{name:"登录遇到问题"})).toBeVisible();
   expect(attempts).toBe(4);
   await page.getByRole("button",{name:"换账号"}).click();
-  await expect(page).toHaveURL(login+"?switchAccount=1");
+  await expect(page).toHaveURL(login+"?signedOut=1");
   expect(await page.evaluate(()=>sessionStorage.getItem("fixture-switch-cleaned"))).toBe("1");
-  if(await page.evaluate(()=>"credentialless" in HTMLIFrameElement.prototype)) {
-    await expect(page.locator("iframe")).toHaveAttribute("src","https://fixture.invalid/synthetic-switch");
-  } else {await expect(page.locator("input[type=url]")).toBeVisible();}
+  await expect(page.getByRole("heading", {name:"已退出登录", exact:true})).toBeVisible();
   expect(attempts).toBe(4);
+  await page.getByRole("button", {name:"重新登录", exact:true}).click();
+  await page.waitForURL("**/synthetic-idp");
+  expect(attempts).toBe(5);
 });
 
 test("pending redirect: manual retry reloads the login document without replaying a callback", async ({ page }) => {
