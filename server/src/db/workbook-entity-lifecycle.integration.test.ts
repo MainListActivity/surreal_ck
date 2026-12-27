@@ -6,6 +6,7 @@ import { ENTITY_TABLE_MEMBER_PERMISSIONS, buildEntityTableMemberPermissions } fr
 import { decideOfficeDdl, type DdlConnection, type DdlTransactionWriter } from "@surreal-ck/shared/office-ddl-execution";
 import { officeDdlFingerprint, type OfficeDdlChange } from "@surreal-ck/shared/office-ddl";
 import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
+import { isAtomicConflict } from "./atomic-conflict-retry";
 import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
 
 const localTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
@@ -52,7 +53,7 @@ async function fixture() {
       const session = new Surreal(); clients.push(session);
       await session.connect(url, { reconnect: false });
       const token = await new SignJWT({ ns: scope.namespace, db: scope.database, ac, RL: [ac === "admin" ? "Owner" : "Editor"], email: `${sub}@example.test` })
-        .setSubject(sub).setIssuer(issuer).setIssuedAt().setExpirationTime("10m").setProtectedHeader({ alg: "ES256", kid: "fixture" }).sign(keys.privateKey);
+        .setSubject(sub).setIssuer(issuer).setIssuedAt().setExpirationTime("30m").setProtectedHeader({ alg: "ES256", kid: "fixture" }).sign(keys.privateKey);
       await session.authenticate(token);
       return session;
     };
@@ -169,6 +170,8 @@ localTest("119 resumes and replays over existing workbooks, preserving row histo
       const [activity] = await f.query(`SELECT verb, workbook_binding_unresolved FROM activity_event WHERE target = ${table}:ordinary;`);
       expect(activity).toEqual([{ verb: "record.create", workbook_binding_unresolved: true }]);
     }
+    await act(participant, "CREATE ent_unbound_fixture:member_ordinary SET value = 'allowed member write';");
+    expect(await f.query("SELECT verb, actor, workbook_binding_unresolved FROM activity_event WHERE target = ent_unbound_fixture:member_ordinary;")).toEqual([[{ verb: "record.create", actor: new RecordId("user", "member"), workbook_binding_unresolved: true }]]);
     expect(await f.query("SELECT VALUE table_name FROM sheet WHERE table_name IN ['ent_unbound_fixture', 'legacy_unbound_fixture'];")).toEqual([[]]);
     expect(await f.query("SELECT VALUE workbook FROM sheet:missing_owner;")).toEqual([[new RecordId("workbook", "missing")]]);
 
@@ -225,3 +228,189 @@ localTest("119 resumes and replays over existing workbooks, preserving row histo
     expect(await f.query("SELECT VALUE value FROM ent_legacy_fixture:existing;")).toEqual([["existing"]]);
   } finally { await f.close(); }
 }, 180_000);
+
+// A separate opt-in cost experiment. The normal gate exercises the lifecycle
+// contract above; same-engine timing requires the explicitly owned TiKV fixture.
+// Identical fresh 118/119 datasets; pair the rounds in alternating order and do
+// not automatically retry writes. Nothing from this test is existing user data.
+const localCostTest = test.skipIf(!tiKv || process.env.RUN_LOCAL_WORKBOOK_ENTITY_COST !== "1");
+const costTables = ["ent_perf_legacy", "ent_perf_modern"] as const;
+type CostTable = typeof costTables[number];
+type CostMode = "single" | "batch";
+type Observations = { ms: number[]; failures: number; conflicts: number; rows: number };
+const observations = (): Observations => ({ ms: [], failures: 0, conflicts: 0, rows: 0 });
+function percentile(values: number[], fraction: number): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  if (fraction === 0.5 && sorted.length % 2 === 0) return (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2;
+  return sorted[Math.ceil(sorted.length * fraction) - 1];
+}
+const summarize = (s: Observations) => ({ samples: s.ms.length, failures: s.failures, conflicts: s.conflicts, rows: s.rows,
+  p50: Number(percentile(s.ms, 0.5).toFixed(3)), p95: Number(percentile(s.ms, 0.95).toFixed(3)) });
+function mergeSamples(target: Observations, source: Observations) {
+  target.ms.push(...source.ms); target.failures += source.failures; target.conflicts += source.conflicts; target.rows += source.rows;
+}
+const rowsPerCostTable = 128;
+const seedRows = (table: string, count: number) => Array.from({ length: count }, (_, i) => `CREATE ${table}:row_${i} SET value = 0;`).join("\n");
+
+async function seedPerfFixture(candidate: boolean) {
+  const f = await fixture();
+  try {
+    for (const script of f.scripts.filter(s => s.version < 106)) await f.apply(script);
+    await f.query(`CREATE user:owner CONTENT { subject: 'perf-owner', email: 'perf-owner@example.test', kind: 'human', is_admin: true };
+      ${Array.from({ length: 4 }, (_, i) => `CREATE user:editor_${i} CONTENT { subject: 'perf-editor-${i}', email: 'perf-editor-${i}@example.test', kind: 'human', is_admin: false };`).join("\n")}
+      CREATE workbook:perf_legacy SET name = 'Existing cost workbook';
+      DEFINE TABLE ent_perf_legacy SCHEMALESS ${ENTITY_TABLE_MEMBER_PERMISSIONS};
+      ${previousActivity("ent_perf_legacy")}
+      CREATE sheet:perf_legacy SET workbook = workbook:perf_legacy, table_name = 'ent_perf_legacy', label = 'Existing cost table';
+      BEGIN TRANSACTION; ${seedRows("ent_perf_legacy", rowsPerCostTable)} COMMIT TRANSACTION;`);
+    for (const script of f.scripts.filter(s => s.version >= 106 && s.version <= 118)) await f.apply(script);
+    await f.query(`CREATE workbook:perf_modern SET name = 'Current cost workbook';
+      DEFINE TABLE ent_perf_modern SCHEMALESS ${buildEntityTableMemberPermissions("ent_perf_modern")};
+      ${previousActivity("ent_perf_modern")}
+      CREATE sheet:perf_modern SET workbook = workbook:perf_modern, table_name = 'ent_perf_modern', label = 'Current cost table';
+      BEGIN TRANSACTION; ${seedRows("ent_perf_modern", rowsPerCostTable)} COMMIT TRANSACTION;`);
+    // Exercise metadata lookup in a realistically populated catalog, not only
+    // an empty or single-sheet workspace. The data is intentionally all inert.
+    for (let w = 0; w < 18; w++) {
+      const workbook = `perf_catalog_${w}`;
+      const data = Array.from({ length: 11 }, (_, i) => {
+        const table = `ent_perf_catalog_${w}_${i}`;
+        return `DEFINE TABLE ${table} SCHEMALESS ${buildEntityTableMemberPermissions(table)};
+          ${previousActivity(table)}
+          CREATE sheet:perf_catalog_${w}_${i} SET workbook = workbook:${workbook}, table_name = '${table}', label = 'Catalog';
+          ${seedRows(table, 5)}`;
+      });
+      await f.query(`BEGIN TRANSACTION; CREATE workbook:${workbook} SET name = 'Catalog workbook'; ${data.join("\n")} COMMIT TRANSACTION;`);
+    }
+    if (candidate) await f.apply(f.scripts.find(s => s.version === 119)!);
+    const [size] = await f.query("RETURN { workbooks: count(SELECT id FROM workbook), sheets: count(SELECT id FROM sheet), rows: count(SELECT id FROM ent_perf_legacy) + count(SELECT id FROM ent_perf_modern) };");
+    expect(size).toEqual({ workbooks: 20, sheets: 200, rows: rowsPerCostTable * 2 });
+    const owner = await f.member("perf-owner", "admin");
+    const editors = await Promise.all(Array.from({ length: 4 }, (_, i) => f.member(`perf-editor-${i}`, "participant")));
+    const [initialActivity] = await f.query("RETURN count(SELECT id FROM activity_event);");
+    expect(typeof initialActivity).toBe("number");
+    return { ...f, owner, editors, initialActivity: Number(initialActivity), written: 0 };
+  } catch (error) { await f.close(); throw error; }
+}
+
+type PerfFixture = Awaited<ReturnType<typeof seedPerfFixture>>;
+
+async function measureWrite(f: PerfFixture, session: Surreal, table: CostTable, ids: number[], value: number, out: Observations) {
+  const records = ids.map(i => new RecordId(table, `row_${i}`));
+  const begin = performance.now();
+  try {
+    const result = ids.length === 1
+      ? await session.query("UPDATE $row SET value = $value RETURN AFTER;", { row: records[0], value }).collect()
+      : await session.query(`BEGIN TRANSACTION; UPDATE ${table} SET value = $value WHERE id INSIDE $records RETURN AFTER; COMMIT TRANSACTION;`, { records, value }).collect();
+    const elapsed = performance.now() - begin;
+    const returned = result.filter(Array.isArray).reduce((sum, rows) => sum + rows.length, 0);
+    if (returned !== ids.length) { out.failures++; return; }
+    out.ms.push(elapsed);
+    out.rows += returned;
+    f.written += returned;
+  } catch (error) {
+    out.failures++;
+    // No retries; preserve definite conflicts and all other failed/unknown results
+    // in the measured denominator rather than excluding them from the report.
+    if (isAtomicConflict(error)) out.conflicts++;
+  }
+}
+
+localCostTest("119 paired ordinary TiKV write cost and concurrent editors", async () => {
+  const baseline = await seedPerfFixture(false);
+  let candidate: PerfFixture | undefined;
+  try {
+    candidate = await seedPerfFixture(true);
+    const versions = [baseline, candidate] as const;
+    expect(candidate.initialActivity).toBe(baseline.initialActivity);
+    const rounds = 6, singles = 80, batches = 10, batchSize = 20;
+    const reports: Array<Record<string, unknown>> = [];
+    const concurrencyReports: Array<Record<string, unknown>> = [];
+    const costs: Array<{ p50IncreasePct: number; limit: number; failures: number; enough: boolean }> = [];
+    const concurrencyChecks: Array<{ baseline: Observations; candidate: Observations }> = [];
+    for (const table of costTables) {
+      for (const actor of ["owner", "member"] as const) {
+        const session = (f: PerfFixture) => actor === "owner" ? f.owner : f.editors[0];
+        // Untimed warmup in both arms, identical normal writes.
+        for (const f of versions) {
+          const warm = observations();
+          for (let i = 0; i < 10; i++) await measureWrite(f, session(f), table, [i], i + 1, warm);
+          for (let i = 0; i < 3; i++) await measureWrite(f, session(f), table, Array.from({ length: batchSize }, (_, n) => (i * batchSize + n) % rowsPerCostTable), 100 + i, warm);
+          expect(warm.failures).toBe(0);
+        }
+        const whole = { single: [observations(), observations()], batch: [observations(), observations()] };
+        const perRound: Record<CostMode, Array<unknown>> = { single: [], batch: [] };
+        for (let round = 0; round < rounds; round++) {
+          const order = round % 2 ? [1, 0] as const : [0, 1] as const;
+          const modes: readonly CostMode[] = round % 2 ? ["batch", "single"] : ["single", "batch"];
+          for (const mode of modes) {
+            const samples = [observations(), observations()];
+            for (const arm of order) {
+              const f = versions[arm];
+              const count = mode === "single" ? singles : batches;
+              for (let i = 0; i < count; i++) {
+                const ids = mode === "single" ? [(round * singles + i) % rowsPerCostTable]
+                  : Array.from({ length: batchSize }, (_, n) => ((round * batches + i) * batchSize + n) % rowsPerCostTable);
+                await measureWrite(f, session(f), table, ids, 1000 * (round + 1) + i + (mode === "batch" ? 500 : 0), samples[arm]);
+              }
+              mergeSamples(whole[mode][arm], samples[arm]);
+            }
+            perRound[mode].push({ round: round + 1, order, baseline: summarize(samples[0]), candidate: summarize(samples[1]) });
+          }
+        }
+        for (const mode of ["single", "batch"] as const) {
+          const [before, after] = whole[mode], a = summarize(before), b = summarize(after);
+          const rawBaseP50 = percentile(before.ms, 0.5);
+          const p50IncreasePct = rawBaseP50 > 0 ? (percentile(after.ms, 0.5) / rawBaseP50 - 1) * 100 : Number.POSITIVE_INFINITY;
+          const limit = mode === "single" ? 10 : 15;
+          const needed = rounds * (mode === "single" ? singles : batches);
+          costs.push({ p50IncreasePct, limit, failures: a.failures + b.failures, enough: a.samples === needed && b.samples === needed });
+          reports.push({ table: table === "ent_perf_legacy" ? "prior-106-guard" : "newer-table", actor, mode, limit,
+            baseline: a, candidate: b, p50IncreasePct: Number(p50IncreasePct.toFixed(3)), rounds: perRound[mode] });
+        }
+      }
+      const concurrent = [observations(), observations()];
+      const roundResults = [];
+      for (let round = 0; round < 4; round++) {
+        const order = round % 2 ? [1, 0] as const : [0, 1] as const;
+        const roundSamples = [observations(), observations()];
+        for (const arm of order) {
+          const f = versions[arm];
+          const lanes = Array.from({ length: 4 }, () => observations());
+          await Promise.all(f.editors.map(async (editor, lane) => {
+            for (let i = 0; i < 40; i++) {
+              // Four normal editors of the same workbook, disjoint row lanes.
+              await measureWrite(f, editor, table, [lane * 32 + i % 32], 10000 + round * 100 + i, lanes[lane]);
+            }
+          }));
+          for (const lane of lanes) mergeSamples(roundSamples[arm], lane);
+          mergeSamples(concurrent[arm], roundSamples[arm]);
+        }
+        roundResults.push({ round: round + 1, order, baseline: summarize(roundSamples[0]), candidate: summarize(roundSamples[1]) });
+      }
+      concurrencyChecks.push({ baseline: concurrent[0], candidate: concurrent[1] });
+      concurrencyReports.push({ table: table === "ent_perf_legacy" ? "prior-106-guard" : "newer-table", editors: 4, disjointRows: rowsPerCostTable,
+        baseline: summarize(concurrent[0]), candidate: summarize(concurrent[1]), rounds: roundResults });
+    }
+    // Print the full measured result before asserting gates, preserving red
+    // evidence if any workload exceeds either threshold or has extra failures.
+    console.log("WORKBOOK_LIFECYCLE_COST", JSON.stringify({ workbooks: 20, sheets: 200, seededRows: 1246,
+      engine: "local TiKV", counts: { rounds, singles, batches, batchSize }, costs: reports, concurrency: concurrencyReports }));
+    for (const f of versions) {
+      const [finalActivity] = await f.query("RETURN count(SELECT id FROM activity_event);");
+      expect(Number(finalActivity) - f.initialActivity).toBe(f.written);
+    }
+    for (const cost of costs) {
+      expect(cost.failures).toBe(0);
+      expect(cost.enough).toBe(true);
+      expect(cost.p50IncreasePct).toBeLessThanOrEqual(cost.limit);
+    }
+    for (const { baseline: before, candidate: after } of concurrencyChecks) {
+      expect(before.ms.length + before.failures).toBe(640);
+      expect(after.ms.length + after.failures).toBe(640);
+      expect(after.conflicts).toBeLessThanOrEqual(before.conflicts);
+      expect(after.failures).toBeLessThanOrEqual(before.failures);
+    }
+  } finally { await candidate?.close(); await baseline.close(); }
+}, 900_000);
