@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { StringRecordId, Surreal } from "surrealdb";
+import { createSurrealClaimsRiskStore } from "../../ai/office/surreal-claims-risk-store";
 
 const localSurrealTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
 const opened: Surreal[] = [];
@@ -109,5 +110,17 @@ describe("OIP-18 风险提醒 SurrealDB access contract", () => {
     });
     const inbox = await owner.query<[Array<{ id: unknown }>]>("SELECT id FROM user_notification").collect();
     expect(inbox[0]).toHaveLength(1);
+    // Same ordinary synthetic employee and same daily-job row; verify the
+    // real store's completion receipt, then confirm a repeated check is read-only.
+    const store = createSurrealClaimsRiskStore({
+      async query<T>(sql: string, params?: Record<string, unknown>) {
+        return (await employee.query<[T[]]>(sql, params).collect())[0] ?? [];
+      },
+    });
+    expect(await store.beginDailyRun("2026-07-17")).toBe("acquired");
+    await store.completeDailyRun("2026-07-17", new Date("2026-07-17T01:00:00Z"));
+    expect(await store.beginDailyRun("2026-07-17")).toBe("completed");
+    const [days] = await root.query<[{status:string}[]]>("SELECT status FROM risk_check_run").collect();
+    expect(days).toEqual([{status:"completed"}]);
   });
 });

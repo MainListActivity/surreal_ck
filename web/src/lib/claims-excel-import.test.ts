@@ -585,3 +585,36 @@ describe("专用名册及账面 Excel 日期单元格保真", () => {
     }
   });
 });
+
+test("名册和账面普通导入保留已确认行，拒绝或未知停止剩余写入", async () => {
+  const roster = await buildRosterXlsx([
+    ["个人", "合成甲", "SYN-ONE", "", ""],
+    ["个人", "合成乙", "SYN-TWO", "", ""],
+    ["个人", "合成丙", "SYN-THREE", "", ""],
+  ]);
+  const ledger = await buildLedgerXlsx([["SYN-ONE",1,0,"",""],["SYN-TWO",2,0,"",""],["SYN-THREE",3,0,"",""]]);
+  for (const [data, run] of [[roster, importCreditorRoster], [ledger, importEnterpriseLedger]] as const) {
+    for (const code of ["workbook-write-archived", "workbook-write-unconfirmed"]) {
+      let calls = 0;
+      let bindings = 0;
+      const conn = {
+        query: async () => run === importEnterpriseLedger ? ["SYN-ONE","SYN-TWO","SYN-THREE"].map(identity_code => ({identity_code})) : [],
+        createRecord: async (table: string) => {
+          if (++calls === 2) throw { code };
+          return { id: `${table}:fixture_one` };
+        },
+      } as unknown as SurrealConn;
+      const result = await run(conn, data, { ensureWorkbook: async () => {
+        bindings++;
+        throw new Error("should not bind a halted import");
+      } });
+      expect(result.importedCount).toBe(1);
+      expect(result.rejected.map(row => [row.rowNumber, row.writeIssue?.code])).toEqual([
+        [3, code.endsWith("archived") ? "workbook-archived" : "unconfirmed"], [4, "not-submitted"],
+      ]);
+      expect(result.outcomeUnknownCount ?? 0).toBe(code.endsWith("archived") ? 0 : 1);
+      expect(calls).toBe(2);
+      expect(bindings).toBe(0);
+    }
+  }
+});

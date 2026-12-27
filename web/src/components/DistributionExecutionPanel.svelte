@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { writeIssueText, type WriteIssue } from "../lib/write-issue";
   import { onMount, untrack } from "svelte";
   import { calculateAdministratorRemuneration, calculateClaimsDistribution } from "@surreal-ck/shared/claims-distribution";
   import { listCourtRulings, loadBankruptcyCase, type CourtRuling } from "../lib/bankruptcy-case";
-  import { buildDistributionClaimsFromReconRows, writeDistributionSheet } from "../lib/claims-multidim-sync";
+  import { buildDistributionClaimsFromReconRows, MultidimWriteOutcomeError, writeDistributionSheet } from "../lib/claims-multidim-sync";
   import {
     buildBankPayoutCsv, buildEscrowRegisterCsv, distributionAmountFor, employeeDistributionClaims,
     listDistributionBatches, listDistributionBatchItems, loadDistributionSources, nextPayoutStatus,
@@ -102,7 +103,9 @@
   const escrowRows = $derived(batchItems.some((row) =>
     (row.disposition === "escrow_unclaimed" || row.disposition === "escrow_litigation") && row.allocated_amount > 0));
 
-  const visibleError = $derived(error && (error.cause instanceof CaseExecutionError ? messages.errors[error.cause.code]
+  let sheetWriteUnconfirmedIssue = $state<WriteIssue | null>(null);
+  const sheetWriteUnconfirmed = $derived(sheetWriteUnconfirmedIssue !== null);
+  const visibleError = $derived(error && (error.cause instanceof MultidimWriteOutcomeError ? writeIssueText(error.cause.issue, language) : error.cause instanceof CaseExecutionError ? messages.errors[error.cause.code]
     : language === "zh" && error.cause instanceof Error &&
         /^(请|批次登记失败|执行记录已更新|该批次|批次含|有待划付|当前套餐)/u.test(error.cause.message) ? error.cause.message : copy[error.failure]));
   type Failure = "loadFailed" | "writeFailed" | "saveFailed" | "receiptFailed" | "supplementalFailed" | "saveSupplementalFailed" | "exportBankFailed" | "exportDepositFailed" | "loadBatchFailed";
@@ -115,7 +118,8 @@
     try {
       await operation(getSurreal());
     } catch (cause) {
-      error = { cause, failure };
+      if (failure === "writeFailed" && cause instanceof MultidimWriteOutcomeError && cause.issue.code === "unconfirmed") sheetWriteUnconfirmedIssue = cause.issue;
+      else error = { cause, failure };
     } finally {
       busy = false;
     }
@@ -177,7 +181,7 @@
   function writeSheet() {
     const result = preview;
     const input = previewInput;
-    if (!canEdit || !input || !result?.rows.length || includeUnpublished) return;
+    if (!canEdit || !input || !result?.rows.length || includeUnpublished || sheetWriteUnconfirmed) return;
     void run(async (conn) => {
       const saved = await writeDistributionSheet(conn, calculateClaimsDistribution(input), {
         getWorkspaceQuotaView: slug ? () => loadWorkspaceQuota(slug!).catch(() => null) : undefined,
@@ -265,6 +269,7 @@
     {#if busy}<span role="status">{copy.working}</span>{/if}
   </header>
   {#if visibleError}<p class="error" role="alert">{visibleError}</p>{/if}
+  {#if sheetWriteUnconfirmedIssue}<p class="error" role="alert">{writeIssueText(sheetWriteUnconfirmedIssue, language)}</p>{/if}
   {#if notice}<p class="success" role="status">{notice}</p>{/if}
 
   {#if mode !== "execute" && sources}
@@ -335,7 +340,7 @@
         {:else}<p class="muted">{copy.noEligibleClaims}</p>{/if}
         {#if canEdit}
           <div class="toolbar">
-            <button type="button" disabled={busy || !preview.rows.length || includeUnpublished} onclick={writeSheet}>{copy.writeSheet}</button>
+            <button type="button" disabled={busy || sheetWriteUnconfirmed || !preview.rows.length || includeUnpublished} onclick={writeSheet}>{copy.writeSheet}</button>
           </div>
           {#if liquidation && approvals.length}
             <form class="fields" onsubmit={createBatch}>

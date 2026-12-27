@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { writeIssueText, type WriteIssue } from "../lib/write-issue";
+  import { WORKBOOK_WRITE_ARCHIVED } from "@surreal-ck/shared/workbook-entity-lifecycle";
   import { modalDialog } from "../lib/modal-dialog";
   import { creditorSubjectTypeIssue } from "../lib/i18n/claims-import";
   import { editorCatalog } from "../lib/i18n/editor";
@@ -33,7 +35,7 @@
       sheet: ParsedXlsxSheet,
       batch?: { id: string; sheetName: string },
       mappings?: TemplateImportMapping[],
-    ) => Promise<{ importedCount: number; skippedCount: number; outcomeUnknownCount?: number }>;
+    ) => Promise<{ importedCount: number; skippedCount: number; outcomeUnknownCount?: number; writeIssue?: WriteIssue }>;
   };
 
   let {
@@ -93,7 +95,10 @@
     existingTargetOrder: initialExistingTargets.map((target) => target.id),
     importNewWorkbook: async ({ workbookName, sheets, batch }) => {
       const imported = await workbooksStore.importXlsxWorkbook({ workbookName, sheets, batch });
-      if (!imported) throw new Error(workbooksStore.importError ?? $editorCatalog.messages.xlsxImportFailed);
+      if (!imported) {
+        if (workbooksStore.writeIssue?.code === "workbook-archived") throw { code: WORKBOOK_WRITE_ARCHIVED };
+        throw new Error(workbooksStore.importError ?? $editorCatalog.messages.xlsxImportFailed);
+      }
       return { workbookId: imported.workbook.id, sheets: imported.sheets };
     },
     importExistingSheet: async ({ sheet, targetSheetId, batch }) => {
@@ -292,18 +297,19 @@
           <div><strong>{view.summary.importedCount}</strong><span>{$editorCatalog.messages.xlsxSuccessfulRecords}</span></div>
           <div><strong>{view.summary.skippedCount}</strong><span>{$editorCatalog.messages.xlsxSkippedRecords}</span></div>
           <div><strong>{view.summary.successfulSheetCount}</strong><span>{$editorCatalog.messages.xlsxSuccessfulSheets}</span></div>
+          {#if view.summary.outcomeUnknownSheetCount}<div><strong>{view.summary.outcomeUnknownSheetCount}</strong><span>{copy.xlsxOutcomeUnknown}</span></div>{/if}
         </div>
         <section><h3>{$editorCatalog.messages.xlsxResultsBySheet}</h3><ul class="results">
           {#each view.results as item}
             <li class:item-failed={item.status === "failed"}>
               <strong>{item.sheetName}</strong>
-              <span>{item.status === "success" ? copy.xlsxSheetResult(item.importedCount, item.skippedCount)
+              <span>{item.writeIssue ? writeIssueText(item.writeIssue, $editorCatalog.language) : item.status === "success" ? copy.xlsxSheetResult(item.importedCount, item.skippedCount)
                 : !english ? item.error ?? copy.xlsxIgnored
                 : item.status === "outcome-unknown" ? copy.xlsxOutcomeUnknown
                 : item.status === "failed" ? copy.importFailed : copy.xlsxIgnored}</span>
               {#if item.rejected?.length}
                 <ul class="rejections">{#each item.rejected as rejected}<li>{copy.xlsxSourceRowPrefix} {rejected.rowNumber} {copy.xlsxSourceRowSuffix} {rejectedFieldLabel(item.sheetName, rejected.field)}{english ? `: ${creditorSubjectTypeIssue(rejected.reason, "en") ?? copy.importFailed}` : `：${creditorSubjectTypeIssue(rejected.reason, "zh") ?? rejected.reason}`}</li>{/each}</ul>
-                {#if item.rejected.some((row) => row.sourceCells)}
+                {#if item.status !== "outcome-unknown" && item.rejected.some((row) => row.sourceCells)}
                   <button class="download" type="button" onclick={() => downloadRejected(item.sheetName)}>{$editorCatalog.messages.xlsxDownloadRejected}</button>
                 {/if}
               {/if}

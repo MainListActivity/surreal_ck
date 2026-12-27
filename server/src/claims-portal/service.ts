@@ -1,3 +1,4 @@
+import { isWorkbookWriteArchived, isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_ARCHIVED, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { paperIntake } from "./paper";
 import { DateTime, isRetryableConflict, RecordId, StringRecordId } from "surrealdb";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
@@ -1339,6 +1340,8 @@ export class ClaimsPortalService {
       },
     ).catch((cause: unknown) => {
       if (isRetryableConflict(cause)) throw changed();
+      if (isWorkbookWriteArchived(cause)) throw new HttpError(409, WORKBOOK_WRITE_ARCHIVED, "当前无法保存申报，请保留填写内容并联系提供链接的管理员。");
+      if (isWriteOutcomeUnconfirmed(cause)) throw new HttpError(503, WORKBOOK_WRITE_UNCONFIRMED, "申报保存结果待核对，请勿重复提交。");
       throw cause;
     });
     const updated = firstRow<SubmissionRow>(result);

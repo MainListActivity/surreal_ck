@@ -283,6 +283,8 @@ describe("claims-multidim-sync 纯逻辑", () => {
 
   test("无 claim_decision 同步不覆盖既有手工 voting_weight；有 decision 排除劣后", async () => {
     const queries: Array<{ sql: string; vars?: Record<string, unknown> }> = [];
+    let writeFailure: string | undefined;
+    let attempted = 0;
     const conn: Pick<SurrealConn, "query"> = {
       async query<T>(sql: string, vars?: Record<string, unknown>): Promise<T[]> {
         queries.push({ sql, vars });
@@ -317,6 +319,11 @@ describe("claims-multidim-sync 纯逻辑", () => {
         }
         if (sql.includes("FROM type::table")) {
           return [{ id: "ent_cred_1:manual1", identity_number: "NO_DECISION", identity_type: "身份证", voting_weight: 888 }] as T[];
+        }
+        if (sql.startsWith("UPSERT $target")) {
+          attempted++;
+          if (writeFailure && attempted === 2) throw { code: writeFailure };
+          return [{ id: vars?.target }] as T[];
         }
         return [] as T[];
       },
@@ -357,6 +364,14 @@ describe("claims-multidim-sync 纯逻辑", () => {
     expect((upserts[0]!.vars!.data as Record<string, unknown>).voting_weight).toBeUndefined();
     expect(String(upserts[0]!.vars!.target)).toBe("ent_cred_1:manual1");
     expect((upserts[1]!.vars!.data as Record<string, unknown>).voting_weight).toBe(300);
+    for (const code of ["workbook-write-archived", "workbook-write-unconfirmed"]) {
+      attempted = 0;
+      writeFailure = code;
+      await expect(syncClaimsToMultidimSheets(conn, { rows: [rowNoDecision, rowWithSubordinated] })).rejects.toMatchObject({
+        issue: { code: code.endsWith("archived") ? "workbook-archived" : "unconfirmed", savedRows: 1 },
+      });
+      expect(attempted).toBe(2);
+    }
   });
 
   test("配额预检命中表/字段上限时提前阻断并给出中文缺口提示", async () => {

@@ -10,7 +10,7 @@
  */
 
 import type { SurrealTransaction } from "surrealdb";
-import { StringRecordId, Table } from "surrealdb";
+import { RecordId, StringRecordId, Table, TextCodec } from "surrealdb";
 import {
   changedProposalValues,
   coerceGridFieldValue,
@@ -55,6 +55,18 @@ function firstRows<T>(result: unknown): T[] {
   const first = result[0];
   if (Array.isArray(first)) return first as T[];
   return first !== null && typeof first === "object" ? [first as T] : [];
+}
+
+function receiptId(value: unknown): RecordId | null {
+  if (value instanceof RecordId) return value;
+  if (typeof value !== "string" && !(value instanceof StringRecordId)) return null;
+  try { return TextCodec.parseRecordId(String(value)); } catch { return null; }
+}
+
+function refusedReceipt(): never {
+  // Inside the transaction: absence of a valid row receipt is a failure,
+  // never a decision to consume the proposal and report success.
+  throw new HttpError(409, "chat-write-receipt-missing", "未保存：无法确认业务记录回执。请刷新核对。");
 }
 
 function isLikelyRecordId(value: unknown): value is string {
@@ -151,6 +163,7 @@ export async function writeProposalValues(
       { table: new Table(tableName), content: { ...omitNullishSurrealFields(prepared), ...source } },
     ));
     const created = rows[0];
+    if (rows.length !== 1 || receiptId(created?.id)?.table.name !== tableName) refusedReceipt();
     return {
       written: prepared,
       created: true,
@@ -172,7 +185,12 @@ export async function writeProposalValues(
   if (Object.keys(changed).length === 0) {
     return { written: {}, created: false };
   }
-  await tx.query("UPDATE $record MERGE $patch;", { record: recordId, patch: { ...mapNullsToSurrealNone(changed), ...source } });
+  const updated = firstRows<RecordRow>(await tx.query("UPDATE $record MERGE $patch RETURN AFTER;", {
+    record: recordId, patch: { ...mapNullsToSurrealNone(changed), ...source },
+  }));
+  const previousId = receiptId(existing[0].id);
+  const returnedId = receiptId(updated[0]?.id);
+  if (updated.length !== 1 || !previousId || !returnedId || !previousId.equals(returnedId)) refusedReceipt();
   return { written: changed, created: false };
 }
 

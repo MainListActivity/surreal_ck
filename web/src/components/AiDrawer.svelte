@@ -740,7 +740,7 @@
                     finish={finishResearchFor(pending.messageId, pending.suspendKey)}
                   />
                 {:else if pending.proposal}
-                  {#key pending.writeCommitted}
+                  {#key `${pending.writeCommitted ?? false}:${pending.writeUnconfirmed ?? false}`}
                     <RowPatchCard
                       proposal={pending.proposal}
                       fieldLabels={buildProposalFieldLabels(pending.proposal, editorStore, copy)}
@@ -749,6 +749,7 @@
                       messageId={pending.messageId}
                       suspendKey={pending.suspendKey}
                       initiallyCommitted={pending.writeCommitted}
+                      initiallyUnconfirmed={pending.writeUnconfirmed}
                       resume={(decision) => session.resumeWrite(pending.messageId, decision.kind, pending.suspendKey)}
                     />
                   {/key}

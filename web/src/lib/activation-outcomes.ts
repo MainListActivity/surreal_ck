@@ -1,3 +1,4 @@
+import { isRecordWriteActivityVerb } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import type { ActivationSummaryV2 } from "@surreal-ck/shared";
 import type { DateTime } from "surrealdb";
 import { recordIdString, recordIdStrings } from "./record-id";
@@ -53,7 +54,7 @@ export async function loadActivationEvidence(conn: SurrealConn): Promise<Activat
     loadEvidenceGroup(async () => (await conn.query<StoredFinding>("SELECT id, workbook, run_history, status FROM data_check_finding")).map((row) => ({ id: recordIdString(row.id) ?? "", workbookId: recordIdString(row.workbook) ?? "", runHistory: recordIds(row.run_history), status: String(row.status ?? "") }))),
     loadEvidenceGroup(async () => (await conn.query<StoredAssignment>("SELECT id, findings, assignee, reviewer, status, reviewed_at FROM finding_assignment")).map((row) => ({ id: recordIdString(row.id) ?? "", findingIds: recordIds(row.findings), assigneeId: recordIdString(row.assignee) ?? "", reviewerId: recordIdString(row.reviewer) ?? "", status: String(row.status ?? ""), reviewedAt: dateTimeIso(row.reviewed_at) }))),
     loadEvidenceGroup(async () => (await conn.query<StoredAssignmentEvent>("SELECT assignment, actor, kind FROM finding_assignment_event WHERE actor.kind = 'human'")).map((row) => ({ assignmentId: recordIdString(row.assignment) ?? "", actorId: recordIdString(row.actor) ?? "", kind: String(row.kind ?? "") }))),
-    loadEvidenceGroup(async () => (await conn.query<StoredActivity>("SELECT verb, created_at FROM activity_event WHERE verb = 'record.write'")).map((row) => ({ verb: String(row.verb ?? ""), createdAt: dateTimeIso(row.created_at) ?? "" }))),
+    loadEvidenceGroup(async () => (await conn.query<StoredActivity>("SELECT verb, created_at FROM activity_event WHERE verb IN ['record.write', 'record.create', 'record.update']")).map((row) => ({ verb: String(row.verb ?? ""), createdAt: dateTimeIso(row.created_at) ?? "" }))),
   ]);
   return { users, workbooks, imports, importRows, runs, findings, assignments, assignmentEvents, activities };
 }
@@ -190,6 +191,7 @@ export function calculateActivationSummaryV2(
   const windowEndedAt = firstImportAt ? addLocalDaysIso(new Date(firstImportAt), 14, timeZone) : null;
   const nextWeekEvent = firstImportAt && evidence.activities.available
     ? evidence.activities.rows.filter((event) => {
+      if (!isRecordWriteActivityVerb(event.verb)) return false;
       const day = localDaySerial(new Date(event.createdAt), timeZone) - localDaySerial(new Date(firstImportAt), timeZone);
       return day >= 7 && day <= 13;
     }).sort((left, right) => left.createdAt.localeCompare(right.createdAt))[0] ?? null
@@ -253,7 +255,7 @@ export function calculateActivationSummaryV2(
         windowStartedAt,
         windowEndedAt,
         evidenceAt: nextWeekEvent?.createdAt ?? null,
-        source: "activity_event(record.write), local calendar day 7-13",
+        source: "activity_event(record.write/create/update), local calendar day 7-13",
         definition: "窗口：首次成功导入完成后的本地自然日第 7 至 13 日。存在真实业务记录新增或修改",
       },
     },

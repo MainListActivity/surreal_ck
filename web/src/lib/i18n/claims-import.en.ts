@@ -49,6 +49,7 @@ export const claimsImportEn = {
   invalidSubjectType: "Enter Organization or Person (also accepts Enterprise, Individual or Natural person).",
   rejectedRow: "Check the value against the field requirements.",
   importSummary: (imported: number, rejected: number) => `Imported ${imported} ${imported === 1 ? "row" : "rows"} · ${rejected} validation ${rejected === 1 ? "error" : "errors"}`,
+  writeOutcomeSummary: (refused: number, unknown: number, notSubmitted: number) => `Refused: ${refused} · Unconfirmed: ${unknown} · Not submitted: ${notSubmitted} rows`,
   partialHint: "Successful rows have been saved, but this import is incomplete. Correct the rejected rows and import them separately; do not import the successful rows again.",
   fieldLabels: {
     subject_type: "Creditor type", name: "Name", identity_code: "Unique ID",

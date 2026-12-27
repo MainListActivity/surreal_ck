@@ -12,6 +12,7 @@ import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { readdirSync } from "node:fs";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Surreal } from "surrealdb";
+import { buildRosterXlsx, importCreditorRoster } from "./claims-excel-import";
 import { openDataTableRuntime } from "./data-table-runtime";
 import { loadFullRecordHistory, loadRecordHistory } from "./record-history";
 import { monitorWorkbookLifecycle, type WorkbookLifecycle } from "./workbook-lifecycle";
@@ -257,6 +258,35 @@ describe("工作簿表单元格保存 · 真实 fork", () => {
     }
   }, 25_000);
 
+
+  local("normal import retains confirmed row receipts and pauses on a lost acknowledgement", async () => {
+    const source = await buildRosterXlsx([
+      ["个人", "合成一", "SYN-OUTCOME-ONE", "", ""],
+      ["个人", "合成二", "SYN-OUTCOME-TWO", "", ""],
+      ["个人", "合成三", "SYN-OUTCOME-THREE", "", ""],
+    ]);
+    let submitted = 0;
+    const conn = { ...conns.admin, createRecord: (async (table, values, id) => {
+      submitted++;
+      const row = await conns.admin.createRecord(table, values, id);
+      // Only the synthetic caller acknowledgement is interrupted. The
+      // underlying normal operation has really committed in the local DB.
+      if (submitted === 2) throw { code: "workbook-write-unconfirmed" };
+      return row;
+    }) as SurrealConn["createRecord"] };
+    const result = await importCreditorRoster(conn, source, {
+      ensureWorkbook: async () => { throw new Error("halted import must not make another write"); },
+    });
+    expect(result.importedCount).toBe(1);
+    expect(result.outcomeUnknownCount).toBe(1);
+    expect(submitted).toBe(2);
+    expect(result.rejected.map(row => row.writeIssue?.code)).toEqual(["unconfirmed", "not-submitted"]);
+    const rows = await conns.admin.query<{identity_code: string}>(
+      "SELECT identity_code FROM creditor_roster WHERE identity_code INSIDE $codes ORDER BY identity_code",
+      { codes: ["SYN-OUTCOME-ONE", "SYN-OUTCOME-TWO", "SYN-OUTCOME-THREE"] },
+    );
+    expect(rows.map(row => row.identity_code)).toEqual(["SYN-OUTCOME-ONE", "SYN-OUTCOME-TWO"]);
+  }, 30_000);
 
   local("两人改同一格：后写者收到冲突且不覆盖；确认后可以覆盖", async () => {
     const first = await open(conns.admin, LEDGER);

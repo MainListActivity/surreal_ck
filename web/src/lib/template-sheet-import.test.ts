@@ -186,3 +186,24 @@ test("通用模板入口只给真实名册自动识别英文官方五列，冲�
   const customCollision = [...targets, { tableName: "creditor_roster", column: { key: "custom_name", label: "Name", fieldType: "text" as const } }];
   expect(mapCsvHeadersToTemplateFields(["Name", "Unique ID"], customCollision).map(m => m.targetKey)).toEqual([null, "identity_code"]);
 });
+
+test("原始CSV批次未知时保留已确认计数和源行，不重复发送", async () => {
+  const parsed = parseCsvImport("Name\nA\nB\nC", "fixture.csv");
+  let calls = 0;
+  const controller = createTemplateSheetImportController({
+    parsed, targets: [{ column: { key: "name", label: "Name", fieldType: "text" } }],
+    async importRows() {
+      calls++;
+      return { importedCount: 1, outcomeUnknownCount: 1, writeIssue: { code: "unconfirmed" },
+        rejected: [{ rowNumber: 3, field: "", reason: "pending", sourceCells: ["B"] },
+                   { rowNumber: 4, field: "", reason: "not submitted", sourceCells: ["C"] }] };
+    },
+  });
+  await controller.importAll();
+  expect(controller.snapshot.importedCount).toBe(1);
+  expect(controller.snapshot.outcomeUnknownCount).toBe(1);
+  expect(controller.snapshot.rejected.map(row => row.sourceCells)).toEqual([["B"],["C"]]);
+  await controller.retryRejected();
+  await controller.importAll();
+  expect(calls).toBe(1);
+});

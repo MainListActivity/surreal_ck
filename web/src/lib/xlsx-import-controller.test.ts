@@ -305,3 +305,25 @@ test("映射到已有表时有未确认行，只展示已核实数量，不得�
   await controller.confirm();
   expect(calls).toBe(1);
 });
+
+test("正常映射导入未确认时后续表不再发送，显示已核实的数量", async () => {
+  const calls: string[] = [];
+  const controller = createXlsxImportController({
+    parsed,
+    importNewWorkbook: async () => ({ workbookId: "workbook:fixture", sheets: [{ sheetName: "事项", importedCount: 2, skippedCount: 0 }] }),
+    importExistingSheet: async ({sheet}) => {
+      calls.push(sheet.name);
+      return { importedCount: 0, skippedCount: 0, outcomeUnknownCount: 1, writeIssue: { code: "unconfirmed" } };
+    },
+  });
+  controller.setAction("材料",{kind:"map-existing",targetSheetId:"sheet:evidence"});
+  controller.setAction("待办",{kind:"map-existing",targetSheetId:"sheet:tasks"});
+  await controller.confirm();
+  await controller.confirm();
+  expect(calls).toEqual(["材料"]);
+  expect(controller.snapshot.summary.importedCount).toBe(2);
+  expect(controller.snapshot.summary.outcomeUnknownSheetCount).toBe(1);
+  expect(controller.snapshot.summary.ignoredSheetCount).toBe(1);
+  expect(controller.snapshot.results[1]).toMatchObject({status:"outcome-unknown",writeIssue:{code:"unconfirmed"}});
+  expect(controller.snapshot.results[2]).toMatchObject({status:"failed",writeIssue:{code:"not-submitted"}});
+});

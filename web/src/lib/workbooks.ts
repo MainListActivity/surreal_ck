@@ -1,3 +1,4 @@
+import { isWriteOutcomeUnconfirmed } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { createWorkbookList, recordToWorkbook } from "./workbook-list";
 export { filterWorkbooksByQuery } from "./workbook-list";
 import { editorRuntime } from "./i18n/editor-runtime";
@@ -674,7 +675,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
       if (deps.getConn() !== original || original.status !== "connected") return null;
       const [row] = await original.query<Record<string, unknown>>("SELECT * FROM $wb", { wb: toRecordId(id) });
       // 原工作簿与所有导入记录同一事务提交；原 ID 存在即可证实这一轮提交。
-      if (!row?.id || deps.getConn() !== original) return null;
+      if (!row?.id || !recordIdentityEquals(row.id, id) || deps.getConn() !== original) return null;
       state.importError = null;
       state.writeIssue = null;
       return rememberWorkbook(recordToWorkbook(row));
@@ -724,7 +725,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
           submitted = true;
           await attempt.query(sql, bindings);
         } catch (err) {
-          if (errorScope !== "importError" || !submitted || !isImportWriteUnconfirmed(err)) throw err;
+          if (errorScope !== "importError" || !submitted || !(isImportWriteUnconfirmed(err) || isWriteOutcomeUnconfirmed(err))) throw err;
           // 回包丢失时保留 LIVE 暂停，直到原事务被核实或只读核对超时。
           // 否则重连先订阅，迟来的 COMMIT 仍可能把这个标签页冲掉。
           const check = importCheck(attempt, workbookId);

@@ -51,6 +51,7 @@ export const claimsImportZh = {
   invalidSubjectType: "主体类型请填写「企业」或「个人」（也接受「自然人」）",
   rejectedRow: "该字段未通过导入校验，请检查数据",
   importSummary: (imported: number, rejected: number) => rejected === 0 ? `成功导入 ${imported} 行` : `成功 ${imported} 行，拒绝 ${rejected} 行。`,
+  writeOutcomeSummary: (refused: number, unknown: number, notSubmitted: number) => `写入拒绝 ${refused} 行 · 结果待核对 ${unknown} 行 · 未提交 ${notSubmitted} 行`,
   partialHint: "成功的行已写入，导入尚未全部完成。请修正被拒绝的行后单独补充导入，不要重复导入已成功的行。",
   fieldLabels: ROSTER_LEDGER_LABELS,
 };

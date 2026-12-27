@@ -27,10 +27,11 @@
     /** 本次暂停的键；缺席（老事件）时回落到浏览器直写，卡片显式提示。 */
     suspendKey?: string;
     initiallyCommitted?: boolean;
+    initiallyUnconfirmed?: boolean;
     resume: (decision: RowPatchResumeDecision) => Promise<void>;
   };
 
-  let { proposal, targetLabel, fieldLabels, session, messageId, suspendKey, initiallyCommitted, resume }: Props = $props();
+  let { proposal, targetLabel, fieldLabels, session, messageId, suspendKey, initiallyCommitted, initiallyUnconfirmed, resume }: Props = $props();
 
   /**
    * PG-1：确认写走服务端受栅栏端点，写与「消费该 suspend」同一事务原子完成。
@@ -51,6 +52,7 @@
   const card = createRowPatchCard({
     proposal,
     initiallyCommitted,
+    initiallyUnconfirmed,
     write: (values) => fencedWrite(values),
     resume: (decision) => resume(decision),
     onChange(next) {
@@ -66,6 +68,7 @@
   // stale = 服务端已具名拒绝（该 suspend 已被另一实例消费，或 run 已终态）：本次零写入是
   // 预期结果，按已处理终态呈现，而不是错误——否则用户会对一块永远成功的按钮反复重试。
   const stale = $derived(cardState.status === "stale");
+  const unconfirmed = $derived(cardState.status === "unconfirmed");
 
   const confidenceLabel: Record<string, string> = $derived({
     high: copy.highConfidence,
@@ -89,7 +92,7 @@
             <input
               type="checkbox"
               checked={field.accepted}
-              disabled={busy || cardState.writeCommitted}
+              disabled={busy || cardState.writeCommitted || unconfirmed}
               onchange={(event) => card.setAccepted(i, event.currentTarget.checked)}
             />
             <span class="field-name">{fieldLabels?.get(field.field) ?? field.field}</span>
@@ -110,7 +113,7 @@
     <p class="write-error" class:stale-note={stale} role={stale ? "status" : "alert"}>{aiRuntimeMessage(cardState.error, copy, copy.proposalFailed)}</p>
   {/if}
 
-  {#if stale}
+  {#if stale || unconfirmed}
     <!-- 无按钮：重试在服务端语义上不可能成功（该 suspend 已消费 / run 已终态）。 -->
   {:else}
     <footer>

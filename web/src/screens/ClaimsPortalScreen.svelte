@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
   import { withBeijingZone } from "../lib/beijing-time-display";
   import { getWebRuntimeConfig } from "../runtime-config";
   import { checkQuotaResponse } from "../lib/quota/rejection";
@@ -162,6 +163,7 @@
   const effectiveIsPastFilingDeadline = $derived(!!effectiveFilingDeadline && (activeStatus?.isPastFilingDeadline === true
     || formatClaimPortalTime(new Date(now).toISOString()).slice(0, 10) > effectiveFilingDeadline));
   let busy = $state(false);
+  let submissionUnconfirmed = $state(false);
   type LocalError = "networkError" | "interestInvalid" | "filingMissing" | "tabSaveFailed" | "tooLarge" | "uploadInterrupted";
   let error = $state<ClaimsPortalHttpError | LocalError | null>(null);
   let validationDetail = $state<string>();
@@ -692,9 +694,19 @@
     return { claim_items: claimItems, ...totals, ...parsed.fields, statement: statement.trim() || null };
   }
 
+  function hasWriteReceipt(value: ClaimPortalSubmission | null | undefined, submitted: boolean) {
+    return !!value?.id && typeof value.updatedAt === "string" && value.updatedAt.length > 0 &&
+      (!submission?.id || submission.id === value.id) && (!submitted || !!value.submittedAt);
+  }
+
+  function markSubmissionUnconfirmed() {
+    submissionUnconfirmed = true;
+    error = { status: 503, code: WORKBOOK_WRITE_UNCONFIRMED };
+  }
+
   async function saveDraft() {
     now = Date.now();
-    if (formLocked) return;
+    if (formLocked || submissionUnconfirmed) return;
     error = null;
     feedback = null;
     if (editing) {
@@ -724,16 +736,18 @@
       });
       if (!res.ok) {
         error = await readError(res);
+        if (res.status >= 500 || res.status === 408 || (typeof error === "object" && error?.code === WORKBOOK_WRITE_UNCONFIRMED)) markSubmissionUnconfirmed();
         return;
       }
       const body = await res.json() as { submission: ClaimPortalSubmission; announcement?: CreditorAnnouncementSummary | null };
+      if (!hasWriteReceipt(body?.submission, false)) { markSubmissionUnconfirmed(); return; }
       applyAnnouncementContext(body);
       submission = body.submission;
       captureSavedSnapshot();
       clearTabDrafts();
       feedback = { kind: "draftSaved", at: submission.updatedAt };
     } catch {
-      error = "networkError";
+      markSubmissionUnconfirmed();
     } finally {
       busy = false;
     }
@@ -819,7 +833,7 @@
 
   async function submitClaim() {
     now = Date.now();
-    if (formLocked || writeBlocked || (lateNoticeRequired && !lateSupplementAcknowledged)) return;
+    if (formLocked || submissionUnconfirmed || writeBlocked || (lateNoticeRequired && !lateSupplementAcknowledged)) return;
     const payload = draftPayload();
     if (!payload) return;
     busy = true;
@@ -833,19 +847,22 @@
       });
       if (!res.ok) {
         error = await readError(res);
+        if (res.status >= 500 || res.status === 408 || (typeof error === "object" && error?.code === WORKBOOK_WRITE_UNCONFIRMED)) markSubmissionUnconfirmed();
         return;
       }
       const body = await res.json() as { submission: ClaimPortalSubmission; announcement?: CreditorAnnouncementSummary | null };
+      if (!hasWriteReceipt(body?.submission, true)) { markSubmissionUnconfirmed(); return; }
       applyAnnouncementContext(body);
-      clearTabDrafts();
       submission = body.submission;
       feedback = { kind: editing ? "filingUpdated" : "filingSubmitted", at: submission.updatedAt };
       editing = false;
       fillForm(submission);
       captureSavedSnapshot();
-      await loadSubmission();
+      clearTabDrafts();
+      // The response already confirmed the save; a subsequent read does not undo it.
+      await loadSubmission().catch(() => { error = "networkError"; return false; });
     } catch {
-      error = "networkError";
+      markSubmissionUnconfirmed();
     } finally {
       resetWrite();
       busy = false;
@@ -1259,8 +1276,11 @@
           {#if editing}
             <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={cancelEdit}>{portalCopy.cancelAmend}</button>
           {/if}
-          <button type="button" class="secondary" disabled={formLocked} onclick={() => void saveDraft()}>{portalCopy.saveDraft}</button>
-          <button type="button" class="primary" disabled={formLocked || writeBlocked || (lateNoticeRequired && !lateSupplementAcknowledged)} onclick={() => void submitClaim()}>
+          {#if submissionUnconfirmed}
+            <button type="button" class="secondary" disabled={refreshBusy} onclick={() => void refreshVerificationPage()}>{portalCopy.checkWriteOutcome}</button>
+          {/if}
+          <button type="button" class="secondary" disabled={formLocked || submissionUnconfirmed} onclick={() => void saveDraft()}>{portalCopy.saveDraft}</button>
+          <button type="button" class="primary" disabled={formLocked || submissionUnconfirmed || writeBlocked || (lateNoticeRequired && !lateSupplementAcknowledged)} onclick={() => void submitClaim()}>
             {editing ? portalCopy.resubmit : portalCopy.submit}
           </button>
         </div>

@@ -1286,3 +1286,53 @@ base("私有版默认关闭：不加载任何外站，表单及受保护的后�
   expect(await (await request.get(fixturePath + "/siteverify")).json()).toEqual({ requests: 0 });
   expect([...outside]).toEqual([]);
 });
+
+for (const locale of ["zh", "en"] as const) {
+  test(`ordinary filing keeps input and verifies an interrupted save (${locale})`, async ({ page, portal, context, baseURL }) => {
+    await context.addCookies([{ name: "mp_lang", value: locale, url: baseURL! }]);
+    await openPortal(page, portal, locale);
+    const title = page.getByLabel(locale === "zh" ? "债权名称（合同或事由）" : "Claim name (contract or basis)");
+    const principal = page.getByLabel(locale === "zh" ? /本金（元，纯利息/u : /^Principal \(/u);
+    const save = page.getByRole("button", { name: locale === "zh" ? "保存草稿" : "Save draft", exact: true });
+    await title.fill("Synthetic filing receipt");
+    await principal.fill("1250.50");
+    const path = `${portal.apiPath}/submission`;
+    const before = await records(page);
+    let refused = 0;
+    await page.route(path, async route => {
+      if (route.request().method() !== "PUT") return route.continue();
+      refused++;
+      await route.fulfill({ status: 409, json: { error: { code: "workbook-write-archived" } } });
+    });
+    expect((await responseFor(page, "PUT", path, () => save.click())).status()).toBe(409);
+    await expect(page.getByText(locale === "zh" ? /当前无法保存申报/u : /Your filing could not be saved/u)).toBeVisible();
+    await expect(title).toHaveValue("Synthetic filing receipt");
+    await expect(save).toBeEnabled();
+    expect(refused).toBe(1);
+    expect(await records(page)).toEqual(before);
+    await page.unroute(path);
+
+    let submitted = 0;
+    await page.route(path, async route => {
+      if (route.request().method() !== "PUT") return route.continue();
+      submitted++;
+      const committed = await route.fetch();
+      expect(committed.status()).toBe(200);
+      await route.fulfill({ status: 503, json: { error: { code: "workbook-write-unconfirmed" } } });
+    });
+    expect((await responseFor(page, "PUT", path, () => save.click())).status()).toBe(503);
+    await expect(page.getByText(locale === "zh" ? /申报保存结果尚未确认/u : /The filing save is not confirmed/u)).toBeVisible();
+    await expect(title).toHaveValue("Synthetic filing receipt");
+    await expect(save).toBeDisabled();
+    const confirmedRows = await records(page);
+    expect(confirmedRows.submissions).toHaveLength(1);
+    expect(confirmedRows.submissions[0]).toMatchObject({ status: "draft", principal: 1250.5 });
+    await page.unroute(path);
+    const check = page.getByRole("button", { name: locale === "zh" ? "刷新核对结果" : "Refresh and check", exact: true });
+    page.once("dialog", dialog => void dialog.accept());
+    expect((await responseFor(page, "GET", path, () => check.click())).status()).toBe(200);
+    await expect(title).toHaveValue("Synthetic filing receipt");
+    expect(submitted).toBe(1);
+    expect(await records(page)).toEqual(confirmedRows);
+  });
+}

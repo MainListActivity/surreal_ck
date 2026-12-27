@@ -74,7 +74,7 @@ function fakeSessions() {
               row.status = "committed";
               row.result = params.result;
             }
-            return [[]];
+            return [row ? [row] : []];
           }
           if (sql.includes("UPSERT employee_window")) {
             // 员工级互斥（UPSERT CAS）：lease 未到期且被占 → WHERE 落空返回空（判负）；
