@@ -361,3 +361,14 @@ fn files_navigation_uses_the_live_transfer_state() -> Result<(), String> {
     app.press("消息")?;
     app.wait_for(SEARCH)
 }
+
+#[test]
+fn resizing_the_live_editor_preserves_offline_draft() -> Result<(), String> {
+    let mut app = collaboration(1366., 900.)?;
+    app.type_text("text:输入消息，Enter 发送", "离线草稿")?;
+    app.press("切换输入框大小")?;
+    app.press("切换输入框大小")?;
+    app.wait(std::time::Duration::from_millis(310))?;
+    assert!(app.press("发送消息").is_err());
+    app.wait_for("离线草稿")
+}

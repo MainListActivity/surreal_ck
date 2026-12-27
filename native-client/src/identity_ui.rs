@@ -2397,7 +2397,6 @@ mod enterprise_chat {
                 move || state.get().chat.peer.is_some(),
                 move || {
                     let submit = commands.clone();
-                    let enter = commands.clone();
                     let retry = commands.clone();
                     view()
                         .gap_2()
@@ -2543,37 +2542,18 @@ mod enterprise_chat {
                             .estimated_item_size(px(67.0))
                             .h(px(245.0)),
                         )
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    nsh_base::input()
-                                        .value(move || state.get().chat.draft)
-                                        .on_change(move |value: &str| {
-                                            state.update(|s| s.chat.draft = value.to_owned())
-                                        })
-                                        .on_submit(move |_: &str| {
-                                            submit_message(state, &enter, None)
-                                        })
-                                        .placeholder(first_screen::COMPOSER_PLACEHOLDER)
-                                        .flex_1()
-                                        .p_2()
-                                        .border_1(),
-                                )
-                                .child(ui::action(
-                                    "发送消息",
-                                    move || {
-                                        let s = state.get();
-                                        s.chat.phase != ChatPhase::Connected
-                                            || s.chat.busy
-                                            || s.chat.draft.trim().is_empty()
-                                            || s.chat.draft.len() > MAX_TEXT_BYTES
-                                    },
-                                    move || submit_message(state, &submit, None),
-                                )),
-                        )
+                        .child(ui::composer(
+                            move || state.get().chat.draft,
+                            move |value| state.update(|s| s.chat.draft = value.to_owned()),
+                            move || {
+                                let s = state.get();
+                                s.chat.phase != ChatPhase::Connected
+                                    || s.chat.busy
+                                    || s.chat.draft.trim().is_empty()
+                                    || s.chat.draft.len() > MAX_TEXT_BYTES
+                            },
+                            move || submit_message(state, &submit, None),
+                        ))
                 },
             ))
     }

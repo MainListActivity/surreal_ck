@@ -78,10 +78,9 @@ pub fn search_field(value: Signal<String>, placeholder: &'static str) -> impl In
         .items_center()
         .gap_2()
         .px_3()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().card)
+        .h(px(39.))
+        .rounded(px(11.))
+        .bg(move || theme().muted)
         .child(Icon::Search.view(MUTED, 16.0))
         .child(
             input()
@@ -108,22 +107,105 @@ pub fn brand_mark(size: f32) -> impl IntoElement {
     crate::motion::cat(size)
 }
 
-/// 消息输入框：回车即提交，保证仅用键盘即可发送。
+/// Direct and workspace chats share one editor. Both keyboard and button
+/// submissions use the same live-session checks.
 pub fn composer(
-    value: Signal<String>,
-    placeholder: &'static str,
-    submit: impl Fn() + 'static,
+    value: impl Fn() -> String + 'static,
+    change: impl Fn(&str) + 'static,
+    disabled: impl Fn() -> bool + 'static,
+    send: impl Fn() + 'static,
 ) -> impl IntoElement {
-    input()
-        .value(move || value.get())
-        .on_change(move |s: &str| value.set(s.to_owned()))
-        .on_submit(move |_: &str| submit())
-        .placeholder(placeholder)
-        .flex_1()
-        .px_2()
-        .py_2()
-        .text_color(move || theme().foreground)
-        .text_size(px(15.0))
+    let expanded = signal(false);
+    let amount = signal(0f32);
+    let generation = signal(0u64);
+    let disabled = Rc::new(disabled);
+    let gate = disabled.clone();
+    let submit = Rc::new(move || {
+        if !gate() {
+            send()
+        }
+    });
+    let enter = submit.clone();
+    view()
+        .p_3()
+        .gap_2()
+        .rounded(px(18.))
+        .border_1()
+        .border_color(move || theme().input)
+        .bg(move || theme().card)
+        .shadow_sm()
+        .child(
+            view()
+                .flex_row()
+                .h(move || {
+                    let h = window().height.0;
+                    let small = (h * 0.065).clamp(46., 78.);
+                    px(small + (h * 0.35 - small) * amount.get())
+                })
+                .child(
+                    input()
+                        .multiline(true)
+                        .submit_behavior(SubmitBehavior::Submit)
+                        .value(value)
+                        .on_change(change)
+                        .on_submit(move |_: &str| enter())
+                        .placeholder(crate::first_screen::COMPOSER_PLACEHOLDER)
+                        .flex_1()
+                        .text_color(move || theme().foreground)
+                        .text_size(px(15.)),
+                )
+                .child(
+                    button()
+                        .accessibility_label("切换输入框大小")
+                        .self_start()
+                        .p_1()
+                        .on_press(move || {
+                            expanded.update(|v| *v = !*v);
+                            generation.update(|id| *id += 1);
+                            let id = generation.get_untracked();
+                            let from = amount.get_untracked();
+                            let to = if expanded.get_untracked() { 1. } else { 0. };
+                            crate::motion::tween(260., move |t| {
+                                if id != generation.get_untracked() {
+                                    return false;
+                                }
+                                amount.set(from + (to - from) * t * t * (3. - 2. * t));
+                                true
+                            });
+                        })
+                        .child(
+                            image(ImageSrc::svg_markup(include_str!(
+                                "../../preview/assets/maximize-2.svg"
+                            )))
+                            .w(px(20.))
+                            .h(px(20.)),
+                        ),
+                ),
+        )
+        .child(
+            view().flex_row().justify_end().child(
+                button()
+                    .accessibility_label(crate::first_screen::SEND_LABEL)
+                    .disabled(move || disabled())
+                    .on_press(move || submit())
+                    .h(px(37.))
+                    .px_4()
+                    .rounded(px(11.))
+                    .items_center()
+                    .justify_center()
+                    .bg(move || theme().primary)
+                    .disabled_style(|s| s.opacity(0.5))
+                    .hover(|s| s.opacity(0.9))
+                    .active(|s| s.scale(if reduce_motion() { 1. } else { 0.975 }))
+                    .transition()
+                    .duration(|| crate::motion::duration(150.))
+                    .child(
+                        text("发送")
+                            .text_size(px(14.))
+                            .text_color(move || theme().primary_foreground),
+                    ),
+            ),
+        )
 }
 
 /// 次要说明文字。
@@ -309,39 +391,6 @@ pub fn danger(
                 .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().destructive),
-        )
-}
-
-/// 金色发送按钮，可访问名称保持「发送消息」。
-pub fn send_control(
-    label: &'static str,
-    disabled: impl Fn() -> bool + 'static,
-    press: impl Fn() + 'static,
-) -> impl IntoElement {
-    let disabled = Rc::new(disabled);
-    let gate = disabled.clone();
-    button()
-        .accessibility_label(label)
-        .disabled(move || gate())
-        .on_press(press)
-        .w(px(40.0))
-        .h(px(37.0))
-        .items_center()
-        .justify_center()
-        .rounded(px(11.0))
-        .bg(move || theme().primary)
-        .hover(|s| s.opacity(0.9))
-        .active(|s| {
-            s.opacity(0.85)
-                .scale(if reduce_motion() { 1. } else { 0.975 })
-        })
-        .transition()
-        .duration(|| crate::motion::duration(150.))
-        .disabled_style(|s| s.bg(theme().muted))
-        .child(
-            image(move || Icon::Send.src(if disabled() { MUTED } else { INK }))
-                .w(px(18.0))
-                .h(px(18.0)),
         )
 }
 

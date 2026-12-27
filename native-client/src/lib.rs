@@ -230,7 +230,6 @@ pub fn Collaboration() -> impl IntoElement {
             status.set("发送队列已满，请重试".into());
         }
     });
-    let submit_message = send_message.clone();
     let wide = || !shell::narrow();
     // 有连接、正在关闭或媒体尚未确认关闭时，才在顶部显示状态条和停止按钮。
     let session_alert = move || session.get().failed();
@@ -535,31 +534,12 @@ pub fn Collaboration() -> impl IntoElement {
             .style_when(move || messages.get().is_empty(), |style| style.hidden())
             .flex_1(),
         )
-        .child(
-            view().px_5().pt(px(8.0)).pb(px(16.0)).child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .pl(px(10.0))
-                    .pr(px(6.0))
-                    .py_1()
-                    .border_1()
-                    .border_color(move || theme().input)
-                    .rounded(px(12.0))
-                    .bg(move || theme().card)
-                    .child(ui::composer(
-                        draft,
-                        first_screen::COMPOSER_PLACEHOLDER,
-                        move || submit_message(),
-                    ))
-                    .child(ui::send_control(
-                        first_screen::SEND_LABEL,
-                        move || !connected.get() || sending.get() || draft.get().trim().is_empty(),
-                        move || send_message(),
-                    )),
-            ),
-        );
+        .child(view().px_5().pt(px(8.)).pb(px(16.)).child(ui::composer(
+            move || draft.get(),
+            move |s| draft.set(s.to_owned()),
+            move || !connected.get() || sending.get() || draft.get().trim().is_empty(),
+            move || send_message(),
+        )));
     // 会议首页：企业会议构建接入真实 actor；其余构建保持禁用入口与说明，不显示假舞台。
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_page = view()
