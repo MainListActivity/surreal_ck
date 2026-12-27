@@ -1,5 +1,6 @@
 import { expect, test as base, type Page, type Request, type Response } from "@playwright/test";
 import { createServer, type ServerResponse } from "node:http";
+import { readdirSync } from "node:fs";
 import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import { installTurnstileFixture, privateFixtureSitekey, verifyTurnstile } from "./turnstile-fixture";
 import { claimsProbeNetwork, claimsResourceMeter } from "./claims-portal-resource-meter";
@@ -492,6 +493,20 @@ base("public filing resource measurements with preserved identity and status", a
       }
     } finally { await context.close(); }
   }
+});
+
+test("public filing uses its form without downloading the workspace database SDK", async ({ page, portal }) => {
+  const sdk = readdirSync(new URL("../../dist/claims-portal-browser/assets",import.meta.url))
+    .filter(file => /^database-sdk-[\w-]+\.js$/u.test(file));
+  expect(sdk).toHaveLength(1);
+  const requested: string[] = [];
+  page.on("request", event => {
+    const file = new URL(event.url()).pathname.split("/").at(-1);
+    if (file && sdk.includes(file)) requested.push(file);
+  });
+  await openPortal(page, portal);
+  await expect(page.locator("#claim-start")).toHaveCount(0);
+  expect(requested).toEqual([]);
 });
 
 test("轻入口不依赖任何外部资源，英文和脚本故障提示可读，无脚本不假装可以提交", async ({ page, browser, portal, baseURL }) => {
