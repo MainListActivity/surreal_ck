@@ -1,4 +1,4 @@
-import { RecordId, StringRecordId } from "surrealdb";
+import { RecordId, StringRecordId, TextCodec } from "surrealdb";
 
 /**
  * RecordId 边界转换：内存里 record 值以 string 形态在 RevoGrid / 网格层流转，
@@ -70,4 +70,29 @@ export function recordIdStrings(value: unknown): string[] {
   });
   const id = recordIdString(normalized);
   return id ? [id] : [];
+}
+
+/** The SDK's textual rendering is not an identity. Keep integer and string
+ * keys distinct, and use the SDK's typed parser/equality for all comparisons.
+ * The only legacy spelling accepted beyond the parser is our own generated
+ * sixteen-digit hex key containing a letter; the old route emitted it bare. */
+export function parseRecordIdentity(value: unknown): RecordId | null {
+  if (value instanceof RecordId) return value;
+  const text = value instanceof StringRecordId ? value.toString() : value;
+  if (typeof text !== "string") return null;
+  try {
+    return TextCodec.parseRecordId(text);
+  } catch {
+    const generated = /^([a-z][a-z0-9_]*):([0-9][a-f0-9]{15})$/u.exec(text);
+    if (generated && /[a-f]/u.test(generated[2]!)) {
+      return new RecordId(generated[1]!, generated[2]!);
+    }
+    return null;
+  }
+}
+
+export function recordIdentityEquals(left: unknown, right: unknown): boolean {
+  const a = parseRecordIdentity(left);
+  const b = parseRecordIdentity(right);
+  return a !== null && b !== null && a.equals(b);
 }

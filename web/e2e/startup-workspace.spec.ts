@@ -1536,9 +1536,9 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
 
 // Normal lifecycle transitions in a shared, isolated browser fixture. The
 // database model only contains one synthetic workbook and one synthetic row.
-function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed") {
+function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed", options: { workbookId?: RecordId; holdLifecycle?: boolean } = {}) {
   const codec = new CborCodec({});
-  const workbook = new RecordId("workbook", "fixture_lifecycle");
+  const workbook = options.workbookId ?? new RecordId("workbook", "fixture_lifecycle");
   const sheet = new RecordId("sheet", "fixture_lifecycle");
   const row = new RecordId("ent_fixture_lifecycle", "row");
   let lifecycle = "active";
@@ -1548,6 +1548,9 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
   let editRequests = 0;
   let readbacks = 0;
   const acknowledgeReadback = barrier();
+  const firstLifecycle = barrier();
+  const retryLifecycle = barrier();
+  let lifecycleReads = 0;
   const subscribers = new Map<WebSocketRoute, Uuid>();
   const record = () => ({ id: workbook, name: "Fixture lifecycle workbook", lifecycle, lifecycle_revision: revision });
   const dataTable = { id: sheet, workbook, label: "Fixture sheet", table_name: "ent_fixture_lifecycle", column_defs: [{ key: "name", label: "Fixture name", field_type: "text", required: true }] };
@@ -1583,7 +1586,20 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
             if (Object.values(bindings).some(value => String(value) === String(subscribers.get(socket)))) subscribers.delete(socket);
           } else if (/workspace_write_state/iu.test(sql)) rows = [{ key: "current", hosted: false }];
           else if (/SELECT is_admin, disabled_at FROM user/iu.test(sql)) rows = [{ is_admin: role === "admin", disabled_at: null }];
-          else if (/SELECT id, lifecycle FROM \$wb/iu.test(sql)) rows = String(bindings.wb) === String(workbook) ? [{ id: workbook, lifecycle }] : [];
+          else if (/SELECT id, lifecycle FROM \$wb/iu.test(sql)) {
+            const number = ++lifecycleReads;
+            const matches = bindings.wb instanceof RecordId
+              ? bindings.wb.equals(workbook)
+              : String(bindings.wb) === String(workbook) || String(bindings.wb) === `workbook:${String(workbook.id)}`;
+            if (options.holdLifecycle && number === 1) {
+              await firstLifecycle.promise;
+              // A late reply must not replace the newer authoritative state.
+              rows = matches ? [{ id: workbook, lifecycle: "trash" }] : [];
+            } else {
+              if (options.holdLifecycle && number === 2) await retryLifecycle.promise;
+              rows = matches ? [{ id: workbook, lifecycle }] : [];
+            }
+          }
           else if (/SELECT lifecycle_revision, lifecycle FROM \$id/iu.test(sql)) rows = String(bindings.id) === String(workbook) ? [record()] : [];
           else if (/^\s*UPDATE \$id SET\s+lifecycle\s*=/iu.test(sql)) {
             const next = /SET\s+lifecycle\s*=\s*'trash'/iu.test(sql) ? "trash" : "active";
@@ -1631,6 +1647,8 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
   }
   return {
     install, releaseReadback: acknowledgeReadback.resolve,
+    releaseFirstLifecycle: firstLifecycle.resolve, releaseRetryLifecycle: retryLifecycle.resolve,
+    get lifecycleReads() { return lifecycleReads; },
     get transitions() { return transitions; }, get subscriptions() { return subscribers.size; },
     get editRequests() { return editRequests; }, get readbacks() { return readbacks; },
   };
@@ -1693,6 +1711,40 @@ for (const language of ["zh", "en"] as const) {
   });
 }
 
+
+
+for (const language of ["zh", "en"] as const) {
+  test(`generated workbook route recovers a timed out status read (${language})`, async ({ page, context, baseURL }) => {
+    const origin = baseURL!;
+    // A conventional, explicit record ID fixture; the route is the bare
+    // generated spelling and the database returns the SDK's typed ID.
+    const fixtureWorkbook = new RecordId("workbook", "1234567890abcdef");
+    const fixture = workbookLifecycleFixture(undefined, { workbookId: fixtureWorkbook, holdLifecycle: true });
+    await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+    await prepareSessionTab(page, origin);
+    await fixture.install(page);
+    try {
+      await enterSessionTab(page);
+      await page.goto(`/w/${alpha.slug}/wb/${encodeURIComponent(`workbook:${String(fixtureWorkbook.id)}`)}`, { waitUntil: "commit" });
+      const notice = language === "zh" ? "无法确认工作簿状态。目前不能编辑。" : "Could not confirm the workbook status. Editing is unavailable.";
+      await expect(page.getByText(notice, { exact: true })).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(".editor")).toHaveCount(0);
+      await expect.poll(() => fixture.lifecycleReads).toBe(2);
+      fixture.releaseRetryLifecycle();
+      await expect(page.getByText("Synthetic unchanged", { exact: true })).toBeVisible();
+      await expect(page.locator(".editor")).not.toHaveAttribute("inert", "");
+      await expect(page.getByText(notice, { exact: true })).toHaveCount(0);
+      fixture.releaseFirstLifecycle();
+      await expect(page.getByText("Synthetic unchanged", { exact: true })).toBeVisible();
+      await expect.poll(() => fixture.subscriptions).toBe(1);
+      expect(fixture.lifecycleReads).toBe(2);
+      expect(fixture.editRequests).toBe(0);
+    } finally {
+      fixture.releaseFirstLifecycle();
+      fixture.releaseRetryLifecycle();
+    }
+  });
+}
 
 for (const [language, confirmation] of [["zh", "unconfirmed"], ["en", "confirmed"]] as const) {
   test(`ordinary cell save waits for a confirmed receipt (${language})`, async ({ page, context, baseURL }) => {
