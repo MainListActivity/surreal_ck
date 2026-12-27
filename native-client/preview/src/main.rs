@@ -16,7 +16,7 @@ fn main() -> impl std::process::Termination {
             app_id: "top.maplayer.collaboration.preview".to_owned(),
             // Keep the composer above the taskbar on 1024 × 768 Windows desktops.
             size: if cfg!(target_os = "windows") {
-                (980, 640)
+                (900, 510)
             } else {
                 (1366, 900)
             },
