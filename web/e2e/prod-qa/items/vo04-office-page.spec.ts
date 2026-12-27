@@ -2,6 +2,7 @@
 // 多 context 只读核验：管理员=QA 主账号，普通成员=member 角色（QA_MEMBER_EMAIL/QA_MEMBER_PASSWORD）。
 // 只读：不触发任何办公室动作，只核验可见性差异与页面健康。
 import { expect, test } from "@playwright/test";
+import { gotoConfiguredWorkspace } from "../helpers/workspace";
 import { loginRole, roleEnvNames } from "../helpers/roles";
 
 test("vo04: 办公室页管理员与普通成员动作可见性差异", async ({ browser }) => {
@@ -23,7 +24,8 @@ test("vo04: 办公室页管理员与普通成员动作可见性差异", async ({
     ["member", member!],
   ] as const) {
     const page = session.page;
-    await page.waitForTimeout(3_000);
+    await gotoConfiguredWorkspace(page);
+    await expect(page.locator("button.workspace-name")).toBeVisible({ timeout: 45_000 });
     const officeNav = page.locator("nav button").filter({ hasText: /办公室|Office/ }).first();
     if ((await officeNav.count()) === 0) {
       test.skip(true, `${label} 侧 SideNav 未找到办公室入口`);

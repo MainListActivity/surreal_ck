@@ -109,12 +109,9 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
       await deleteWorkbookExact(cleanupDb, targetWorkbookId);
     });
 
-    // 找到导入入口：工作区内「导入」按钮
-    const importBtn = page.locator("button:has-text('导入'), button:has-text('Import'), [data-testid*='import']").first();
-    if ((await importBtn.count()) === 0) {
-      test.skip(true, "未找到导入入口——选择器需校准或套餐不含导入");
-      return;
-    }
+    // 案件办理也有“导入”按钮。只使用首页工作簿导入入口触发的文件选择器。
+    const importBtn = page.getByRole("button", { name: /^(导入文件|Import file)/i });
+    await expect(importBtn).toBeEnabled({ timeout: 30_000 });
 
     // 构造中文表头多 sheet xlsx（用仓库现有 xlsx 依赖在内存中生成）
     const XLSX = await import("xlsx");
@@ -128,20 +125,14 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
     XLSX.utils.book_append_sheet(wb, sheet2, "备注");
     const buf: Uint8Array = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
 
-    await importBtn.click();
-    await page.waitForTimeout(1_500);
-    const fileInput = page.locator("input[type='file']").first();
-    if ((await fileInput.count()) === 0) {
-      test.skip(true, "导入对话框未出现 file input——选择器需校准");
-      return;
-    }
-    await fileInput.setInputFiles({
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), importBtn.click()]);
+    await chooser.setFiles({
       name: `${runWorkbookName}.xlsx`,
       mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       buffer: Buffer.from(buf),
     });
 
-    const dialog = page.locator('[role="dialog"]').first();
+    const dialog = page.getByRole("dialog").filter({ has: page.locator("#xlsx-import-title") });
     await expect(dialog).toBeVisible({ timeout: 30_000 });
     await expect(dialog).toContainText(/债权人名称|申报金额/, { timeout: 30_000 });
 

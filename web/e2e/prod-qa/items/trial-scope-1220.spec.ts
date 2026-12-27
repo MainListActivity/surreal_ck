@@ -1,6 +1,8 @@
 import { expect, test, type BrowserContext, type Page, type Response } from "@playwright/test";
 import { loginWithPassword } from "../helpers/auth";
 
+test.skip(process.env.ITEM === "all-including-write", "试用专项仅单独派发");
+
 test.use({ trace: "off", video: "off", screenshot: "off", locale: "zh-CN" });
 test.setTimeout(600_000);
 
