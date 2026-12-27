@@ -14,6 +14,8 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Surreal } from "surrealdb";
 import { openDataTableRuntime } from "./data-table-runtime";
 import { loadFullRecordHistory, loadRecordHistory } from "./record-history";
+import { monitorWorkbookLifecycle, type WorkbookLifecycle } from "./workbook-lifecycle";
+import { toRecordId } from "./record-id";
 import { createBrowserConn, type SurrealConn } from "./surreal";
 import { createWorkbookTemplatesStore, templateSheetsForCreate } from "./workbook-templates";
 import { createWorkbooksStore } from "./workbooks";
@@ -193,6 +195,68 @@ describe("工作簿表单元格保存 · 真实 fork", () => {
       expect(failures).toEqual([]);
     }, 180_000);
   }
+
+
+  local("normally created workbook opens, saves and follows trash and restore", async () => {
+    const cases = [
+      ["1234abcd5678ef90", "abc2d5ff11f4500c"],
+      ["ab34abcd5678ef90", "bbc2d5ff11f4500c"],
+      ["9876543210987654", "cbc2d5ff11f4500c"],
+      ["0123456789012345", "dbc2d5ff11f4500c"],
+    ];
+    for (const [key, sheetKey] of cases) {
+      const keys = [key!, sheetKey!];
+      const store = createWorkbooksStore({ getConn: () => conns.admin, generateKey: () => {
+        const key = keys.shift();
+        if (!key) throw new Error("unexpected additional ID");
+        return key;
+      } });
+      const fixtureName = `Identity fixture ${key}`;
+      const created = await store.createBlank(fixtureName);
+      expect(created?.id).toBe(`workbook:${key}`);
+      const id = created!.id;
+      const states: WorkbookLifecycle[] = [];
+      const monitor = monitorWorkbookLifecycle(conns.admin, id, state => states.push(state));
+      const wait = async (state: WorkbookLifecycle) => {
+        const until = performance.now() + 5_000;
+        while (states.at(-1) !== state && performance.now() < until) {
+          if (states.at(-1) === "unverified" || states.at(-1) === "missing") break;
+          await Bun.sleep(10);
+        }
+        expect(states.at(-1)).toBe(state);
+      };
+      try {
+        await wait("active");
+        const sheets = await conns.admin.query<{ id: unknown }>("SELECT id FROM sheet WHERE workbook = $wb", { wb: toRecordId(id) });
+        expect(sheets).toHaveLength(1);
+        const sheet = String(sheets[0]!.id);
+        const runtime = await open(conns.admin, sheet, id);
+        let rowId: string;
+        try {
+          const draft = await runtime.promoteDraft({ name: "before" });
+          expect(draft.status).toBe("promoted");
+          if (draft.status !== "promoted") throw new Error("fixture draft failed");
+          rowId = String(draft.record.id);
+          await runtime.refresh();
+          const saved = await runtime.updateRecords([{ id: draft.record.id, values: { name: "after" } }]);
+          if (!saved.ok) throw new Error(`normal update refused: ${saved.error.code}: ${saved.error.message}`);
+          expect(saved.ok).toBe(true);
+          expect((await stored(rowId))?.name).toBe("after");
+        } finally { await runtime.close(); }
+        expect(await store.trash(id)).toBe(true);
+        await wait("trash");
+        expect((await store.listTrash()).some(wb => wb.name === fixtureName)).toBe(true);
+        expect(await store.restore(id)).toBe(true);
+        await wait("active");
+        const restored = await open(conns.admin, sheet, id);
+        try {
+          expect(restored.snapshot.records.find(row => String(row.id) === rowId)?.values.name).toBe("after");
+          expect((await stored(rowId))?.name).toBe("after");
+        } finally { await restored.close(); }
+      } finally { monitor.stop(); }
+    }
+  }, 25_000);
+
 
   local("两人改同一格：后写者收到冲突且不覆盖；确认后可以覆盖", async () => {
     const first = await open(conns.admin, LEDGER);

@@ -15,7 +15,7 @@ import type {
   SortClause,
   ViewParams,
 } from "@surreal-ck/shared/dto";
-import { toRecordId } from "./record-id";
+import { recordIdentityEquals, toRecordId } from "./record-id";
 import type { CalendarFormatPreview } from "./date-format-preview";
 import type { SurrealConn } from "./surreal";
 import { currentLocale } from "./i18n/locale";
@@ -259,9 +259,9 @@ export function createEditorStore(deps: EditorDeps) {
   /** 读 workbook 下所有 sheet，挑选 active sheet，派生 columns 并加载行 + 订阅 LIVE。 */
   async function loadWorkbook(workbookId: string, sheetId?: string): Promise<void> {
     const generation = ++loadGeneration;
-    const switchingWorkbook = state.workbookId !== workbookId;
+    const switchingWorkbook = !recordIdentityEquals(state.workbookId, workbookId);
     if (switchingWorkbook) state.draftsBySheet = {};
-    if (switchingWorkbook || (sheetId && sheetId !== state.activeSheetId)) clearSaveFailure();
+    if (switchingWorkbook || (sheetId && !recordIdentityEquals(sheetId, state.activeSheetId))) clearSaveFailure();
     state.saveConflict = null;
     pendingConflictPatch = null;
     const previousRuntime = runtime;
@@ -290,7 +290,7 @@ export function createEditorStore(deps: EditorDeps) {
         return;
       }
       state.sheets = sheets;
-      const active = sheets.find((s) => s.id === sheetId) ?? sheets[0];
+      const active = sheets.find((s) => recordIdentityEquals(s.id, sheetId)) ?? sheets[0];
       state.activeSheetId = active.id;
       const opened = await openDataTableRuntime({
         conn: deps.getConn(),

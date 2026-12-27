@@ -31,7 +31,7 @@ import { assertWorkspaceConnectionWritable, BULK_WRITE_MIN_ROWS, withBulkWrites,
 import { describeWriteError, isWritePermissionError } from "./workbook-data";
 import { issueFromCapacity, issueFromWriteCause, writeIssueText, type WriteIssue } from "./write-issue";
 import { quotaExceededMessage } from "./quota/presentation";
-import { toRecordId } from "./record-id";
+import { recordIdentityEquals, toRecordId } from "./record-id";
 import { checkImportCommit, ImportWriteUnconfirmed, isImportWriteUnconfirmed, type CsvCommitStore, type CsvCommitMarker } from "./import-write-ack";
 import { compileDashboardWidgetQuery } from "./dashboard-query";
 import {
@@ -1058,7 +1058,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
           AND (lifecycle_revision = $revision OR (lifecycle_revision = NONE AND $revision = 0))
         RETURN AFTER`, { id: toRecordId(id), operationId, fingerprint, revision });
       if (!updated) return false;
-      state.workbooks = state.workbooks.filter((workbook) => workbook.id !== id);
+      state.workbooks = state.workbooks.filter((workbook) => !recordIdentityEquals(workbook.id, id));
       emit();
       return true;
     } catch (err) {
@@ -1089,8 +1089,8 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
         RETURN AFTER`, { id: toRecordId(id), operationId, fingerprint, revision });
       if (!updated) return false;
       const workbook = recordToWorkbook(updated);
-      state.trashWorkbooks = state.trashWorkbooks.filter((item) => item.id !== id);
-      state.workbooks = [workbook, ...state.workbooks.filter((item) => item.id !== id)];
+      state.trashWorkbooks = state.trashWorkbooks.filter((item) => !recordIdentityEquals(item.id, id));
+      state.workbooks = [workbook, ...state.workbooks.filter((item) => !recordIdentityEquals(item.id, id))];
       emit();
       return true;
     } catch (err) {

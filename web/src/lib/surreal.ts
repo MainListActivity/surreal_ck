@@ -1,3 +1,4 @@
+import { parseRecordIdentity } from "./record-id";
 import { notifyDatabase } from "./quota/rejection";
 import { isRollbackConflict, retryConflictedTransaction, retryUnit, rolledBackBatch } from "./quota/transaction-retry";
 import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
@@ -86,8 +87,8 @@ export type SurrealConn = SurrealWriter & {
   /** Explicit session end, not a graceful workspace handoff. */
   retireSession?(): Promise<true>;
   subscribe(event: string, listener: (...payload: unknown[]) => void): () => void;
-  /** 执行 SurrealQL，返回**首个**语句的结果集。参数化绑定防注入。 */
-  query<T = unknown>(sql: string, bindings?: Record<string, unknown>): Promise<T[]>;
+  /** 执行 SurrealQL，返回**首个**语句的结果集；可取消只读核对。 */
+  query<T = unknown>(sql: string, bindings?: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<T[]>;
   /** 执行原始 SurrealQL，返回每条语句的结果；仅供管理员 SQL 控制台使用。 */
   queryRaw(sql: string): Promise<unknown[]>;
   /** 订阅整张表的 LIVE 变更；返回取消订阅函数。 */
@@ -133,12 +134,14 @@ type RawLive = {
   };
 };
 
-type RawDriver = RawLive & {
+type RawQuery = {
   query(sql: string, bindings?: Record<string, unknown>): {
     collect(): Promise<unknown[]>;
     responses?(): Promise<Array<{ success: true; result: unknown } | { success: false; error: Error }>>;
   };
-  withSignal?(signal: AbortSignal): RawLive;
+};
+type RawDriver = RawLive & RawQuery & {
+  withSignal?(signal: AbortSignal): RawLive & RawQuery;
   beginTransaction(): Promise<RawTransaction>;
 } & RawWriter;
 
@@ -296,12 +299,14 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
     setQueryLogScope(scope: SurrealQueryLogScope): void {
       logScope = { ...scope };
     },
-    async query<T = unknown>(sql: string, bindings?: Record<string, unknown>): Promise<T[]> {
+    async query<T = unknown>(sql: string, bindings?: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<T[]> {
       const unit = retryUnit(sql);
       let replayable = false;
       const execute = async () => {
         replayable = unit === "statement";
-        const query = rawQuery.call(raw, sql, bindings);
+        options?.signal?.throwIfAborted();
+        const scoped = options?.signal && raw.withSignal?.(options.signal);
+        const query = scoped ? scoped.query(sql, bindings) : rawQuery.call(raw, sql, bindings);
         // 显式多语句事务失败时，SDK collect() 只抛第一个错误；它可能只是
         // 回滚占位提示。保留引擎真正拒绝的语句错误，让权限/类型提示可读。
         if (/^\s*BEGIN\s+TRANSACTION\b/i.test(sql) && query.responses) {
@@ -338,7 +343,8 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
     ): Promise<StopLiveTable> {
       const subject = options?.memberSubject;
       const workbook = options?.workbookLifecycleId;
-      if (workbook !== undefined && (table !== "workbook" || subject !== undefined || !workbook.startsWith("workbook:") || workbook.length <= 9)) {
+      const workbookRecord = workbook === undefined ? null : parseRecordIdentity(workbook);
+      if (workbook !== undefined && (table !== "workbook" || subject !== undefined || workbookRecord?.table.name !== "workbook")) {
         throw new Error("invalid-workbook-lifecycle-watch");
       }
       if ((subject !== undefined && (!subject.trim() || (table !== "user" && table !== WORKSPACE_MEMBER_RECHECK))) ||
@@ -352,7 +358,7 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
         const target = new Table(table);
         const pending = scoped ? scoped.live(target) : rawLive.call(raw, target);
         const subscription = await (workbook
-          ? pending.fields("id", "lifecycle").where(eq("id", new StringRecordId(workbook)))
+          ? pending.fields("id", "lifecycle").where(eq("id", workbookRecord!))
           : signalOnly && subject
           ? pending.fields("revision").where(eq("id", new RecordId(WORKSPACE_MEMBER_RECHECK, subject)))
           : subject ? pending.fields("id").where(eq("subject", subject)) : pending);

@@ -687,7 +687,7 @@ export function createWorkspaceConnection(
       return () => { group.delete(listener); };
     },
     withBulkWrites,
-    query: async (sql, bindings) => operation((conn) => conn.query(sql, bindings)),
+    query: async (sql, bindings, options) => operation((conn) => conn.query(sql, bindings, options)),
     queryRaw: async (sql) => {
       assertWorkspaceConnectionWritable(workspaceConnection);
       return operation((conn) => conn.queryRaw(sql));

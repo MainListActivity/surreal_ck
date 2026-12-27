@@ -33,6 +33,7 @@
   import { editorPath, type Route } from "../lib/route";
   import { referenceCache } from "../lib/reference-cache.svelte";
   import { getSurreal } from "../lib/surreal";
+  import { recordIdentityEquals } from "../lib/record-id";
   import { monitorWorkbookLifecycle, type WorkbookLifecycle } from "../lib/workbook-lifecycle";
   import { isWorkspaceAdmin } from "../lib/permissions.svelte";
   import { isWorkspaceWriteLocked } from "../lib/workspace-store.svelte";
@@ -173,8 +174,10 @@
   });
 
   $effect(() => {
-    if (lifecycle === "active" && selectedRecordId && editorStore.rows.some((row) => row.id === selectedRecordId)) {
-      editorUi.selectRow(selectedRecordId as import("@surreal-ck/shared").RecordIdString);
+    const selected = lifecycle === "active" && selectedRecordId
+      ? editorStore.rows.find((row) => recordIdentityEquals(row.id, selectedRecordId)) : undefined;
+    if (selected) {
+      editorUi.selectRow(selected.id);
       editorUi.openPanel("detail");
     }
   });
