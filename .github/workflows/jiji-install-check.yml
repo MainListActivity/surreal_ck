@@ -14,21 +14,23 @@ jobs:
       matrix:
         include:
           - { target: windows, os: windows-2022 }
-          - { target: linux, os: ubuntu-24.04 }
+          - { target: macos, os: macos-15 }
+          - { target: macos, os: macos-15-intel }
           - { target: android, os: ubuntu-24.04 }
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           github-token: ${{ github.token }}
-          run-id: 52032426215
+          run-id: ${{ matrix.target == 'windows' && 52035005525 || 52032426215 }}
           name: jiji-preview-${{ matrix.target }}
       - shell: bash
         run: |
           case ${{ matrix.target }} in
-          windows) echo '6d950ef65d6303d539524e4b8527e4f8df3d0e85996fd65960ec5c23da56fe4d  Jiji-windows-x64.exe';;
+          macos) echo 'bc4aa8bfd2b1edeabc9ad2b86c3820b52830ad32139ffb9166e012eb14bb84a3  Jiji-macos-universal.dmg';;
+          windows) echo 'de3cbfd53b4cae4fde61abfd0c23f92e0693803f86ba929c0c2602b4bf68dffd  Jiji-windows-x64.exe';;
           linux) echo '30594d5b440b0809bb6f42ca6d3af80fd82d932f660f5ee1f7f462a7f29ac3fd  Jiji-linux-x64.tar.gz';;
           android) echo '9f3438e8e39d27ab7f4128feac6ae9bfd1162e0557fe5ab27d3c0b871ba09430  Jiji-android.apk';;
-          esac | sha256sum -c -
+          esac | shasum -a 256 -c -
       - if: matrix.target == 'windows'
         shell: pwsh
         run: |
@@ -44,26 +46,29 @@ jobs:
           [Drawing.Graphics]::FromImage($s).CopyFromScreen(0,0,0,0,$s.Size)
           $s.Save("$PWD/windows.png",[Drawing.Imaging.ImageFormat]::Png)
           $p.Kill()
-      - if: matrix.target == 'linux'
+      - if: matrix.target == 'macos'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-1 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 xvfb xdotool fonts-noto-cjk imagemagick
-          mkdir -p ~/.local/opt
-          tar xzf Jiji-linux-x64.tar.gz -C ~/.local/opt
-          xvfb-run -s '-screen 0 1440x1000x24' -a bash -ec '
-            ~/.local/opt/Jiji/jiji-preview & pid=$!
-            sleep 14
-            kill -0 $pid
-            xdotool search --onlyvisible --pid $pid getwindowname
-            import -window root linux.png
-            kill $pid'
+          uname -m
+          mkdir mount
+          hdiutil attach -readonly -nobrowse -mountpoint "$PWD/mount" *.dmg
+          ditto mount/吉吉预览.app "$HOME/Jiji.app"
+          hdiutil detach "$PWD/mount"
+          codesign --verify --deep --strict "$HOME/Jiji.app"
+          open -n "$HOME/Jiji.app"
+          sleep 12
+          pgrep -x jiji-preview
+          screencapture -x macos.png
       - if: matrix.target == 'android'
         run: |
           sudo chown "$USER" /dev/kvm
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sdkmanager 'system-images;android-35;google_apis;x86_64' 'emulator'
-          echo no | avdmanager create avd -n jiji -k 'system-images;android-35;google_apis;x86_64'
-          emulator @jiji -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -f -n jiji -p "$ANDROID_AVD_HOME/jiji.avd" -k 'system-images;android-35;google_apis;x86_64'
+          emulator -list-avds
+          test -s "$ANDROID_AVD_HOME/jiji.ini"
+          emulator -avd jiji -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
           timeout 300 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 4; done'
           adb shell input keyevent 82
           adb install Jiji-android.apk
@@ -74,5 +79,5 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: screen-${{ matrix.target }}
+          name: screen-${{ matrix.target }}-${{ matrix.os }}
           path: '*.png'
