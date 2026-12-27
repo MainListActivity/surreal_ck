@@ -1,0 +1,78 @@
+name: Jiji package launch checks
+on:
+  push:
+    branches: [feat/jiji-check-download-1226]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  launch:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: windows, os: windows-2022 }
+          - { target: linux, os: ubuntu-24.04 }
+          - { target: android, os: ubuntu-24.04 }
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52032426215
+          name: jiji-preview-${{ matrix.target }}
+      - shell: bash
+        run: |
+          case ${{ matrix.target }} in
+          windows) echo '6d950ef65d6303d539524e4b8527e4f8df3d0e85996fd65960ec5c23da56fe4d  Jiji-windows-x64.exe';;
+          linux) echo '30594d5b440b0809bb6f42ca6d3af80fd82d932f660f5ee1f7f462a7f29ac3fd  Jiji-linux-x64.tar.gz';;
+          android) echo '9f3438e8e39d27ab7f4128feac6ae9bfd1162e0557fe5ab27d3c0b871ba09430  Jiji-android.apk';;
+          esac | sha256sum -c -
+      - if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          $dest = New-Item -ItemType Directory "$env:LOCALAPPDATA/JijiPreview"
+          Copy-Item Jiji-windows-x64.exe "$dest/Jiji.exe"
+          $p = Start-Process "$dest/Jiji.exe" -PassThru
+          Start-Sleep 14
+          $p.Refresh()
+          if ($p.HasExited -or !$p.Responding -or !$p.MainWindowHandle) { throw 'no responsive window' }
+          $p.MainWindowTitle
+          Add-Type -AssemblyName System.Drawing
+          $s = [Drawing.Bitmap]::new(1280,900)
+          [Drawing.Graphics]::FromImage($s).CopyFromScreen(0,0,0,0,$s.Size)
+          $s.Save("$PWD/windows.png",[Drawing.Imaging.ImageFormat]::Png)
+          $p.Kill()
+      - if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-1 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 xvfb xdotool fonts-noto-cjk imagemagick
+          mkdir -p ~/.local/opt
+          tar xzf Jiji-linux-x64.tar.gz -C ~/.local/opt
+          xvfb-run -s '-screen 0 1440x1000x24' -a bash -ec '
+            ~/.local/opt/Jiji/jiji-preview & pid=$!
+            sleep 14
+            kill -0 $pid
+            xdotool search --onlyvisible --pid $pid getwindowname
+            import -window root linux.png
+            kill $pid'
+      - if: matrix.target == 'android'
+        run: |
+          sudo chown "$USER" /dev/kvm
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager 'system-images;android-35;google_apis;x86_64' 'emulator'
+          echo no | avdmanager create avd -n jiji -k 'system-images;android-35;google_apis;x86_64'
+          emulator @jiji -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 4; done'
+          adb shell input keyevent 82
+          adb install Jiji-android.apk
+          adb shell monkey -p top.maplayer.collaboration.preview -c android.intent.category.LAUNCHER 1
+          sleep 15
+          adb exec-out screencap -p > android.png
+          adb shell dumpsys activity activities | grep -E '(ResumedActivity|topResumedActivity).*top.maplayer.collaboration.preview'
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: screen-${{ matrix.target }}
+          path: '*.png'
