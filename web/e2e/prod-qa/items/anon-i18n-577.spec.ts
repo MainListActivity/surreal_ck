@@ -50,3 +50,12 @@ test("anon-577: 营销站 legal 页面可匿名访问", async ({ request }) => {
     expect(res.status(), `${path} 应 200`).toBe(200);
   }
 });
+
+import { probeClaimsEntry } from "../helpers/claims-entry";
+
+for (let sample = 1; sample <= 5; sample++) {
+  test("公开申报合成失效入口弱网 #" + sample, async ({ browser }) => {
+    test.setTimeout(180_000);
+    await probeClaimsEntry(browser, "/claims/qa-acceptance/invalid-qa-probe", "invalid");
+  });
+}
