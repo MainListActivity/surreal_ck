@@ -1,7 +1,7 @@
 //! Surreal 协作客户端：NSH 原生界面，无 WebView。
 #[cfg(all(target_os = "android", feature = "android-native-media"))]
 mod android_call_bridge;
-#[cfg(all(target_os = "android", feature = "android-auto-update"))]
+#[cfg(all(target_os = "android", feature = "android-documents"))]
 pub mod android_documents;
 #[cfg(all(target_os = "android", feature = "android-native-oauth"))]
 pub mod android_oauth;

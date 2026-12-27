@@ -14,6 +14,10 @@ bin="$ndk/toolchains/llvm/prebuilt/$host/bin"
 root=$(cd "$(dirname "$0")/../.." && pwd)
 python "$root/scripts/native-client/check-public-inputs.py" --platform android
 features=()
+if [[ "${JIJI_WORKSPACE_TEST:-0}" == 1 ]]; then
+  [[ -z "${ANDROID_KEYSTORE_PATH:-}" && -z "${SURREAL_UPDATE_CONFIG_JSON:-}" && "${ANDROID_PRODUCTION:-false}" == false ]] || exit 1
+  features+=(--no-default-features --features workspace-test)
+fi
 if [[ "${ANDROID_NATIVE_MEDIA:-0}" == 1 ]]; then features+=(--features android-native-media); fi
 if [[ "${ANDROID_NATIVE_OAUTH:-0}" == 1 ]]; then features+=(--features android-native-oauth); fi
 if [[ "${ANDROID_ROSTER_SFU:-0}" == 1 ]]; then features+=(--features experimental-native-roster-sfu); fi
