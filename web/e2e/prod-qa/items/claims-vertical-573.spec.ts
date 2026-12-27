@@ -148,34 +148,51 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
       .first();
     await expect(confirmBtn).toBeVisible({ timeout: 15_000 });
     await expect(confirmBtn).toBeEnabled({ timeout: 15_000 });
-    await confirmBtn.click();
+    // 从确认导入到名册数据可见共用一个预算，不能逐步重置超时。
+    const started = performance.now();
+    const remaining = () => {
+      const ms = 30_000 - (performance.now() - started);
+      if (ms <= 0) throw new Error("573 导入到页面可用超过 30 秒");
+      return Math.ceil(ms);
+    };
+    let ready = false;
+    try {
+      await confirmBtn.click({ timeout: remaining() });
 
-    await expect(dialog.locator("#xlsx-import-title")).toContainText(/Excel 导入完成|Excel import complete/i, {
-      timeout: 60_000,
-    });
+      await expect(dialog.locator("#xlsx-import-title")).toContainText(/Excel 导入完成|Excel import complete/i, {
+        timeout: remaining(),
+      });
 
-    const openWorkbookBtn = dialog
-      .locator("footer button")
-      .filter({ hasText: /进入工作簿|Open workbook/i })
-      .first();
-    await expect(openWorkbookBtn).toBeVisible({ timeout: 15_000 });
-    await openWorkbookBtn.click();
+      const openWorkbookBtn = dialog
+        .locator("footer button")
+        .filter({ hasText: /进入工作簿|Open workbook/i })
+        .first();
+      await expect(openWorkbookBtn).toBeVisible({ timeout: remaining() });
+      await openWorkbookBtn.click({ timeout: remaining() });
 
-    await page.waitForURL(/\/w\/[^/?#]+\/wb\/[^/?#]+/, { timeout: 30_000 });
-    createdWorkbookId = extractWorkbookIdFromUrl(page.url());
-    expect(createdWorkbookId, "进入工作簿后 URL 应包含有效 workbook ID").not.toBeNull();
+      await page.waitForURL(/\/w\/[^/?#]+\/wb\/[^/?#]+/, { timeout: remaining() });
+      createdWorkbookId = extractWorkbookIdFromUrl(page.url());
+      expect(createdWorkbookId, "进入工作簿后 URL 应包含有效 workbook ID").not.toBeNull();
 
-    // 若侧边栏处于折叠态则先展开，再切到「债权人名册」sheet 读回数据行。
-    const collapsedTrigger = page.locator("aside.workbook-nav.collapsed button.collapsed-trigger").first();
-    if ((await collapsedTrigger.count()) > 0 && (await collapsedTrigger.isVisible())) {
-      await collapsedTrigger.click();
+      // 若侧边栏处于折叠态则先展开，再切到「债权人名册」sheet 读回数据行。
+      const collapsedTrigger = page.locator("aside.workbook-nav.collapsed button.collapsed-trigger").first();
+      if (await collapsedTrigger.isVisible()) {
+        await collapsedTrigger.click({ timeout: remaining() });
+      }
+      const rosterTab = page.locator("aside.workbook-nav .nav-item").filter({ hasText: "债权人名册" }).first();
+      await expect(rosterTab).toBeVisible({ timeout: remaining() });
+      await rosterTab.click({ timeout: remaining() });
+      await expect(rosterTab).toHaveClass(/\bactive\b/, { timeout: remaining() });
+
+      await expect(page.locator("body")).toContainText("测试债权人甲", { timeout: remaining() });
+      remaining();
+      ready = true;
+    } finally {
+      const elapsedMs = Math.round(performance.now() - started);
+      const result = `573 import_to_ready elapsed_ms=${elapsedMs} ready=${ready} limit_ms=30000`;
+      console.log(result);
+      test.info().annotations.push({ type: "note", description: result });
     }
-    const rosterTab = page.locator("aside.workbook-nav .nav-item").filter({ hasText: "债权人名册" }).first();
-    await expect(rosterTab).toBeVisible({ timeout: 90_000 });
-    await rosterTab.click();
-    await expect(rosterTab).toHaveClass(/\bactive\b/, { timeout: 15_000 });
-
-    await expect(page.locator("body")).toContainText("测试债权人甲", { timeout: 20_000 });
   } catch (error) {
     testError = error;
     throw error;

@@ -61,7 +61,7 @@ test("557: 访客等候室全链路（主持人放行匿名访客）", async ({ 
       await expect(page.getByTestId("meeting-finished")).toBeVisible({ timeout: 30_000 });
       console.log("557 host meeting ended");
     }
-    if (blocked) skip("匿名访客提交仍禁用，页面人机验证或设备检查未就绪，未执行放行");
+    if (blocked) skip("需人工，未自动验证（访客提交仍禁用，人机验证或设备检查未就绪，未执行放行）");
   } finally {
     await guest.close();
     await host.context.close();
