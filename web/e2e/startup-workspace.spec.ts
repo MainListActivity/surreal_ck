@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { CborCodec, Uuid } from "surrealdb";
 
 // Only browser fixtures on loopback. The routing test does not use a real identity, token or API.
@@ -954,9 +954,10 @@ async function prepareSessionTab(tab: Page, origin: string, target = alpha, subj
   await tab.route(origin + "/api/session/workspace-selection-receipts/v1/status", r => r.fulfill({ status: 404 }));
   await tab.route(origin + "/api/session/workspace-membership", r => r.fulfill({ json: { state: target.role } }));
 }
-async function sessionTabDatabase(context: BrowserContext) {
+async function sessionTabDatabase(tab: Page, observe?: (socket: WebSocketRoute) => void) {
   const codec = new CborCodec({});
-  await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+  await tab.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+    observe?.(socket);
     socket.onMessage(raw => {
       if (typeof raw === "string") return;
       const rpc = codec.decode(new Uint8Array(raw)) as { id: string; method: string; params?: readonly unknown[] };
@@ -984,29 +985,42 @@ for (const language of ["en", "zh"] as const) {
     const second = await context.newPage();
     await prepareSessionTab(page, origin);
     await prepareSessionTab(second, origin);
-    await sessionTabDatabase(context);
-    let secondOpened = 0;
-    let secondClosed = 0;
-    second.on("websocket", socket => {
-      if (socket.url() !== "ws://127.0.0.1:18818/rpc") return;
-      secondOpened++;
-      socket.on("close", () => secondClosed++);
+    await sessionTabDatabase(page);
+    // Mocked WebSocket routes do not produce Page's network WebSocket event.
+    // Observe the actual client-side open/close on the per-page mock server.
+    // Keep separate counters for a normal document reload: its old document
+    // is destroyed, while the currently connected document must explicitly close.
+    let secondConnections = { opened: 0, closed: 0 };
+    await sessionTabDatabase(second, socket => {
+      const counters = secondConnections;
+      counters.opened++;
+      let acknowledged = false;
+      socket.onClose((code, reason) => {
+        if (acknowledged) return;
+        acknowledged = true;
+        counters.closed++;
+        // With a mock onClose handler Playwright leaves forwarding to the
+        // handler. Acknowledge the close only after the client initiated it.
+        void socket.close({ code, reason }).catch(() => {});
+      });
     });
     await enterSessionTab(page);
     await enterSessionTab(second);
+    await expect.poll(() => secondConnections.opened - secondConnections.closed).toBe(1);
     // An ordinary refresh does not end the session in either tab.
+    secondConnections = { opened: 0, closed: 0 };
     await second.reload({ waitUntil: "commit" });
     await expect(second.locator(".workspace-shell")).toBeVisible();
     await page.bringToFront();
     await expect(page.locator(".workspace-shell")).toBeVisible();
-    await expect.poll(() => secondOpened - secondClosed).toBe(1);
-    const openedBeforeEnd = secondOpened;
+    await expect.poll(() => secondConnections.opened - secondConnections.closed).toBe(1);
+    const openedBeforeEnd = secondConnections.opened;
     const separate = await browser.newContext();
     try {
       await separate.addCookies([{ name: "mp_lang", value: language, url: origin }]);
       const otherDevice = await separate.newPage();
       await prepareSessionTab(otherDevice, origin);
-      await sessionTabDatabase(separate);
+      await sessionTabDatabase(otherDevice);
       await enterSessionTab(otherDevice);
       if (language === "zh") {
         // Exercise the application's existing unsaved-content indicator in
@@ -1021,7 +1035,7 @@ for (const language of ["en", "zh"] as const) {
       const action = language === "en" ? "Sign out" : "切换账号";
       await page.getByRole("button", { name: action, exact: true }).click();
       // A live background tab closes its retiring socket without a reload.
-      await expect.poll(() => secondClosed).toBe(openedBeforeEnd);
+      await expect.poll(() => secondConnections.closed).toBe(openedBeforeEnd);
       await second.bringToFront();
       const notice = language === "en" ? "Signed out in another tab" : "已在其他标签页退出";
       await expect(second.getByRole("heading", { name: notice, exact: true })).toBeVisible();
@@ -1037,7 +1051,7 @@ for (const language of ["en", "zh"] as const) {
       await second.reload({ waitUntil: "commit" });
       await expect(second.getByRole("heading", { name: notice, exact: true })).toBeVisible();
       await expect(second.locator(".workspace-shell")).toHaveCount(0);
-      expect(secondOpened).toBe(openedBeforeEnd);
+      expect(secondConnections.opened).toBe(openedBeforeEnd);
       await otherDevice.bringToFront();
       await otherDevice.reload({ waitUntil: "commit" });
       await expect(otherDevice.locator(".workspace-shell")).toBeVisible();
@@ -1054,7 +1068,9 @@ test("session ending during ordinary startup keeps the receiving view retired", 
   await context.addCookies([{ name: "mp_lang", value: "en", url: origin }]);
   await prepareSessionTab(page, origin);
   await prepareSessionTab(second, origin);
-  await sessionTabDatabase(context);
+  await sessionTabDatabase(page);
+  let sockets = 0;
+  await sessionTabDatabase(second, () => { sockets++; });
   await enterSessionTab(page);
   const entered = barrier(), release = barrier(), finished = barrier();
   const identity = await prepareCallback(second, origin);
@@ -1064,8 +1080,6 @@ test("session ending during ordinary startup keeps the receiving view retired", 
     catch { /* Ordinary in-flight startup may have been canceled by the retiring view. */ }
     finally { finished.resolve(); }
   });
-  let sockets = 0;
-  second.on("websocket", () => sockets++);
   await second.goto("/", { waitUntil: "commit" });
   try {
     await entered.promise;
