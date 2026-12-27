@@ -3,10 +3,10 @@ pub mod icons;
 pub mod meeting;
 
 /// 左侧图标导航的总宽度。
-pub const RAIL_WIDTH: f32 = 72.0;
+pub const RAIL_WIDTH: f32 = 84.0;
 /// 导航项尺寸：图标在上、短标签在下。
 pub const RAIL_NAV: f32 = 58.0;
-pub const RAIL_BRAND: f32 = 40.0;
+pub const RAIL_BRAND: f32 = 46.0;
 /// 消息页会话栏宽度，其余空间给聊天内容。
 pub const SESSION_COLUMN: f32 = 300.0;
 /// 设置、通讯录、会议等内容页的最大宽度，避免长行。
@@ -37,7 +37,12 @@ pub fn action(
         .rounded(px(8.0))
         .bg(move || theme().primary)
         .hover(|s| s.opacity(0.9))
-        .active(|s| s.opacity(0.65))
+        .active(|s| {
+            s.opacity(0.85)
+                .scale(if reduce_motion() { 1. } else { 0.975 })
+        })
+        .transition()
+        .duration(|| crate::motion::duration(150.))
         // 禁用态换成中性底与中性字：半透明金色像「加载中」或「坏了」，
         // 墨黑字在暗色中性底上又看不见，所以文字颜色随禁用状态切换。
         .disabled_style(|s| s.bg(theme().muted))
@@ -105,14 +110,7 @@ pub fn brand() -> ImageSrc {
 
 /// 品牌标：与 brand.svg 相同的 Logo.svelte 几何，提高内禀尺寸以免缩小平铺发糊。
 pub fn brand_mark(size: f32) -> impl IntoElement {
-    let markup = include_str!("../../assets/brand.svg")
-        .replace(r#"width="64" height="64""#, r#"width="256" height="256""#);
-    view()
-        .w(px(size))
-        .h(px(size))
-        .rounded(px((size * 15.0 / 64.0).round()))
-        .overflow_hidden()
-        .child(image(ImageSrc::svg_markup(&markup)).w(px(size)).h(px(size)))
+    crate::motion::cat(size)
 }
 
 /// 消息输入框：回车即提交，保证仅用键盘即可发送。
@@ -226,11 +224,11 @@ pub fn nav_item(
         .accessibility_label(label)
         .on_press(press)
         .w(px(RAIL_NAV))
-        .py_2()
+        .h(px(61.))
         .gap_1()
         .items_center()
         .justify_center()
-        .rounded(px(12.0))
+        .rounded(px(16.0))
         // 不设 .selected()：平台层会为 a11y selected 状态绘制系统选中色块
         // （GTK/macos 均把 :selected 渲染成深色系统色，压住元素自定义 bg），
         // 选中态完全由显式样式表达——金色圆角块 + 深色图标与文字。
@@ -242,15 +240,20 @@ pub fn nav_item(
             }
         })
         .hover(|s| s.opacity(0.85))
-        .active(|s| s.opacity(0.65))
+        .active(|s| {
+            s.opacity(0.85)
+                .scale(if reduce_motion() { 1. } else { 0.975 })
+        })
+        .transition()
+        .duration(|| crate::motion::duration(150.))
         .child(
             image(move || icon.src(if selected() { INK } else { MUTED }))
-                .w(px(22.0))
-                .h(px(22.0)),
+                .w(px(24.0))
+                .h(px(24.0)),
         )
         .child(
             text(label)
-                .text_size(px(11.0))
+                .text_size(px(12.0))
                 .text_color(move || nav_label(selected())),
         )
 }
@@ -323,7 +326,12 @@ pub fn secondary(
         .border_color(move || theme().input)
         .bg(move || theme().card)
         .hover(|s| s.bg(theme().muted))
-        .active(|s| s.opacity(0.65))
+        .active(|s| {
+            s.opacity(0.85)
+                .scale(if reduce_motion() { 1. } else { 0.975 })
+        })
+        .transition()
+        .duration(|| crate::motion::duration(150.))
         .disabled_style(|s| s.bg(theme().muted).opacity(0.55))
         .child(
             text(label)
@@ -348,7 +356,12 @@ pub fn danger(
         .border_1()
         .border_color(move || theme().destructive)
         .hover(|s| s.opacity(0.85))
-        .active(|s| s.opacity(0.65))
+        .active(|s| {
+            s.opacity(0.85)
+                .scale(if reduce_motion() { 1. } else { 0.975 })
+        })
+        .transition()
+        .duration(|| crate::motion::duration(150.))
         .disabled_style(|s| s.opacity(0.4))
         .child(
             text(label)
@@ -371,13 +384,18 @@ pub fn send_control(
         .disabled(move || gate())
         .on_press(press)
         .w(px(40.0))
-        .h(px(36.0))
+        .h(px(37.0))
         .items_center()
         .justify_center()
-        .rounded(px(8.0))
+        .rounded(px(11.0))
         .bg(move || theme().primary)
         .hover(|s| s.opacity(0.9))
-        .active(|s| s.opacity(0.65))
+        .active(|s| {
+            s.opacity(0.85)
+                .scale(if reduce_motion() { 1. } else { 0.975 })
+        })
+        .transition()
+        .duration(|| crate::motion::duration(150.))
         .disabled_style(|s| s.bg(theme().muted))
         .child(
             image(move || Icon::Send.src(if disabled() { MUTED } else { INK }))

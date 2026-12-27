@@ -2451,7 +2451,7 @@ mod enterprise_chat {
                                                 .unwrap_or_default()
                                         }
                                     };
-                                    view()
+                                    crate::motion::appear(220.)
                                         .gap_1()
                                         .style_when(mine, |style| style.items_end())
                                         .child(when(starts, move || {
@@ -2482,33 +2482,36 @@ mod enterprise_chat {
                                         }))
                                         .child(
                                             view()
-                                                .p_2()
-                                                .rounded(px(8.0))
+                                                .px_4()
+                                                .py(px(11.))
+                                                .rounded(px(14.))
+                                                .style_when(mine, |s| s.rounded_tr(px(4.)))
+                                                .style_when(
+                                                    move || !mine(),
+                                                    |s| s.rounded_tl(px(4.)),
+                                                )
                                                 .border_1()
                                                 .border_color(move || {
                                                     if failed() {
                                                         nsh_base::theme().destructive
                                                     } else {
-                                                        nsh_base::theme().border
+                                                        AdaptiveColor::TRANSPARENT
                                                     }
                                                 })
                                                 .style_when(failed, |style| style.border_dashed())
-                                                .bg(move || {
-                                                    if mine() {
-                                                        nsh_base::theme().accent
-                                                    } else {
-                                                        nsh_base::theme().card
-                                                    }
-                                                })
-                                                .child(text(move || {
-                                                    state
-                                                        .get()
-                                                        .chat
-                                                        .messages
-                                                        .get(index)
-                                                        .map(|m| m.text.clone())
-                                                        .unwrap_or_default()
-                                                })),
+                                                .bg(move || crate::bubble_fill(mine()))
+                                                .child(
+                                                    text(move || {
+                                                        state
+                                                            .get()
+                                                            .chat
+                                                            .messages
+                                                            .get(index)
+                                                            .map(|m| m.text.clone())
+                                                            .unwrap_or_default()
+                                                    })
+                                                    .text_size(px(15.)),
+                                                ),
                                         )
                                         .child(ui::note(move || {
                                             let c = state.get().chat;

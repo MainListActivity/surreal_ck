@@ -27,6 +27,7 @@ mod identity_ui;
 #[cfg(feature = "experimental-enterprise-meeting")]
 mod meeting_actor;
 pub mod model;
+mod motion;
 mod network_config;
 mod network_ui;
 #[cfg(all(
@@ -452,7 +453,7 @@ pub fn Collaboration() -> impl IntoElement {
                                 .get(index)
                                 .is_some_and(|message| message.continues(&list[index - 1]))
                     };
-                    view()
+                    motion::appear(220.)
                         .flex_row()
                         .px_5()
                         .py_1()
@@ -488,15 +489,17 @@ pub fn Collaboration() -> impl IntoElement {
                                                 .map(|message| message.label())
                                                 .unwrap_or_default()
                                         })
-                                        .px_3()
-                                        .py_2()
-                                        .rounded(px(12.0))
+                                        .px_4()
+                                        .py(px(11.))
+                                        .rounded(px(14.))
+                                        .style_when(mine, |s| s.rounded_tr(px(4.)))
+                                        .style_when(move || !mine(), |s| s.rounded_tl(px(4.)))
                                         .border_1()
                                         .border_color(move || {
                                             if failed() {
                                                 theme().destructive
                                             } else {
-                                                bubble_border(mine())
+                                                AdaptiveColor::TRANSPARENT
                                             }
                                         })
                                         .style_when(failed, |style| style.border_dashed())
@@ -1089,8 +1092,9 @@ pub fn Collaboration() -> impl IntoElement {
                     view()
                         .w(px(ui::RAIL_WIDTH))
                         .min_w(px(ui::RAIL_WIDTH))
-                        .py(px(14.0))
-                        .gap_2()
+                        .pt(px(18.))
+                        .pb(px(24.))
+                        .gap(px(13.))
                         .items_center()
                         .border_r_1()
                         .border_color(move || theme().sidebar_border)
@@ -1116,7 +1120,7 @@ pub fn Collaboration() -> impl IntoElement {
                     move || wide() && page.get().shows_conversation_column() && !team_messages(),
                     move || {
                         view()
-                            .w(px(ui::SESSION_COLUMN))
+                            .w(motion::sessions_width)
                             .min_w(px(ui::SESSION_COLUMN))
                             .px_4()
                             .py_4()
@@ -1202,18 +1206,13 @@ pub fn Collaboration() -> impl IntoElement {
 }
 
 fn bubble_fill(mine: bool) -> AdaptiveColor {
-    if mine {
-        rgba(ui::GOLD_TINT).to_hsla().into()
-    } else {
-        theme().card
-    }
-}
-
-fn bubble_border(mine: bool) -> AdaptiveColor {
-    if mine {
-        rgba(ui::GOLD_TINT).to_hsla().into()
-    } else {
-        theme().border
+    AdaptiveColor {
+        light: rgba(if mine { 0xffee9cff } else { 0xf4f5f7ff }).to_hsla(),
+        dark: if mine {
+            rgba(ui::GOLD_TINT).to_hsla()
+        } else {
+            theme().card.dark
+        },
     }
 }
 

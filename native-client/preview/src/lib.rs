@@ -11,7 +11,9 @@ const LINE: u32 = 0xeaeaecff;
 const MUTED: u32 = 0x888c95ff;
 const INK: u32 = 0x202127ff;
 const WHITE: u32 = 0xffffffff;
-const CAT: &str = include_str!("../../assets/brand.svg");
+#[path = "../../src/motion.rs"]
+mod motion;
+use motion::cat;
 const PEOPLE: [&str; 9] = [
     "林小满",
     "陈宇",
@@ -79,30 +81,6 @@ macro_rules! uri {
         include_str!(concat!("../assets/", $name, ".uri")).trim()
     };
 }
-fn cat(size: f32) -> impl IntoElement {
-    use std::time::Duration;
-    let blink = signal(false);
-    set_interval(Duration::from_secs(6), move || {
-        if !reduce_motion() {
-            blink.set(true);
-            set_timeout(Duration::from_millis(125), move || blink.set(false));
-        }
-    });
-    let closed = ImageSrc::svg_markup(&CAT.replace(
-        "class=\"eyes\"",
-        "transform=\"translate(0 22.5) scale(1 0.1)\"",
-    ));
-    let open = ImageSrc::svg_markup(CAT);
-    image(move || {
-        if blink.get() {
-            closed.clone()
-        } else {
-            open.clone()
-        }
-    })
-    .w(px(size))
-    .h(px(size))
-}
 fn svg(s: &'static str, size: f32) -> impl IntoElement {
     image(ImageSrc::svg_markup(s)).w(px(size)).h(px(size))
 }
@@ -147,8 +125,9 @@ fn tool(name: &'static str, asset: &'static str, press: impl Fn() + 'static) -> 
         .justify_center()
         .rounded(px(9.))
         .hover(|s| s.bg(rgba(GRAY).to_hsla()))
-        .transition_colors()
-        .active(|s| s.opacity(0.6))
+        .transition()
+        .duration(|| motion::duration(150.))
+        .active(|s| s.scale(if reduce_motion() { 1. } else { 0.975 }))
         .child(svg(asset, 20.))
 }
 fn action(name: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
@@ -258,6 +237,8 @@ struct Ui {
     mobile: Signal<bool>,
     compact: Signal<bool>,
     expanded: Signal<bool>,
+    expansion: Signal<f32>,
+    resize_generation: Signal<u64>,
     enter: Signal<bool>,
     mic: Signal<bool>,
     camera: Signal<bool>,
@@ -265,6 +246,25 @@ struct Ui {
     answer: Signal<String>,
 }
 impl Ui {
+    fn resize_draft(self, expanded: bool) {
+        self.expanded.set(expanded);
+        self.resize_generation.update(|v| *v += 1);
+        let id = self.resize_generation.get_untracked();
+        let from = self.expansion.get_untracked();
+        let to = if expanded { 1. } else { 0. };
+        if from == to {
+            return;
+        }
+        motion::tween(260., move |t| {
+            if self.resize_generation.get_untracked() != id {
+                return false;
+            }
+            self.expansion
+                .set(from + (to - from) * t * t * (3. - 2. * t));
+            true
+        });
+    }
+
     fn edit(self, f: impl FnOnce(&mut Chat)) {
         let i = self.current.get_untracked();
         self.chats.update(|all| f(&mut all[i]));
@@ -299,7 +299,7 @@ impl Ui {
                 })
             }
         });
-        self.expanded.set(false);
+        self.resize_draft(false);
         after_answer(move || self.history.scroll_to_end(!reduce_motion()));
     }
     fn insert(self, t: &str) {
@@ -368,7 +368,10 @@ fn rail(u: Ui) -> impl IntoElement {
                 .gap_1()
                 .rounded(px(16.))
                 .style_when(move || u.page.get() == name, |s| s.bg(rgba(GOLD).to_hsla()))
-                .hover(|s| s.opacity(0.75))
+                .hover(|s| s.opacity(0.85))
+                .active(|s| s.scale(if reduce_motion() { 1. } else { 0.975 }))
+                .transition()
+                .duration(|| motion::duration(150.))
                 .child(svg(asset, 24.))
                 .child(text(name).text_size(px(12.)))
                 .child(when(
@@ -441,9 +444,7 @@ fn sessions(u: Ui) -> impl IntoElement {
         )
     }
     view()
-        .w(px(324.))
-        .style_when(|| window().width <= px(1250.), |s| s.w(px(300.)))
-        .style_when(|| window().width > px(1400.), |s| s.w(px(352.)))
+        .w(motion::sessions_width)
         .style_when(narrow, |s| s.flex_1())
         .border_r_1()
         .border_color(rgba(LINE).to_hsla())
@@ -626,7 +627,18 @@ fn bubble(u: Ui, i: usize, j: usize) -> impl IntoElement {
     let by = m.by;
     let mine = by == 3;
     let file = m.file;
+    let pop = signal(1f32);
+    let reaction = signal(0u64);
     let like = move || {
+        reaction.update(|id| *id += 1);
+        let id = reaction.get_untracked();
+        motion::tween(300., move |t| {
+            if reaction.get_untracked() != id {
+                return false;
+            }
+            pop.set(1. + 0.4 * (1. - (2. * t - 1.).abs()));
+            true
+        });
         u.chats.update(|a| {
             let v = &mut a[i].messages[j];
             v.liked = !v.liked;
@@ -668,6 +680,9 @@ fn bubble(u: Ui, i: usize, j: usize) -> impl IntoElement {
                 .overflow_hidden()
                 .child(
                     image(uri!("banner"))
+                        .hover(|s| s.scale(if reduce_motion() { 1. } else { 1.025 }))
+                        .transition_transform()
+                        .duration(|| motion::duration(300.))
                         .w(px(330.))
                         .h(px(186.))
                         .style_when(narrow, |s| s.w(px(240.)).h(px(135.))),
@@ -690,7 +705,7 @@ fn bubble(u: Ui, i: usize, j: usize) -> impl IntoElement {
         let msg = &all[i].messages[j];
         msg.likes + u8::from(msg.liked)
     };
-    view()
+    motion::appear(220.)
         .flex_row()
         .gap_3()
         .items_start()
@@ -722,7 +737,11 @@ fn bubble(u: Ui, i: usize, j: usize) -> impl IntoElement {
                         move || u.chats.get()[i].messages[j].liked,
                         |s| s.bg(rgba(0xffefacff).to_hsla()),
                     )
-                    .child(svg(icon!("thumbs-up"), 14.))
+                    .child(
+                        view()
+                            .scale(move || pop.get())
+                            .child(svg(icon!("thumbs-up"), 14.)),
+                    )
                     .child(text(move || likes().to_string()).text_size(px(12.)))
             },
         )))
@@ -760,8 +779,11 @@ fn composer(u: Ui, i: usize) -> impl IntoElement {
         .child(
             view()
                 .flex_row()
-                .h(px(50.))
-                .style_when(move || u.expanded.get(), |s| s.h(px(160.)))
+                .h(move || {
+                    let h = window().height.0;
+                    let small = (h * 0.065).clamp(46., 78.);
+                    px(small + (h * 0.35 - small) * u.expansion.get())
+                })
                 .child(
                     input()
                         .test_id("draft")
@@ -787,7 +809,7 @@ fn composer(u: Ui, i: usize) -> impl IntoElement {
                 .child(tool(
                     "切换输入框大小",
                     icon!("maximize-2"),
-                    move || u.expanded.update(|v| *v = !*v),
+                    move || u.resize_draft(!u.expanded.get_untracked()),
                 )),
         )
         .child(
@@ -1122,7 +1144,7 @@ fn menu(m: &str) -> bool {
 fn panel(u: Ui, m: &'static str) -> impl IntoElement {
     let i = u.current.get_untracked();
     let person = u.person.get_untracked();
-    let mut body = view().test_id("panel").gap_3().p_4().child(
+    let mut body = motion::appear(180.).test_id("panel").gap_3().p_4().child(
         view()
             .flex_row()
             .items_center()
@@ -1267,6 +1289,9 @@ fn panel(u: Ui, m: &'static str) -> impl IntoElement {
         PHOTO | PDF => body
             .child(
                 image(uri!("banner"))
+                    .hover(|s| s.scale(if reduce_motion() { 1. } else { 1.025 }))
+                    .transition_transform()
+                    .duration(|| motion::duration(300.))
                     .w(px(620.))
                     .h(px(349.))
                     .style_when(narrow, |s| s.w(px(275.)).h(px(155.))),
@@ -1404,6 +1429,8 @@ pub fn App() -> impl IntoElement {
         mobile: signal(false),
         compact: signal(false),
         expanded: signal(false),
+        expansion: signal(0.),
+        resize_generation: signal(0),
         enter: signal(true),
         mic: signal(false),
         camera: signal(false),
@@ -1412,7 +1439,7 @@ pub fn App() -> impl IntoElement {
     };
     on_key("escape", move |_| {
         u.open("");
-        u.expanded.set(false)
+        u.resize_draft(false)
     });
     on_key("mod+k", move |_| {
         u.go("消息");
