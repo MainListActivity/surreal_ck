@@ -309,6 +309,12 @@ export default defineConfig({
         codeSplitting: {
           // 合并选择器和工作簿首页的碎片请求，避免把共享依赖的整棵子树拉入回调页。
           groups: [{
+            // Database transport and error constructors are used by real workspace
+            // sessions, never by the public JSON filing form or its shared avatar.
+            name: "database-sdk",
+            test: /\/node_modules\/surrealdb\/dist\//,
+            includeDependenciesRecursively: false,
+          }, {
             name: "workspace-actions",
             test: /\/src\/components\/(AccountActions|WriteIssueNotice)\.svelte(?:\?|$)/,
             includeDependenciesRecursively: false,
