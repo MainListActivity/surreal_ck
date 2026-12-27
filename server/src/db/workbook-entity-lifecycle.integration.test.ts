@@ -253,10 +253,23 @@ function mergeSamples(target: Observations, source: Observations) {
 const rowsPerCostTable = 128;
 const seedRows = (table: string, count: number) => Array.from({ length: count }, (_, i) => `CREATE ${table}:row_${i} SET value = 0;`).join("\n");
 
+// Progress is emitted after whole fixture phases or paired rounds, never in
+// measureWrite's timed interval. Aggregate counts/elapsed only.
+function costProgress(stage: string, start: number, detail: Record<string, unknown> = {}) {
+  console.log("WORKBOOK_LIFECYCLE_PROGRESS", JSON.stringify({
+    utc: new Date().toISOString(), stage, elapsedMs: Math.round(performance.now() - start), ...detail,
+  }));
+}
+
 async function seedPerfFixture(candidate: boolean) {
+  const phaseStart = performance.now();
+  const arm = candidate ? "119" : "118";
+  costProgress("setup-start", phaseStart, { arm });
   const f = await fixture();
+  costProgress("setup-connection", phaseStart, { arm });
   try {
     for (const script of f.scripts.filter(s => s.version < 106)) await f.apply(script);
+    costProgress("setup-migrations-pre106", phaseStart, { arm });
     await f.query(`CREATE user:owner CONTENT { subject: 'perf-owner', email: 'perf-owner@example.test', kind: 'human', is_admin: true };
       ${Array.from({ length: 4 }, (_, i) => `CREATE user:editor_${i} CONTENT { subject: 'perf-editor-${i}', email: 'perf-editor-${i}@example.test', kind: 'human', is_admin: false };`).join("\n")}
       CREATE workbook:perf_legacy SET name = 'Existing cost workbook';
@@ -264,12 +277,15 @@ async function seedPerfFixture(candidate: boolean) {
       ${previousActivity("ent_perf_legacy")}
       CREATE sheet:perf_legacy SET workbook = workbook:perf_legacy, table_name = 'ent_perf_legacy', label = 'Existing cost table';
       BEGIN TRANSACTION; ${seedRows("ent_perf_legacy", rowsPerCostTable)} COMMIT TRANSACTION;`);
+    costProgress("setup-legacy-data", phaseStart, { arm });
     for (const script of f.scripts.filter(s => s.version >= 106 && s.version <= 118)) await f.apply(script);
+    costProgress("setup-through118", phaseStart, { arm });
     await f.query(`CREATE workbook:perf_modern SET name = 'Current cost workbook';
       DEFINE TABLE ent_perf_modern SCHEMALESS ${buildEntityTableMemberPermissions("ent_perf_modern")};
       ${previousActivity("ent_perf_modern")}
       CREATE sheet:perf_modern SET workbook = workbook:perf_modern, table_name = 'ent_perf_modern', label = 'Current cost table';
       BEGIN TRANSACTION; ${seedRows("ent_perf_modern", rowsPerCostTable)} COMMIT TRANSACTION;`);
+    costProgress("setup-modern-data", phaseStart, { arm });
     // Exercise metadata lookup in a realistically populated catalog, not only
     // an empty or single-sheet workspace. The data is intentionally all inert.
     for (let w = 0; w < 18; w++) {
@@ -282,14 +298,17 @@ async function seedPerfFixture(candidate: boolean) {
           ${seedRows(table, 5)}`;
       });
       await f.query(`BEGIN TRANSACTION; CREATE workbook:${workbook} SET name = 'Catalog workbook'; ${data.join("\n")} COMMIT TRANSACTION;`);
+      if ((w + 1) % 3 === 0) costProgress("setup-catalog", phaseStart, { arm, catalogWorkbooks: w + 1 });
     }
     if (candidate) await f.apply(f.scripts.find(s => s.version === 119)!);
+    costProgress("setup-schema-ready", phaseStart, { arm });
     const [size] = await f.query("RETURN { workbooks: count(SELECT id FROM workbook), sheets: count(SELECT id FROM sheet), rows: count(SELECT id FROM ent_perf_legacy) + count(SELECT id FROM ent_perf_modern) };");
     expect(size).toEqual({ workbooks: 20, sheets: 200, rows: rowsPerCostTable * 2 });
     const owner = await f.member("perf-owner", "admin");
     const editors = await Promise.all(Array.from({ length: 4 }, (_, i) => f.member(`perf-editor-${i}`, "participant")));
     const [initialActivity] = await f.query("RETURN count(SELECT id FROM activity_event);");
     expect(typeof initialActivity).toBe("number");
+    costProgress("setup-ready", phaseStart, { arm, workbooks: 20, sheets: 200, seededRows: 1246 });
     return { ...f, owner, editors, initialActivity: Number(initialActivity), written: 0 };
   } catch (error) { await f.close(); throw error; }
 }
@@ -318,19 +337,25 @@ async function measureWrite(f: PerfFixture, session: Surreal, table: CostTable, 
 }
 
 localCostTest("119 paired ordinary TiKV write cost and concurrent editors", async () => {
+  const experimentStart = performance.now();
+  costProgress("experiment-start", experimentStart);
   const baseline = await seedPerfFixture(false);
   let candidate: PerfFixture | undefined;
   try {
     candidate = await seedPerfFixture(true);
     const versions = [baseline, candidate] as const;
     expect(candidate.initialActivity).toBe(baseline.initialActivity);
+    costProgress("both-arms-ready", experimentStart);
     const rounds = 6, singles = 80, batches = 10, batchSize = 20;
     const reports: Array<Record<string, unknown>> = [];
     const concurrencyReports: Array<Record<string, unknown>> = [];
     const costs: Array<{ p50IncreasePct: number; limit: number; failures: number; enough: boolean }> = [];
     const concurrencyChecks: Array<{ baseline: Observations; candidate: Observations }> = [];
     for (const table of costTables) {
+      const tableClass = table === "ent_perf_legacy" ? "prior-106-guard" : "newer-table";
       for (const actor of ["owner", "member"] as const) {
+        const actorStart = performance.now();
+        costProgress("warmup-start", experimentStart, { tableClass, actor });
         const session = (f: PerfFixture) => actor === "owner" ? f.owner : f.editors[0];
         // Untimed warmup in both arms, identical normal writes.
         for (const f of versions) {
@@ -339,12 +364,15 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
           for (let i = 0; i < 3; i++) await measureWrite(f, session(f), table, Array.from({ length: batchSize }, (_, n) => (i * batchSize + n) % rowsPerCostTable), 100 + i, warm);
           expect(warm.failures).toBe(0);
         }
+        costProgress("warmup-complete", actorStart, { tableClass, actor });
         const whole = { single: [observations(), observations()], batch: [observations(), observations()] };
         const perRound: Record<CostMode, Array<unknown>> = { single: [], batch: [] };
         for (let round = 0; round < rounds; round++) {
           const order = round % 2 ? [1, 0] as const : [0, 1] as const;
           const modes: readonly CostMode[] = round % 2 ? ["batch", "single"] : ["single", "batch"];
           for (const mode of modes) {
+            const roundStart = performance.now();
+            costProgress("paired-round-start", experimentStart, { tableClass, actor, mode, round: round + 1 });
             const samples = [observations(), observations()];
             for (const arm of order) {
               const f = versions[arm];
@@ -356,7 +384,9 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
               }
               mergeSamples(whole[mode][arm], samples[arm]);
             }
-            perRound[mode].push({ round: round + 1, order, baseline: summarize(samples[0]), candidate: summarize(samples[1]) });
+            const paired = { round: round + 1, order, baseline: summarize(samples[0]), candidate: summarize(samples[1]) };
+            perRound[mode].push(paired);
+            costProgress("paired-round-complete", roundStart, { tableClass, actor, mode, ...paired });
           }
         }
         for (const mode of ["single", "batch"] as const) {
@@ -369,10 +399,13 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
           reports.push({ table: table === "ent_perf_legacy" ? "prior-106-guard" : "newer-table", actor, mode, limit,
             baseline: a, candidate: b, p50IncreasePct: Number(p50IncreasePct.toFixed(3)), rounds: perRound[mode] });
         }
+        costProgress("actor-complete", actorStart, { tableClass, actor });
       }
       const concurrent = [observations(), observations()];
       const roundResults = [];
       for (let round = 0; round < 4; round++) {
+        const roundStart = performance.now();
+        costProgress("concurrency-round-start", experimentStart, { tableClass, round: round + 1 });
         const order = round % 2 ? [1, 0] as const : [0, 1] as const;
         const roundSamples = [observations(), observations()];
         for (const arm of order) {
@@ -387,7 +420,9 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
           for (const lane of lanes) mergeSamples(roundSamples[arm], lane);
           mergeSamples(concurrent[arm], roundSamples[arm]);
         }
-        roundResults.push({ round: round + 1, order, baseline: summarize(roundSamples[0]), candidate: summarize(roundSamples[1]) });
+        const paired = { round: round + 1, order, baseline: summarize(roundSamples[0]), candidate: summarize(roundSamples[1]) };
+        roundResults.push(paired);
+        costProgress("concurrency-round-complete", roundStart, { tableClass, ...paired });
       }
       concurrencyChecks.push({ baseline: concurrent[0], candidate: concurrent[1] });
       concurrencyReports.push({ table: table === "ent_perf_legacy" ? "prior-106-guard" : "newer-table", editors: 4, disjointRows: rowsPerCostTable,
@@ -397,10 +432,12 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
     // evidence if any workload exceeds either threshold or has extra failures.
     console.log("WORKBOOK_LIFECYCLE_COST", JSON.stringify({ workbooks: 20, sheets: 200, seededRows: 1246,
       engine: "local TiKV", counts: { rounds, singles, batches, batchSize }, costs: reports, concurrency: concurrencyReports }));
+    costProgress("readback-start", experimentStart);
     for (const f of versions) {
       const [finalActivity] = await f.query("RETURN count(SELECT id FROM activity_event);");
       expect(Number(finalActivity) - f.initialActivity).toBe(f.written);
     }
+    costProgress("readback-complete", experimentStart);
     for (const cost of costs) {
       expect(cost.failures).toBe(0);
       expect(cost.enough).toBe(true);
@@ -412,5 +449,10 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
       expect(after.conflicts).toBeLessThanOrEqual(before.conflicts);
       expect(after.failures).toBeLessThanOrEqual(before.failures);
     }
-  } finally { await candidate?.close(); await baseline.close(); }
+  } finally {
+    const cleanupStart = performance.now();
+    costProgress("cleanup-start", experimentStart);
+    await candidate?.close(); await baseline.close();
+    costProgress("cleanup-complete", cleanupStart);
+  }
 }, 900_000);
