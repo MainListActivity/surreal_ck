@@ -1,3 +1,4 @@
+import { browserSessionEn } from "./browser-session.en";
 import { supportEn } from "./support.en";
 import type { ShellMessages } from "./shell.zh";
 
@@ -75,6 +76,8 @@ export const shellEn = {
   reloadPage: "Reload",
   retry: "Try again",
   signedOut: "You’re signed out",
+  otherTabSignedOut: browserSessionEn.otherTabSignedOut,
+  otherTabUnsaved: browserSessionEn.otherTabUnsaved,
   signInAgain: "Sign in again",
   otherAccount: "Use another account",
   redirecting: "Opening secure sign-in…",
