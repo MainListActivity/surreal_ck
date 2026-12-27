@@ -395,9 +395,15 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
           const p50IncreasePct = rawBaseP50 > 0 ? (percentile(after.ms, 0.5) / rawBaseP50 - 1) * 100 : Number.POSITIVE_INFINITY;
           const limit = mode === "single" ? 10 : 15;
           const needed = rounds * (mode === "single" ? singles : batches);
-          costs.push({ p50IncreasePct, limit, failures: a.failures + b.failures, enough: a.samples === needed && b.samples === needed });
-          reports.push({ table: table === "ent_perf_legacy" ? "prior-106-guard" : "newer-table", actor, mode, limit,
-            baseline: a, candidate: b, p50IncreasePct: Number(p50IncreasePct.toFixed(3)), rounds: perRound[mode] });
+          const failures = a.failures + b.failures, enough = a.samples === needed && b.samples === needed;
+          costs.push({ p50IncreasePct, limit, failures, enough });
+          const report = { table: tableClass, actor, mode, limit, baseline: a, candidate: b,
+            p50IncreasePct: Number(p50IncreasePct.toFixed(3)), rounds: perRound[mode] };
+          reports.push(report);
+          // All six rounds are combined from their original observations, not
+          // averaged round medians. Preserve the exact decision at this stage.
+          costProgress("cost-complete", actorStart, { ...report, enough, failures,
+            passed: failures === 0 && enough && p50IncreasePct <= limit });
         }
         costProgress("actor-complete", actorStart, { tableClass, actor });
       }
@@ -424,9 +430,14 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
         roundResults.push(paired);
         costProgress("concurrency-round-complete", roundStart, { tableClass, ...paired });
       }
-      concurrencyChecks.push({ baseline: concurrent[0], candidate: concurrent[1] });
-      concurrencyReports.push({ table: table === "ent_perf_legacy" ? "prior-106-guard" : "newer-table", editors: 4, disjointRows: rowsPerCostTable,
-        baseline: summarize(concurrent[0]), candidate: summarize(concurrent[1]), rounds: roundResults });
+      const [before, after] = concurrent;
+      concurrencyChecks.push({ baseline: before, candidate: after });
+      const concurrencyReport = { table: tableClass, editors: 4, disjointRows: rowsPerCostTable,
+        baseline: summarize(before), candidate: summarize(after), rounds: roundResults };
+      concurrencyReports.push(concurrencyReport);
+      costProgress("concurrency-complete", experimentStart, { ...concurrencyReport,
+        passed: before.ms.length + before.failures === 640 && after.ms.length + after.failures === 640
+          && after.conflicts <= before.conflicts && after.failures <= before.failures });
     }
     // Print the full measured result before asserting gates, preserving red
     // evidence if any workload exceeds either threshold or has extra failures.
@@ -455,4 +466,6 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
     await candidate?.close(); await baseline.close();
     costProgress("cleanup-complete", cleanupStart);
   }
-}, 900_000);
+// Opt-in only: full catalog initialization and all alternating samples
+// exceed fifteen minutes on the isolated TiKV fixture.
+}, 3_600_000);
