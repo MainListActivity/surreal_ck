@@ -162,6 +162,66 @@ def wait(label, seconds=65, scroll=False):
     raise RuntimeError("screen timeout")
 
 
+def windows_authenticate(account):
+    global stage
+    from pywinauto import Desktop
+    from pywinauto.keyboard import send_keys
+    import psutil
+    stage = "system-login"
+    wait(LOGIN).click(LOGIN)
+    desktop = Desktop(backend="uia")
+    deadline = time.monotonic() + 75
+    seen = set()
+    def trusted(doc):
+        url = urlsplit(doc.iface_value.CurrentValue)
+        return url.scheme == "https" and url.netloc == "auth.maplayer.top" and url.path == "/login/ck"
+    while time.monotonic() < deadline:
+        time.sleep(2)
+        for win in desktop.windows(visible_only=True):
+            if win.class_name() != "Chrome_WidgetWin_1":
+                continue
+            process = psutil.Process(win.process_id()).name().lower()
+            if process not in ("chrome.exe", "msedge.exe"):
+                continue
+            docs = win.descendants(control_type="Document")
+            state = (process, len(docs), len(win.descendants(control_type="Edit")))
+            if state not in seen:
+                print("Browser, documents, fields", state, flush=True)
+                seen.add(state)
+            for doc in docs:
+                try:
+                    if not trusted(doc):
+                        continue
+                except Exception:
+                    continue
+                edits = [e for e in doc.descendants(control_type="Edit") if e.is_visible()]
+                if len(edits) != 2:
+                    continue
+                require(not edits[0].element_info.element.CurrentIsPassword and
+                        edits[1].element_info.element.CurrentIsPassword, "credential field order")
+                stage = "issuer-input"
+                for field, key in zip(edits, ("email", "password")):
+                    field.click_input()
+                    require(trusted(doc) and field.has_keyboard_focus(), "issuer focus")
+                    for char in account[key]:
+                        send_keys("{"+char+"}" if char in "{}^%+()~" else char, pause=.02, with_spaces=True)
+                require(trusted(doc) and edits[1].has_keyboard_focus(), "issuer submit")
+                gui.press("enter")
+                stage = "await-loopback"
+                for _ in range(45):
+                    time.sleep(2)
+                    for page in win.descendants(control_type="Document"):
+                        try:
+                            dest = urlsplit(page.iface_value.CurrentValue)
+                        except Exception:
+                            continue
+                        if (dest.scheme, dest.netloc, dest.path) == ("http", "127.0.0.1:43123", "/auth/callback"):
+                            win.minimize()
+                            return
+                raise RuntimeError("callback not seen")
+    raise RuntimeError("IdP fields not available")
+
+
 def authenticate(pw, profile, account):
     global stage
     stage = "browser-start"
@@ -239,8 +299,11 @@ def scenario(exe, account, profile):
         if PLATFORM == "macos":
             subprocess.run(["open", str(exe.parents[2])], check=True)
         wait(LOGIN).save("01-open")
-        with sync_playwright() as pw:
-            authenticate(pw, profile, account)
+        if PLATFORM == "windows":
+            windows_authenticate(account)
+        else:
+            with sync_playwright() as pw:
+                authenticate(pw, profile, account)
         stage = "workspace"
         print("Loopback delivered", flush=True)
         if os.environ.get("LOGIN_PROBE") == "1":

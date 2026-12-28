@@ -1,0 +1,57 @@
+name: Windows system browser check
+on:
+  push:
+    branches: [qa/jiji-gui-1227]
+    paths: ['.github/workflows/jiji-win.yml']
+permissions:
+  actions: read
+  contents: read
+concurrency: jiji-win-probe
+jobs:
+  round:
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    outputs:
+      nonce: ${{ steps.nonce.outputs.id }}
+    steps:
+      - id: nonce
+        run: python3 -c 'import secrets; print("id="+"".join(secrets.choice("23456789") for _ in range(8)))' >> "$GITHUB_OUTPUT"
+  windows:
+    env:
+      LOGIN_PROBE: "1"
+    needs: round
+    if: ${{ !cancelled() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
+    runs-on: windows-2022
+    environment: jiji-gui-1227
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-windows
+          run-id: 52203553422
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Prepare Windows test desktop
+        run: |
+          choco install tesseract --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw 'ocr' }
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP/ocr"
+          foreach ($lang in @("chi_sim", "eng")) {
+            curl.exe --retry 3 --fail --location "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@4.1.0/$lang.traineddata" -o "$dir/$lang.traineddata"
+            if ($LASTEXITCODE -ne 0) { throw 'Missing language data' }
+          }
+          python -m pip install -q pywinauto==0.6.9 psutil pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Check Windows workspace session
+        env:
+          QA_A: ${{ secrets.JIJI_QA_A }}
+          ROUND: ${{ needs.round.outputs.nonce }}
+        run: ./scripts/native-client/qa-windows.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: paired-windows
+          retention-days: 1
+          path: evidence/
