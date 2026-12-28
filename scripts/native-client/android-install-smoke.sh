@@ -149,6 +149,13 @@ while ((SECONDS < boot_deadline)); do
   sleep "$pause"
 done
 [[ "$booted" == true ]] || { echo "Emulator did not boot within its recorded wall-clock limit (${boot_budget}s requested, maximum 30 minutes)"; exit 1; }
+if [[ "${JIJI_VERIFY_LINK:-0}" == 1 ]]; then
+  for n in {1..30}; do
+    if bounded 10 "$adb" -s "$serial" shell pm path android | grep -q '^package:'; then break; fi
+    sleep 2
+  done
+  bounded 10 "$adb" -s "$serial" shell pm path android | grep -q '^package:'
+fi
 capture display-size.txt 10 "$adb" -s "$serial" shell wm size
 capture display-density.txt 10 "$adb" -s "$serial" shell wm density
 bounded 300 "$adb" -s "$serial" install --no-streaming "$apk" 2>&1 | tee "$evidence/install.txt"
