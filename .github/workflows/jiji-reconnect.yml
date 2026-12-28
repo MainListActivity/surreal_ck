@@ -1,4 +1,4 @@
-name: Reconnect two isolated desktops
+name: Reconnect and inspect the latest messages
 on:
   push:
     branches: [qa/jiji-gui-1227]

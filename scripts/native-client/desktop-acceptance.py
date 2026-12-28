@@ -622,6 +622,9 @@ def scenario(exe, account, profile):
                     print("Restored network",time.time(),flush=True)
                 deadline=time.monotonic()+(210 if turn else 75)
                 while time.monotonic()<deadline:
+                    if turn:
+                        gui.moveTo(720,460)
+                        gui.scroll(-2)
                     time.sleep(.7)
                     screen=Screen()
                     screen.save(prefix+"04-observed")
@@ -636,7 +639,11 @@ def scenario(exe, account, profile):
                     screen.save(prefix+"04-manual-review")
                     raise RuntimeError("exchange not verified")
                 time.sleep(12)
-                Screen().save(prefix+"05-stable")
+                stable=Screen()
+                stable.save(prefix+"05-stable")
+                if turn:
+                    require(len(list(stable.matches(incoming)))==1 and len(list(stable.matches(outgoing)))==1,"stable delivery")
+                    print("After 12s: one incoming, one outgoing",args.role,flush=True)
             stage="reconnected"
             return
     except Exception:
