@@ -48,7 +48,7 @@ import { callRosterGateway, RosterMeetingGateway } from "./roster-gateway";
 import { publishPoll } from "./roster-votes";
 import { PrivateMeetingSfu, type RosterSfuEvent, type SfuActor } from "./sfu";
 
-import { startRosterMemorySurrealFork } from "../../test/memory-surreal-fork";
+import { startMemorySurrealFork, startRosterMemorySurrealFork } from "../../test/memory-surreal-fork";
 
 const binary = process.env.SURREAL_BINARY;
 const slug = "fixture";
@@ -82,6 +82,42 @@ async function seedWorkspaceScope(system: SurrealSession) {
       quota_compliance = 'compliant', capacity_state = 'normal', ledger_state = 'ready', usage_trusted = true, last_native_audit_at = time::now();
   `, { database, slug }).collect();
 }
+
+test.skipIf(!binary)("真实 fork：会议巡检只选原工作区仍有效的回执，保留历史并允许恢复后收尾", async () => {
+  const { RosterSettlementStore } = await import("./roster-settlement");
+  const fork = startMemorySurrealFork(binary!);
+  try {
+    await fork.ready();
+    const system = await fork.connect({ namespace: "main", database: "_system" });
+    await seedWorkspaceScope(system);
+    for (const file of ["065-hosted-commercial-product-plans.surql", "105-roster-meeting-settlement.surql"]) {
+      await system.query(await readFile(new URL(`../../../shared/sql/system/${file}`, import.meta.url), "utf8")).collect();
+    }
+    const store = new RosterSettlementStore(async (sql, vars) => system.query(sql, vars).collect());
+    await system.query(`
+      CREATE roster_meeting_settlement:gone SET workspace=workspace:gone, database='ws_gone',
+        meeting='roster_meeting:gone', started_at=time::now();
+      CREATE roster_meeting_settlement:reused SET workspace=workspace:fixture, database='ws_old',
+        meeting='roster_meeting:reused', started_at=time::now();
+      CREATE roster_meeting_settlement:current SET workspace=workspace:fixture, database=$database,
+        meeting='roster_meeting:current', started_at=time::now();
+    `, { database }).collect();
+    const check = async (expected: string[]) => {
+      expect((await store.due()).map(row => row.database)).toEqual(expected);
+      expect((await store.ballots.active()).map(row => row.database)).toEqual(expected);
+    };
+    await check([database]);
+    const [selected] = await store.due();
+    if (!selected) throw new Error("未选中当前工作区回执");
+    // 扫描与处理之间归档时，事务内的授权检查仍须拒绝。
+    await system.query("UPDATE workspace:fixture SET status='archived'").collect();
+    await expect(store.attention(selected)).rejects.toMatchObject({ code: "workspace-read-only" });
+    await check([]);
+    await system.query("UPDATE workspace:fixture SET status='active'").collect();
+    await check([database]);
+    expect(await system.query("SELECT VALUE count() FROM roster_meeting_settlement WHERE completed_at=NONE GROUP ALL").collect()).toEqual([[3]]);
+  } finally { await fork.close(); }
+}, 30_000);
 
 async function withFork(run: (fixture: ForkFixture) => Promise<void>, seedBeforeUpgrade?: (db: Surreal) => Promise<unknown>) {
   const pinned = productionFork.memory_compat;
