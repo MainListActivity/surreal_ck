@@ -54,7 +54,9 @@ jobs:
           JIJI_VERIFY_LINK: '1'
         run: |
           # Ephemeral hosted VM. Grant only this job user and restore on exit.
-          python3 -m venv "$RUNNER_TEMP/qa" export PATH="$RUNNER_TEMP/qa/bin:$PATH" python3 -m pip install -q playwright==1.56.0 Pillow==11.3.0
+          python3 -m venv "$RUNNER_TEMP/qa"
+          export PATH="$RUNNER_TEMP/qa/bin:$PATH"
+          python3 -m pip install -q playwright==1.56.0 Pillow==11.3.0
           test -c /dev/kvm
           if ! command -v setfacl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y acl; fi
           getfacl --absolute-names /dev/kvm > "$RUNNER_TEMP/kvm.before"
