@@ -107,8 +107,8 @@ def wait(label, seconds=65, scroll=False):
             return screen
         if scroll and screen.find("消息"):
             gui.scroll(-3, x=gui.size().width // 2, y=gui.size().height // 2)
-    if stage == "login":
-        screen.save("00-launch-diagnostic")
+    if stage in ("login", "workspace", "invite", "exchange", "pages", "logout"):
+        screen.save("00-" + stage + "-diagnostic")
     raise RuntimeError("screen timeout")
 
 
@@ -149,13 +149,18 @@ def authenticate(pw, profile, account):
             wait(LOGIN).click(LOGIN)
         page = opened.value
     stage = "issuer-page"
-    page.wait_for_url(re.compile(r"^https://o\.maplayer\.top/login/ck(?:[?#]|$)"), timeout=90000)
-    for kind in ("email", "password"):
-        field = page.locator(f'input[type={kind}]:visible')
+    def trusted():
+        target = urlsplit(page.url)
+        return (target.scheme == "https" and target.netloc == "auth.maplayer.top"
+                and target.path == "/login/ck")
+    page.wait_for_url(re.compile(r"^https://auth\.maplayer\.top/login/ck(?:[?#]|$)"),
+                      timeout=45000, wait_until="domcontentloaded")
+    for kind, selector in (("email", 'input[autocomplete="username"]'), ("password", 'input[type=password]')):
+        field = page.locator(selector + ':visible')
         field.wait_for()
-        require(urlsplit(page.url).netloc == "o.maplayer.top" and page.url.startswith("https://"), "issuer")
-        field.fill(account[kind])
-    require(page.url.startswith("https://o.maplayer.top/login/ck"), "submit issuer")
+        require(trusted(), "issuer")
+        field.press_sequentially(account[kind])
+    require(trusted(), "submit issuer")
     stage = "loopback"
     with page.expect_request(lambda r: r.url.split("?")[0] == "http://127.0.0.1:43123/auth/callback",
                              timeout=90000) as returned:
@@ -163,7 +168,6 @@ def authenticate(pw, profile, account):
     require(returned.value.response() is not None, "loopback not delivered")
     if not page.is_closed():
         page.close()
-    context.close()
     browser.close()
 
 
