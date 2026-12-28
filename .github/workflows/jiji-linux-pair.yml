@@ -1,4 +1,4 @@
-name: Linux paired workspace
+name: Linux paired message check
 on:
   push:
     branches: [qa/jiji-gui-1227]

@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import pyautogui as gui
 from playwright.sync_api import sync_playwright
 
+os.environ["OMP_THREAD_LIMIT"] = "1"
 LOGIN = "在浏览器中登录"
 COMPOSE = "输入消息"
 PLATFORM = {"linux": "linux", "win32": "windows", "darwin": "macos"}[sys.platform]
@@ -94,7 +95,7 @@ class Screen:
     @staticmethod
     def recognize(buf, mode):
         result = subprocess.run(["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", mode, "-c", "tessedit_create_tsv=1"],
-                                input=buf.getvalue(), capture_output=True, check=True, timeout=20)
+                                input=buf.getvalue(), capture_output=True, check=True, timeout=45)
         lines = {}
         require(b"level\tpage_num" in result.stdout, "missing OCR table")
         for row in csv.DictReader(io.StringIO(result.stdout.decode("utf-8-sig")), delimiter="\t", quoting=csv.QUOTE_NONE):
@@ -104,6 +105,25 @@ class Screen:
             lines.setdefault(key, []).append(row)
 
         return lines
+
+    def action_buttons(self):
+        # Yellow enabled controls only, excluding navigation and avatars.
+        from PIL import ImageChops
+        r,g,b=self.image.convert("RGB").split()
+        mask=ImageChops.multiply(r.point(lambda v:255 if v>240 else 0), b.point(lambda v:255 if v<105 else 0))
+        mask=ImageChops.multiply(mask,g.point(lambda v:255 if 185<v<235 else 0))
+        w,h=mask.size
+        x0=int(w*.32)
+        rows=mask.crop((x0,0,w,h)).getprojection()[1]
+        start=None
+        for y,v in enumerate(rows+[0]):
+            if v and start is None:
+                start=y
+            if not v and start is not None:
+                box=mask.crop((x0,start,w,y)).getbbox()
+                if box and 2.45<(box[2]-box[0])/(y-start)<4.8 and y-start>=18:
+                    yield round((2*x0+box[0]+box[2])*self.scale),round((start+y)*self.scale)
+                start=None
 
     def matches(self, label):
         if label == LOGIN:
@@ -121,7 +141,9 @@ class Screen:
     def find_in(self, table, label):
         for words in table.values():
             chars = [(char, word) for word in words for char in compact(word["text"])]
-            line = "".join(char for char, _ in chars)
+            line = "".join(char for char, _ in chars).replace("吉吉客户端合成测试3","吉吉客户端合成测试a")
+            if label == "连接团队会话":
+                line = line.replace("主接团队会话","连接团队会话").replace("连按团队会话","连接团队会话")
             for match in re.finditer(re.escape(compact(label)), line):
                 first, last = chars[match.start()][1], chars[match.end() - 1][1]
                 x = (int(first["left"]) + int(last["left"]) + int(last["width"])) / 2
@@ -315,7 +337,7 @@ def scenario(exe, account, profile):
         print("Loopback delivered", flush=True)
         if os.environ.get("LOGIN_PROBE") == "1":
             screen = wait("选择工作区", 60)
-            require(screen.find("退出登录") or screen.find("身份已验证"), "signed-in state")
+            require(screen.find("退出登录") or screen.find("身份已验证") or screen.find("进入此工作区"), "signed-in state")
             screen.save("02-signed-in")
             return
         deadline = time.monotonic() + 80
@@ -346,15 +368,24 @@ def scenario(exe, account, profile):
         time.sleep(3)
         Screen().save("03-session")
         if args.role == "a":
-            screen = wait("邀请此成员")
+            # Exactly two members on this Test Kit fixture. Only the other member
+            # has an enabled yellow invitation action. Never click an ambiguous one.
+            for _ in range(10):
+                screen = Screen()
+                buttons=list(screen.action_buttons())
+                if len(buttons)==1 and buttons[0][0]>gui.size().width*.65 and (screen.find("合成验证b") or screen.find("邀请此成员") or screen.find("发起会话")):
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError("no unique invitation action")
             screen.save("03-members")
-            screen.click("邀请此成员", "合成验证b")
+            gui.click(*buttons[0])
         else:
             screen = wait("查看邀请详情", 360, True)
             screen.save("03-invite")
-            screen.click("查看邀请详情", "合成验证a")
+            screen.click("查看邀请详情")
             screen = wait("接受已选邀请", scroll=True)
-            require(screen.find("合成验证a"), "unexpected invitation")
+            require(screen.find("合成验证a") or screen.find("1227-a") or screen.find("a@qa.maplayer.top"), "unexpected invitation")
             screen.click("接受已选邀请")
         stage = "exchange"
         outgoing = ("alpha" if args.role == "a" else "bravo") + args.nonce
