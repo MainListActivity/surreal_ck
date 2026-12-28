@@ -422,6 +422,9 @@ async function observeSession(session: Surreal) {
   } catch (error) { category = failureCategory(error); }
   return { category, observedAgeMs: Date.now() - timing.issuedMs, remainingMs: timing.expiresMs - Date.now() };
 }
+function pairedBlockOrder(order: readonly [0, 1] | readonly [1, 0], block: number) {
+  return block % 2 ? [order[1], order[0]] as const : order;
+}
 function balancedOrder(round: number, offset: number) {
   const cell = (round + offset) % 4;
   return { order: cell % 2 ? [1, 0] as const : [0, 1] as const,
@@ -432,6 +435,9 @@ test("ordinary paired write experiment balances both orders independently", () =
     const cells = Array.from({ length: 8 }, (_, round) => balancedOrder(round, offset));
     for (const first of [0, 1]) for (const mode of ["single", "batch"]) {
       expect(cells.filter(cell => cell.order[0] === first && cell.modes[0] === mode)).toHaveLength(2);
+    }
+    for (const { order } of cells) for (const blocks of [8, 10]) {
+      expect(Array.from({ length: blocks }, (_, block) => pairedBlockOrder(order, block)[0]).filter(first => first === 0)).toHaveLength(blocks / 2);
     }
   }
 });
@@ -448,7 +454,7 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
   const calibration = mode === "calibration";
   const rounds = calibration ? calibrationRounds : comparisonRounds;
   if (!rounds || rounds < 8 || rounds % 4 !== 0) throw new Error("calibrated comparison plan required");
-  costProgress("experiment-start", experimentStart, { mode, rounds });
+  costProgress("experiment-start", experimentStart, { mode, rounds, design: "short-paired-blocks" });
   const baseline = await seedPerfFixture(false, "left");
   let candidate: PerfFixture | undefined;
   let sessions: PairedSessions | undefined;
@@ -502,18 +508,24 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
             const roundStart = performance.now();
             costProgress("paired-round-start", experimentStart, { tableClass, actor, mode, round: round + 1 });
             const samples = [observations(), observations()];
-            for (const arm of order) {
-              const f = versions[arm];
-              const count = mode === "single" ? singles : batches;
-              for (let i = 0; i < count; i++) {
-                const ids = mode === "single" ? [(round * singles + i) % rowsPerCostTable]
-                  : Array.from({ length: batchSize }, (_, n) => ((round * batches + i) * batchSize + n) % rowsPerCostTable);
-                await measureWrite(f, activeSession(arm), table, ids, 1000 * (round + 1) + i + (mode === "batch" ? 500 : 0), samples[arm]);
+            const count = mode === "single" ? singles : batches;
+            const blockSize = mode === "single" ? 10 : 1;
+            // Short serial pairs: same workload and row order in the two arms,
+            // with the first arm alternating within a full factorial round.
+            // No concurrent work between arms or timed login/diagnostics.
+            for (let start = 0; start < count; start += blockSize) {
+              for (const arm of pairedBlockOrder(order, start / blockSize)) {
+                const f = versions[arm];
+                for (let i = start; i < start + blockSize; i++) {
+                  const ids = mode === "single" ? [(round * singles + i) % rowsPerCostTable]
+                    : Array.from({ length: batchSize }, (_, n) => ((round * batches + i) * batchSize + n) % rowsPerCostTable);
+                  await measureWrite(f, activeSession(arm), table, ids, 1000 * (round + 1) + i + (mode === "batch" ? 500 : 0), samples[arm]);
+                }
               }
-              mergeSamples(whole[mode][arm], samples[arm]);
             }
-            const paired = { round: round + 1, order, workloadFirst: modes[0], baseline: summarize(samples[0]), candidate: summarize(samples[1]),
-              samplesMs: samples.map(arm => arm.ms) };
+            for (const arm of [0, 1]) mergeSamples(whole[mode][arm], samples[arm]);
+            const paired = { round: round + 1, order, workloadFirst: modes[0], blockSize, blocksPerArm: count / blockSize,
+              baseline: summarize(samples[0]), candidate: summarize(samples[1]), samplesMs: samples.map(arm => arm.ms) };
             perRound[mode].push(paired);
             costProgress("paired-round-complete", roundStart, { tableClass, actor, mode, ...paired });
           }
@@ -576,7 +588,7 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
     // Print the full measured result before asserting gates, preserving red
     // evidence if any workload exceeds either threshold or has extra failures.
     console.log("WORKBOOK_LIFECYCLE_COST", JSON.stringify({ workbooks: 20, sheets: 200, seededRows: 1246,
-      engine: "local TiKV", mode, counts: { rounds, singles, batches, batchSize }, costs: reports, concurrency: concurrencyReports }));
+      engine: "local TiKV", mode, design: "short-paired-blocks", counts: { rounds, singles, batches, batchSize }, costs: reports, concurrency: concurrencyReports }));
     costProgress("readback-start", experimentStart);
     for (const f of versions) {
       const [finalActivity] = await f.query("RETURN count(SELECT id FROM activity_event);");
