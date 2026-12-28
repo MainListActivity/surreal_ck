@@ -52,11 +52,7 @@ jobs:
           JIJI_VERIFY_LINK: '1'
         run: |
           cmd=(bash scripts/native-client/android-install-smoke.sh candidate/Jiji-android.apk "$RUNNER_TEMP/check")
-          if [[ -c /dev/kvm && $(stat -c %G /dev/kvm) == kvm ]]; then
-            sudo -u "$(id -un)" -g kvm env PATH="$PATH" ANDROID_HOME="$ANDROID_HOME" JAVA_HOME="$JAVA_HOME" ANDROID_SMOKE_PROFILE=google-api35 ANDROID_I_WANT_MY_TCG=yes JIJI_VERIFY_LINK=1 "${cmd[@]}"
-          else
-            "${cmd[@]}"
-          fi
+          "${cmd[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
