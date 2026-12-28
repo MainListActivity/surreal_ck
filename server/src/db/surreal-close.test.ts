@@ -2,6 +2,34 @@ import { describe, expect, test } from "bun:test";
 import { closeSurrealBounded, ServerCloseBoundedWebSocket } from "./surreal-close";
 
 describe("server Surreal close 有界关闭", () => {
+  test("服务端关闭时记录关闭码，不记录地址和原始原因", async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request, serve) {
+        if (serve.upgrade(request)) return undefined;
+        return new Response(null, { status: 400 });
+      },
+      websocket: {
+        open(socket) { socket.close(4101, "private reason"); },
+        message() {},
+      },
+    });
+    const lines: unknown[][] = [];
+    const warn = console.warn;
+    try {
+      console.warn = (...args: unknown[]) => { lines.push(args); };
+      const socket = new ServerCloseBoundedWebSocket(`ws://127.0.0.1:${server.port}/private`);
+      await new Promise<void>(resolve => socket.addEventListener("close", () => resolve()));
+      expect(lines).toEqual([["[surrealdb] websocket closed", {
+        code: 4101, wasClean: expect.any(Boolean), localCloseRequested: false,
+      }]]);
+    } finally {
+      console.warn = warn;
+      server.stop(true);
+    }
+  });
+
   test("SDK close 永不 settle 时按上界放弃等待", async () => {
     const started = performance.now();
     const outcome = await closeSurrealBounded({ close: () => new Promise<never>(() => {}) }, 30);
