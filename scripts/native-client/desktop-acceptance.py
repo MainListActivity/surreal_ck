@@ -63,15 +63,22 @@ class Screen:
         buf = io.BytesIO()
         self.image.convert("RGB").resize((self.image.width*2, self.image.height*2)).save(buf, format="PNG")
         self.scale /= 2
-        result = subprocess.run(["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "11", "-c", "tessedit_create_tsv=1"],
+        self.lines = self.recognize(buf, "11")
+        self.block = self.recognize(buf, "6") if stage not in ("login", "open-system-browser") else {}
+
+    @staticmethod
+    def recognize(buf, mode):
+        result = subprocess.run(["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", mode, "-c", "tessedit_create_tsv=1"],
                                 input=buf.getvalue(), capture_output=True, check=True, timeout=20)
-        self.lines = {}
+        lines = {}
         require(b"level\tpage_num" in result.stdout, "missing OCR table")
         for row in csv.DictReader(io.StringIO(result.stdout.decode("utf-8-sig")), delimiter="\t", quoting=csv.QUOTE_NONE):
             if row["level"] != "5" or not row["text"]:
                 continue
             key = tuple(row[k] for k in ("block_num", "par_num", "line_num"))
-            self.lines.setdefault(key, []).append(row)
+            lines.setdefault(key, []).append(row)
+
+        return lines
 
     def matches(self, label):
         if label == LOGIN and PLATFORM == "macos":
@@ -89,7 +96,14 @@ class Screen:
                 if 110 < (right-x)*scale < 150 and 26 < (bottom-y)*scale < 40:
                     yield round((x+right)*scale/2), round((y+bottom)*scale/2)
                     return
-        for words in self.lines.values():
+        for table in (getattr(self, "block", {}), self.lines):
+            hits = list(self.find_in(table, label))
+            if hits:
+                yield from hits
+                return
+
+    def find_in(self, table, label):
+        for words in table.values():
             chars = [(char, word) for word in words for char in compact(word["text"])]
             line = "".join(char for char, _ in chars)
             for match in re.finditer(re.escape(compact(label)), line):
@@ -106,7 +120,10 @@ class Screen:
         if near:
             row = self.find(near)
             require(row, "missing target row")
-            hits = [hit for hit in hits if abs(row[1] - hit[1]) < 36]
+            hits = sorted((hit for hit in hits if abs(row[1] - hit[1]) < 32),
+                          key=lambda hit: abs(row[1] - hit[1]))
+            if len(hits) > 1 and abs(row[1] - hits[0][1]) + 10 < abs(row[1] - hits[1][1]):
+                hits = hits[:1]
         require(len(hits) == 1, "missing or ambiguous control")
         gui.click(*hits[0])
 
@@ -232,6 +249,7 @@ def scenario(exe, account, profile):
         screen = wait("连接团队会话")
         check_workspace(screen)
         screen.save("03-workspace")
+        print("Selected synthetic workspace", flush=True)
         stage = "invite"
         screen.click("连接团队会话")
         if args.role == "a":
