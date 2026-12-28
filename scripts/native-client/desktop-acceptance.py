@@ -508,7 +508,7 @@ def scenario(exe, account, profile):
         if os.getenv("INVITE_ONLY")=="yes":
             require(account["email"]=="qa-jiji-real-1228i-b@qa.maplayer.top","wrong fixture")
             target="吉吉客户端合成测试a"
-            screen=wait("选择工作区",80)
+            screen=wait("退出登录",80)
             screen.save("02-first-login")
             require(screen.find(target) and screen.find("待接受邀请"),"invitation missing")
             screen.click("接受邀请并进入",target)
