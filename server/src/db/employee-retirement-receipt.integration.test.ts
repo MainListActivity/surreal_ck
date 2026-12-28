@@ -196,6 +196,19 @@ describe("employee retirement receipt on isolated real database",()=>{
     expect(await readback(f,record)).toEqual(persisted);expect(stage.snapshot()).toMatchObject({attempts:1,committed:1});
     expect(runtime.snapshot()).toMatchObject({attempts:2,completed:1});expect(persisted.actualCredentialRows).toBe(0);
   },60000);
+  test("absent receipt cannot certify a conflicting credential on replay", async () => {
+    const f = await setupFixture();
+    const record = await employee(f, "absent_drift", "provisioning", false);
+    const stage = stageFixture(f), runtime = runtimeFixture();
+    const retire = () => lifecycle(f, stage, runtime).retire("fixture-only", String(record), "owner-sub");
+    expect((await retire()).kind).toBe("ok");
+    await f.root.query("CREATE retirement_stage_fixture SET employee=$record, secret='inert-stage-marker', created_at=time::now();", { record }).collect();
+    const before = await readback(f, record);
+    expect(before.stage).toHaveLength(1);
+    expect(await retire()).toEqual({ kind: "retirement-unverified" });
+    expect(await readback(f, record)).toEqual(before);
+    expect(stage.snapshot()).toMatchObject({ attempts: 1, committed: 1, generated: 0 });
+  }, 60000);
   test("provisioning without a stage receives a stable absent receipt and no generation",async()=>{
     const f=await setupFixture(),record=await employee(f,"empty_provisioning","provisioning",false),stage=stageFixture(f),runtime=runtimeFixture();
     const first=await lifecycle(f,stage,runtime).retire("fixture-only",String(record),"owner-sub");

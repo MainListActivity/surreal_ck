@@ -230,7 +230,14 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
   async function finishRetirement(database: string, employee: StringRecordId, proof: RetirementProof): Promise<RetirementReceipt | null> {
     const root=await deps.rootSession(database);
     const previous=await retirementReceipt(root,employee,proof);
-    if(previous) return previous;
+    if (previous?.outcome === "absent") {
+      // An absence receipt cannot attest to a credential created after retirement.
+      // Read metadata only. Never rotate or rewrite evidence on this replay.
+      const [existing] = await root.query<[{ id: unknown }[]]>(
+        "SELECT id FROM employee_credential WHERE employee = $employee LIMIT 1;", { employee });
+      return Array.isArray(existing) && existing.length === 0 ? previous : null;
+    }
+    if (previous) return previous;
     const [credentials]=await root.query<[{id?:unknown}[]]>(
       "SELECT id FROM employee_credential WHERE employee = $employee LIMIT 2;", {employee});
     if(!Array.isArray(credentials) || credentials.length>1) throw new Error("employee-retirement-credential-unconfirmed");
