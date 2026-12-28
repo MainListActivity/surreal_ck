@@ -320,7 +320,7 @@ export default defineConfig({
             includeDependenciesRecursively: false,
           }, {
             name: "support-widget",
-            test: /\/src\/(lib\/keyboard-viewport\.ts|components\/(JijiSupportWidget|quota\/QuotaToast)\.svelte(?:\?|$))/,
+            test: /\/src\/(lib\/keyboard-viewport\.ts|components\/JijiSupportWidget\.svelte(?:\?|$))/,
             includeDependenciesRecursively: false,
           }, {
             // The login receipt only preloads the reader; leave writes/templates to their existing App imports.

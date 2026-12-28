@@ -116,7 +116,7 @@ edge 给 rum_vital/rum_error 行打 `syn=1`（读出默认排除），API 分钟
 ### 公开申报入口弱网验收
 
 整组中的 anon-claims-entry 使用固定无效地址，仅计到应用显示失效说明，不能证明有效表单可用。
-单独派发 claims-portal-full 时，作废刚签发的合成链接前另开无登录、无缓存的 Chromium 上下文。
+单独派发 claims-portal-full 时，作废刚签发的合成链接前依次打开三个独立、无登录、无缓存的 Chromium 上下文，任一次失败即停止。
 375×812、CDP 延迟 400ms、上下行各 50,000 B/s。CLAIMS_ENTRY 记录从导航到英文核验表单可编辑、
 验证组件已挂载可用的 readyMs，再记录切到中文后的 switchMs 和等待状态。时间包含运行机器的实际线路。
 必须读到预期的链接状态，期间不得请求 database-sdk 分包或写申报接口。不会点击验证或提交申报。
