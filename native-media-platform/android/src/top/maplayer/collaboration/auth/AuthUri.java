@@ -4,7 +4,7 @@ final class AuthUri {
     private AuthUri() {}
     static boolean accepts(String uri) {
         return uri != null && uri.length() <= 16384
-            && uri.startsWith("top.maplayer.collaboration:/auth/callback?")
+            && uri.startsWith("https://l.maplayer.top/native/android/callback?")
             && uri.indexOf('#') < 0;
     }
 }

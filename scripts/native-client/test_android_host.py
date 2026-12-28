@@ -175,11 +175,13 @@ export -f python nsh bash
         with self.assertRaises(ValueError): host.verify_auth_manifest(ET.fromstring('<manifest><application /></manifest>'), True)
 
     def test_oauth_rejects_exported_provider_and_broadened_filter(self):
-        for change in ('provider', 'scheme', 'extra_action', 'extra_attr', 'alias'):
+        for change in ('provider', 'scheme', 'host', 'path', 'autoVerify', 'extra_action', 'extra_attr', 'alias'):
             root, _ = self.auth_root()
             activity = root.find('application/activity')
             if change == 'provider': root.find('application/provider').set(host.A+'exported', 'true')
-            elif change == 'scheme': activity.find('intent-filter/data').set(host.A+'scheme', 'https')
+            elif change == 'scheme': activity.find('intent-filter/data').set(host.A+'scheme', 'top.maplayer.collaboration')
+            elif change in ('host', 'path'): activity.find('intent-filter/data').set(host.A+change, '*')
+            elif change == 'autoVerify': activity.find('intent-filter').set(host.A+'autoVerify', 'false')
             elif change == 'extra_action': ET.SubElement(activity.find('intent-filter'), 'action', {host.A+'name': 'other'})
             elif change == 'extra_attr': activity.set(host.A+'permission', 'other')
             else: activity.tag = 'activity-alias'

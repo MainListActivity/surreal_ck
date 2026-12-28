@@ -516,7 +516,7 @@ fn start(
                             #[cfg(feature = "experimental-enterprise-signaling")]
                             {
                                 gate.invalidate(gate.epoch);
-                                let _ = out.send((gate.epoch, Event::Cleared("登录已过期，正在停止实验聊天…".into()))).await;
+                                let _ = out.send((gate.epoch, Event::Cleared("登录已过期，正在断开团队会话…".into()))).await;
                             }
                             #[cfg(feature = "experimental-enterprise-signaling")]
                             let close = enterprise_chat::shutdown(&mut chat_worker).await;
@@ -959,11 +959,7 @@ pub(crate) fn enterprise_identity(
     });
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
     let chat_panel = view();
-    let account = view()
-        .gap_2()
-        .p_3()
-        .border_1()
-        .border_color(move || nsh_base::theme().border)
+    let account = ui::card()
         .child(
             text(move || {
                 if state.get().signed_in {
@@ -974,7 +970,7 @@ pub(crate) fn enterprise_identity(
             })
             .font_weight(FontWeight::BOLD),
         )
-        .child(text(move || state.get().status))
+        .child(ui::note(move || state.get().status))
         .child(
             view()
                 .flex_row()
@@ -1004,8 +1000,8 @@ pub(crate) fn enterprise_identity(
                     move || state.get().phase == Phase::Login || state.get().signed_in,
                     move || {
                         let logout = logout.clone();
-                        ui::action(
-                            if state.get_untracked().signed_in {
+                        ui::reactive_action(
+                            move || if state.get().signed_in {
                                 "退出登录"
                             } else {
                                 "取消登录"
@@ -1476,6 +1472,7 @@ mod enterprise_chat {
     }
     pub(super) enum Action {
         Enable,
+        EnableRelay,
         Invite(String),
         Accept(String),
         Reject(String),
@@ -1729,7 +1726,7 @@ mod enterprise_chat {
             let result = shutdown(slot).await;
             let confirmed = result.is_ok();
             let message = match result {
-                Ok(None) => "实验聊天已停止。".into(),
+                Ok(None) => "团队会话已断开。".into(),
                 Ok(Some(warning)) => format!("本地聊天已停止；远端结束状态未确认：{warning}"),
                 Err(error) => format!("聊天关闭未确认：{error}。请退出应用确认断开。"),
             };
@@ -1763,7 +1760,7 @@ mod enterprise_chat {
                 .await;
             return;
         };
-        if matches!(action, Action::Enable) {
+        if matches!(action, Action::Enable | Action::EnableRelay) {
             if let Err(error) = shutdown(slot).await {
                 let _ = out
                     .send((
@@ -1790,7 +1787,15 @@ mod enterprise_chat {
             let (stop, stopped) = oneshot::channel();
             let output = out.clone();
             let task = tokio::spawn(run(
-                epoch, generation, session, slug, members, output, requests, stopped,
+                epoch,
+                generation,
+                session,
+                slug,
+                members,
+                output,
+                requests,
+                stopped,
+                matches!(action, Action::EnableRelay),
             ));
             slot.worker = Some(Worker {
                 generation,
@@ -1816,6 +1821,40 @@ mod enterprise_chat {
                 .await;
         }
     }
+    use surreal_ck_peer_transport::Route as ChatRoute;
+
+    async fn chat_route(
+        session: &Session,
+        relay: bool,
+    ) -> Result<(ChatRoute, Vec<String>), String> {
+        let (client, _) = configured()?;
+        let ice = client.meeting_ice_servers(session).await;
+        if !relay {
+            // A local direct connection must still work when the ICE service is unavailable.
+            let stun = ice
+                .into_iter()
+                .flat_map(|config| config.ice_servers)
+                .filter(|server| server.username.is_none())
+                .flat_map(|server| server.urls)
+                .collect();
+            return Ok((ChatRoute::Direct, stun));
+        }
+        let unavailable = "会议中继不可用，请检查网络后重试。";
+        for server in ice.map_err(|_| unavailable)?.ice_servers {
+            if let (Some(user), Some(password)) = (server.username, server.credential) {
+                return Ok((
+                    ChatRoute::RelayFallback {
+                        urls: server.urls,
+                        username: user.as_str().to_owned(),
+                        credential: password.as_str().to_owned(),
+                    },
+                    Vec::new(),
+                ));
+            }
+        }
+        Err(unavailable.into())
+    }
+
     async fn connection(session: Arc<Session>, slug: &str) -> Result<SignalConnection, String> {
         let (client, database) = configured()?;
         SignalConnection::connect(&client, session, &database, slug)
@@ -1842,6 +1881,7 @@ mod enterprise_chat {
         out: async_channel::Sender<(u64, Event)>,
         commands: async_channel::Receiver<Action>,
         mut stop: oneshot::Receiver<()>,
+        relay: bool,
     ) -> Result<Option<String>, String> {
         let connected = tokio::select! {
             biased;
@@ -1968,7 +2008,7 @@ mod enterprise_chat {
                             if recipient == member_id || !members.iter().any(|m| m.id == recipient && !m.pending) { break "接收者不在已验证的可用成员列表中。".into(); }
                             let result = async {
                                 let connection = connection(session.clone(), &slug).await?;
-                                EnterprisePeer::invite(connection, &recipient, vec![]).await
+                                EnterprisePeer::invite_via(connection, &recipient, chat_route(&session, relay).await?).await
                             }.await;
                             match result {
                                 Ok((next, next_events)) => { peer = Some(next); events = Some(next_events); awaiting_answer = true; invitations.clear(); if !emit(&out, epoch, generation, Update::Negotiating("邀请已提交，等待对方明确接受；尚未连通。".into())) { break "聊天界面已关闭。".into(); } }
@@ -1979,7 +2019,7 @@ mod enterprise_chat {
                             if !invitations.iter().any(|invitation| invitation.id == id) { break "该邀请不在最近真实列表中，请重新启用并检查。".into(); }
                             let result = async {
                                 let connection = connection(session.clone(), &slug).await?;
-                                EnterprisePeer::accept(connection, &id, vec![]).await
+                                EnterprisePeer::accept_via(connection, &id, chat_route(&session, relay).await?).await
                             }.await;
                             match result {
                                 Ok((next, next_events)) => { peer = Some(next); events = Some(next_events); invitations.clear(); if !emit(&out, epoch, generation, Update::Negotiating("已接受并提交应答，等待真实聊天通道连通。".into())) { break "聊天界面已关闭。".into(); } }
@@ -2058,6 +2098,16 @@ mod enterprise_chat {
             Ok(Some(warning)) => format!("{reason} 本地通道已关闭；远端结束状态未确认：{warning}"),
             Err(error) => format!("{reason} 聊天关闭未确认：{error}。请退出应用确认断开。"),
         };
+        let message = if closed.is_ok() {
+            let retry = if relay {
+                "请重新连接并邀请对方。"
+            } else {
+                "若直连失败，请双方选择“使用会议中继”后重新邀请。"
+            };
+            format!("{message} {retry} 未确认送达的消息请与对方核实后重发。")
+        } else {
+            message
+        };
         emit(
             &out,
             epoch,
@@ -2077,7 +2127,7 @@ mod enterprise_chat {
             return;
         }
         let generation = match &action {
-            Action::Enable => match next.chat.enable() {
+            Action::Enable | Action::EnableRelay => match next.chat.enable() {
                 Some(value) => value,
                 None => return,
             },
@@ -2186,17 +2236,14 @@ mod enterprise_chat {
         stop_tools: impl Fn() + Copy + 'static,
     ) -> impl IntoElement {
         let enable = commands.clone();
+        let relay = commands.clone();
         let stop = commands.clone();
         let invite = commands.clone();
         let accept = commands.clone();
         let reject = commands.clone();
-        view()
-            .gap_2()
-            .p_3()
-            .border_1()
-            .border_color(move || nsh_base::theme().border)
-            .child(text("团队会话").font_weight(FontWeight::BOLD))
-            .child(text(move || {
+        ui::card()
+            .child(ui::page_title("团队会话"))
+            .child(ui::note(move || {
                 if !state.get().directory.can_chat {
                     "当前工作区暂不可用。".to_owned()
                 } else {
@@ -2217,7 +2264,17 @@ mod enterprise_chat {
                         },
                         move || send_action(state, &enable, Action::Enable),
                     ))
-                    .child(ui::action(
+                    .child(ui::secondary(
+                        "使用会议中继",
+                        move || {
+                            let s = state.get();
+                            s.phase != Phase::Ready
+                                || !s.directory.can_chat
+                                || s.chat.phase != ChatPhase::Off
+                        },
+                        move || send_action(state, &relay, Action::EnableRelay),
+                    ))
+                    .child(ui::secondary(
                         "断开会话",
                         move || {
                             matches!(
@@ -2239,7 +2296,7 @@ mod enterprise_chat {
                     let reject = reject.clone();
                     view()
                         .gap_2()
-                        .child(text("发起会话"))
+                        .child(ui::section_label("发起会话"))
                         .child(
                             virtual_list(
                                 move || state.get().directory.chat_members.len(),
@@ -2298,7 +2355,7 @@ mod enterprise_chat {
                             .estimated_item_size(px(54.0))
                             .h(px(130.0)),
                         )
-                        .child(text("收到的邀请"))
+                        .child(ui::section_label("收到的邀请"))
                         .child(when(
                             move || state.get().chat.invitations.is_empty(),
                             || text("暂无会话邀请。"),

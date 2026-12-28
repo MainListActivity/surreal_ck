@@ -280,7 +280,7 @@ fn create_invite_share_end_and_leave_ui() -> Result<(), String> {
     app.press(super::page::screen_name())?;
     app.press("开始共享")?;
     app.wait_for("你正在共享屏幕")?;
-    assert!(!app.shows("我 · 屏幕共享画面占位"));
+    assert!(!app.shows("我 · 屏幕共享画面即将推出"));
     app.press("停止共享")?;
     app.wait_for("会议舞台 · 暂无屏幕共享")?;
     app.press("结束会议（全体）")?;

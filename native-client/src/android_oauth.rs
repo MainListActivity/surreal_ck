@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 #[path = "android_oauth_route.rs"]
 mod route;
 use route::Route;
-const REDIRECT: &str = "top.maplayer.collaboration:/auth/callback";
+const REDIRECT: &str = "https://l.maplayer.top/native/android/callback";
 struct Host {
     vm: JavaVM,
     context: GlobalRef,
@@ -61,7 +61,7 @@ pub extern "system" fn Java_top_maplayer_collaboration_auth_AuthBridge_callback(
         }
         let raw = Zeroizing::new(String::from(env.get_string(&uri).ok()?));
         if raw.len() > 16384
-            || !raw.starts_with("top.maplayer.collaboration:/auth/callback?")
+            || !raw.starts_with("https://l.maplayer.top/native/android/callback?")
             || raw.contains('#')
         {
             return None;
@@ -85,7 +85,7 @@ pub struct AndroidReceiver {
 impl AndroidReceiver {
     pub fn bind(attempt: &LoginAttempt) -> Result<Self, String> {
         if HOST.get().is_none() {
-            return Err("Android OAuth host unavailable".into());
+            return Err("此设备无法验证应用链接，请改用网页版 https://l.maplayer.top".into());
         }
         if attempt.redirect_uri() != REDIRECT {
             return Err("Android redirect is not the explicit experimental callback".into());
@@ -110,7 +110,9 @@ impl AndroidReceiver {
         if authorization != self.authorization.as_str() {
             return Err("Authorization URL changed".into());
         }
-        let host = HOST.get().ok_or("Android OAuth host unavailable")?;
+        let host = HOST
+            .get()
+            .ok_or("此设备无法验证应用链接，请改用网页版 https://l.maplayer.top")?;
         let mut env = host
             .vm
             .attach_current_thread()
@@ -130,7 +132,9 @@ impl AndroidReceiver {
             Ok(())
         })();
         let _ = env.exception_clear();
-        result.map_err(|_| "System browser could not open authorization request".into())
+        result.map_err(|_| {
+            "无法确认 Android 应用链接或打开浏览器。请改用网页版 https://l.maplayer.top".into()
+        })
     }
     pub async fn receive(mut self, attempt: &LoginAttempt) -> Result<Zeroizing<String>, String> {
         if attempt.authorization_url() != self.authorization.as_str() {

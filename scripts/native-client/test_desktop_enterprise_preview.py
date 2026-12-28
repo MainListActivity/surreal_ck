@@ -55,16 +55,16 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaises(ValueError): preview.identity_inputs({'SURREAL_CK_OIDC_CLIENT_ID': 'only-one'})
 
     def test_platform_callback_contract(self):
-        android = self.config() | {'SURREAL_CK_NATIVE_REDIRECT_URI': 'top.maplayer.collaboration:/auth/callback'}
+        android = self.config() | {'SURREAL_CK_NATIVE_REDIRECT_URI': 'https://l.maplayer.top/native/android/callback'}
         self.assertEqual(preview.identity_inputs(android, 'android')['state'], 'configured-unverified')
         for platform in ('macos', 'windows', 'linux'):
             preview.identity_inputs(self.config(), platform)
             with self.assertRaises(ValueError): preview.identity_inputs(android, platform)
-        for uri in ('top.maplayer.collaboration://auth/callback',
-                    'top.maplayer.collaboration:/auth/callback/extra',
+        for uri in ('top.maplayer.collaboration:/auth/callback', 'top.maplayer.collaboration://auth/callback',
+                    'https://l.maplayer.top/native/android/callback/extra',
                     'top.maplayer.collaboration:opaque',
                     'http://127.0.0.1:3456/callback',
-                    'top.maplayer.collaboration:/auth/callback?secret=value'):
+                    'https://l.maplayer.top/native/android/callback?secret=value'):
             with self.assertRaises(ValueError):
                 preview.identity_inputs(android | {'SURREAL_CK_NATIVE_REDIRECT_URI': uri}, 'android')
 

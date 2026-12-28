@@ -155,8 +155,16 @@ impl EnterprisePeer {
         recipient: &str,
         stun: Vec<String>,
     ) -> Result<(Self, Receiver<Event>), String> {
+        Self::invite_via(connection, recipient, (Route::Direct, stun)).await
+    }
+
+    pub async fn invite_via(
+        connection: SignalConnection,
+        recipient: &str,
+        (route, stun): (Route, Vec<String>),
+    ) -> Result<(Self, Receiver<Event>), String> {
         let mut signaling = Signaling::new(connection);
-        let (chat, events) = Chat::new(true, Route::Direct, stun)
+        let (chat, events) = Chat::new(true, route, stun)
             .await
             .map_err(|e| e.to_string())?;
         let chat = Arc::new(chat);
@@ -242,12 +250,20 @@ impl EnterprisePeer {
         invitation_id: &str,
         stun: Vec<String>,
     ) -> Result<(Self, Receiver<Event>), String> {
+        Self::accept_via(connection, invitation_id, (Route::Direct, stun)).await
+    }
+
+    pub async fn accept_via(
+        connection: SignalConnection,
+        invitation_id: &str,
+        (route, stun): (Route, Vec<String>),
+    ) -> Result<(Self, Receiver<Event>), String> {
         let mut signaling = Signaling::new(connection);
         let offer = signaling
             .accept(invitation_id)
             .await
             .map_err(|e| e.to_string())?;
-        let (chat, events) = match Chat::new(false, Route::Direct, stun).await {
+        let (chat, events) = match Chat::new(false, route, stun).await {
             Ok(value) => value,
             Err(error) => {
                 let _ = signaling.end().await;

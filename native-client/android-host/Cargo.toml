@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 nsh-core = "=0.4.0"
 nsh-base = { version = "=0.4.0", features = ["highlight"] }
-app = { package = "nsh-app-native-client", path = "..", features = ["android-auto-update"] }
+app = { package = "nsh-app-native-client", path = ".." }
 surreal-ck-native-updater-platform = { path = "../../native-updater-platform" }
 [target.'cfg(target_os = "android")'.dependencies]
 nsh-platform-android = { version = "=0.4.0", default-features = false }
@@ -20,7 +20,9 @@ jni = "0.21.1"
 strip = "debuginfo"
 
 [features]
-default = []
+default = ["app/android-auto-update"]
+# Manual channel for the separately assembled test-key APK only.
+workspace-test = ["app/github-manual-updates", "app/android-documents", "enterprise-collaboration"]
 android-native-oauth = ["app/android-native-oauth"]
 android-native-media = ["app/android-native-media"]
 experimental-native-roster-sfu = ["app/experimental-native-roster-sfu"]

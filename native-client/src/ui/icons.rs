@@ -15,17 +15,17 @@ impl Icon {
     pub fn markup(self, stroke: &str) -> String {
         let body = match self {
             Icon::Chat => {
-                return include_str!("../../preview/assets/message-circle-more.svg")
+                return include_str!("../../assets/icons/message-circle-more.svg")
                     .replace("#484c55", stroke);
             }
             Icon::Video => {
-                return include_str!("../../preview/assets/video.svg").replace("#484c55", stroke);
+                return include_str!("../../assets/icons/video.svg").replace("#484c55", stroke);
             }
             Icon::People => {
-                return include_str!("../../preview/assets/users.svg").replace("#484c55", stroke);
+                return include_str!("../../assets/icons/users.svg").replace("#484c55", stroke);
             }
             Icon::Search => {
-                return include_str!("../../preview/assets/search.svg").replace("#484c55", stroke);
+                return include_str!("../../assets/icons/search.svg").replace("#484c55", stroke);
             }
             Icon::Link => {
                 r#"<path d="M10.5 13.5a3.6 3.6 0 0 0 5.2.3l2.6-2.6a3.6 3.6 0 0 0-5.1-5.1l-1.2 1.2"/><path d="M13.5 10.5a3.6 3.6 0 0 0-5.2-.3l-2.6 2.6a3.6 3.6 0 0 0 5.1 5.1l1.2-1.2"/>"#

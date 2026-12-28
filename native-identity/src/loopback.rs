@@ -214,7 +214,9 @@ mod tests {
         let browser = tokio::spawn(async move {
             for state in ["wrong-state".to_owned(), state] {
                 let mut stream = TcpStream::connect(&address).await.unwrap();
-                let request = format!("GET /auth/callback?state={state}&code=private-test-code HTTP/1.1\r\nHost: {address}\r\n\r\n");
+                let request = format!(
+                    "GET /auth/callback?state={state}&code=private-test-code HTTP/1.1\r\nHost: {address}\r\n\r\n"
+                );
                 stream.write_all(request.as_bytes()).await.unwrap();
                 let mut response = String::new();
                 stream.read_to_string(&mut response).await.unwrap();
@@ -250,14 +252,14 @@ mod tests {
         assert!(LoopbackReceiver::bind(&attempt).is_ok());
     }
     #[test]
-    fn custom_scheme_is_explicitly_unsupported_by_receiver() {
+    fn app_link_is_explicitly_unsupported_by_receiver() {
         let client = IdentityClient::new(
             IdentityConfig::new(
                 "https://id.example.test",
                 "https://app.example.test",
                 "client",
                 "aud",
-                "top.maplayer.collaboration:/auth/callback",
+                "https://l.maplayer.top/native/android/callback",
             )
             .unwrap(),
         );
