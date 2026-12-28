@@ -18,6 +18,8 @@ import { registerPlatformContentSchemaLeaseTests } from "../content/schema-lease
 import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { ensureSystemSchema } from "./system-schema";
 import { withStartupMigrationLease } from "./startup-migration-lease";
+import { startupMigrationBudget, startupMigrationProgressReader, withStartupMigrationReadiness } from "./startup-migration-readiness";
+import { closeRootSessionBounded } from "./root-session-pool";
 
 const RUN = process.env.RUN_LOCAL_SURREALDB_MIGRATION_LEASE_TESTS === "1";
 const integrationTest = test.skipIf(!RUN);
@@ -279,6 +281,126 @@ DEFINE FIELD IF NOT EXISTS tag ON TABLE lease_probe TYPE string;
 
 registerPlatformContentSchemaLeaseTests(RUN, ENDPOINT);
 
+function progressOptions(origin: Surreal, namespace: string) {
+  return {
+    ...startupMigrationBudget(performance.now(), false),
+    readProgress: startupMigrationProgressReader(
+      async signal => { signal.throwIfAborted(); return origin.forkSession(); },
+      namespace, "platform_content", closeRootSessionBounded,
+    ),
+  };
+}
+
+// This is an isolated real child process, not a simulated lease row. Stop only
+// the child created here after observing a committed migration checkpoint.
+integrationTest("stopped migration executor leaves contender unready within its progress deadline", async () => {
+  const namespace = `lease_stopped_${RUN_ID}`;
+  const observer = await createOrigin(namespace);
+  const versions = await migrationVersions();
+  const endpoint = new URL(ENDPOINT);
+  expect(endpoint.hostname).toBe("127.0.0.1");
+  const child = Bun.spawn([process.execPath, "--no-env-file", "-e", `
+    import { Surreal } from "surrealdb";
+    import { ensureSystemSchema } from "./src/db/system-schema";
+    import { withStartupMigrationLease } from "./src/db/startup-migration-lease";
+    const endpoint = new URL(process.env.SURREAL_PROVISIONING_TIKV_HTTP);
+    if (endpoint.hostname !== "127.0.0.1") throw new Error("isolated fixture required");
+    const db = new Surreal();
+    await db.connect(endpoint.href.replace(/^http/, "ws"));
+    await db.signin({ username: process.env.SURREAL_ROOT_USER, password: process.env.SURREAL_ROOT_PASS });
+    const namespace = process.env.SYNTHETIC_MIGRATION_NAMESPACE;
+    await db.use({ namespace, database: "_system" });
+    try {
+      await withStartupMigrationLease(db, async lease => {
+        await ensureSystemSchema(db, { namespace, leaseOwner: lease.owner });
+      }, async () => { throw new Error("unexpected contender"); });
+    } finally { await db.close(); }
+  `], { cwd: fileURLToPath(new URL("../../", import.meta.url)), env: { ...process.env,
+      SURREAL_PROVISIONING_TIKV_HTTP: ENDPOINT, SYNTHETIC_MIGRATION_NAMESPACE: namespace },
+    stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  let waiter: Promise<{ ok: true } | { ok: false; cause: unknown }> | undefined;
+  let stopped = false;
+  try {
+    const until = performance.now() + 120_000;
+    while (await readStoredVersion(observer) < 1) {
+      if (child.exitCode !== null || performance.now() >= until) throw new Error("synthetic migration executor did not reach a checkpoint");
+      await Bun.sleep(250);
+    }
+    const holder = await readLeaseOwner(observer);
+    expect(holder).toBeDefined();
+    let firstObservation!: () => void;
+    const observed = new Promise<void>(resolve => { firstObservation = resolve; });
+    let migrations = 0;
+    let readyChecks = 0;
+    waiter = withStartupMigrationReadiness(observer, async () => { migrations++; }, async () => { readyChecks++; }, {
+      ...progressOptions(observer, namespace), log: () => firstObservation(),
+    }).then(() => ({ ok: true as const }), cause => ({ ok: false as const, cause }));
+    await Promise.race([observed, waiter.then(() => { throw new Error("contender ended before observing progress"); })]);
+    const beforeStop = await readStoredVersion(observer);
+    expect(beforeStop).toBeGreaterThanOrEqual(1);
+    expect(beforeStop).toBeLessThan(versions.at(-1)!);
+    expect(child.exitCode).toBeNull();
+    const stoppedAt = performance.now();
+    child.kill("SIGKILL");
+    expect(await child.exited).not.toBe(0);
+    stopped = true;
+    const result = await waiter;
+    expect(result).toMatchObject({ ok: false, cause: { reason: "no-progress" } });
+    expect(performance.now() - stoppedAt).toBeLessThan(105_000);
+    expect(await readLeaseOwner(observer)).toBe(holder);
+    expect(await readStoredVersion(observer)).toBeLessThan(versions.at(-1)!);
+    expect(migrations).toBe(0);
+    expect(readyChecks).toBe(0);
+  } finally {
+    if (!stopped && child.exitCode === null) child.kill("SIGKILL");
+    await child.exited;
+    if (waiter) await waiter;
+  }
+}, 300_000);
+
+integrationTest("released migration lease with incomplete schema does not make a contender ready", async () => {
+  const namespace = `lease_incomplete_${RUN_ID}`;
+  const executor = await createOrigin(namespace);
+  const contender = await createOrigin(namespace);
+  let entered!: () => void;
+  let continueMigration!: () => void;
+  const holding = new Promise<void>(resolve => { entered = resolve; });
+  const continuation = new Promise<void>(resolve => { continueMigration = resolve; });
+  const owner = withStartupMigrationLease(executor, async lease => {
+    entered();
+    await continuation;
+    await ensureSystemSchema({
+      use: scope => executor.use(scope),
+      async query(sql, params) {
+        const result = await executor.query(sql, params);
+        if (sql === "SELECT version FROM _system_schema_version:current;" && (result as [Array<{ version: number }>])?.[0]?.[0]?.version === 1) {
+          throw new Error("synthetic migration interruption after first committed version");
+        }
+        return result;
+      },
+    }, { namespace, leaseOwner: lease.owner });
+  }, async () => { throw new Error("unexpected readiness-only executor"); }).then(() => ({ ok: true as const }), cause => ({ ok: false as const, cause }));
+  await holding;
+  let writes = 0;
+  let checks = 0;
+  const waiter = withStartupMigrationReadiness(contender, async () => { writes++; }, async () => {
+    checks++;
+    await ensureSystemSchema(contender, { namespace, readinessOnly: true });
+  }, { ...progressOptions(contender, namespace), log: () => continueMigration() }).then(() => ({ ok: true as const }), cause => ({ ok: false as const, cause }));
+  try {
+    // Even if the contender itself fails before logging, let the synthetic owner
+    // complete its own controlled failure and release rather than leak a task.
+    const result = await waiter;
+    continueMigration();
+    expect(result).toMatchObject({ ok: false, cause: { reason: "unverified" } });
+    expect((await owner).ok).toBeFalse();
+    expect(await readStoredVersion(contender)).toBe(1);
+    expect(await readLeaseOwner(contender)).toBeUndefined();
+    expect(writes).toBe(0);
+    expect(checks).toBe(1);
+  } finally { continueMigration(); await owner; }
+}, 120_000);
+
 // 以下用例各用独立命名空间，从这里起同时跑。
 independentTest("两个独立 origin 并发启动：租约排他执行迁移，等待方核验就绪，版本连续", async () => {
   const namespace = `lease_start_${RUN_ID}`;
@@ -294,19 +416,38 @@ independentTest("两个独立 origin 并发启动：租约排他执行迁移，�
   const pending = new Promise<void>((resolve) => { releaseWorker = resolve; });
   // A 必须先拿到租约并进入 migrate，再启动 B（用信号，不用固定等待）。
   // A 拿到租约后先停住，等 B 进入等待轮询，再执行迁移——避免 A 先跑完释放租约后 B 又变成执行者。
-  const runA = withStartupMigrationLease(
+  const runA = withStartupMigrationReadiness(
     originA,
     async (lease) => {
       aHoldsLease();
       await pending;
-      appliedByA = (await ensureSystemSchema(originA, {
+      // Pace only this isolated ordinary executor at already-committed checkpoints.
+      // Fast runners still exercise >120s end-to-end, without imposing a long
+      // unobservable stall or adding time to a runner already behind the targets.
+      const startedAt = performance.now();
+      const milestones = new Map([[Math.floor(versions.length / 3), 42_000],
+        [Math.floor(versions.length * 2 / 3), 83_000], [versions.at(-1)!, 125_000]]);
+      const paced = {
+        use: (scope: { namespace: string; database: string }) => originA.use(scope),
+        async query(sql: string, params?: Record<string, unknown>) {
+          const result = await originA.query(sql, params);
+          if (sql === "SELECT version FROM _system_schema_version:current;") {
+            const version = (result as [Array<{ version: number }>])?.[0]?.[0]?.version;
+            const target = milestones.get(version);
+            if (target !== undefined) await Bun.sleep(Math.max(0, startedAt + target - performance.now()));
+          }
+          return result;
+        },
+      };
+      appliedByA = (await ensureSystemSchema(paced, {
         namespace, leaseOwner: lease.owner,
       })).appliedVersions;
     },
     async () => { await ensureSystemSchema(originA, { namespace, readinessOnly: true }); },
+    progressOptions(originA, namespace),
   );
   await aAcquired;
-  const runB = withStartupMigrationLease(
+  const runB = withStartupMigrationReadiness(
     originB,
     async () => {
       migrateCallsByB += 1;
@@ -314,6 +455,7 @@ independentTest("两个独立 origin 并发启动：租约排他执行迁移，�
     },
     async () => { await ensureSystemSchema(originB, { namespace, readinessOnly: true }); },
     {
+      ...progressOptions(originB, namespace),
       wait: async () => {
         releaseWorker();
         await Bun.sleep(50);
@@ -321,7 +463,9 @@ independentTest("两个独立 origin 并发启动：租约排他执行迁移，�
     },
   );
 
+  const waitStartedAt = performance.now();
   await Promise.all([runA, runB]);
+  expect(performance.now() - waitStartedAt).toBeGreaterThan(120_000);
 
   // 等待方从不执行迁移，只在租约释放后核验就绪。
   expect(migrateCallsByB).toBe(0);
@@ -340,7 +484,7 @@ independentTest("两个独立 origin 同时启动：不预设先后，恰好一�
 
   let migrateCalls = 0;
   let appliedVersions: number[] = [];
-  const run = (origin: Surreal) => withStartupMigrationLease(
+  const run = (origin: Surreal) => withStartupMigrationReadiness(
     origin,
     async (lease) => {
       migrateCalls += 1;
@@ -349,6 +493,7 @@ independentTest("两个独立 origin 同时启动：不预设先后，恰好一�
       })).appliedVersions;
     },
     async () => { await ensureSystemSchema(origin, { namespace, readinessOnly: true }); },
+    progressOptions(origin, namespace),
   );
 
   await Promise.all([run(originA), run(originB)]);
