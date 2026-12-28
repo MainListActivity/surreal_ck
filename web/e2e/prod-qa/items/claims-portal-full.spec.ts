@@ -485,7 +485,9 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
       }
 
       // 作废前用无登录、无缓存的独立上下文复测。异常仍由外层 finally 作废测试链接。
-      await probeClaimsEntry(browser, mintedPortalPath, "active");
+      for (let sample = 1; sample <= 3; sample++) {
+        await probeClaimsEntry(browser, mintedPortalPath, "active");
+      }
       checks.push({ name: "弱网申报入口与中文切换（未提交）", result: "通过" });
 
       // 作废临时测试链接并核对失效提示
