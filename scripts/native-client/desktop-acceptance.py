@@ -252,9 +252,27 @@ def mac_authenticate(account):
             for field,key in zip(fields,("email","password")):
                 require(trusted(doc),"issuer")
                 require(ax.AXUIElementSetAttributeValue(field,'AXFocused',True)==0,"focus")
-                require(ax.AXUIElementSetAttributeValue(field,'AXValue',account[key])==0,"fill")
+                time.sleep(.35)
+                require(trusted(doc) and get(field,'AXFocused'),"input focus")
+                gui.hotkey("command","a")
+                shifted=dict(zip("!@#$%_+","12345-="))
+                for char in account[key]:
+                    require(trusted(doc) and get(field,'AXFocused') and
+                            NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier()==front.processIdentifier(),"browser focus")
+                    if char.isupper() or char in shifted:
+                        gui.hotkey("shift",shifted.get(char,char.lower()),interval=.02)
+                    else:
+                        gui.press(char)
+                if key=="email":
+                    require(get(field,'AXValue')==account[key],"username input")
             require(trusted(doc) and get(fields[1],'AXFocused'),"focus")
-            gui.press("enter")
+            buttons=[n for n in nodes(doc) if get(n,"AXRole")=="AXButton" and
+                     str(get(n,"AXTitle") or get(n,"AXDescription") or "").strip().lower() in ("登录","sign in","log in")]
+            if len(buttons)==1:
+                require(ax.AXUIElementPerformAction(buttons[0],"AXPress")==0,"login submit")
+            else:
+                gui.press("enter")
+            print("Submitted login",len(buttons),flush=True)
             stage="mac-loopback"
     raise RuntimeError("Mac sign-in not confirmed")
 
