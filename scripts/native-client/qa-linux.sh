@@ -42,9 +42,13 @@ cat > "$HOME/qa-browser" <<'END'
 #!/bin/bash
 set -eu
 [[ "$1" == https://o.maplayer.top/* ]] || exit 1
-exec /usr/bin/google-chrome --user-data-dir="$JIJI_TEST_PROFILE" "$1" >/dev/null 2>&1
+printf '%s\n' "$1" > "$HOME/launch.fifo"
 END
 chmod 700 "$HOME/qa-browser"
+mkfifo -m 600 "$HOME/launch.fifo"
+mkdir -p "$HOME/bin"
+ln -s "$HOME/qa-browser" "$HOME/bin/xdg-open"
+export PATH="$HOME/bin:$PATH"
 export BROWSER="$HOME/qa-browser"
 openbox >/dev/null 2>&1 &
 export XDG_SESSION_TYPE=x11

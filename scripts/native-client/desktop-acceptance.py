@@ -107,6 +107,8 @@ def wait(label, seconds=65, scroll=False):
             return screen
         if scroll and screen.find("消息"):
             gui.scroll(-3, x=gui.size().width // 2, y=gui.size().height // 2)
+    if stage == "login":
+        screen.save("00-launch-diagnostic")
     raise RuntimeError("screen timeout")
 
 
@@ -114,14 +116,25 @@ def authenticate(pw, profile, account):
     global stage
     stage = "browser-start"
     if PLATFORM == "linux":
-        context = pw.chromium.launch_persistent_context(
-            str(profile), channel="chrome", headless=False, args=["--no-first-run", "--no-default-browser-check"])
-        for tab in context.pages:
-            if tab.url == "about:blank":
-                # Keep the test browser behind the real app during the native click.
-                session = context.new_cdp_session(tab)
-                window = session.send("Browser.getWindowForTarget")["windowId"]
-                session.send("Browser.setWindowBounds", {"windowId": window, "bounds": {"windowState": "minimized"}})
+        import select
+        from urllib.parse import parse_qs
+        browser = pw.chromium.launch(channel="chrome", headless=False, args=["--no-first-run"])
+        context = browser.new_context(locale="zh-CN")
+        stage = "open-system-browser"
+        fd = os.open(Path.home() / "launch.fifo", os.O_RDWR | os.O_NONBLOCK)
+        try:
+            wait(LOGIN).click(LOGIN)
+            require(select.select([fd], [], [], 40)[0], "missing browser request")
+            url = os.read(fd, 16384).decode().strip()
+        finally:
+            os.close(fd)
+        dest = urlsplit(url)
+        require(dest.scheme == "https" and dest.netloc == "o.maplayer.top" and
+                parse_qs(dest.query).get("redirect_uri") == ["http://127.0.0.1:43123/auth/callback"], "issuer")
+        stage = "issuer-request"
+        page = context.new_page()
+        response = page.goto(url, wait_until="domcontentloaded")
+        print("IdP HTTP", response.status, flush=True)
     else:
         # Only the disposable test browser started by this runner. Never inspect user tabs.
         marker = profile / "DevToolsActivePort"
@@ -131,11 +144,11 @@ def authenticate(pw, profile, account):
         require(len(browser.contexts) == 1, "unexpected browser context")
         context = browser.contexts[0]
         require(len(context.pages) == 1 and context.pages[0].url == "about:blank", "unclean browser")
-    stage = "open-system-browser"
-    with context.expect_page(timeout=60000) as opened:
-        wait(LOGIN).click(LOGIN)
+        stage = "open-system-browser"
+        with context.expect_page(timeout=60000) as opened:
+            wait(LOGIN).click(LOGIN)
+        page = opened.value
     stage = "issuer-page"
-    page = opened.value
     page.wait_for_url(re.compile(r"^https://o\.maplayer\.top/login/ck(?:[?#]|$)"), timeout=90000)
     for kind in ("email", "password"):
         field = page.locator(f'input[type={kind}]:visible')
@@ -151,8 +164,7 @@ def authenticate(pw, profile, account):
     if not page.is_closed():
         page.close()
     context.close()
-    if PLATFORM != "linux":
-        browser.close()
+    browser.close()
 
 
 def check_workspace(screen):
@@ -168,10 +180,15 @@ def scenario(exe, account, profile):
     proc = launch()
     try:
         stage = "login"
+        time.sleep(4)
+        require(proc.poll() is None, "startup")
+        if PLATFORM == "macos":
+            subprocess.run(["open", str(exe.parents[2])], check=True)
         wait(LOGIN).save("01-open")
         with sync_playwright() as pw:
             authenticate(pw, profile, account)
         stage = "workspace"
+        print("Loopback delivered", flush=True)
         deadline = time.monotonic() + 80
         target = "吉吉客户端合成测试a"
         while time.monotonic() < deadline:
@@ -186,6 +203,7 @@ def scenario(exe, account, profile):
                     break
                 screen.click("吉吉客户端合成测试b")
         else:
+            screen.save("02-workspace-diagnostic")
             raise RuntimeError("No test workspace")
         screen = wait("连接团队会话")
         if screen.find("关闭账号面板"):
