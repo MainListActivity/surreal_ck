@@ -532,110 +532,122 @@ def scenario(exe, account, profile):
         check_workspace(screen)
         screen.save("03-workspace")
         print("Selected synthetic workspace", flush=True)
-        for turn in range(2 if os.getenv("QA_RECONNECT")=="1" else 1):
-            prefix="retry-" if turn else ""
-            stage = "invite"
-            if turn:
-                stage="reconnect"
-                # One endpoint intentionally disconnects. The other must observe the closure.
-                if args.role=="a":
-                    time.sleep(12)
+        if os.getenv("ONLY_LOGOUT")=="1":
+            rail=rail_positions(screen)
+        else:
+            for turn in range(2 if os.getenv("QA_RECONNECT")=="1" else 1):
+                prefix="retry-" if turn else ""
+                stage = "invite"
+                if turn:
+                    stage="reconnect"
+                    # One endpoint intentionally disconnects. The other must observe the closure.
+                    if args.role=="a":
+                        time.sleep(12)
+                        screen=Screen()
+                        screen.click("断开会话")
+                    time.sleep(10 if args.role=="a" else 28)
                     screen=Screen()
-                    screen.click("断开会话")
-                time.sleep(10 if args.role=="a" else 28)
-                screen=Screen()
-                screen.save(prefix+"04-closed")
-                if args.role=="a":
-                    time.sleep(10)
-                stage="invite"
-            if os.getenv("USE_RELAY")=="1":
-                if screen.find("使用会议中继"):
-                    screen.click("使用会议中继")
+                    screen.save(prefix+"04-closed")
+                    if args.role=="a":
+                        time.sleep(10)
+                    stage="invite"
+                if os.getenv("USE_RELAY")=="1":
+                    if screen.find("使用会议中继"):
+                        screen.click("使用会议中继")
+                    else:
+                        x,y=screen.find("连接团队会话")
+                        end=screen.find("断开会话")
+                        require(end and end[0]>x+175 and abs(end[1]-y)<18,"relay control")
+                        gui.click((x+end[0])//2,y)
                 else:
-                    x,y=screen.find("连接团队会话")
-                    end=screen.find("断开会话")
-                    require(end and end[0]>x+175 and abs(end[1]-y)<18,"relay control")
-                    gui.click((x+end[0])//2,y)
-            else:
-                screen.click("连接团队会话")
-            time.sleep(3)
-            Screen().save(prefix+"03-session")
-            if args.role == "a":
-                # Exactly two members on this Test Kit fixture. Only the other member
-                # has an enabled yellow invitation action. Never click an ambiguous one.
-                for _ in range(10):
-                    screen = Screen()
-                    buttons=list(screen.action_buttons())
-                    if len(buttons)==1 and buttons[0][0]>gui.size().width*.65 and (screen.find("合成验证b") or screen.find("邀请此成员") or screen.find("发起会话")):
-                        break
+                    screen.click("连接团队会话")
+                time.sleep(3)
+                Screen().save(prefix+"03-session")
+                if args.role == "a":
+                    # Exactly two members on this Test Kit fixture. Only the other member
+                    # has an enabled yellow invitation action. Never click an ambiguous one.
+                    for _ in range(10):
+                        screen = Screen()
+                        buttons=list(screen.action_buttons())
+                        if len(buttons)==1 and buttons[0][0]>gui.size().width*.65 and (screen.find("合成验证b") or screen.find("邀请此成员") or screen.find("发起会话")):
+                            break
+                        time.sleep(1)
+                    else:
+                        raise RuntimeError("no unique invitation action")
+                    screen.save(prefix+"03-members")
+                    gui.click(*buttons[0])
+                else:
+                    screen = wait("查看邀请详情", 360, True)
+                    screen.save(prefix+"03-invite")
+                    screen.click("查看邀请详情")
+                    screen = wait("接受已选邀请", scroll=True)
+                    require(screen.find("合成验证a") or screen.find("1227-a") or screen.find("a@qa.maplayer.top"), "unexpected invitation")
+                    screen.click("接受已选邀请")
+                stage = "exchange"
+                outgoing = (("62" if turn else "32") if args.role=="a" else ("74" if turn else "84")) + args.nonce
+                incoming = (("74" if turn else "84") if args.role=="a" else ("62" if turn else "32")) + args.nonce
+                if turn:
+                    time.sleep(14)
+                screen = wait(COMPOSE, 120, True)
+                screen.save(prefix+"03-compose")
+                screen.click(COMPOSE)
+                gui.write(outgoing, interval=.07)
+                deadline=time.monotonic()+90
+                while time.monotonic()<deadline:
                     time.sleep(1)
+                    draft=Screen()
+                    sends=[hit for hit in draft.action_buttons(send=True) if 0<hit[1]-screen.find(COMPOSE)[1]<150]
+                    if len(sends)==1:
+                        break
                 else:
-                    raise RuntimeError("no unique invitation action")
-                screen.save(prefix+"03-members")
-                gui.click(*buttons[0])
-            else:
-                screen = wait("查看邀请详情", 360, True)
-                screen.save(prefix+"03-invite")
-                screen.click("查看邀请详情")
-                screen = wait("接受已选邀请", scroll=True)
-                require(screen.find("合成验证a") or screen.find("1227-a") or screen.find("a@qa.maplayer.top"), "unexpected invitation")
-                screen.click("接受已选邀请")
-            stage = "exchange"
-            outgoing = (("62" if turn else "32") if args.role=="a" else ("74" if turn else "84")) + args.nonce
-            incoming = (("74" if turn else "84") if args.role=="a" else ("62" if turn else "32")) + args.nonce
-            if turn:
-                time.sleep(14)
-            screen = wait(COMPOSE, 120, True)
-            screen.save(prefix+"03-compose")
-            screen.click(COMPOSE)
-            gui.write(outgoing, interval=.07)
-            deadline=time.monotonic()+90
-            while time.monotonic()<deadline:
-                time.sleep(1)
-                draft=Screen()
-                sends=[hit for hit in draft.action_buttons(send=True) if 0<hit[1]-screen.find(COMPOSE)[1]<150]
-                if len(sends)==1:
-                    break
-            else:
-                raise RuntimeError("send not enabled")
-            draft.save(prefix+"03-draft")
-            gui.click(*sends[0])
-            deadline=time.monotonic()+60
-            while time.monotonic()<deadline:
-                time.sleep(.7)
-                screen=Screen()
-                screen.save(prefix+"04-observed")
-                received=screen.find(incoming)
-                sent=screen.find(outgoing)
-                empty=screen.find(COMPOSE)
-                if received and sent and empty and max(received[1],sent[1])<empty[1] and not screen.find("失败"):
-                    screen.save(prefix+"04-exchange")
-                    print("Observed both messages above empty composer",args.role,flush=True)
-                    break
-            else:
-                print("Delivery needs manual review", flush=True)
-                screen.save(prefix+"04-manual-review")
-            # Delivery is confirmed by matching both independent endpoint screenshots
-            # with the same fresh round number, including the opposite direction.
-            time.sleep(5)
-        stage = "pages"
-        rail=rail_positions(screen)
-        for index, name in enumerate(("通讯录", "会议", "文件", "设置", "消息"), 5):
-            if rail:
-                gui.click(*rail[name])
-            else:
-                hits = sorted(wait(name).matches(name))
-                require(hits[0][0] < gui.size().width * .32, "navigation")
-                gui.click(*hits[0])
-            time.sleep(1.5)
-            Screen().save(f"{index:02}-{name}")
+                    raise RuntimeError("send not enabled")
+                draft.save(prefix+"03-draft")
+                gui.click(*sends[0])
+                deadline=time.monotonic()+60
+                while time.monotonic()<deadline:
+                    time.sleep(.7)
+                    screen=Screen()
+                    screen.save(prefix+"04-observed")
+                    received=screen.find(incoming)
+                    sent=screen.find(outgoing)
+                    empty=screen.find(COMPOSE)
+                    if received and sent and empty and max(received[1],sent[1])<empty[1] and not screen.find("失败"):
+                        screen.save(prefix+"04-exchange")
+                        print("Observed both messages above empty composer",args.role,flush=True)
+                        break
+                else:
+                    print("Delivery needs manual review", flush=True)
+                    screen.save(prefix+"04-manual-review")
+                # Delivery is confirmed by matching both independent endpoint screenshots
+                # with the same fresh round number, including the opposite direction.
+                time.sleep(5)
+            stage = "pages"
+            rail=rail_positions(screen)
+            for index, name in enumerate(("通讯录", "会议", "文件", "设置", "消息"), 5):
+                if rail:
+                    gui.click(*rail[name])
+                else:
+                    hits = sorted(wait(name).matches(name))
+                    require(hits[0][0] < gui.size().width * .32, "navigation")
+                    gui.click(*hits[0])
+                time.sleep(1.5)
+                Screen().save(f"{index:02}-{name}")
         stage = "logout"
         if rail:
             x,y=rail["设置"]
             gui.click(x,y+51)
         else:
             wait("吉吉客户端合成测试a").click("吉吉客户端合成测试a")
-        wait("退出登录").click("退出登录")
+        time.sleep(2)
+        panel=Screen()
+        panel.save("09-account")
+        if panel.find("退出登录"):
+            panel.click("退出登录")
+        else:
+            # Only the narrow sign-out button in the signed-in account popup.
+            actions=[(x,y) for x,y in panel.action_buttons() if x>gui.size().width*.64 and y<gui.size().height*.55]
+            require(len(actions)>=2,"missing sign-out and workspace buttons")
+            gui.click(*min(actions,key=lambda p:p[1]))
         time.sleep(3)
         if PLATFORM=="windows":
             window.set_focus()
