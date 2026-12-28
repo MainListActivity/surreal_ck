@@ -71,33 +71,83 @@ async function fixture() {
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 type MetricSnapshot = { count: number; sum: number; successCount: number; successSum: number };
-async function readQueryBatchMetric(f: Fixture): Promise<MetricSnapshot | undefined> {
-  if (!tiKv || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(f.http ?? "")) return;
+async function readQueryBatchMetrics(fixtures: readonly Fixture[]): Promise<MetricSnapshot[] | undefined> {
+  const http = fixtures[0]?.http;
+  if (!tiKv || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(http ?? "") || fixtures.some(f => f.http !== http)) return;
   // This is the repository's disposable loopback fixture authentication,
   // never a real account or production metrics connection.
-  const response = await fetch(`${f.http}/metrics`, {
+  const response = await fetch(`${http}/metrics`, {
     headers: { Authorization: `Basic ${btoa("root:root")}` }, redirect: "error",
   });
   if (!response.ok) return;
-  const out = { count: 0, sum: 0, successCount: 0, successSum: 0 };
-  let seen = false;
+  const snapshots = fixtures.map(() => ({ count: 0, sum: 0, successCount: 0, successSum: 0 }));
+  const found = fixtures.map(() => new Set<string>());
   const metrics = await response.text();
   for (const line of metrics.split("\n")) {
     const match = /^surrealdb_query_duration_seconds_(sum|count)\{([^}]*)\}\s+([0-9.eE+-]+)(?:\s+\d+)?$/u.exec(line);
     if (!match) continue;
     const [, kind, labels, raw] = match;
-    if (!labels.includes(`namespace="${f.scope.namespace}"`) || !labels.includes(`database="${f.scope.database}"`)) continue;
+    const index = fixtures.findIndex(f => labels.includes(`namespace="${f.scope.namespace}"`) && labels.includes(`database="${f.scope.database}"`));
+    if (index < 0) continue;
     const value = Number(raw);
     if (!Number.isFinite(value)) return;
-    seen = true;
+    found[index].add(kind);
+    const out = snapshots[index];
     if (kind === "count") out.count += value;
     else out.sum += value;
     if (labels.includes('outcome="success"')) {
+      found[index].add(`success-${kind}`);
       if (kind === "count") out.successCount += value;
       else out.successSum += value;
     }
   }
-  return seen ? out : undefined;
+  return found.every(kinds => kinds.size === 4) ? snapshots : undefined;
+}
+async function readQueryBatchMetric(f: Fixture): Promise<MetricSnapshot | undefined> {
+  return (await readQueryBatchMetrics([f]))?.[0];
+}
+function sameMetric(a: MetricSnapshot, b: MetricSnapshot): boolean {
+  return a.count === b.count && a.sum === b.sum && a.successCount === b.successCount && a.successSum === b.successSum;
+}
+function attributableMetricDelta(before: readonly MetricSnapshot[], after: readonly MetricSnapshot[], arm: number): number | undefined {
+  if (before.length !== after.length || arm < 0 || arm >= before.length) return;
+  if (!before.every((snapshot, index) => index === arm || sameMetric(snapshot, after[index]))) return;
+  const a = before[arm], b = after[arm];
+  const elapsed = (b.sum - a.sum) * 1000;
+  if (!Number.isFinite(elapsed) || elapsed <= 0 || b.count - a.count !== 1 || b.successCount - a.successCount !== 1
+      || Math.abs((b.successSum - a.successSum) * 1000 - elapsed) > 0.001) return;
+  return elapsed;
+}
+test("ordinary internal batch metric must have exactly one attributable successful completion", () => {
+  const initial = { count: 10, sum: 1, successCount: 10, successSum: 1 };
+  const one = { count: 11, sum: 1.2, successCount: 11, successSum: 1.2 };
+  const fail = { count: 11, sum: 1.2, successCount: 10, successSum: 1 };
+  expect(attributableMetricDelta([initial, initial], [one, initial], 0)).toBeCloseTo(200, 6);
+  expect(attributableMetricDelta([initial, initial], [one, one], 0)).toBeUndefined();
+  expect(attributableMetricDelta([initial, initial], [initial, initial], 0)).toBeUndefined();
+  expect(attributableMetricDelta([initial, initial], [fail, initial], 0)).toBeUndefined();
+  expect(attributableMetricDelta([initial, initial], [one, initial], 1)).toBeUndefined();
+});
+class BatchMetricTracker {
+  private previous: MetricSnapshot[] | undefined;
+  private constructor(private readonly fixtures: readonly Fixture[]) {}
+  static async open(fixtures: readonly Fixture[]) {
+    const tracker = new BatchMetricTracker(fixtures);
+    const before = await readQueryBatchMetrics(fixtures);
+    const quiet = await readQueryBatchMetrics(fixtures);
+    if (!before || !quiet || !before.every((snapshot, index) => sameMetric(snapshot, quiet[index]))) {
+      throw new Error("ordinary batch metric quiet interval is not attributable");
+    }
+    tracker.previous = quiet;
+    return tracker;
+  }
+  async completed(arm: number, success: boolean): Promise<number | undefined> {
+    let current: MetricSnapshot[] | undefined;
+    try { current = await readQueryBatchMetrics(this.fixtures); } catch { current = undefined; }
+    const before = this.previous;
+    this.previous = current;
+    return success && before && current ? attributableMetricDelta(before, current, arm) : undefined;
+  }
 }
 async function ordinaryMetricProbe(f: Fixture, session: Surreal, role: string, rows: RecordId[]) {
   for (const mode of ["single", "batch"] as const) {
@@ -365,8 +415,8 @@ const costTables = ["ent_perf_legacy", "ent_perf_modern"] as const;
 type CostTable = typeof costTables[number];
 type CostMode = "single" | "batch";
 type FailureCategory = "conflict" | "token-expired" | "session-expired" | "auth" | "not-allowed" | "timeout" | "cancelled" | "not-executed" | "connection" | "wrong-row-count" | "server-other" | "unknown";
-type Observations = { ms: number[]; failures: number; conflicts: number; rows: number; categories: Partial<Record<FailureCategory, number>> };
-const observations = (): Observations => ({ ms: [], failures: 0, conflicts: 0, rows: 0, categories: {} });
+type Observations = { ms: number[]; internalMs: number[]; metricFailures: number; failures: number; conflicts: number; rows: number; categories: Partial<Record<FailureCategory, number>> };
+const observations = (): Observations => ({ ms: [], internalMs: [], metricFailures: 0, failures: 0, conflicts: 0, rows: 0, categories: {} });
 
 // Report only fixed, non-sensitive categories, never the server's raw
 // exception text, data, identifiers, or authentication material.
@@ -429,9 +479,11 @@ function percentile(values: number[], fraction: number): number {
   return sorted[Math.ceil(sorted.length * fraction) - 1];
 }
 const summarize = (s: Observations) => ({ samples: s.ms.length, failures: s.failures, conflicts: s.conflicts, rows: s.rows, categories: s.categories,
-  p50: Number(percentile(s.ms, 0.5).toFixed(3)), p95: Number(percentile(s.ms, 0.95).toFixed(3)) });
+  p50: Number(percentile(s.ms, 0.5).toFixed(3)), p95: Number(percentile(s.ms, 0.95).toFixed(3)),
+  internal: { samples: s.internalMs.length, metricFailures: s.metricFailures,
+    p50: Number(percentile(s.internalMs, 0.5).toFixed(3)), p95: Number(percentile(s.internalMs, 0.95).toFixed(3)) } });
 function mergeSamples(target: Observations, source: Observations) {
-  target.ms.push(...source.ms); target.failures += source.failures; target.conflicts += source.conflicts; target.rows += source.rows;
+  target.ms.push(...source.ms); target.internalMs.push(...source.internalMs); target.metricFailures += source.metricFailures; target.failures += source.failures; target.conflicts += source.conflicts; target.rows += source.rows;
   for (const [category, count] of Object.entries(source.categories) as [FailureCategory, number][]) {
     target.categories[category] = (target.categories[category] ?? 0) + count;
   }
@@ -499,9 +551,10 @@ async function seedPerfFixture(candidate: boolean, arm: "left" | "right") {
 
 type PerfFixture = Awaited<ReturnType<typeof seedPerfFixture>>;
 
-async function measureWrite(f: PerfFixture, session: Surreal, table: CostTable, ids: number[], value: number, out: Observations) {
+async function measureWrite(f: PerfFixture, session: Surreal, table: CostTable, ids: number[], value: number, out: Observations, metric?: { tracker: BatchMetricTracker; arm: number }) {
   const records = ids.map(i => new RecordId(table, `row_${i}`));
   const begin = performance.now();
+  let success = false;
   try {
     const result = ids.length === 1
       ? await session.query("UPDATE $row SET value = $value RETURN AFTER;", { row: records[0], value }).collect()
@@ -512,10 +565,17 @@ async function measureWrite(f: PerfFixture, session: Surreal, table: CostTable, 
     out.ms.push(elapsed);
     out.rows += returned;
     f.written += returned;
+    success = true;
   } catch (error) {
     // No retries; preserve definite conflicts and all other failed/unknown results
     // in the measured denominator rather than excluding them from the report.
     failed(out, failureCategory(error));
+  } finally {
+    if (metric) {
+      const duration = await metric.tracker.completed(metric.arm, success);
+      if (success && duration !== undefined) out.internalMs.push(duration);
+      else out.metricFailures++;
+    }
   }
 }
 
@@ -575,11 +635,11 @@ const comparisonRounds: number | undefined = undefined;
 localCostTest("119 paired ordinary TiKV write cost and concurrent editors", async () => {
   const experimentStart = performance.now();
   const mode = process.env.LOCAL_WORKBOOK_ENTITY_COST_MODE;
-  if (mode !== "calibration" && mode !== "comparison") throw new Error("explicit cost experiment mode required");
-  const calibration = mode === "calibration";
+  if (mode !== "internal-calibration" && mode !== "comparison") throw new Error("explicit cost experiment mode required");
+  const calibration = mode === "internal-calibration";
   const rounds = calibration ? calibrationRounds : comparisonRounds;
   if (!rounds || rounds < 8 || rounds % 4 !== 0) throw new Error("calibrated comparison plan required");
-  costProgress("experiment-start", experimentStart, { mode, rounds, design: "short-paired-blocks" });
+  costProgress("experiment-start", experimentStart, { mode, rounds, design: "short-paired-blocks", primary: "internal-batch" });
   const baseline = await seedPerfFixture(false, "left");
   let candidate: PerfFixture | undefined;
   let sessions: PairedSessions | undefined;
@@ -625,6 +685,8 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
           expect(warm.failures).toBe(0);
         }
         costProgress("warmup-complete", actorStart, { tableClass, actor });
+        const tracker = await BatchMetricTracker.open(versions);
+        costProgress("internal-metric-ready", actorStart, { tableClass, actor });
         const whole = { single: [observations(), observations()], batch: [observations(), observations()] };
         const perRound: Record<CostMode, Array<unknown>> = { single: [], batch: [] };
         for (let round = 0; round < rounds; round++) {
@@ -644,27 +706,31 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
                 for (let i = start; i < start + blockSize; i++) {
                   const ids = mode === "single" ? [(round * singles + i) % rowsPerCostTable]
                     : Array.from({ length: batchSize }, (_, n) => ((round * batches + i) * batchSize + n) % rowsPerCostTable);
-                  await measureWrite(f, activeSession(arm), table, ids, 1000 * (round + 1) + i + (mode === "batch" ? 500 : 0), samples[arm]);
+                  await measureWrite(f, activeSession(arm), table, ids, 1000 * (round + 1) + i + (mode === "batch" ? 500 : 0), samples[arm], { tracker, arm });
                 }
               }
             }
             for (const arm of [0, 1]) mergeSamples(whole[mode][arm], samples[arm]);
             const paired = { round: round + 1, order, workloadFirst: modes[0], blockSize, blocksPerArm: count / blockSize,
-              baseline: summarize(samples[0]), candidate: summarize(samples[1]), samplesMs: samples.map(arm => arm.ms) };
+              baseline: summarize(samples[0]), candidate: summarize(samples[1]), samplesMs: samples.map(arm => arm.ms),
+              internalSamplesMs: samples.map(arm => arm.internalMs) };
             perRound[mode].push(paired);
             costProgress("paired-round-complete", roundStart, { tableClass, actor, mode, ...paired });
           }
         }
         for (const mode of ["single", "batch"] as const) {
           const [before, after] = whole[mode], a = summarize(before), b = summarize(after);
-          const rawBaseP50 = percentile(before.ms, 0.5);
-          const p50IncreasePct = rawBaseP50 > 0 ? (percentile(after.ms, 0.5) / rawBaseP50 - 1) * 100 : Number.POSITIVE_INFINITY;
+          const rawBaseP50 = percentile(before.internalMs, 0.5);
+          const p50IncreasePct = rawBaseP50 > 0 ? (percentile(after.internalMs, 0.5) / rawBaseP50 - 1) * 100 : Number.POSITIVE_INFINITY;
+          const baseEnd = percentile(before.ms, 0.5);
+          const endToEndIncreasePct = baseEnd > 0 ? (percentile(after.ms, 0.5) / baseEnd - 1) * 100 : Number.POSITIVE_INFINITY;
           const limit = mode === "single" ? 10 : 15;
           const needed = rounds * (mode === "single" ? singles : batches);
-          const failures = a.failures + b.failures, enough = a.samples === needed && b.samples === needed;
+          const failures = a.failures + b.failures, enough = a.samples === needed && b.samples === needed
+            && a.internal.samples === needed && b.internal.samples === needed && a.internal.metricFailures + b.internal.metricFailures === 0;
           costs.push({ p50IncreasePct, limit, failures, enough });
           const report = { table: tableClass, actor, mode, limit, baseline: a, candidate: b,
-            p50IncreasePct: Number(p50IncreasePct.toFixed(3)), rounds: perRound[mode] };
+            p50IncreasePct: Number(p50IncreasePct.toFixed(3)), endToEndIncreasePct: Number(endToEndIncreasePct.toFixed(3)), rounds: perRound[mode] };
           reports.push(report);
           // All six rounds are combined from their original observations, not
           // averaged round medians. Preserve the exact decision at this stage.
@@ -713,7 +779,7 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
     // Print the full measured result before asserting gates, preserving red
     // evidence if any workload exceeds either threshold or has extra failures.
     console.log("WORKBOOK_LIFECYCLE_COST", JSON.stringify({ workbooks: 20, sheets: 200, seededRows: 1246,
-      engine: "local TiKV", mode, design: "short-paired-blocks", counts: { rounds, singles, batches, batchSize }, costs: reports, concurrency: concurrencyReports }));
+      engine: "local TiKV", mode, design: "short-paired-blocks", primary: "internal-batch", counts: { rounds, singles, batches, batchSize }, costs: reports, concurrency: concurrencyReports }));
     costProgress("readback-start", experimentStart);
     for (const f of versions) {
       const [finalActivity] = await f.query("RETURN count(SELECT id FROM activity_event);");
