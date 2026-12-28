@@ -475,24 +475,39 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       await withRootDatabaseSessions(async (get) => withStartupMigrationReadiness(
         await get("_system", env.SURREAL_NS),
         migrate,
-        async () => {
-          await bootStep("system-schema", async () => ensureSystemSchema(
-            await get("_system", env.SURREAL_NS), { readinessOnly: true },
-          ));
-          await bootStep("seed-admins-ready", async () => assertSystemAdminsReady(await get("_system", env.SURREAL_NS)));
-          await bootStep("seed-operators-ready", async () => assertPlatformOperatorsReady(await get("_system", env.SURREAL_NS)));
-          await bootStep("seed-plans-ready", () => assertQuotaPlansReady({ getDbSession: get }));
-          await bootStep("content-schema", () => ensurePlatformContentSchema(undefined, { readinessOnly: true }));
-          await bootStep("content-migrated", assertContentMigrated);
-          await bootStep("content-reader-ready", async () => assertContentReaderAccessReady(
-            await get(env.CONTENT_DATABASE, env.SURREAL_NS),
-            { jwksUrl: env.OIDC_JWKS_URL, issuer: env.OIDC_ISSUER, audience: env.OIDC_AUDIENCE },
-          ));
-          await bootStep("workspace-migrations", () => migrateAllWorkspaces(undefined, { readinessOnly: true }));
-          await bootStep("content-publisher", deps.initContentPublisherSession
-            ?? (() => initContentPublisherSession({ readinessOnly: true })));
-          await bootStep("content-projection", deps.initContentProjectionSession
-            ?? (() => initContentProjectionSession({ readinessOnly: true })));
+        async (signal) => {
+          const readinessStep = async (step: string, run: () => Promise<unknown>) => {
+            signal.throwIfAborted();
+            await bootStep(step, run);
+            signal.throwIfAborted();
+          };
+          try {
+            await readinessStep("system-schema", async () => ensureSystemSchema(
+              await get("_system", env.SURREAL_NS), { readinessOnly: true },
+            ));
+            await readinessStep("seed-admins-ready", async () => assertSystemAdminsReady(await get("_system", env.SURREAL_NS)));
+            await readinessStep("seed-operators-ready", async () => assertPlatformOperatorsReady(await get("_system", env.SURREAL_NS)));
+            await readinessStep("seed-plans-ready", () => assertQuotaPlansReady({ getDbSession: get }));
+            await readinessStep("content-schema", () => ensurePlatformContentSchema(undefined, { readinessOnly: true }));
+            await readinessStep("content-migrated", assertContentMigrated);
+            await readinessStep("content-reader-ready", async () => assertContentReaderAccessReady(
+              await get(env.CONTENT_DATABASE, env.SURREAL_NS),
+              { jwksUrl: env.OIDC_JWKS_URL, issuer: env.OIDC_ISSUER, audience: env.OIDC_AUDIENCE },
+            ));
+            await readinessStep("workspace-migrations", () => migrateAllWorkspaces(undefined, { readinessOnly: true }));
+            await readinessStep("content-publisher", deps.initContentPublisherSession
+              ?? (() => initContentPublisherSession({ readinessOnly: true })));
+            await readinessStep("content-projection", deps.initContentProjectionSession
+              ?? (() => initContentProjectionSession({ readinessOnly: true })));
+          } finally {
+            // Read-only operations may settle after the deadline. Never enter a
+            // subsequent step, and close any publisher/projection session opened
+            // late in this process rather than allowing a late readiness result.
+            if (signal.aborted) await Promise.allSettled([
+              (deps.closeContentPublisherSession ?? closeContentPublisherSession)(),
+              (deps.closeContentProjectionSession ?? closeContentProjectionSession)(),
+            ]);
+          }
         },
         {
           ...startupMigrationBudget(startupStartedAt, selfHosted),

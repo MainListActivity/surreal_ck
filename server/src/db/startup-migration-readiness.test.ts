@@ -120,3 +120,34 @@ test("reader uses persisted checkpoints, ignores held/removed/provisioning datab
   expect(queries.every(sql => sql.startsWith("SELECT") || sql.startsWith("INFO"))).toBeTrue();
   expect(closed).toBe(1);
 });
+
+test("unknown lease ownership read fails closed without a second acquire or delete", async () => {
+  let creates = 0;
+  let writes = 0;
+  const db = { async query(sql: string) {
+    if (sql.startsWith("CREATE")) { creates++; throw new AlreadyExistsError("held"); }
+    if (sql.startsWith("DELETE")) { writes++; throw new Error("unexpected write"); }
+    throw new Error("read unavailable");
+  } };
+  await expect(withStartupMigrationReadiness(db, async () => { throw new Error("unexpected migration"); }, async () => { throw new Error("unexpected readiness"); }, {
+    ...startupMigrationBudget(performance.now(), false),
+    readProgress: async () => new Map([["system", 1]]),
+  })).rejects.toMatchObject({ reason: "unverified" });
+  expect(creates).toBe(1);
+  expect(writes).toBe(0);
+});
+
+test("verification that overruns its absolute ready deadline cannot make a contender ready", async () => {
+  let at = 0;
+  let created = 0;
+  const db = { async query(sql: string) {
+    if (sql.startsWith("CREATE")) { created++; throw new AlreadyExistsError("held"); }
+    if (sql.startsWith("SELECT")) return [[]];
+    throw new Error("unexpected write");
+  } };
+  await expect(withStartupMigrationReadiness(db, async () => { throw new Error("unexpected migration"); }, async () => { at = 225_001; }, {
+    ...startupMigrationBudget(0, false), now: () => at, leaseNow: () => at,
+    readProgress: async () => new Map([["system", 1]]),
+  })).rejects.toMatchObject({ reason: "deadline" });
+  expect(created).toBe(1);
+});

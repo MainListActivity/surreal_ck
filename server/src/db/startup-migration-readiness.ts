@@ -9,7 +9,9 @@ import {
 const STALL_MS = 90_000;
 const SAMPLE_MS = 5_000;
 const READ_MS = 10_000;
-const PROGRESS_READ_MS = 25_000;
+// A single snapshot may span many ordinary workspace reads on slow hosts.
+// It is still capped by the 90s progress window and absolute startup budget.
+const PROGRESS_READ_MS = 45_000;
 const POLL_MS = 500;
 
 /** Known stock deployment health windows are 240s (origin) and 320s (private install).
@@ -46,7 +48,7 @@ export class StartupMigrationReadinessError extends Error {
 export async function withStartupMigrationReadiness(
   db: StartupMigrationLeaseClient,
   migrate: (lease: StartupMigrationLease) => Promise<void>,
-  assertReady: () => Promise<void>,
+  assertReady: (signal: AbortSignal) => Promise<void>,
   options: WaitOptions,
 ): Promise<void> {
   const now = options.now ?? (() => performance.now());
@@ -64,12 +66,12 @@ export async function withStartupMigrationReadiness(
     if (at >= options.waitUntil) throw failure("deadline");
     if (lastProgress !== undefined && at - lastProgress >= STALL_MS) throw failure("no-progress");
   };
-  const bounded = async <T>(until: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+  const bounded = async <T>(until: number, run: (signal: AbortSignal) => Promise<T>, timeoutReason: WaitFailure = "unverified"): Promise<T> => {
     const remaining = until - now();
-    if (remaining <= 0) throw failure("deadline");
+    if (remaining <= 0) throw failure(timeoutReason);
     try {
-      const result = await withDeadline(remaining, failure("unverified"), run);
-      if (now() >= until) throw failure("deadline");
+      const result = await withDeadline(remaining, failure(timeoutReason), run);
+      if (now() >= until) throw failure(timeoutReason);
       return result;
     } catch (cause) {
       if (cause instanceof StartupMigrationReadinessError) throw cause;
@@ -80,8 +82,10 @@ export async function withStartupMigrationReadiness(
     assertWaitTime();
     if (lastProgress === undefined) lastProgress = now();
     if (now() < nextSample) return;
-    const sample = await bounded(Math.min(options.waitUntil, lastProgress + STALL_MS, now() + PROGRESS_READ_MS), options.readProgress);
-    if (!sample.has("system")) throw failure("unverified");
+    const until = Math.min(options.waitUntil, lastProgress + STALL_MS, now() + PROGRESS_READ_MS);
+    const reason = until === options.waitUntil ? "deadline" : until === lastProgress + STALL_MS ? "no-progress" : "unverified";
+    const sample = await bounded(until, options.readProgress, reason);
+    if (!(sample instanceof Map) || !sample.has("system")) throw failure("unverified");
     let advanced = false;
     for (const [key, version] of sample) {
       if (!Number.isSafeInteger(version) || version < 0) throw failure("unverified");
@@ -101,27 +105,38 @@ export async function withStartupMigrationReadiness(
       workspaceCount: versions.length, workspaceVersionMin: versions.length ? Math.min(...versions) : undefined,
       workspaceVersionMax: versions.length ? Math.max(...versions) : undefined });
   };
-  const readOwner = (until: number) => bounded(Math.min(until, now() + READ_MS), () => readStartupMigrationLeaseOwner(db));
+  const readOwner = (until: number, reason: WaitFailure = "deadline") => {
+    const limit = Math.min(until, now() + READ_MS);
+    return bounded(limit, () => readStartupMigrationLeaseOwner(db), limit === until ? reason : "unverified");
+  };
+  const readLeaseHolder = (respectBudget = false) => {
+    // Preserve the original background retry/acquire/release rules. Once a normal
+    // startup holder is observed, no further read can overrun its wait budget.
+    if (lastProgress === undefined && !respectBudget) return readOwner(now() + READ_MS, "unverified");
+    assertWaitTime();
+    const until = Math.min(options.waitUntil, lastProgress === undefined ? Infinity : lastProgress + STALL_MS);
+    return readOwner(until, until === options.waitUntil ? "deadline" : "no-progress");
+  };
   const verifyReleased = async () => {
     verifying = true;
     // Do not enter readiness before all observed startup holders have left. A new
     // holder (including a workspace retry) is not a reason to reset the clock.
     for (;;) {
       assertWaitTime();
-      if ((await readOwner(options.waitUntil)) === undefined) break;
+      if ((await readLeaseHolder(true)) === undefined) break;
       await observe();
       await wait(Math.min(POLL_MS, Math.max(1, options.waitUntil - now())));
     }
     // A normally released lease also follows the original full readiness check.
     // Release alone does not prove migration succeeded (the owner releases in finally).
-    await bounded(options.readyUntil, async () => assertReady());
+    await bounded(options.readyUntil, assertReady, "deadline");
     if ((await readOwner(options.readyUntil)) !== undefined) throw failure("unverified");
   };
   try {
     await withStartupMigrationLease(db, async (lease) => {
       executed = true;
       await migrate(lease);
-    }, verifyReleased, { now: options.leaseNow, wait, onStartupWait: observe });
+    }, verifyReleased, { now: options.leaseNow, wait, onStartupWait: observe, readHolder: () => readLeaseHolder() });
   } catch (cause) {
     if (executed || verifying || !(cause instanceof StartupMigrationLeaseHeldTimeout)) throw cause;
     await verifyReleased();

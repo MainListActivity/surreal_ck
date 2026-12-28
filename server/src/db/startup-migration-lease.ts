@@ -27,6 +27,8 @@ export type StartupMigrationLeaseWaitOptions = {
   wait?: (ms: number) => Promise<void>;
   /** Optional startup orchestration observer. Never called for workspace retry holders. */
   onStartupWait?: () => Promise<void>;
+  /** The startup orchestration may bound its own read; acquisition/release remain unchanged. */
+  readHolder?: () => Promise<string | undefined>;
 };
 
 async function acquire(db: StartupMigrationLeaseClient, owner: string): Promise<boolean> {
@@ -57,7 +59,8 @@ export async function withStartupMigrationLease(
   db: StartupMigrationLeaseClient,
   migrate: (lease: StartupMigrationLease) => Promise<void>,
   assertReady: () => Promise<void>,
-  { now = Date.now, wait = (ms: number) => Bun.sleep(ms), onStartupWait }: StartupMigrationLeaseWaitOptions = {},
+  { now = Date.now, wait = (ms: number) => Bun.sleep(ms), onStartupWait,
+    readHolder = () => readStartupMigrationLeaseOwner(db) }: StartupMigrationLeaseWaitOptions = {},
 ): Promise<void> {
   const owner = randomUUID();
   const deadline = now() + WAIT_MS;
@@ -72,7 +75,7 @@ export async function withStartupMigrationLease(
     }
     let holder: string | undefined;
     for (;;) {
-      const current = await readStartupMigrationLeaseOwner(db);
+      const current = await readHolder();
       if (current === undefined) break;
       holder = current;
       if (now() >= deadline) {

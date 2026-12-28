@@ -5,6 +5,7 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Surreal } from "surrealdb";
 
 /**
@@ -286,6 +287,158 @@ localTest("--deny-guests 下 origin 冷启动、桥接、会议网关、交付�
     expect(receipt.namespaces).toBeGreaterThanOrEqual(1);
     expect(receipt.databases).toBeGreaterThanOrEqual(4);
   } finally {
+    await rm(workdir, { recursive: true, force: true });
+  }
+}, 300_000);
+
+// Independent processes are required here: startServer's module-level readiness
+// and root sessions model one origin, not multiple services in one Bun process.
+localTest("independent origins wait for one cold migration and preserve same-port handover readiness", async () => {
+  expect(new URL(httpEndpoint).hostname).toBe("127.0.0.1");
+  const ns = `startup_dual_${randomBytes(5).toString("hex")}`;
+  const workdir = await mkdtemp(join(tmpdir(), "sck-startup-dual-"));
+  const releaseFile = join(workdir, "continue");
+  const ports = await Promise.all([freePort(), freePort(), freePort()]);
+  expect(new Set(ports).size).toBe(3);
+  configureEnv(ports[0]!);
+  const children: Array<ReturnType<typeof startOrigin>> = [];
+  const root = new Surreal();
+  const safeSummary = (output: string) => ({
+    waited: output.includes("Waiting for another instance to migrate"),
+    listening: output.includes("[server] listening"),
+    systemMigrated: output.includes("[system-schema] applied migration"),
+    diagnostic: /Startup migration waiting failed \([a-z-]+\)/u.exec(output)?.[0],
+  });
+  function startOrigin(port: number, pause = false) {
+    const env = { ...process.env, PORT: String(port), SURREAL_NS: ns,
+      SERVER_BACKGROUND_WORKERS: "off", MEETING_SFU_STATE_READONLY: "1",
+      SYSTEM_ADMIN_SUBJECTS: "synthetic-bootstrap-admin", PLATFORM_OPERATOR_SUBJECTS: "synthetic-bootstrap-operator",
+      PLATFORM_OPERATOR_CAPABILITIES: "content.read", PLATFORM_OPERATOR_TEST_MANAGERS: "", PLATFORM_OPERATOR_TEST_AGENTS: "",
+      SYNTHETIC_MIGRATION_RELEASE_FILE: pause ? releaseFile : "" };
+    const child = Bun.spawn([process.execPath, "--no-env-file", "-e", `
+      import { startServer } from "./src/startup";
+      import { ensureSystemSchema } from "./src/db/system-schema";
+      import { installShutdown } from "./src/process-shutdown";
+      const file = process.env.SYNTHETIC_MIGRATION_RELEASE_FILE;
+      const running = await startServer({
+        ...(file ? { ensureSystemSchema: async (options) => {
+          const result = await ensureSystemSchema(undefined, options);
+          console.info("synthetic migration pause ready");
+          const deadline = performance.now() + 45_000;
+          while (!await Bun.file(file).exists()) {
+            if (performance.now() >= deadline) throw new Error("synthetic continuation timed out");
+            await Bun.sleep(100);
+          }
+          return result;
+        } } : {}),
+      });
+      installShutdown(running.shutdown);
+    `], { cwd: fileURLToPath(new URL("../", import.meta.url)), env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    let output = "";
+    async function consume(stream: ReadableStream<Uint8Array>) {
+      const decoder = new TextDecoder();
+      for await (const bytes of stream) output += decoder.decode(bytes, { stream: true });
+      output += decoder.decode();
+    }
+    const drained = Promise.all([consume(child.stdout), consume(child.stderr)]);
+    let stopped = false;
+    const handle = { child, port, output: () => output, async stop() {
+      if (stopped) return;
+      stopped = true;
+      if (child.exitCode === null) child.kill("SIGTERM");
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([child.exited, new Promise<void>(resolve => { timer = setTimeout(() => {
+          if (child.exitCode === null) child.kill("SIGKILL"); resolve();
+        }, 10_000); })]);
+      } finally { clearTimeout(timer); }
+      await child.exited;
+      await drained;
+    } };
+    children.push(handle);
+    return handle;
+  }
+  const checkAlive = (origin: ReturnType<typeof startOrigin>) => {
+    if (origin.child.exitCode !== null) throw new Error(`synthetic origin exited ${origin.child.exitCode}: ${JSON.stringify(safeSummary(origin.output()))}`);
+  };
+  const getHealth = (port: number) => fetch(`http://127.0.0.1:${port}/api/health`, {
+    headers: { connection: "close" }, signal: AbortSignal.timeout(5000),
+  });
+  async function healthyOrigin(origin: ReturnType<typeof startOrigin>, timeout = 180_000) {
+    const deadline = performance.now() + timeout;
+    while (performance.now() < deadline) {
+      checkAlive(origin);
+      const response = await getHealth(origin.port).catch(() => undefined);
+      if (response) {
+        const body = await response.json() as { surrealdb?: string };
+        if (response.status === 200 && body.surrealdb === "up" && response.headers.get("x-origin-pid") === String(origin.child.pid)) return;
+      }
+      await Bun.sleep(250);
+    }
+    throw new Error(`synthetic origin not healthy: ${JSON.stringify(safeSummary(origin.output()))}`);
+  }
+  async function waitForLog(origin: ReturnType<typeof startOrigin>, line: string, timeout = 35_000) {
+    const deadline = performance.now() + timeout;
+    while (performance.now() < deadline) {
+      checkAlive(origin);
+      if (origin.output().includes(line)) return;
+      await Bun.sleep(100);
+    }
+    throw new Error(`synthetic origin did not reach expected step: ${JSON.stringify(safeSummary(origin.output()))}`);
+  }
+  try {
+    await root.connect(websocketEndpoint(httpEndpoint));
+    await root.signin({ username: rootUser, password: rootPass });
+    // A new, empty namespace is an isolated first installation; no existing
+    // namespace is reused and the normal origin still executes all migrations.
+    await root.use({ namespace: ns, database: "_system" });
+    const A = startOrigin(ports[0]!);
+    const B = startOrigin(ports[1]!);
+    await Promise.all([healthyOrigin(A, 225_000), healthyOrigin(B, 225_000)]);
+    const summaries = [A, B].map(origin => safeSummary(origin.output()));
+    expect(summaries.filter(s => s.systemMigrated)).toHaveLength(1);
+    expect(summaries.filter(s => s.waited)).toHaveLength(1);
+    const [lease] = await root.query("SELECT owner FROM _system_startup_lease:current;");
+    expect(lease).toEqual([]);
+    const [stored] = await root.query("SELECT VALUE version FROM _system_schema_version:current;");
+    const { readdir } = await import("node:fs/promises");
+    const count = (await readdir(new URL("../../shared/sql/system/", import.meta.url))).filter(file => /^\d{3}-.+\.surql$/u.test(file)).length;
+    expect(stored).toEqual([count]);
+    console.info("[startup-dual] both cold origins healthy", { systemVersion: count, executors: 1, contenders: 1 });
+    await B.stop();
+
+    // A remains healthy. A separate normal boot holds the startup lease at a
+    // committed state; the next bridge must wait, not join A's reusePort group
+    // or answer as healthy before its own readiness checks finish.
+    const owner = startOrigin(ports[2]!, true);
+    await waitForLog(owner, "synthetic migration pause ready");
+    const bridge = startOrigin(A.port);
+    await waitForLog(bridge, "Waiting for another instance to migrate");
+    expect(bridge.output()).not.toContain("[server] listening");
+    for (let i = 0; i < 10; i++) {
+      const response = await getHealth(A.port);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-origin-pid")).toBe(String(A.child.pid));
+      expect((await response.json()).surrealdb).toBe("up");
+    }
+    await writeFile(releaseFile, "continue");
+    await healthyOrigin(owner);
+    await healthyOrigin(bridge);
+    const seen = new Set<string>();
+    for (let i = 0; i < 80 && seen.size < 2; i++) {
+      const response = await getHealth(A.port);
+      expect(response.status).toBe(200);
+      expect((await response.json()).surrealdb).toBe("up");
+      const pid = response.headers.get("x-origin-pid");
+      expect([String(A.child.pid), String(bridge.child.pid)]).toContain(pid);
+      if (pid) seen.add(pid);
+    }
+    expect(seen).toEqual(new Set([String(A.child.pid), String(bridge.child.pid)]));
+    console.info("[startup-dual] same-port handover remained healthy", { origins: seen.size });
+  } finally {
+    await writeFile(releaseFile, "continue").catch(() => undefined);
+    await Promise.all(children.map(child => child.stop()));
+    await root.close().catch(() => undefined);
     await rm(workdir, { recursive: true, force: true });
   }
 }, 300_000);

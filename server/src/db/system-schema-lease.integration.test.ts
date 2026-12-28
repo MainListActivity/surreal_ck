@@ -319,6 +319,7 @@ integrationTest("stopped migration executor leaves contender unready within its 
       SURREAL_PROVISIONING_TIKV_HTTP: ENDPOINT, SYNTHETIC_MIGRATION_NAMESPACE: namespace },
     stdin: "ignore", stdout: "ignore", stderr: "ignore" });
   let waiter: Promise<{ ok: true } | { ok: false; cause: unknown }> | undefined;
+  let stopped = false;
   try {
     const until = performance.now() + 120_000;
     while (await readStoredVersion(observer) < 1) {
@@ -342,6 +343,7 @@ integrationTest("stopped migration executor leaves contender unready within its 
     const stoppedAt = performance.now();
     child.kill("SIGKILL");
     expect(await child.exited).not.toBe(0);
+    stopped = true;
     const result = await waiter;
     expect(result).toMatchObject({ ok: false, cause: { reason: "no-progress" } });
     expect(performance.now() - stoppedAt).toBeLessThan(105_000);
@@ -350,11 +352,54 @@ integrationTest("stopped migration executor leaves contender unready within its 
     expect(migrations).toBe(0);
     expect(readyChecks).toBe(0);
   } finally {
-    if (child.exitCode === null) child.kill("SIGKILL");
+    if (!stopped && child.exitCode === null) child.kill("SIGKILL");
     await child.exited;
     if (waiter) await waiter;
   }
 }, 300_000);
+
+integrationTest("released migration lease with incomplete schema does not make a contender ready", async () => {
+  const namespace = `lease_incomplete_${RUN_ID}`;
+  const executor = await createOrigin(namespace);
+  const contender = await createOrigin(namespace);
+  let entered!: () => void;
+  let continueMigration!: () => void;
+  const holding = new Promise<void>(resolve => { entered = resolve; });
+  const continuation = new Promise<void>(resolve => { continueMigration = resolve; });
+  const owner = withStartupMigrationLease(executor, async lease => {
+    entered();
+    await continuation;
+    await ensureSystemSchema({
+      use: scope => executor.use(scope),
+      async query(sql, params) {
+        const result = await executor.query(sql, params);
+        if (sql === "SELECT version FROM _system_schema_version:current;" && (result as [Array<{ version: number }>])?.[0]?.[0]?.version === 1) {
+          throw new Error("synthetic migration interruption after first committed version");
+        }
+        return result;
+      },
+    }, { namespace, leaseOwner: lease.owner });
+  }, async () => { throw new Error("unexpected readiness-only executor"); }).then(() => ({ ok: true as const }), cause => ({ ok: false as const, cause }));
+  await holding;
+  let writes = 0;
+  let checks = 0;
+  const waiter = withStartupMigrationReadiness(contender, async () => { writes++; }, async () => {
+    checks++;
+    await ensureSystemSchema(contender, { namespace, readinessOnly: true });
+  }, { ...progressOptions(contender, namespace), log: () => continueMigration() }).then(() => ({ ok: true as const }), cause => ({ ok: false as const, cause }));
+  try {
+    // Even if the contender itself fails before logging, let the synthetic owner
+    // complete its own controlled failure and release rather than leak a task.
+    const result = await waiter;
+    continueMigration();
+    expect(result).toMatchObject({ ok: false, cause: { reason: "unverified" } });
+    expect((await owner).ok).toBeFalse();
+    expect(await readStoredVersion(contender)).toBe(1);
+    expect(await readLeaseOwner(contender)).toBeUndefined();
+    expect(writes).toBe(0);
+    expect(checks).toBe(1);
+  } finally { continueMigration(); await owner; }
+}, 120_000);
 
 // 以下用例各用独立命名空间，从这里起同时跑。
 independentTest("两个独立 origin 并发启动：租约排他执行迁移，等待方核验就绪，版本连续", async () => {
