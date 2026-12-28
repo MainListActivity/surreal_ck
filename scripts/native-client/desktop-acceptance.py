@@ -668,7 +668,7 @@ def scenario(exe, account, profile):
         proc.wait(timeout=20)
         proc = launch()
         screen = wait(LOGIN)
-        require(not screen.find(incoming) and not screen.find("合成测试"), "stale session")
+        require(not screen.find(args.nonce) and not screen.find("合成测试") and not screen.find("退出登录"), "stale session")
         screen.save("11-reopen")
     except Exception:
         if stage in ("workspace", "invite", "exchange", "reconnect", "pages", "logout") and proc.poll() is None:

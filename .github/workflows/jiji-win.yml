@@ -1,4 +1,4 @@
-name: Windows shell logout and reopen
+name: Windows signed-out cold restart
 on:
   push:
     branches: [qa/jiji-gui-1227]
