@@ -243,7 +243,8 @@ export class RosterBallotContinuity {
   /** 到期前已开始、未结束的会议，以及工作区剩余可写时间。 */
   async active(): Promise<ActiveBallotMeeting[]> {
     const result = await this.run(`SELECT database, meeting, fn::hosted_workspace_write_state(workspace).writable_until AS until, time::now() AS at
-      FROM roster_meeting_settlement WHERE started_at != NONE AND closed_at = NONE AND completed_at = NONE;`);
+      FROM roster_meeting_settlement WHERE started_at != NONE AND closed_at = NONE AND completed_at = NONE
+      AND workspace.status = 'active' AND workspace.db_name = database;`);
     const found = (Array.isArray(result) ? result.at(-1) : []) as Array<{ database: string; meeting: string; until?: DateTime; at: DateTime }>;
     return found.map(({ database, meeting, until, at }) => ({ database, meeting,
       remaining: until ? dateTimeTimestamp(until) - dateTimeTimestamp(at) : undefined }));
