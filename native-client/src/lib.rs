@@ -1152,10 +1152,15 @@ pub fn Collaboration() -> impl IntoElement {
                                                 )
                                                 .child(ui::page_title("文件"))
                                                 .child(when(
-                                                    move || !connected.get() && !files.can_export(),
+                                                    move || !team_messages() && !connected.get() && !files.can_export(),
                                                     || ui::note(|| "连接会话后可收发文件".into()),
                                                 ))
-                                                .child(files.panel(file_commands, connected)),
+                                                .child(when(team_messages, move || {
+                                                    ui::card()
+                                                        .child(ui::note(|| "在消息中连接成员，在会话下方选择文件或确认接收。桌面单文件上限 1 GiB，Android 上限 256 MiB。".into()))
+                                                        .child(ui::action("前往消息收发文件", || false, move || page.set(Page::Messages)))
+                                                }))
+                                                .child(view().style_when(team_messages, |s| s.hidden()).child(files.panel(file_commands, connected))),
                                         )
                                         .child(settings_page)
                                         .child(diagnostics_page),

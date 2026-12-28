@@ -1,15 +1,20 @@
-//! 集成测试链接非cfg(test)的生产library，防止候选测试适配意外启用生产能力。
+//! 集成测试链接非cfg(test)的生产library，检查真实接收能力和无覆盖约束。
 #[test]
-fn production_receive_capability_stays_fail_closed_on_unvalidated_desktops() {
+fn production_receive_capability_matches_native_backends() {
     assert_eq!(
         surreal_ck_peer_transport::transfer::receive_supported(),
-        cfg!(any(target_os = "linux", target_os = "android"))
+        cfg!(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "windows"
+        ))
     );
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[tokio::test]
-async fn production_accept_still_rejects_before_creating_any_file() {
+async fn production_accept_preserves_existing_file() {
     use sha2::{Digest, Sha256};
     use std::{sync::Arc, time::Duration};
     use surreal_ck_peer_transport::{
@@ -42,17 +47,16 @@ async fn production_accept_still_rejects_before_creating_any_file() {
         panic!("expected a pending offer");
     };
     let target = std::env::temp_dir().join(format!(
-        "surreal-production-disabled-{}-{}.bin",
+        "surreal-production-existing-{}-{}.bin",
         std::process::id(),
         id
     ));
-    assert!(!target.exists());
-    let error = transfer.accept(&id, target.clone()).await.unwrap_err();
-    assert!(
-        error.contains("secure file receiving is not supported"),
-        "{error}"
-    );
-    assert!(!target.exists());
+    std::fs::File::create_new(&target).unwrap();
+    std::fs::write(&target, b"preserve me").unwrap();
+    let result = transfer.accept(&id, target.clone()).await;
+    assert_eq!(std::fs::read(&target).unwrap(), b"preserve me");
+    std::fs::remove_file(target).unwrap();
+    assert!(result.unwrap_err().contains("destination already exists"));
     transfer.shutdown().await.unwrap();
     drop(chat_events);
     chat.close().await.unwrap();
