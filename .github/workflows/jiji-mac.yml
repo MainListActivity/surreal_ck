@@ -31,7 +31,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-macos
-          run-id: 52205586916
+          run-id: 52230672337
           github-token: ${{ github.token }}
           path: packages
       - name: Prepare isolated Apple desktop
@@ -52,7 +52,7 @@ jobs:
           printf '%s' "$QA_A" > "$JIJI_FIXTURE_FILE"
           unset QA_A
           export JIJI_TEST_PROFILE="$RUNNER_TEMP/qa-browser"
-          "$RUNNER_TEMP/qa/bin/python" scripts/native-client/desktop-acceptance.py --source packages --role a --nonce "$ROUND" --sha256 00317a1b44b4ec0dac267dc1d8443f2648be17ecbaf1ae1ec7316927922195a5 --evidence evidence/a
+          "$RUNNER_TEMP/qa/bin/python" scripts/native-client/desktop-acceptance.py --source packages --role a --nonce "$ROUND" --sha256 81ef902ac02d4a6dd2ef1887bc5e20c7b3a0b7b60b72a745f7b91385a3a1a32f --evidence evidence/a
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
