@@ -526,11 +526,20 @@ def scenario(exe, account, profile):
         else:
             screen.save("02-workspace-diagnostic")
             raise RuntimeError("No test workspace")
-        screen = wait("连接团队会话")
-        if screen.find("关闭账号面板"):
-            screen.click("关闭账号面板")
-        screen = wait("连接团队会话")
-        check_workspace(screen)
+        if os.getenv("ONLY_LOGOUT")=="1":
+            for _ in range(20):
+                time.sleep(1)
+                screen=Screen()
+                if rail_positions(screen) and screen.find("团队会话"):
+                    break
+            else:
+                raise RuntimeError("workspace shell not available")
+        else:
+            screen = wait("连接团队会话")
+            if screen.find("关闭账号面板"):
+                screen.click("关闭账号面板")
+            screen = wait("连接团队会话")
+            check_workspace(screen)
         screen.save("03-workspace")
         print("Selected synthetic workspace", flush=True)
         if os.getenv("ONLY_LOGOUT")=="1":
