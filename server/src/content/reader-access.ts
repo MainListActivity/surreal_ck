@@ -28,7 +28,12 @@ function replaceKnown(source: string, from: string, to: string, count = 1): stri
 function canonicalLiteral(value: string): string {
   // The two verified INFO representations print uncomplicated strings with
   // single quotes. Unknown escaping formats are not a readiness proof.
-  if (/[\u0000-\u001f\u007f'"\\]/u.test(value)) throw new Error("Content reader access definition cannot be verified");
+  for (const char of value) {
+    const code = char.codePointAt(0)!;
+    if (code <= 31 || code === 127 || char === "'" || char === '"' || char === "\\") {
+      throw new Error("Content reader access definition cannot be verified");
+    }
+  }
   return `'${value}'`;
 }
 

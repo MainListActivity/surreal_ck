@@ -54,3 +54,19 @@ test("reader readiness rejects differently grouped predicate metadata", async ()
   expect(changed).not.toBe(grouped);
   await expect(assertContentReaderAccessReady(metadata(changed), config)).rejects.toThrow("not ready");
 });
+
+
+test("reader readiness rejects exactly the same unsupported ASCII literal encodings", async () => {
+  // Compare fake INFO metadata only. The changed config is never installed or
+  // used for authorization, and even permitted characters still have to match
+  // the complete expected definition (this fixture intentionally differs).
+  for (let code = 0; code <= 127; code++) {
+    const unsupported = code <= 31 || code === 127 || code === 34 || code === 39 || code === 92;
+    await expect(assertContentReaderAccessReady(metadata(canonical), {
+      ...config, audience: config.audience + String.fromCodePoint(code),
+    })).rejects.toThrow(unsupported ? "cannot be verified" : "not ready");
+  }
+  await expect(assertContentReaderAccessReady(metadata(canonical), {
+    ...config, audience: config.audience + String.fromCodePoint(0x1F600),
+  })).rejects.toThrow("not ready");
+});
