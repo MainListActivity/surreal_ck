@@ -5,6 +5,7 @@ import {
   ENTITY_TABLE_MEMBER_PERMISSION_WHERE,
   isSafeSheetTableName,
 } from "@surreal-ck/shared";
+import { buildWorkbookRecordActivity, isGeneratedWorkbookRecordActivity } from "@surreal-ck/shared/workbook-record-activity";
 import type { WorkspaceTemplateScript } from "@surreal-ck/shared/workspace-template";
 import { escapeIdent } from "surrealdb";
 import { z } from "zod";
@@ -23,6 +24,7 @@ const ROSTER_MEETING_GATEWAY_MIGRATION_VERSION = 74;
 const SYSTEM_WORKBOOK_MIGRATION_VERSION = 89;
 export const WORKBOOK_TRASH_MIGRATION_VERSION = 106;
 export const WORKBOOK_TRASH_INDEX_MIGRATION_VERSION = 107;
+export const WORKBOOK_ENTITY_LIFECYCLE_MIGRATION_VERSION = 119;
 export const WORKSPACE_WRITE_STATE_MIGRATION_VERSION = 92;
 export const PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION = 104;
 const runtimeMigrationVersions = new Set([
@@ -36,6 +38,7 @@ const runtimeMigrationVersions = new Set([
   PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION,
   WORKBOOK_TRASH_MIGRATION_VERSION,
   WORKBOOK_TRASH_INDEX_MIGRATION_VERSION,
+  WORKBOOK_ENTITY_LIFECYCLE_MIGRATION_VERSION,
 ]);
 
 export function isRuntimeWorkspaceMigration(version: number): boolean {
@@ -178,6 +181,47 @@ function buildWorkbookTrashEntityGuards(tableNames: readonly string[]): string {
   };`).join("\n");
 }
 
+const richActivityTables = new Set(["creditor_roster", "enterprise_ledger"]);
+const generatedEntityName = /^(?:ent_[a-z0-9_]+|mtg_arch_[a-f0-9]{16})$/u;
+const lifecycleDatabaseInfo = z.tuple([z.object({ tables: z.record(z.string(), z.string()) })]);
+const lifecycleSheetRows = z.tuple([z.array(z.string())]);
+const lifecycleTableInfo = z.array(z.object({ events: z.record(z.string(), z.string()) }));
+
+async function materializeWorkbookEntityLifecycle(db: WorkspaceMigrationExecutionClient, sql: string): Promise<string> {
+  const [rawNames] = lifecycleSheetRows.parse(await db.query("SELECT VALUE table_name FROM sheet;"));
+  const [{ tables }] = lifecycleDatabaseInfo.parse(await db.query("INFO FOR DB;"));
+  const bound = new Set(rawNames.filter(isSafeSheetTableName));
+  const physical = Object.keys(tables).filter(isSafeSheetTableName).sort();
+  const safePhysical = new Set(physical);
+  const missingPhysical = [...bound].filter(name => !safePhysical.has(name)).length;
+  const unsafe = new Set(rawNames.filter(name => !isSafeSheetTableName(name))).size;
+  if (missingPhysical || unsafe) console.warn("[migration] workbook lifecycle catalog:", { missingPhysical, unsafe });
+
+  // The catalog also includes previously generated legacy tables whose sheet
+  // binding no longer exists. Inspect metadata (not business rows), and only
+  // classify known generated activity or registered/prefixed entity tables.
+  const inspected = physical.filter(name => !richActivityTables.has(name));
+  const selected: string[] = [];
+  let custom = 0;
+  for (let offset = 0; offset < inspected.length; offset += 25) {
+    const batch = inspected.slice(offset, offset + 25);
+    const infos = lifecycleTableInfo.parse(await db.query(batch.map(name => `INFO FOR TABLE ${escapeIdent(name)};`).join("\n")));
+    if (infos.length !== batch.length) throw new Error("workbook lifecycle catalog result count mismatch");
+    for (let i = 0; i < batch.length; i++) {
+      const name = batch[i];
+      const activity = infos[i].events.record_activity;
+      const generated = activity !== undefined && isGeneratedWorkbookRecordActivity(name, activity);
+      if (!(bound.has(name) || generatedEntityName.test(name) || generated)) continue;
+      if (activity !== undefined && !generated) { custom++; continue; }
+      selected.push(name);
+    }
+  }
+  // Replacing a custom event is neither an inferred business rule nor a safe
+  // recovery. Stop before executing any DDL, reporting only the aggregate.
+  if (custom) throw new Error(`workbook lifecycle catalog requires review: ${custom} custom activity definitions`);
+  return `BEGIN TRANSACTION;\n${sql}\n${selected.map(buildWorkbookRecordActivity).join("\n")}\nCOMMIT TRANSACTION;`;
+}
+
 /**
  * Materialize migrations whose DDL needs runtime identifiers. All ordinary
  * migrations return their checked-in SQL unchanged.
@@ -187,6 +231,9 @@ export async function materializeWorkspaceMigrationSql(
   script: WorkspaceTemplateScript,
 ): Promise<string> {
   if (!isRuntimeWorkspaceMigration(script.version)) return script.sql;
+  if (script.version === WORKBOOK_ENTITY_LIFECYCLE_MIGRATION_VERSION) {
+    return materializeWorkbookEntityLifecycle(db, script.sql);
+  }
   if (script.version === PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION) {
     const alters = await buildWorkspaceRecordPermissionAlters(db);
     return `BEGIN TRANSACTION;\n${script.sql}\n${alters.join("\n")}\nCOMMIT TRANSACTION;`;
