@@ -101,7 +101,7 @@
     --text-2: var(--soft);
     --border: var(--text-3);
   }
-  header { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
   h1 { margin: 0 0 8px; font-size: 24px; color: var(--text-1); }
   p { margin: 0; max-width: 720px; color: var(--text-2); line-height: 1.5; }
   .refresh, li button { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-1); padding: 8px 12px; cursor: pointer; }
@@ -113,5 +113,5 @@
   button:disabled { opacity: .6; cursor: wait; }
   :global(.spin) { animation: spin 1s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  @media (max-width: 600px) { .trash-screen { padding: 20px 16px; } li { align-items: flex-start; flex-direction: column; } }
+  @media (max-width: 600px) { .trash-screen { padding: 20px 16px; } li { align-items: flex-start; flex-direction: column; overflow-wrap: anywhere; } .refresh { min-height: 44px; min-width: 44px; justify-content: center; } }
 </style>

@@ -351,6 +351,12 @@
     padding: 18px 22px;
   }
 
+  section.summary > div {
+    display: grid;
+    gap: 5px;
+    overflow-wrap: anywhere;
+  }
+
   .summary {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
