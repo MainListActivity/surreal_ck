@@ -109,14 +109,15 @@ class Screen:
 
         return lines
 
-    def action_buttons(self):
+    def action_buttons(self, send=False):
         # Yellow enabled controls only, excluding navigation and avatars.
         from PIL import ImageChops
         r,g,b=self.image.convert("RGB").split()
         mask=ImageChops.multiply(r.point(lambda v:255 if v>240 else 0), b.point(lambda v:255 if v<105 else 0))
         mask=ImageChops.multiply(mask,g.point(lambda v:255 if 185<v<235 else 0))
         w,h=mask.size
-        x0=int(w*.32)
+        x0=int(w*(.7 if send else .32))
+        minimum,maximum=(1.35,1.95) if send else (2.45,4.8)
         rows=mask.crop((x0,0,w,h)).getprojection()[1]
         start=None
         for y,v in enumerate(rows+[0]):
@@ -124,7 +125,7 @@ class Screen:
                 start=y
             if not v and start is not None:
                 box=mask.crop((x0,start,w,y)).getbbox()
-                if box and 2.45<(box[2]-box[0])/(y-start)<4.8 and y-start>=18:
+                if box and minimum<(box[2]-box[0])/(y-start)<maximum and y-start>=18:
                     yield round((2*x0+box[0]+box[2])*self.scale),round((start+y)*self.scale)
                 start=None
 
@@ -460,9 +461,10 @@ def scenario(exe, account, profile):
         screen.save("03-compose")
         screen.click(COMPOSE)
         gui.write(outgoing, interval=.07)
-        draft = wait(outgoing)
+        time.sleep(.7)
+        draft = Screen()
         draft.save("03-draft")
-        sends = [hit for hit in draft.matches("发送") if hit[0] > gui.size().width*.7]
+        sends = [hit for hit in draft.action_buttons(send=True) if 0 < hit[1]-screen.find(COMPOSE)[1] < 150]
         require(len(sends)==1, "no unique send control")
         gui.click(*sends[0])
         deadline=time.monotonic()+95

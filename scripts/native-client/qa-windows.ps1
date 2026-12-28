@@ -12,7 +12,7 @@ try {
   $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
   Start-Process $edge -ArgumentList @("--no-first-run", "--no-default-browser-check", "--disable-sync", "--force-renderer-accessibility", "about:blank")
   Start-Sleep -Seconds 6
-  python scripts/native-client/desktop-acceptance.py --source packages --role a --nonce $env:ROUND --sha256 7d8a916c9be14855115cda2922b7fd8e65140861bffcdda9852414d066ab5a42 --evidence evidence/a
+  python scripts/native-client/desktop-acceptance.py --source packages --role a --nonce $env:ROUND --sha256 35608ebe78470637fb48944a96e9308e01fbff6dde3837b793f6275866663070 --evidence evidence/a
   if ($LASTEXITCODE -ne 0) { throw 'Windows acceptance incomplete' }
 } finally {
   Remove-Item -Force -ErrorAction SilentlyContinue $env:JIJI_FIXTURE_FILE
