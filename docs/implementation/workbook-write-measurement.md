@@ -130,7 +130,7 @@ Same official aa0353d1438c4fc5c6d10b70e4a7282c26657618 binary and PD/TiKV 8.5.6 
 | newer-table / member / single | 289.648/490.528 | 287.633/516.537 | 290.912/473.421 | -0.696% [-3.906%, +2.960%] | +0.436% [-3.099%, +4.502%] | +1.140% [-1.012%, +3.404%] | 4.065% |
 | newer-table / member / batch | 368.078/595.106 | 357.779/513.125 | 400.561/603.803 | -2.798% [-6.283%, +4.543%] | +8.825% [+4.431%, +16.422%] | +11.958% [+6.316%, +18.976%] | 6.705% |
 
-Every candidate endpoint interval overlaps the same-version absolute control envelope; the legacy member batch and modern member batch point estimates exceed it against both controls. Descriptively, the legacy member batch against both controls, modern owner batch against B, and modern member batch against both controls cross 15%; all remaining candidate intervals are below the nominal corresponding limits. The qualified-primary gate is not available, so none of these descriptive relations authorizes release.
+Every candidate endpoint interval overlaps the predeclared bidirectional same-version absolute control envelope; this is not equivalence and does not imply every candidate interval overlaps the directed B/A interval. Legacy member single, legacy member batch and modern member batch point estimates exceed the bidirectional envelope against both controls; legacy owner batch exceeds it against A only and modern owner single against B only. Descriptively, the legacy member batch against both controls, modern owner batch against B, and modern member batch against both controls cross 15%; all remaining candidate intervals are below the nominal corresponding limits. The qualified-primary gate is not available, so none of these descriptive relations authorizes release.
 
 **Internal timing — unqualified reference only**:
 
@@ -152,3 +152,31 @@ Concurrent distinct-row ordinary editors, four lanes/four rounds for each table.
 Original complete local log SHA-256: 72c0ef6a02d437358587b76c390cb2936ece58b16888220bf63d1e9c7b4c3243.
 Fixed-analysis JSON SHA-256: 626208218a0a9b6a8a05bca918cbeffc845368b28ea335bd4c8667e7dfd02a5b.
 Anonymous sample evidence is retained separately, including all failed-run terminal outcomes. No formal release decision, PR, or production action was taken.
+
+
+#### Absolute endpoint differences, same fixed bootstrap
+
+Absolute P50 differences in milliseconds (B−A, C−A, C−B), point estimates with matched-round empirical 95% intervals. Same draws, seed, strata, and original samples; not another benchmark or acceptance threshold. A single batch is one entire 20-row transaction, including commit, not 20 separately timed requests.
+
+| Table / actor / workload | B−A ms [95%] | C−A ms [95%] | C−B ms [95%] |
+|---|---:|---:|---:|
+| prior-106-guard / owner / single | +2.382 [-5.459, +9.770] | +5.014 [-1.654, +11.238] | +2.631 [-1.290, +8.238] |
+| prior-106-guard / owner / batch | +4.784 [-1.896, +21.294] | +24.725 [+15.350, +32.390] | +19.941 [+3.555, +28.774] |
+| prior-106-guard / member / single | -3.420 [-8.583, +2.925] | +11.689 [+5.387, +15.717] | +15.109 [+7.901, +19.556] |
+| prior-106-guard / member / batch | +12.843 [-9.386, +27.462] | +51.606 [+28.907, +68.221] | +38.763 [+26.570, +53.399] |
+| newer-table / owner / single | -1.731 [-11.243, +12.396] | +11.375 [+5.423, +19.073] | +13.106 [+2.296, +21.687] |
+| newer-table / owner / batch | -12.764 [-32.431, +4.565] | +19.037 [-9.225, +34.870] | +31.801 [+9.858, +46.854] |
+| newer-table / member / single | -2.015 [-11.559, +8.456] | +1.264 [-9.267, +12.798] | +3.279 [-2.929, +9.614] |
+| newer-table / member / batch | -10.300 [-23.027, +16.318] | +32.482 [+16.207, +58.252] | +42.782 [+23.157, +68.460] |
+
+The legacy member batch C−A interval is entirely above the observed two-direction absolute-millisecond control range (27.462 ms); the modern member batch C−B interval is likewise above 23.027 ms. These are descriptive absolute differences, not new release criteria. The percent control envelope above uses the predefined reverse-direction percentage transformation and remains the original comparison.
+
+Readback count details: every table/actor combination was 10 warmup + 960 measured single rows and 60 warmup + 2400 measured batch rows; independent four-editor concurrency contributed 640 additional rows per table. Thus 7500 returned rows per table and 15000 per arm. No intermediate per-role/event-kind/target/phase persisted count or actual returned field values were captured. The net activity difference can hide both missing and excess events. The old test definitions are simplified generated record activity in a synthetic 118 fixture, not evidence of the production historical event distribution. The 192 net shortfall cannot establish individual missing rows, category, or current production impact; independent focused ordinary evidence would be needed, not another performance comparison. B and C final observations do not exist because the first assertion stopped the loop.
+
+#### Standard suite observations (first run; red preserved)
+
+Current unchanged candidate, CI-locked memory compatibility fork 4.0.1-native-quota.5+sha.261ce7d03b9d, Bun 1.3.11, pnpm 10.32.1; separate from exact aa0353d matched-engine performance. Lint 2344 files, zero warnings/errors; full typecheck including Svelte zero warnings/errors; shard completeness 452 files. Web 1839 pass/67 skip/0 fail (9412 assertions); shared 424/8/0 (3338); Ops 60/0/0 (385); marketing 92/0/0 (396). Deployer 148 pass/3 skip/12 fail (4399), errors include independent OpenSSH agent not ready or refusing synthetic delivery identities. No deployer changes, no SSH configuration/credential changes, no rerun. Migration compatibility and candidate on seeded existing data checks pass. Original offline claims-chain true fork 1/1 (112 assertions) includes duplicate confirmation handled; original genuine database system table edits 10/10 (99 assertions); proposal write 3/3 (10 assertions).
+
+All four normal server shards ran independently with their unmodified first-failure bail rule and checked LiveKit 1.9.0. Shard 1 stopped after 122 cases/15 files (existing 20MiB base64 attachment test exceeded 5s); shard 2 after 30/2 (existing concurrent autonomy store pause expected fulfilled, got rejected, nested suite failed); shard 3 after 404/54 (existing batch issuance with native quota exceeded 5s); shard 4 after 731/88 (existing pro-trial integration sequential-vs-limited-batch migration equivalence case exceeded its 30s limit). These red observations are preserved and later files in each shard did not execute. The shard 4 migration case overlaps candidate work and cannot be declared unrelated without evidence. The tests were not rerun.
+
+Same-engine candidate functionality 1/1 59 assertions and CI memory equivalent 1/1 59 assertions already executed at the prior checkpoint, including records previously archived under 118 surviving the upgrade, ordinary archived write decline, unchanged old data/history, normal restore and normal edit, orphan compatibility markers, and isolated synthetic forward disable numbered 120 (twice) without reenabling 119 on replay or altering the preceding 106 protection. No formal migration 120 file is included. Bilingual write-issue unit suite 8/8, 96 assertions; two new Chromium archived-workbook recovery cases are registered only, not actually run here, due missing browser executable. None of this supersedes the complete benchmark readback failure or the standard red observations.
