@@ -135,3 +135,19 @@ describe("seedPlatformOperators", () => {
     expect(db.queries).toEqual([]);
   });
 });
+
+test("waiting origin checks grant records without restoring removed or disabled permissions", async () => {
+  const { assertPlatformOperatorsReady } = await import("./platform-operator-seed");
+  const db = new FakePlatformOperatorDb();
+  let present = ["content.read"];
+  db.query = async (sql, params) => {
+    db.queries.push({ sql, params });
+    if (sql.startsWith("SELECT id, kind")) return [[{ id: new StringRecordId("platform_operator:synthetic"), kind: "human", status: "disabled" }]];
+    return [present];
+  };
+  const options = { subjectsCsv: "synthetic-operator", capabilitiesCsv: "content.read", testAgentsCsv: "synthetic-operator", namespace: "synthetic" };
+  await assertPlatformOperatorsReady(db, options);
+  present = [];
+  await expect(assertPlatformOperatorsReady(db, options)).rejects.toThrow("not ready");
+  expect(db.queries.every(({ sql }) => sql.startsWith("SELECT"))).toBeTrue();
+});

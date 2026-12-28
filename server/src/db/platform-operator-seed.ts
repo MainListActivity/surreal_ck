@@ -244,3 +244,44 @@ async function seedTestAgents(
     );
   }
 }
+
+/** Verify only the existing seeder's configured postconditions. In particular, a
+ * disabled operator or a revoked capability is still an existing record: never
+ * require it to become active, or write any grants on a waiting origin. */
+export async function assertPlatformOperatorsReady(
+  db: PlatformOperatorSeedClient,
+  options: SeedPlatformOperatorsOptions = {},
+): Promise<void> {
+  const subjects = parseCsv(options.subjectsCsv ?? env.PLATFORM_OPERATOR_SUBJECTS);
+  const testManagers = subjects.length ? parseCsv(options.testManagersCsv ?? env.PLATFORM_OPERATOR_TEST_MANAGERS) : [];
+  const testAgents = parseCsv(options.testAgentsCsv ?? env.PLATFORM_OPERATOR_TEST_AGENTS);
+  if (!subjects.length && !testAgents.length) return;
+  const capabilities = subjects.length ? parseCapabilities(options.capabilitiesCsv ?? env.PLATFORM_OPERATOR_CAPABILITIES) : [];
+  if (subjects.length && !capabilities.length) throw new Error("Configured platform operator bootstrap is not ready");
+  const expected = new Map<string, Set<string>>();
+  for (const subject of subjects) expected.set(subject, new Set(capabilities));
+  for (const subject of testManagers) {
+    if (!expected.has(subject)) expected.set(subject, new Set());
+    expected.get(subject)!.add("test.manage");
+  }
+  for (const subject of testAgents) if (!expected.has(subject)) expected.set(subject, new Set());
+  await db.use({ namespace: options.namespace ?? env.SURREAL_NS, database: SYSTEM_DATABASE });
+  for (const [subject, grants] of expected) {
+    const result = await db.query("SELECT id, kind FROM platform_operator WHERE subject = $subject LIMIT 2;", { subject });
+    const records = Array.isArray(result) ? result[0] : undefined;
+    const row = Array.isArray(records) && records.length === 1 ? records[0] : undefined;
+    const operator = row && toStringRecordId(row.id);
+    if (!operator) throw new Error("Configured platform operator bootstrap is not ready");
+    if (testAgents.includes(subject)) {
+      // Same human-agent conflict rule as seedTestAgents: a human remains human.
+      if (row.kind === "agent") grants.add("test.provision");
+      else if (row.kind !== "human") throw new Error("Configured platform operator bootstrap is not ready");
+    }
+    if (!grants.size) continue;
+    const capabilitiesResult = await db.query("SELECT VALUE capability FROM platform_operator_capability WHERE operator = $operator;", { operator });
+    const stored = Array.isArray(capabilitiesResult) ? capabilitiesResult[0] : undefined;
+    if (!Array.isArray(stored) || [...grants].some(grant => !stored.includes(grant))) {
+      throw new Error("Configured platform operator capability bootstrap is not ready");
+    }
+  }
+}
