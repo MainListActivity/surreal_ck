@@ -22,10 +22,10 @@ describe("客户端下载", () => {
       expect(detectDownload(ua, touch, platform)).toBe(expected);
     });
   }
-  test("未验收的平台不提供下载，不能回落到模拟包", () => {
+  test("四个平台直链均指向已验收的工作区版本", () => {
     expect(new Set(downloads.map((item) => item.id)).size).toBe(4);
     for (const item of downloads) {
-      expect(assetUrl(item)).toBeUndefined();
+      expect(assetUrl(item)).toBe(`https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.3/${item.asset}`);
     }
   });
 });

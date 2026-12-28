@@ -133,13 +133,13 @@ const zh = {
   download: {
     eyebrow: "客户端下载",
     titlePrefix: "下载吉吉客户端",
-    intro: "登录团队工作区，收发消息、参加会议。还没有适合你设备的安装包？可以先用网页版。",
+    intro: "登录团队工作区。桌面端直连失败时，请双方选择“使用会议中继”并重新邀请。",
     downloadButton: "下载",
     webButton: "使用网页版",
     history: "查看发布说明",
     platformsLabel: "各平台直接下载",
     notes: [
-      { title: "安装前", description: "macOS 版无开发者签名，未经 Apple 公证，Windows 版未签名，Android 使用测试签名。安装前请核对 SHA-256。" },
+      { title: "安装前", description: "macOS 版无开发者签名，未经 Apple 公证，Windows 版未签名，Android 使用固定签名。安装前请核对 SHA-256。" },
       { title: "使用环境", description: "Linux 需要 GTK 4.14 和 GStreamer。暂不支持 iPhone、iPad 和 ChromeOS，可使用网页版。" },
     ],
   },
@@ -217,13 +217,13 @@ const en = {
   download: {
     eyebrow: "Downloads",
     titlePrefix: "Download Jiji",
-    intro: "Sign in to your workspace to chat and join meetings. If your device is not supported yet, use the web app.",
+    intro: "Sign in to your workspace. If a direct desktop chat fails, both people can select the meeting relay and try a new invitation.",
     downloadButton: "Download for",
     webButton: "Open web app",
     history: "Release notes",
     platformsLabel: "Direct downloads",
     notes: [
-      { title: "Before installing", description: "The Mac app has no Developer ID signature or notarization, Windows is unsigned and Android uses a test key. Verify the SHA-256 checksum before installation." },
+      { title: "Before installing", description: "The Mac app has no Developer ID signature or notarization, Windows is unsigned and Android uses a fixed signing key. Verify the SHA-256 checksum before installation." },
       { title: "Requirements", description: "Linux requires GTK 4.14 and GStreamer. Use the web app on iPhone, iPad or ChromeOS." },
     ],
   },

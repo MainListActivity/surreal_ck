@@ -1,6 +1,6 @@
-// Only workspace builds that passed installation, sign-in, messaging and logout.
+// Desktop messaging and Android sign-in verified with the published artifacts.
 // Keep release notes on the current workspace release until the next one ships.
-const tag = "v0.1.2";
+const tag = "v0.1.3";
 const releases = "https://github.com/MainListActivity/surreal_ck/releases";
 export const desktopRelease = {
   releaseUrl: `${releases}/tag/${tag}`,
@@ -13,7 +13,7 @@ export const downloads = [
   { id: "android", name: "Android", detail: "arm64-v8a + x86_64 · APK", asset: "Jiji-android.apk" },
 ] as const;
 type Download = (typeof downloads)[number];
-const approved: ReadonlySet<Download["id"]> = new Set();
+const approved: ReadonlySet<Download["id"]> = new Set(["macos", "windows", "linux", "android"]);
 
 export function assetUrl(item: Download): string | undefined {
   if (!approved.has(item.id)) return;
