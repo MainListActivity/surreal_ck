@@ -2,7 +2,7 @@ name: Jiji workspace Android candidate
 on:
   push:
     branches: [feat/jiji-real-1227]
-    paths: ['.github/workflows/jiji-workspace-android.yml']
+    paths: ['native-identity/src/members.rs', '.github/workflows/jiji-workspace-android.yml']
   workflow_dispatch:
 permissions:
   contents: read

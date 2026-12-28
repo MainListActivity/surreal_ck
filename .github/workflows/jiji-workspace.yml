@@ -2,11 +2,21 @@ name: Jiji workspace candidates
 on:
   push:
     branches: [feat/jiji-real-1227]
-    paths: ['.github/workflows/jiji-workspace.yml', 'native-client/src/identity_ui.rs']
+    paths: ['native-identity/src/members.rs', '.github/workflows/jiji-workspace.yml', 'native-client/src/identity_ui.rs']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  identity-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - run: cargo test --locked --manifest-path native-identity/Cargo.toml --lib
   build:
     strategy:
       fail-fast: false

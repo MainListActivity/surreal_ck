@@ -64,7 +64,7 @@ struct MemberRow {
     subject: Option<String>,
 }
 
-/// 重新获取服务端工作区索引，以用户当前 JWT 直连 WSS：use → authenticate → 只读查询。
+/// 重新获取服务端工作区索引，以用户当前 JWT 直连 WSS：authenticate → use → 只读查询。
 /// 不切换 scope、不写成员；非当前库明确返回 WorkspaceNotSelected。授权由数据库最终判定。
 pub async fn load_members(
     client: &IdentityClient,
@@ -118,18 +118,11 @@ pub(crate) async fn connect_authenticated(
     .map_err(|_| IdentityError::Network)?
     .map_err(|_| IdentityError::Network)?;
     timeout(Duration::from_secs(30), async {
-        rpc(
+        authenticate_workspace(
             &mut socket,
-            1,
-            "use",
-            json!([config.namespace, workspace.db_name]),
-        )
-        .await?;
-        rpc(
-            &mut socket,
-            2,
-            "authenticate",
-            json!([session.access_token()]),
+            session.access_token(),
+            &config.namespace,
+            &workspace.db_name,
         )
         .await?;
         session.ensure_current()?;
@@ -138,6 +131,18 @@ pub(crate) async fn connect_authenticated(
     .await
     .map_err(|_| IdentityError::Network)??;
     Ok(socket)
+}
+
+// Production disallows database selection by anonymous connections.
+async fn authenticate_workspace<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: &mut WebSocketStream<S>,
+    access_token: &str,
+    namespace: &str,
+    database: &str,
+) -> Result<()> {
+    rpc(socket, 1, "authenticate", json!([access_token])).await?;
+    rpc(socket, 2, "use", json!([namespace, database])).await?;
+    Ok(())
 }
 
 pub(crate) async fn rpc<S: AsyncRead + AsyncWrite + Unpin>(
@@ -297,12 +302,15 @@ mod tests {
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            for (id, method) in [(1, "use"), (2, "authenticate"), (3, "query")] {
+            for (id, method) in [(1, "authenticate"), (2, "use"), (3, "query")] {
                 let msg = ws.next().await.unwrap().unwrap();
                 let value: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
                 assert_eq!(value["id"], id);
                 assert_eq!(value["method"], method);
                 if id == 1 {
+                    assert_eq!(value["params"], json!(["synthetic-test-only"]));
+                }
+                if id == 2 {
                     assert_eq!(value["params"], json!(["main", "ws_fixture"]));
                 }
                 if id == 3 {
@@ -323,10 +331,7 @@ mod tests {
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
             .await
             .unwrap();
-        rpc(&mut ws, 1, "use", json!(["main", "ws_fixture"]))
-            .await
-            .unwrap();
-        rpc(&mut ws, 2, "authenticate", json!(["synthetic-test-only"]))
+        authenticate_workspace(&mut ws, "synthetic-test-only", "main", "ws_fixture")
             .await
             .unwrap();
         let result = rpc(&mut ws, 3, "query", json!([MEMBERS_QUERY, {}]))
