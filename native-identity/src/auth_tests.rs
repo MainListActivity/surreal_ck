@@ -40,6 +40,7 @@ fn workspace(role: WorkspaceRole) -> Workspace {
         name: "Fixture".into(),
         db_name: "ws_fixture".into(),
         role,
+        pending: false,
         last_selected_at: None,
     }
 }
@@ -1205,4 +1206,17 @@ fn collaboration_endpoint_rejection_leaves_admin_session_valid() {
         assert!(admin.require_scope(&target(WorkspaceRole::Admin)).is_ok());
         server.join().unwrap();
     }
+}
+
+#[test]
+fn email_invite_is_distinct_from_membership() {
+    let item =
+        serde_json::json!({"name":"Team","slug":"team","dbName":"ws_team","role":"participant"});
+    let mut pending = item.clone();
+    pending["pending"] = serde_json::json!(true);
+    let list: WorkspaceList =
+        serde_json::from_value(serde_json::json!({"workspaces":[item,pending],"canCreate":false}))
+            .unwrap();
+    assert!(!list.workspaces[0].pending);
+    assert!(list.workspaces[1].pending);
 }

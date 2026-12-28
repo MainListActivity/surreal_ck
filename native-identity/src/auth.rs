@@ -485,6 +485,8 @@ pub struct Workspace {
     pub name: String,
     pub db_name: String,
     pub role: WorkspaceRole,
+    #[serde(default)]
+    pub pending: bool,
     pub last_selected_at: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
