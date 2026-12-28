@@ -3,6 +3,70 @@ use std::time::{Duration, Instant};
 use surreal_ck_native_signaling::ResumeKey;
 
 pub const MAGIC: &[u8] = b"JJCHAT1";
+// 0.1.3 treats every binary packet as a file. On first contact only, exchange a
+// plain notice it can display. This is NOT proof: the usual handshake still runs.
+pub const UPGRADE: &str = "请升级吉吉客户端后重新邀请，对方使用新版消息回执。";
+#[derive(Default)]
+pub struct Introduction {
+    opened: Option<Instant>,
+    announced: bool,
+    received: bool,
+}
+#[derive(PartialEq, Debug)]
+pub enum Next {
+    Wait,
+    Announce,
+    Challenge,
+    Expired,
+}
+impl Introduction {
+    pub fn opened(&mut self, now: Instant) {
+        self.opened = Some(now);
+    }
+    pub fn notice(&mut self) {
+        self.received = true;
+    }
+    pub fn next(&mut self, now: Instant) -> Next {
+        let Some(start) = self.opened else {
+            return Next::Wait;
+        };
+        let elapsed = now.duration_since(start);
+        // Older receivers discard texts arriving before their open callback.
+        if !self.announced && elapsed >= Duration::from_secs(1) {
+            self.announced = true;
+            return Next::Announce;
+        }
+        if self.announced && self.received {
+            self.opened = None;
+            return Next::Challenge;
+        }
+        if elapsed >= Duration::from_secs(10) {
+            return Next::Expired;
+        }
+        Next::Wait
+    }
+}
+#[test]
+fn legacy_peer_only_gets_an_upgrade_notice() {
+    let mut intro = Introduction::default();
+    let now = Instant::now();
+    intro.opened(now);
+    assert_eq!(intro.next(now), Next::Wait);
+    assert_eq!(intro.next(now + Duration::from_secs(2)), Next::Announce);
+    assert_eq!(intro.next(now + Duration::from_secs(10)), Next::Expired);
+}
+#[test]
+fn early_notice_still_requires_mutual_handshake() {
+    let mut intro = Introduction::default();
+    let now = Instant::now();
+    intro.notice();
+    assert_eq!(intro.next(now), Next::Wait);
+    intro.opened(now);
+    let later = now + Duration::from_secs(2);
+    assert_eq!(intro.next(later), Next::Announce);
+    assert_eq!(intro.next(later), Next::Challenge);
+    assert_eq!(intro.next(later), Next::Wait);
+}
 // WebRTC dispatches on_open and on_message independently. Never accept application
 // data before mutual proof. Buffer at most the first bounded challenge until open.
 #[derive(Default)]
