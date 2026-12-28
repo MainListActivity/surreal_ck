@@ -768,6 +768,39 @@ def drill_failure_round() -> int:
     return 0
 
 
+def portal_expiry() -> int:
+    """独立于巡检账号状态机，只维护申报验收账号。"""
+    email = os.environ.get("QA_PORTAL_EMAIL", "").strip().lower()
+    if not email.startswith("qa-portal-") or not email.endswith("@qa.maplayer.top"):
+        print("::error::portal expiry: invalid fixture")
+        return 1
+
+    def remaining(raw: str | None) -> float:
+        if not raw:
+            raise ValueError()
+        expiry = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if expiry.tzinfo is None:
+            raise ValueError()
+        return (expiry - dt.datetime.now(dt.timezone.utc)).total_seconds() / 86400
+
+    stage = "probe"
+    try:
+        days = remaining(probe_account_expiry(email)[0])
+        if days < ACCOUNT_RENEW_THRESHOLD_DAYS:
+            stage = "renew"
+            if remaining(renew_account_expiry(email)[0]) < 29:
+                raise ValueError()
+            stage = "readback"
+            days = remaining(probe_account_expiry(email)[0])
+            if days < 29:
+                raise ValueError()
+    except (ValueError, TypeError, OverflowError):
+        print(f"::error::portal expiry: {stage} failed")
+        return 1
+    print(f"portal expiry: {stage} verified, remaining days={days:.1f}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--validate-alert-path", action="store_true", help="立即发送一次 [演练] 告警验证链路，不触碰状态机")
@@ -776,7 +809,19 @@ def main() -> int:
     parser.add_argument("--stage-verify", metavar="DEST", help="白名单 staging + 清洗 + 脱敏验证，验证失败返回非零")
     parser.add_argument("--drill-fail", action="store_true", help="[演练] 不跑流程直接记一轮失败走真实状态机——验证跨轮状态保存与连续失败告警")
     parser.add_argument("--scrub-log", metavar="FILE", help="清洗单个日志文件（就地字节替换，公开仓库日志不外泄凭证）")
+    parser.add_argument("--portal-expiry", action="store_true")
     args = parser.parse_args()
+    if args.portal_expiry:
+        status = portal_expiry()
+        if status:
+            try:
+                alert = build_alert({"consecutiveFailures": 1}, title="申报验收账号到期核对失败",
+                                    key="prod-qa:portal-expiry")
+                alert["detail"]["threshold"] = 1
+                send_alert(alert)
+            except Exception:
+                print("::error::portal expiry: company alert delivery failed")
+        return status
     if args.validate_alert_path:
         return validate_alert_path()
     if args.mark_not_enabled:
