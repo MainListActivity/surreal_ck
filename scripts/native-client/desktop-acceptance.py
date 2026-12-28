@@ -473,6 +473,52 @@ def check_workspace(screen):
             "wrong workspace")
 
 
+def transfer_pair():
+    import hashlib
+    from pathlib import Path
+    def select_path(path, label):
+        time.sleep(2)
+        Screen().save(label+"-dialog")
+        active=subprocess.check_output(["xdotool","getactivewindow","getwindowname"],text=True).strip()
+        require(active and ("文件" in active or "Open" in active or "Save" in active), "file dialog")
+        gui.hotkey("ctrl","l")
+        time.sleep(.5)
+        gui.hotkey("ctrl","a")
+        gui.write(str(path),interval=.03)
+        time.sleep(.6)
+        gui.press("enter")
+        time.sleep(2)
+    for sender in "ab":
+        data=hashlib.shake_256((sender+args.nonce).encode()).digest(131071)
+        digest=hashlib.sha256(data).hexdigest()
+        file=Path.home()/("test-"+sender+"-"+args.nonce+".bin")
+        require(not file.exists(),"destination collision")
+        if args.role==sender:
+            file.write_bytes(data)
+            print("Sending",sender,len(data),digest,flush=True)
+            screen=wait("选择文件",90,True)
+            screen.save(sender+"-panel")
+            screen.click("选择文件")
+            select_path(file,sender)
+            screen=wait("确认发送",40,True)
+            screen.save(sender+"-source")
+            screen.click("确认发送")
+            screen=wait("对方已校验",150,True)
+            screen.save(sender+"-ack")
+            print("Confirmed by recipient",sender,flush=True)
+        else:
+            screen=wait("选择位置并接收",150,True)
+            screen.save(sender+"-offer")
+            screen.click("选择位置并接收")
+            select_path(file,sender)
+            screen=wait("已校验并保存",50,True)
+            screen.save(sender+"-saved")
+            received=file.read_bytes()
+            require(received==data,"file mismatch")
+            print("Verified received bytes",args.role,len(received),hashlib.sha256(received).hexdigest(),flush=True)
+        time.sleep(5)
+
+
 def scenario(exe, account, profile):
     def launch():
         return subprocess.Popen(["bash","-ec",'echo $$ | sudo tee /sys/fs/cgroup/jiji-test/cgroup.procs >/dev/null; exec "$1"', "launch", exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -605,7 +651,7 @@ def scenario(exe, account, profile):
                             screen.save("03-verify-invite")
                             require(screen.find("合成验证b") or screen.find("1228r-b") or screen.find("合成验焉b"), "unexpected sender")
                         else:
-                            require(screen.find("合成验证a") or screen.find("1228r-a") or screen.find("a@qa.maplayer.top"), "unexpected invitation")
+                            require(screen.find("合成验证a") or screen.find("1228i-a") or screen.find("合成测试a") or screen.find("1228r-a") or screen.find("a@qa.maplayer.top"), "unexpected invitation")
                         screen.click("接受已选邀请")
                 stage = "exchange"
                 outgoing = (("62" if turn else "32") if args.role=="a" else ("74" if turn else "84")) + args.nonce
@@ -651,6 +697,9 @@ def scenario(exe, account, profile):
                 else:
                     screen.save(prefix+"04-manual-review")
                     raise RuntimeError("exchange not verified")
+                if os.getenv("FILE_PAIR")=="yes":
+                    transfer_pair()
+                    return
                 time.sleep(12)
                 stable=Screen()
                 stable.save(prefix+"05-stable")
