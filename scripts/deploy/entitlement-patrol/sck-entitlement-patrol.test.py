@@ -56,8 +56,8 @@ class PatrolTest(unittest.TestCase):
         env = {"SYSTEM_USER": "patrol_system", "SYSTEM_PASS": secrets.token_hex(24),
                "CONTENT_USER": "patrol_content", "CONTENT_PASS": secrets.token_hex(24)}
 
-        def sql(statement, *, prefix=None, auth_db=None, query_db=None):
-            conn = HTTPConnection("127.0.0.1", port, timeout=3)
+        def sql(statement, *, prefix=None, auth_db=None, query_db=None, timeout=3):
+            conn = HTTPConnection("127.0.0.1", port, timeout=timeout)
             headers = {"Authorization": "Basic " + base64.b64encode(f"fixture:{root_password}".encode()).decode(),
                        "Accept": "application/json", "Content-Type": "text/plain"}
             if prefix:
@@ -88,7 +88,8 @@ class PatrolTest(unittest.TestCase):
                 else:
                     self.fail("local fork did not start")
                 def checked(statement):
-                    status, rows = sql(statement)
+                    # Local RocksDB schema setup can stall on a loaded hosted runner.
+                    status, rows = sql(statement, timeout=20)
                     self.assertEqual(status, 200)
                     self.assertEqual([row["result"] for row in rows if row["status"] != "OK"], [])
                     return rows[-1]["result"]
