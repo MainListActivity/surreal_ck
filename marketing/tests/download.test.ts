@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { assetUrl, detectDownload, downloads } from "../src/data/desktop";
+import { assetUrl, detectDownload, downloads, isAppleMobile } from "../src/data/desktop";
 
 describe("客户端下载", () => {
+  test("苹果移动设备只展示网页版，普通 Mac 保留下载", () => {
+    expect(isAppleMobile("iPhone", 5, "iPhone")).toBe(true);
+    expect(isAppleMobile("iPad", 5, "iPad")).toBe(true);
+    expect(isAppleMobile("Macintosh", 5, "MacIntel")).toBe(true);
+    expect(isAppleMobile("Macintosh", 0, "MacIntel")).toBe(false);
+    expect(isAppleMobile("Android", 5, "Linux")).toBe(false);
+    expect(isAppleMobile("Linux; Android 14", 5, "MacIntel")).toBe(false);
+  });
   const cases = [
     ["Macintosh; Intel Mac OS X 10_15_7", 0, "MacIntel", "macos"],
     ["Windows NT 10.0; Win64; x64", 0, "Win32", "windows"],

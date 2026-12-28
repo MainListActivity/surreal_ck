@@ -13,6 +13,15 @@ interface Props {
 const { locale, webUrl, compact = false } = Astro.props;
 const t = chromeCopy[locale].download;
 ---
+<template id="apple-mobile-web">
+  <div class="download-intro">
+    <h2 id="download-title">{locale === "zh" ? "在浏览器中使用吉吉" : "Use Jiji in your browser"}</h2>
+    <p>{locale === "zh" ? "iPhone 和 iPad 暂无客户端。请登录网页版进入工作区。" : "There is no app for iPhone or iPad yet. Sign in on the web to open your workspace."}</p>
+    <div class="download-actions">
+      <a class="button button-primary" data-web-only href={webUrl}><Globe size={15} /> {t.webButton}</a>
+    </div>
+  </div>
+</template>
 <section id="download" class:list={["desktop-download", {compact}]} aria-labelledby="download-title">
   <div class="container download-inner">
     <div class="download-intro">
@@ -57,7 +66,11 @@ const t = chromeCopy[locale].download;
   </div>
 </section>
 <script>
-  import { detectDownload } from "../data/desktop";
+  import { detectDownload, isAppleMobile } from "../data/desktop";
+  const mobile = document.querySelector<HTMLTemplateElement>("#apple-mobile-web");
+  if (mobile && isAppleMobile(navigator.userAgent, navigator.maxTouchPoints, navigator.platform)) {
+    document.querySelector("#download .download-inner")?.replaceChildren(mobile.content.cloneNode(true));
+  }
   const platform = detectDownload(navigator.userAgent, navigator.maxTouchPoints, navigator.platform);
   const link = document.querySelector<HTMLAnchorElement>(`#download [data-platform="${platform}"]`);
   const primary = document.querySelector<HTMLAnchorElement>("[data-client-download]");
