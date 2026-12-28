@@ -17,6 +17,19 @@ jobs:
     outputs:
       nonce: ${{ steps.nonce.outputs.id }}
     steps:
+      - name: Await pinned Linux artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..12}; do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52341906641/jobs" --jq '.jobs[]|select(.name|startswith("build (linux"))|(.conclusion // .status)')
+            case "$state" in
+              success) exit 0 ;;
+              queued|in_progress|waiting|pending) sleep 310 ;;
+              *) exit 1 ;;
+            esac
+          done
+          exit 1
       - id: nonce
         run: python3 -c 'import secrets; print("id="+"".join(secrets.choice("23456789") for _ in range(8)))' >> "$GITHUB_OUTPUT"
   linux:
@@ -36,7 +49,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-linux
-          run-id: 52338845997
+          run-id: 52341906641
           github-token: ${{ github.token }}
           path: packages
       - name: Prepare disposable desktops
