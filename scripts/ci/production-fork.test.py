@@ -213,6 +213,23 @@ class PinTests(unittest.TestCase):
         with self.assertRaisesRegex(m.VerificationError, "manifest size"):
             m.verify_ci_memory_manifest(dict(compat, role_manifest_sha256=sha(path.read_bytes())), path)
 
+    def test_normal_pinned_download_has_attempt_and_total_deadlines(self):
+        compat, role, path, _, _ = self.ci_memory_release()
+        with patch.object(m.subprocess, "run") as curl:
+            for pin, asset, seconds in ((self.pin, m.AMD64_ASSET, 60),
+                                        (self.pin, m.OCI_ASSET, 180),
+                                        (compat, role["asset"], 60),
+                                        (compat, path.name, 60)):
+                with self.subTest(asset=asset):
+                    m.download(pin, asset, self.root / "out")
+                    args = curl.call_args.args[0]
+                    for flag, value in (("--connect-timeout", "10"), ("--max-time", str(seconds)),
+                                        ("--retry", "1"), ("--retry-max-time", str(seconds + 5)),
+                                        ("--proto", "=https"), ("--proto-redir", "=https")):
+                        self.assertEqual(args[args.index(flag) + 1], value)
+                    self.assertEqual(curl.call_args.kwargs["timeout"], seconds * 2 + 10)
+                    self.assertTrue(curl.call_args.kwargs["check"])
+
     def test_ci_only_download_names_cannot_cross_repository_roles(self):
         compat, role, path, _, _ = self.ci_memory_release()
         with patch.object(m.subprocess, "run") as curl:
