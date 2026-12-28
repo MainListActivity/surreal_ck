@@ -1989,6 +1989,7 @@ mod enterprise_chat {
         let mut retry_at = tokio::time::Instant::now();
         let mut timeout_at = None;
         let mut opened = false;
+        let mut handshake = crate::reliable::EarlyHello::default();
         let mut awaiting_answer = false;
         let mut ticker = tokio::time::interval(Duration::from_secs(4));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2032,6 +2033,7 @@ mod enterprise_chat {
                     }
                 }
                 opened = false;
+                handshake = crate::reliable::EarlyHello::default();
                 link.ready = false;
                 awaiting_answer = false;
                 retry = false;
@@ -2118,11 +2120,18 @@ mod enterprise_chat {
                     }
                 } => {
                     match event {
-                        Some(PeerEvent::Open) => {
+                        Some(PeerEvent::Binary(bytes)) if !opened && bytes.starts_with(MAGIC)=>{
+                            if !handshake.hold(bytes){retry=true;}
+                        }
+                        Some(PeerEvent::Open) if !opened => {
                             let Some(peer) = peer.as_ref().filter(|p| p.lease_active()) else { break "成员会话已失效。".into(); };
                             opened = true;
                             let Some(frame)=link.open() else {break "无法创建安全会话".into()};
-                            if peer.send_frame(&frame).await.is_err(){retry=true;}
+                            if peer.send_frame(&frame).await.is_err(){retry=true;continue;}
+                            if let Some(bytes)=handshake.take(){
+                                let Some(Effect::Reply(reply))=link.input(&bytes) else {retry=true;continue;};
+                                if peer.send_frame(&reply).await.is_err(){retry=true;}
+                            }
                         }
                         Some(PeerEvent::Binary(bytes)) if opened && bytes.starts_with(MAGIC)=>{
                             let Some(active)=peer.as_ref().filter(|p|p.lease_active()) else {retry=true;continue};
@@ -2146,6 +2155,7 @@ mod enterprise_chat {
                                 Some(Effect::Reply(bytes))=>Some(bytes),
                                 Some(Effect::Ignore)=>None,
                                 Some(Effect::End)=>break "对端已结束会话。".into(),
+                                None if resuming=>{retry=true;continue;}
                                 None=>break "无法核实原会话，已停止。".into()
                             };
                             if let Some(frame)=frame && active.send_frame(&frame).await.is_err() {retry=true;}

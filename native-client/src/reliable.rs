@@ -3,6 +3,22 @@ use std::time::{Duration, Instant};
 use surreal_ck_native_signaling::ResumeKey;
 
 pub const MAGIC: &[u8] = b"JJCHAT1";
+// WebRTC dispatches on_open and on_message independently. Never accept application
+// data before mutual proof. Buffer at most the first bounded challenge until open.
+#[derive(Default)]
+pub struct EarlyHello(Option<Vec<u8>>);
+impl EarlyHello {
+    pub fn hold(&mut self, bytes: Vec<u8>) -> bool {
+        if self.0.is_some() || !bytes.starts_with(b"JJCHAT1H") || !matches!(bytes.len(), 72 | 136) {
+            return false;
+        }
+        self.0 = Some(bytes);
+        true
+    }
+    pub fn take(&mut self) -> Option<Vec<u8>> {
+        self.0.take()
+    }
+}
 pub enum Effect {
     Reply(Vec<u8>),
     Ready,
@@ -226,5 +242,35 @@ mod tests {
             assert!(matches!(b.input(&frame), Some(Effect::Reply(_))));
             assert!(matches!(a.input(&ack),Some(Effect::Delivered(i,_)) if i==op));
         }
+    }
+
+    #[test]
+    fn message_callback_can_precede_open_without_losing_the_challenge() {
+        let mut a = Link {
+            caller: true,
+            ..Default::default()
+        };
+        let mut b = Link::default();
+        open(&mut a, &mut b);
+        assert!(a.queue(1, "preserved".into()));
+        let mut held = EarlyHello::default();
+        assert!(!held.hold(packet(b'M', &[0; 64])));
+        let early = b.open().unwrap();
+        assert!(held.hold(early.clone()));
+        assert!(!held.hold(early));
+        let hello = a.open().unwrap();
+        assert!(a.tick().is_none());
+        let Effect::Reply(response) = a.input(&held.take().unwrap()).unwrap() else {
+            panic!()
+        };
+        let Effect::Reply(proof) = b.input(&hello).unwrap() else {
+            panic!()
+        };
+        assert!(matches!(a.input(&proof), Some(Effect::Ready)));
+        assert!(matches!(b.input(&response), Some(Effect::Ready)));
+        assert!(matches!(
+            b.input(&a.tick().unwrap()),
+            Some(Effect::Incoming(1, _))
+        ));
     }
 }
