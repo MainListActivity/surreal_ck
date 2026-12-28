@@ -242,16 +242,11 @@ def container(args, name, port, password):
     # 镜像声明 VOLUME /data 与 /logs——不显式覆盖则每次起容器各泄漏一个匿名卷
     # （生产已积累 30 个）。/data 在 tikv 架构下根本不用，16MB 占位即可。
     cmd += ["--tmpfs", "/logs:rw,size=16m", "--tmpfs", "/data:rw,size=16m"]
-    # 与生产 drop-in 相同的非敏感运行参数（native-quota-release-cutover runbook 记载）——
-    # 缺 GRPC_MAX_DECODING 时 tikv 客户端 4MB 上限会让含大值的库导出/重导出失败
-    # （生产实证 company/main 单值 5.7MB），演练必须测生产同参数路径。
-    # encoding 同样必须提：单值 >4MB 的写入经单个 mutation 提交，encoding
-    # 超限即「commit outcome unknown」（演练机因果实证 4194304 失败/16MB 成功）。
-    # 注意：生产 drop-in 模板只见 decoding——encoding 是否在生产 env-file 里
-    # 设置未知，若未设则生产恢复路径对 >4MB 单值库同样不可恢复（已报维护者）。
+    # 与当前 TiKV 实例一致：读取上限 160 MiB，写入与单值上限保留 16 MiB。
     cmd += ["--env", "SURREAL_VM_QUANTUM=16",
             "--env", "SURREAL_EXPORT_BATCH_SIZE=8",
-            "--env", "SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216",
+            "--env", "SURREAL_TIKV_ASYNC_COMMIT=false",
+            "--env", "SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=167772160",
             "--env", "SURREAL_TIKV_GRPC_MAX_ENCODING_MESSAGE_SIZE=16777216",
             # 单值写入预检默认 8MiB，生产为 16MiB；不同值会把生产能恢复的大值报成失败。
             "--env", "SURREAL_TIKV_MUTATION_SIZE_LIMIT=16777216"]
