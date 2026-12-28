@@ -831,6 +831,8 @@ pub(crate) fn enterprise_identity(
                             state.update(|state| {
                                 state.status = format!("企业文件界面未建立：{error}")
                             });
+                        } else {
+                            files.opened(id, generation);
                         }
                     } else {
                         handle.request_stop();
@@ -872,6 +874,7 @@ pub(crate) fn enterprise_identity(
                         && lease.is_active()
                     {
                         media.bind(id, generation, lease, handle, states);
+                        media.opened(id, generation);
                     } else {
                         handle.request_stop();
                     }
@@ -1487,6 +1490,7 @@ mod enterprise_chat {
         Recovering,
         Open(LeaseObserver),
         Text(String, LeaseObserver),
+        Incoming(String, LeaseObserver, oneshot::Sender<()>),
         Queued(u64, String, LeaseObserver),
         Rejected,
         Stopped(String, bool),
@@ -1633,6 +1637,12 @@ mod enterprise_chat {
                 {
                     self.phase = ChatPhase::Connected;
                     self.status.clear();
+                }
+                Update::Incoming(message, lease, accepted)
+                    if self.phase == ChatPhase::Connected && lease.is_active() =>
+                {
+                    first_screen::received(&mut self.messages, message);
+                    let _ = accepted.send(());
                 }
                 Update::Text(message, _) if self.phase == ChatPhase::Connected => {
                     first_screen::received(&mut self.messages, message);
@@ -2005,6 +2015,12 @@ mod enterprise_chat {
                         Ok(result) if result.local_closed => {
                             #[cfg(feature = "experimental-enterprise-files")]
                             if result.file_closure.as_ref().is_some_and(|c| !c.confirmed()) {
+                                emit(
+                                    &out,
+                                    epoch,
+                                    generation,
+                                    Update::Stopped("文件关闭未确认，已停止重连。".into(), false),
+                                );
                                 return Err("文件关闭未确认".into());
                             }
                         }
@@ -2024,7 +2040,10 @@ mod enterprise_chat {
                 timeout_at = None;
             }
             #[cfg(feature = "experimental-enterprise-files")]
-            if !files_attached && let Some(peer) = peer.as_mut() {
+            if !files_attached
+                && link.ready
+                && let Some(peer) = peer.as_mut()
+            {
                 match peer.attach_files(generation).await {
                     Ok((handle, notices)) => {
                         if out
@@ -2040,6 +2059,7 @@ mod enterprise_chat {
             }
             #[cfg(feature = "experimental-enterprise-media")]
             if media_events.is_none()
+                && link.ready
                 && let Some(peer) = peer.as_mut()
                 && let (Some(handle), Some(states)) =
                     (peer.media_handle(), peer.media_capture_state())
@@ -2116,7 +2136,9 @@ mod enterprise_chat {
                                     link.tick()
                                 }
                                 Some(Effect::Incoming(id,text))=>{
-                                    if !emit(&out,epoch,generation,Update::Text(text,active.lease_observer())){break "聊天缓冲已满".into()}
+                                    let (accepted,receipt)=oneshot::channel();
+                                    if !emit(&out,epoch,generation,Update::Incoming(text,active.lease_observer(),accepted)){break "聊天缓冲已满".into()}
+                                    if receipt.await.is_err(){retry=true;continue;}
                                     Some(link.accepted(id))
                                 }
                                 Some(Effect::Delivered(op,text))=>{
@@ -2736,7 +2758,16 @@ mod enterprise_chat {
                                                             |next| !next.continues(message),
                                                         )
                                                 })
-                                                .and_then(Message::status)
+                                                .and_then(|m| match m.delivery {
+                                                    Delivery::Sending => {
+                                                        Some("等待对方确认 · 断线后自动重试")
+                                                    }
+                                                    Delivery::Failed => {
+                                                        Some("送达未确认 · 重发前请核对")
+                                                    }
+                                                    Delivery::Sent if m.mine => Some("已送达"),
+                                                    _ => None,
+                                                })
                                                 .unwrap_or_default()
                                                 .into()
                                         }))

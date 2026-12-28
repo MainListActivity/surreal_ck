@@ -28,10 +28,23 @@ struct ReceiptSlot {
 struct Receipts(Vec<ReceiptSlot>);
 impl Receipts {
     fn reserve(&mut self, key: Key, session: FileSession) -> Result<(), String> {
+        // A recovered chat keeps its generation but has a fresh transport session.
+        self.0.retain(|slot| {
+            !(slot.key == key
+                && slot.session != session
+                && slot
+                    .result
+                    .as_ref()
+                    .is_some_and(|r| r.confirmed() && r.committed().is_empty()))
+        });
         if self.0.len() >= MAX_PRIVATE_RECEIPTS {
             return Err("已保留16条原会话私有回执，暂不能建立新的文件界面。只能在原身份仍有效时确认清除；不会跨账号显示，也不会自动丢弃旧记录。退出应用会丢失这些仅内存保存的回执。".into());
         }
-        if self.0.iter().any(|slot| slot.key == key) {
+        if self
+            .0
+            .iter()
+            .any(|slot| slot.key == key && slot.session == session)
+        {
             return Err("文件界面代次重复，请先结束原会话".into());
         }
         self.0.push(ReceiptSlot {
@@ -50,11 +63,11 @@ impl Receipts {
             slot.result = Some(result);
         }
     }
-    fn take(&mut self, key: Key) -> Option<FileClosure> {
+    fn take(&mut self, key: Key, session: FileSession) -> Option<FileClosure> {
         let index = self
             .0
             .iter()
-            .position(|slot| slot.key == key && slot.result.is_some())?;
+            .position(|slot| slot.key == key && slot.session == session && slot.result.is_some())?;
         self.0.remove(index).result
     }
 }
@@ -101,7 +114,7 @@ impl FileTools {
                 if let Some(closed) = history
                     .0
                     .iter()
-                    .find(|slot| slot.key == key)
+                    .find(|slot| slot.key == key && slot.session == session)
                     .and_then(|slot| slot.result.as_ref())
                 {
                     status.set(if closed.confirmed() {
@@ -195,13 +208,13 @@ impl FileTools {
             }));
     }
     /// 原身份主owner必须结算；取走后由调用者负责保留，不能向下一身份自动展示。
-    pub(crate) fn take_closure(self, epoch: u64, generation: u64) -> Option<FileClosure> {
+    fn take_closure(self, key: Key, session: FileSession) -> Option<FileClosure> {
         let result = self
             .receipts
             .get()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take(Key { epoch, generation });
+            .take(key, session);
         if result.is_some() {
             self.receipt_revision
                 .set(self.receipt_revision.get_untracked().wrapping_add(1));
@@ -225,6 +238,7 @@ impl FileTools {
                 .collect();
             let mut output = view().gap_2();
             for (key, closure) in rows {
+                let session = closure.context.session;
                 let label = if closure.confirmed() {
                     "文件关闭已确认"
                 } else {
@@ -257,7 +271,7 @@ impl FileTools {
                     move || self.identity.get() != Some(key.epoch),
                     move || {
                         if self.identity.get_untracked() == Some(key.epoch) {
-                            let _ = self.take_closure(key.epoch, key.generation);
+                            let _ = self.take_closure(key, session);
                         }
                     },
                 ));
