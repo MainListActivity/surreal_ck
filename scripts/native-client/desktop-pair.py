@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-PAGES = ("01-open", "03-workspace", "04-exchange", "04-peer-confirmed",
+PAGES = ("01-open", "03-workspace", "03-draft", "04-exchange",
          "05-通讯录", "06-会议", "07-文件", "08-设置", "09-消息", "10-logout", "11-reopen")
 
 

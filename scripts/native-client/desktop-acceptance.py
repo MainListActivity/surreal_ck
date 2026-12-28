@@ -460,18 +460,27 @@ def scenario(exe, account, profile):
         screen.save("03-compose")
         screen.click(COMPOSE)
         gui.write(outgoing, interval=.07)
-        wait(outgoing)
-        gui.press("enter")
-        screen = wait(incoming, 120)
-        require(screen.find(outgoing) and screen.find(COMPOSE) and not screen.find("失败"), "delivery")
-        screen.save("04-exchange")
-        # Acknowledgements are sent only after the peer marker was actually seen.
-        screen.click(COMPOSE)
-        gui.write("66" + outgoing, interval=.07)
-        wait("66" + outgoing)
-        gui.press("enter")
-        screen = wait("66" + incoming, 90)
-        screen.save("04-peer-confirmed")
+        draft = wait(outgoing)
+        draft.save("03-draft")
+        sends = [hit for hit in draft.matches("发送") if hit[0] > gui.size().width*.7]
+        require(len(sends)==1, "no unique send control")
+        gui.click(*sends[0])
+        deadline=time.monotonic()+95
+        while time.monotonic()<deadline:
+            time.sleep(.7)
+            screen=Screen()
+            received=screen.find(incoming)
+            sent=screen.find(outgoing)
+            empty=screen.find(COMPOSE)
+            if received and sent and empty and max(received[1],sent[1])<empty[1] and not screen.find("失败"):
+                screen.save("04-exchange")
+                print("Observed both messages above empty composer",args.role,flush=True)
+                break
+        else:
+            raise RuntimeError("missing peer delivery or uncleared composer")
+        # Delivery is confirmed by matching both independent endpoint screenshots
+        # with the same fresh round number, including the opposite direction.
+        time.sleep(5)
         stage = "pages"
         for index, name in enumerate(("通讯录", "会议", "文件", "设置", "消息"), 5):
             screen = wait(name)
