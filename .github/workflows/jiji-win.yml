@@ -1,4 +1,4 @@
-name: Windows and Linux paired workspace
+name: Windows channel-ready delivery
 on:
   push:
     branches: [qa/jiji-gui-1227]

@@ -157,6 +157,14 @@ class Screen:
                     yield from hits
                     return
 
+        if label == COMPOSE and stage=="exchange":
+            # The same placeholder contains the English key name.
+            for table in [self.block,self.lines,*self.extra]:
+                hits=[(x,y) for x,y in self.find_in(table,"Enter") if x<gui.size().width*.56 and y>gui.size().height*.38]
+                if len(hits)==1:
+                    yield hits[0]
+                    return
+
     def find_in(self, table, label):
         for words in table.values():
             chars = [(char, word) for word in words for char in compact(word["text"])]
