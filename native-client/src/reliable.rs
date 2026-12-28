@@ -189,4 +189,42 @@ mod tests {
             Some(Effect::Incoming(2, _))
         ));
     }
+
+    #[test]
+    fn fresh_peer_cannot_receive_pending_text() {
+        let mut a = Link {
+            caller: true,
+            ..Default::default()
+        };
+        let mut b = Link::default();
+        open(&mut a, &mut b);
+        assert!(a.queue(1, "private".into()));
+        let hello = a.open().unwrap();
+        let mut stranger = Link::default();
+        let _ = stranger.open();
+        assert!(stranger.input(&hello).is_none());
+        assert!(a.input(&packet(b'V', &[0; 32])).is_none());
+        assert!(a.tick().is_none());
+    }
+    #[test]
+    fn identical_text_is_two_operations_not_one() {
+        let mut a = Link {
+            caller: true,
+            ..Default::default()
+        };
+        let mut b = Link::default();
+        open(&mut a, &mut b);
+        for op in 1..=2 {
+            assert!(a.queue(op, "same".into()));
+            let frame = a.tick().unwrap();
+            let Effect::Incoming(id, text) = b.input(&frame).unwrap() else {
+                panic!()
+            };
+            assert_eq!(id, op);
+            assert_eq!(text, "same");
+            let ack = b.accepted(id);
+            assert!(matches!(b.input(&frame), Some(Effect::Reply(_))));
+            assert!(matches!(a.input(&ack),Some(Effect::Delivered(i,_)) if i==op));
+        }
+    }
 }
