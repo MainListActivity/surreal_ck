@@ -132,8 +132,8 @@ const zh = {
   },
   download: {
     eyebrow: "客户端下载",
-    titlePrefix: "体验吉吉客户端",
-    intro: "体验版使用示例数据，消息和会议仅在本机模拟。登录工作区、处理真实业务请使用网页版。",
+    titlePrefix: "下载吉吉客户端",
+    intro: "登录团队工作区，收发消息、参加会议。还没有适合你设备的安装包？可以先用网页版。",
     downloadButton: "下载",
     webButton: "使用网页版",
     history: "查看发布说明",
@@ -216,8 +216,8 @@ const en = {
   },
   download: {
     eyebrow: "Downloads",
-    titlePrefix: "Try the Jiji app",
-    intro: "Explore sample data with simulated messages and meetings on this device. Use the web app to sign in and work with your team.",
+    titlePrefix: "Download Jiji",
+    intro: "Sign in to your workspace to chat and join meetings. If your device is not supported yet, use the web app.",
     downloadButton: "Download for",
     webButton: "Open web app",
     history: "Release notes",

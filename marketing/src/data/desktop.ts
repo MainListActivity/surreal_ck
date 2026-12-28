@@ -1,5 +1,6 @@
-// Only point to a verified public prerelease. Never use /latest (shared repository).
-const tag = "v0.1.3-ui.1";
+// Only workspace builds that passed installation, sign-in, messaging and logout.
+// Keep release notes on the current workspace release until the next one ships.
+const tag = "v0.1.2";
 const releases = "https://github.com/MainListActivity/surreal_ck/releases";
 export const desktopRelease = {
   releaseUrl: `${releases}/tag/${tag}`,
@@ -11,8 +12,13 @@ export const downloads = [
   { id: "linux", name: "Linux", detail: "x86_64 · GTK 4.14+ · tar.gz", asset: "Jiji-linux-x64.tar.gz" },
   { id: "android", name: "Android", detail: "arm64-v8a + x86_64 · APK", asset: "Jiji-android.apk" },
 ] as const;
-export const assetUrl = (asset: (typeof downloads)[number]["asset"]) =>
-  `${releases}/download/${tag}/${asset}`;
+type Download = (typeof downloads)[number];
+const approved: ReadonlySet<Download["id"]> = new Set();
+
+export function assetUrl(item: Download): string | undefined {
+  if (!approved.has(item.id)) return;
+  return `${releases}/download/${tag}/${item.asset}`;
+}
 
 export function detectDownload(ua: string, touchPoints: number, platform: string) {
   // iPadOS can identify as a desktop Mac. Android also reports Linux.

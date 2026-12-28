@@ -22,12 +22,10 @@ describe("客户端下载", () => {
       expect(detectDownload(ua, touch, platform)).toBe(expected);
     });
   }
-  test("每个平台只对应一个固定的公开下载文件", () => {
+  test("未验收的平台不提供下载，不能回落到模拟包", () => {
     expect(new Set(downloads.map((item) => item.id)).size).toBe(4);
-    for (const { asset } of downloads) {
-      expect(assetUrl(asset)).toBe(
-        `https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.3-ui.1/${asset}`,
-      );
+    for (const item of downloads) {
+      expect(assetUrl(item)).toBeUndefined();
     }
   });
 });

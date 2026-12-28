@@ -34,11 +34,17 @@ const t = chromeCopy[locale].download;
       <ul class="platform-list" aria-label={t.platformsLabel}>
         {downloads.map((item) => (
           <li>
-            <a href={assetUrl(item.asset)} data-platform={item.id} data-name={item.name}>
+            {assetUrl(item) ? <a href={assetUrl(item)} data-platform={item.id} data-name={item.name}>
               <MonitorDown size={17} />
               <span><strong>{item.name}</strong><small>{item.detail}</small></span>
               <Download size={16} />
-            </a>
+            </a> : (
+              <div class="pending">
+                <MonitorDown size={17} />
+                <strong>{item.name}</strong>
+                <small>{locale === "zh" ? "即将推出" : "Coming soon"}</small>
+              </div>
+            )}
           </li>
         ))}
       </ul>
@@ -125,6 +131,7 @@ const t = chromeCopy[locale].download;
 
   [data-client-download][hidden] { display: none; }
   .download-history + .download-history { margin-inline-start: 16px; }
+  .platform-list .pending,
   .platform-list a {
     text-decoration: none;
     display: grid;
