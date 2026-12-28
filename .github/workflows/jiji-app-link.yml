@@ -16,14 +16,14 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: '17984167921'
+          artifact-ids: '18015795571'
           merge-multiple: true
-          run-id: 52127429572
+          run-id: 52205586926
           github-token: ${{ github.token }}
           path: candidate
       - name: Verify original APK and live association
         run: |
-          echo '5b4ed8612e34cb9da361f3be958ef6783c139a3f9a8516c27d7ce95df2532aa6  candidate/Jiji-android.apk' | sha256sum -c -
+          echo '3e8f1f5ef27e2fb244a933cb3a24994a341e83f6735715ba596dd6cbcb6c36c8  candidate/Jiji-android.apk' | sha256sum -c -
           tools="$ANDROID_HOME/build-tools/35.0.1"
           test -x "$tools/apksigner" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.1'
           python3 scripts/native-client/app-links.py --apksigner "$tools/apksigner" --verify-apk candidate/Jiji-android.apk
