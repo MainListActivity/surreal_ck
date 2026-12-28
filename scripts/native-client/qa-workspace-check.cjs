@@ -28,6 +28,7 @@ check(token.access_token)
 console.log('Authenticated synthetic subject');const headers={Authorization:'Bearer '+token.access_token}, api='https://l.maplayer.top/api/session/'
 stage='workspace'
 const list=await (await request.get(api+'workspaces',{headers})).json()
+for (const w of list.workspaces) if(/^jiji-real-1227-[ab]$/.test(w.slug)) console.log('Test workspace',w.slug,w.role)
 const ws=list.workspaces.find(w=>w.slug==='jiji-real-1227-a')
 check(ws&&ws.role==='participant')
 const scope=await (await request.post(api+'switch-workspace',{headers,data:{workspaceSlug:ws.slug},maxRedirects:0})).json()
