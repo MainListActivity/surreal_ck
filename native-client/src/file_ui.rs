@@ -421,7 +421,7 @@ impl Files {
                                         choose.selected.set(Some(path));
                                         choose
                                             .status
-                                            .set("尚未发送。请确认文件后点击发送文件。".into());
+                                            .set("尚未发送。请核对文件后点击确认发送。".into());
                                     }
                                     Ok(None) => {}
                                     Err(error) => {
