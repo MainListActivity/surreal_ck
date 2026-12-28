@@ -1,4 +1,4 @@
-name: Linux paired sent and received messages
+name: Linux channel-ready message check
 on:
   push:
     branches: [qa/jiji-gui-1227]
