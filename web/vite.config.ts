@@ -154,7 +154,7 @@ export default defineConfig({
       transformIndexHtml: {
         order: "post",
         handler(html, { path, bundle }) {
-          if ((path !== "/index.html" && path !== "/claims-start.html") || !bundle) return;
+          if (path !== "/index.html" || !bundle) return;
           // 预取首屏模块，不执行代码或发业务请求。
           // 从构建图读取哈希和静态依赖，避免硬编码文件名或跨发布引用旧包。
           const files = new Set<string>();
@@ -168,17 +168,6 @@ export default defineConfig({
             if (!chunk || chunk.type !== "chunk" || target.has(file) || chunk.isEntry) return;
             target.add(file);
             chunk.imports.forEach(dep => include(dep, target));
-          }
-          if (path === "/claims-start.html") {
-            // 与入口脚本并行下载申报模块，仍由入口在首帧后执行并核验链接。
-            for (const chunk of Object.values(bundle)) {
-              if (chunk.type === "chunk" && chunk.moduleIds.some(id => id.endsWith("/src/claims-startup.ts"))) {
-                include(chunk.fileName, files);
-              }
-            }
-            return [...files].map(file => ({
-              tag: "link", attrs: { rel: "modulepreload", crossorigin: "", href: "/" + file }, injectTo: "body" as const,
-            }));
           }
           for (const chunk of Object.values(bundle)) {
             if (chunk.type !== "chunk") continue;

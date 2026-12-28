@@ -405,7 +405,7 @@ test("静态首屏早于慢分包与链接核验，接管保留两项输入、�
       input.setSelectionRange(2, 5);
       input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
     });
-    await expect(page.locator('link[rel="modulepreload"][href*="claims-startup-"]')).toHaveCount(1);
+    await expect(page.locator('link[rel="modulepreload"][href*="claims-startup-"]')).toHaveCount(0);
     await expect(page.locator('link[rel="modulepreload"]:is([href*="database-sdk"], [href*="support-widget"], [href*="JijiAssistant"])')).toHaveCount(0);
     expect(statusReads).toBe(0);
     // 慢分包可以到达，但活动的输入法组合必须先结束，否则中文末字会丢。
