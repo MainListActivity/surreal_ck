@@ -1,0 +1,167 @@
+name: Frontend schema release contract
+
+# Reusable only from the two protected main publication paths. The old exact
+# verified client needs no schema readback; all other declared clients do.
+on:
+  workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: true
+    secrets:
+      ORIGIN_SSH_KEY:
+        required: false
+      SSH_KEY:
+        required: false
+    outputs:
+      require_readback:
+        value: ${{ jobs.contract.outputs.require_readback }}
+      minimum:
+        value: ${{ jobs.contract.outputs.minimum }}
+      receipt:
+        value: ${{ jobs.readback.outputs.receipt }}
+
+permissions: {}
+
+jobs:
+  contract:
+    name: Resolve certified web schema declaration
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.workflow_ref == format('{0}/.github/workflows/deploy-production.yml@refs/heads/main', github.repository) &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.conclusion == 'success'))) ||
+       (github.workflow_ref == format('{0}/.github/workflows/release-frontend-recovery.yml@refs/heads/main', github.repository) &&
+        github.event_name == 'workflow_dispatch'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      require_readback: ${{ steps.contract.outputs.require_readback }}
+      minimum: ${{ steps.contract.outputs.minimum }}
+    env:
+      RELEASE_SHA: ${{ inputs.sha }}
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+      - name: Checkout audited release contract and main history
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the exact target declaration
+        id: contract
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_WORKFLOW_REF" == */.github/workflows/release-frontend-recovery.yml@refs/heads/main && "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo '::error::frontend recovery requires a new dispatch and fresh evidence'
+            exit 1
+          fi
+          contract="$(python3 scripts/deploy/frontend-schema-contract.py resolve --repo . --sha "$RELEASE_SHA")"
+          git merge-base --is-ancestor "$RELEASE_SHA" origin/main || { echo '::error::schema contract target is not on main'; exit 1; }
+          printf 'require_readback=%s\n' "$(jq -er '.requireReadback | tostring' <<< "$contract")" >> "$GITHUB_OUTPUT"
+          printf 'minimum=%s\n' "$(jq -er '.minimumSchemaVersion' <<< "$contract")" >> "$GITHUB_OUTPUT"
+
+  readback:
+    name: Protected origin schema readback (read-only)
+    needs: contract
+    if: needs.contract.result == 'success' && needs.contract.outputs.require_readback == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: production
+    permissions:
+      contents: read
+    outputs:
+      receipt: ${{ steps.readback.outputs.receipt }}
+    env:
+      RELEASE_SHA: ${{ inputs.sha }}
+      MINIMUM: ${{ needs.contract.outputs.minimum }}
+      DEPLOYMENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      ORIGIN_HOST: ${{ vars.ORIGIN_HOST }}
+      ORIGIN_USER: ${{ vars.ORIGIN_USER }}
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+      - name: Checkout audited release contract
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Configure existing protected origin connection
+        env:
+          SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}
+          ORIGIN_KNOWN_HOSTS: ${{ vars.ORIGIN_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for name in SSH_KEY ORIGIN_KNOWN_HOSTS ORIGIN_HOST ORIGIN_USER; do
+            if [ -z "${!name:-}" ]; then
+              echo '::error::protected origin readback connection is not configured'
+              exit 1
+            fi
+          done
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/origin
+          chmod 600 ~/.ssh/origin
+          if ! ssh-keygen -y -P '' -f ~/.ssh/origin >/dev/null 2>&1; then
+            echo '::error::protected origin readback connection is unavailable'
+            exit 1
+          fi
+          printf '%s\n' "$ORIGIN_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host origin
+            HostName $ORIGIN_HOST
+            User $ORIGIN_USER
+            IdentityFile ~/.ssh/origin
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            PubkeyAcceptedAlgorithms +ssh-rsa
+            ServerAliveInterval 15
+          CFG
+      - name: Read actual registered database versions
+        id: readback
+        run: |
+          set -euo pipefail
+          contract="$(python3 scripts/deploy/frontend-schema-contract.py resolve --repo . --sha "$RELEASE_SHA")"
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOYMENT_ID" =~ ^[1-9][0-9]*-[1-9][0-9]*$ && "$MINIMUM" =~ ^[1-9][0-9]*$ ]]
+          test "$(jq -er '.requireReadback | tostring' <<< "$contract")" = true
+          test "$(jq -er '.minimumSchemaVersion' <<< "$contract")" = "$MINIMUM"
+          raw="$RUNNER_TEMP/frontend-schema-raw.json"
+          trap 'rm -f "$raw"' EXIT
+          # Existing installed release and environment only. No staging, service
+          # restart, migration, source transfer or catalog mutation is performed.
+          if ! timeout --kill-after=5s 960s ssh -T -o BatchMode=yes -o ConnectTimeout=20 origin \
+            "root=\${ORIGIN_ROOT:-/home/ubuntu/surreal_ck}; env_file=\${ORIGIN_ENV_FILE:-/etc/surreal-ck/server.env}; bun_bin=\${ORIGIN_BUN_BIN:-\$HOME/.bun/bin/bun}; cd \"\$root/current/server\" && \"\$bun_bin\" run --env-file=\"\$env_file\" src/db/workspace-frontend-readiness-cli.ts --sha '$RELEASE_SHA' --deployment-id '$DEPLOYMENT_ID' --minimum '$MINIMUM'" \
+            > "$raw" 2>/dev/null; then
+            python3 scripts/deploy/frontend-schema-contract.py diagnostic-summary --repo . --sha "$RELEASE_SHA" --deployment-id "$DEPLOYMENT_ID" --receipt "$raw" 2>/dev/null || true
+            echo '::error::actual workspace schema readback failed or needs operator review'
+            exit 1
+          fi
+          python3 scripts/deploy/frontend-schema-contract.py verify --repo . --sha "$RELEASE_SHA" --deployment-id "$DEPLOYMENT_ID" --receipt "$raw" >/dev/null
+          # Strict verification above rejects any unexpected property, status,
+          # timestamp, identifier, or incomplete inventory. Expose only its
+          # fixed public aggregate receipt; never echo the raw transport output.
+          jq -c . "$raw" > "$RUNNER_TEMP/frontend-schema-receipt.json"
+          printf 'receipt=%s\n' "$(cat "$RUNNER_TEMP/frontend-schema-receipt.json")" >> "$GITHUB_OUTPUT"
+          jq -c '.counts' "$RUNNER_TEMP/frontend-schema-receipt.json"
+      - name: Preserve public aggregate machine receipt
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: frontend-schema-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/frontend-schema-receipt.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Remove origin connection material
+        if: always()
+        run: rm -f ~/.ssh/origin ~/.ssh/config ~/.ssh/known_hosts

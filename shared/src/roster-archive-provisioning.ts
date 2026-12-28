@@ -1,3 +1,4 @@
+import { buildWorkbookRecordActivity } from "./workbook-record-activity";
 import { StringRecordId } from "surrealdb";
 import type { GridColumnDef } from "./dto";
 import { buildEntityTableMemberPermissions } from "./entity-table-permissions";
@@ -44,7 +45,7 @@ DEFINE FIELD IF NOT EXISTS created_at ON TABLE ${item.tableName} TYPE datetime V
 DEFINE FIELD IF NOT EXISTS updated_at ON TABLE ${item.tableName} TYPE datetime VALUE time::now();
 ${fieldDdl}
 ${quotaGuard}
-DEFINE EVENT OVERWRITE record_activity ON TABLE ${item.tableName} WHEN $event = "CREATE" OR $event = "UPDATE" OR $event = "DELETE" THEN { LET $verb = IF $event = "DELETE" { "record.delete" } ELSE { "record.write" }; LET $rec = IF $event = "DELETE" { $before } ELSE { $after }; CREATE activity_event CONTENT { verb: $verb, target_kind: "record", target: $rec.id }; };`;
+${buildWorkbookRecordActivity(item.tableName)}`;
   });
 
   const sheetStatements = created.map(({ index }) => `CREATE $sheetId${index} CONTENT { workbook: $workbook, label: $label${index}, table_name: $tableName${index}, column_defs: $columnDefs${index} };`);

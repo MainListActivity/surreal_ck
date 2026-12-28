@@ -340,9 +340,21 @@ jobs:
       meeting_override: ${{ github.event_name == 'workflow_dispatch' && inputs.meeting_override == true }}
     secrets: inherit
 
+  frontend-schema:
+    name: Verify declared frontend database requirement
+    needs: [resolve-release, origin]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/frontend-schema-release.yml
+    with:
+      sha: ${{ needs.resolve-release.outputs.release_sha }}
+    secrets:
+      ORIGIN_SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY }}
+      SSH_KEY: ${{ secrets.SSH_KEY }}
+
   deploy:
     name: Cloudflare production
-    needs: [resolve-release, origin]
+    needs: [resolve-release, origin, frontend-schema]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment:
@@ -468,6 +480,28 @@ jobs:
           retention-days: 4
           if-no-files-found: error
 
+      - name: Checkout audited schema contract verifier
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/deploy
+          path: tooling
+          persist-credentials: false
+
+      - name: Verify declared schema and fresh machine readback before production writes
+        env:
+          SCHEMA_RECEIPT: ${{ needs.frontend-schema.outputs.receipt }}
+          SCHEMA_MINIMUM: ${{ needs.frontend-schema.outputs.minimum }}
+          SCHEMA_READBACK_REQUIRED: ${{ needs.frontend-schema.outputs.require_readback }}
+          DEPLOYMENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$SCHEMA_RECEIPT" > "$RUNNER_TEMP/frontend-schema-receipt.json"
+          python3 tooling/scripts/deploy/frontend-schema-contract.py verify-build --repo . --sha "$RELEASE_SHA" --deployment-id "$DEPLOYMENT_ID" --runtime web/dist/runtime-version.json
+          contract="$(python3 tooling/scripts/deploy/frontend-schema-contract.py verify --repo . --sha "$RELEASE_SHA" --deployment-id "$DEPLOYMENT_ID" --receipt "$RUNNER_TEMP/frontend-schema-receipt.json")"
+          test "$(jq -er '.minimumSchemaVersion' <<< "$contract")" = "$SCHEMA_MINIMUM"
+          test "$(jq -er '.requireReadback | tostring' <<< "$contract")" = "$SCHEMA_READBACK_REQUIRED"
+
       - name: Deploy Hono edge proxy
         # ensure-rum-d1：幂等创建 D1 + 注入 database_id + 应用 schema（CF token 权限不足会明确报错，见阻塞项）
         run: |
@@ -479,6 +513,11 @@ jobs:
           else
             echo '::error::stage=hono_edge_deploy status=failed'; exit 1
           fi
+
+      - name: Recheck machine readback freshness immediately before application publish
+        env:
+          DEPLOYMENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: python3 tooling/scripts/deploy/frontend-schema-contract.py verify --repo . --sha "$RELEASE_SHA" --deployment-id "$DEPLOYMENT_ID" --receipt "$RUNNER_TEMP/frontend-schema-receipt.json"
 
       - name: Deploy application and protect public Pages routes
         id: app_pages
@@ -509,6 +548,7 @@ jobs:
       - name: Verify production
         env:
           EXPECTED_DEPLOYMENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          EXPECTED_WEB_SCHEMA_MINIMUM: ${{ needs.frontend-schema.outputs.minimum }}
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --retry 8 --retry-all-errors \
@@ -516,6 +556,7 @@ jobs:
           curl --fail --silent --show-error --retry 8 --retry-all-errors \
             --retry-delay 5 https://l.maplayer.top/health \
             | jq -e '.surrealdb == "up" and .status == "ok"' >/dev/null
+          bash tooling/scripts/deploy/verify-pages-release.sh
           curl --fail --silent --show-error --retry 8 --retry-all-errors \
             --retry-delay 5 https://www.maplayer.top/ >/dev/null
           # /ops/ 必须是 ops 控制台页面；未发布时 SPA fallback 会返回客户应用壳，

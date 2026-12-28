@@ -71,6 +71,14 @@ test("明确拒绝写「没有保存」，结果不明才写「未能确认」�
   expect(writeIssueText({ code: "schema", savedRows: 1 }, "en")).toStartWith("1 row was saved, but not the whole batch. Not saved: ");
 });
 
+test("ordinary archived-workbook rejection explicitly preserves the edit in both languages", () => {
+  const rejection = new ServerError({ kind: "Thrown", message: "Error while processing event record_activity: An error occurred: workbook:trash-read-only" });
+  const issue = issueFromWriteCause(rejection, "data");
+  expect(issue).toEqual({ code: "workbook-archived" });
+  expect(writeIssueText(issue, "zh")).toBe("没有保存：此工作簿已移入回收站。请保留你的更改，待管理员恢复后重新核对。");
+  expect(writeIssueText(issue, "en")).toBe("Not saved: this workbook is in the trash. Keep your changes and check again after an admin restores it.");
+});
+
 test("a #945 conditional conflict exposes no member, record ID or value in the topbar", () => {
   const result = issueFromRuntime({
     code: "conflict", message: "PRIVATE_TABLE:abc updated by Alice", retryable: false,

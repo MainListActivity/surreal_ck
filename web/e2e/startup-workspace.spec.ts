@@ -1623,13 +1623,13 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
 
 // Normal lifecycle transitions in a shared, isolated browser fixture. The
 // database model only contains one synthetic workbook and one synthetic row.
-function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed", options: { workbookId?: RecordId; holdLifecycle?: boolean } = {}) {
+function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed", options: { workbookId?: RecordId; holdLifecycle?: boolean; initialLifecycle?: "active" | "trash" } = {}) {
   const codec = new CborCodec({});
   const workbook = options.workbookId ?? new RecordId("workbook", "fixture_lifecycle");
   const sheet = new RecordId("sheet", "fixture_lifecycle");
   const row = new RecordId("ent_fixture_lifecycle", "row");
-  let lifecycle = "active";
-  let revision = 0;
+  let lifecycle = options.initialLifecycle ?? "active";
+  let revision = lifecycle === "trash" ? 1 : 0;
   let transitions = 0;
   let rowValue = "Synthetic unchanged";
   let editRequests = 0;
@@ -1799,6 +1799,45 @@ for (const language of ["zh", "en"] as const) {
 }
 
 
+
+for (const language of ["zh", "en"] as const) {
+  test(`existing archived workbook can return to ordinary editing (${language})`, async ({ page, context, baseURL }) => {
+    const origin = baseURL!;
+    const id = new RecordId("workbook", "fixture_lifecycle");
+    const fixture = workbookLifecycleFixture("confirmed", { workbookId: id, initialLifecycle: "trash" });
+    await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+    await prepareSessionTab(page, origin);
+    await fixture.install(page);
+    try {
+      await enterSessionTab(page);
+      // An ordinary saved link to the same synthetic workspace's archived workbook.
+      await page.goto(`/w/${alpha.slug}/wb/${encodeURIComponent(String(id))}`, { waitUntil: "commit" });
+      const notice = language === "zh" ? "此工作簿已移入回收站" : "This workbook has been moved to Trash";
+      const restore = language === "zh" ? "恢复工作簿" : "Restore workbook";
+      await expect(page.getByText(notice, { exact: true })).toBeVisible();
+      await expect(page.getByText(language === "zh" ? "只读" : "Read only", { exact: true })).toBeVisible();
+      await expect(page.locator(".editor")).toHaveCount(0);
+      expect(fixture.editRequests).toBe(0);
+      await page.getByRole("button", { name: restore, exact: true }).click();
+      await expect(page.getByText(notice, { exact: true })).toHaveCount(0);
+      const cell = page.locator("revo-grid .rgCell:not(.disabled)").filter({ hasText: "Synthetic unchanged" }).first();
+      await expect(cell).toBeVisible();
+      await cell.dblclick();
+      const input = page.locator("revogr-data input:visible, revogr-data textarea:visible, revo-grid input:visible, revo-grid textarea:visible").first();
+      await input.fill("Synthetic changed");
+      await input.press("Enter");
+      await expect.poll(() => fixture.readbacks).toBe(1);
+      const sync = page.locator(".doc-topbar .sync");
+      await expect(sync).toContainText(language === "zh" ? "保存中…" : "Saving");
+      fixture.releaseReadback();
+      await expect(page.getByText("Synthetic changed", { exact: true })).toBeVisible();
+      await expect(sync.getByRole("status")).toHaveText(language === "zh" ? "已核对，当前数据与本次提交一致" : "Checked: the current data matches your submission");
+      expect(fixture.transitions).toBe(1);
+      expect(fixture.editRequests).toBe(1);
+      expect(fixture.readbacks).toBe(1);
+    } finally { fixture.releaseReadback(); }
+  });
+}
 
 for (const language of ["zh", "en"] as const) {
   test(`generated workbook route recovers a timed out status read (${language})`, async ({ page, context, baseURL }) => {

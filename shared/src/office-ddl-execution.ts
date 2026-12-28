@@ -1,3 +1,4 @@
+import { buildWorkbookRecordActivity } from "./workbook-record-activity";
 import { isWorkbookWriteArchived, isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_ARCHIVED, WORKBOOK_WRITE_UNCONFIRMED } from "./workbook-entity-lifecycle";
 import { StringRecordId } from "surrealdb";
 import {
@@ -101,7 +102,15 @@ export async function decideOfficeDdl(
       if (claimed.length !== 1) throw new Error("执行状态已变更");
       await requireAbsent(tx, intent.change);
       await checkWritable?.();
+      if (intent.change.op !== "define_table") {
+        // Existing business table: verify its current lifecycle inside the
+        // same approved DDL and receipt transaction, without updating the workbook.
+        await tx.query("RETURN fn::workbook_entity_write_unbound($table);", { table: intent.change.table });
+      }
       await tx.query(intent.sql);
+      if (intent.change.op === "define_table") {
+        await tx.query(buildWorkbookRecordActivity(intent.change.table));
+      }
       const saved = await tx.query(
         "UPDATE $intent SET status = 'succeeded', result = $result WHERE status = 'executing' RETURN AFTER",
         { intent: new StringRecordId(id), result: { outcome: "succeeded", message: "结构变更及结果已原子提交", fingerprint: intent.fingerprint } },
