@@ -979,6 +979,28 @@ describe("server startup", () => {
   }, 10_000);
 });
 
+test("startup migration barrier stays non-ready without binding or running workers until complete", async () => {
+  let finish!: () => void;
+  let entered!: () => void;
+  const barrier = new Promise<void>(resolve => { finish = resolve; });
+  const arrival = new Promise<void>(resolve => { entered = resolve; });
+  const calls: string[] = [];
+  const boot = startServer({
+    ...minimalDeps(),
+    runStartupMigration: async migrate => { entered(); await barrier; await migrate(); },
+    serve: () => { calls.push("listen"); return { stop: () => {} }; },
+    startQuotaRuntime: () => { calls.push("quota"); return { stop: () => {} }; },
+    backgroundWorkers: true,
+  });
+  await arrival;
+  expect(startupPhase.current).toBe("booting");
+  expect(calls).toEqual([]);
+  finish();
+  const running = await boot;
+  try { expect(calls).toEqual(["quota", "listen"]); expect(startupPhase.current).toBe("ready"); }
+  finally { await running.shutdown("SIGTERM"); }
+});
+
 function minimalDeps() {
   return {
     host: "127.0.0.1",

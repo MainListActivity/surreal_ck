@@ -57,3 +57,18 @@ export async function seedSystemAdmins(
   console.info("[system-admin-seed] upserted admins", { count: subjects.length });
   return { seededSubjects: subjects };
 }
+
+/** The waiting origin must verify that configured bootstrap rows exist, not seed them. */
+export async function assertSystemAdminsReady(
+  db: SystemAdminSeedClient,
+  options: SeedSystemAdminsOptions = {},
+): Promise<void> {
+  const subjects = parseSubjects(options.subjectsCsv ?? env.SYSTEM_ADMIN_SUBJECTS);
+  if (!subjects.length) return;
+  await db.use({ namespace: options.namespace ?? env.SURREAL_NS, database: SYSTEM_DATABASE });
+  const result = await db.query("SELECT VALUE subject FROM system_admin WHERE subject IN $subjects;", { subjects });
+  const rows = Array.isArray(result) ? result[0] : undefined;
+  if (!Array.isArray(rows) || rows.length !== subjects.length || subjects.some(subject => !rows.includes(subject))) {
+    throw new Error("Configured system admin bootstrap is not ready");
+  }
+}
