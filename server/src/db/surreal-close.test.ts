@@ -1,6 +1,41 @@
 import { describe, expect, test } from "bun:test";
 import { closeSurrealBounded, ServerCloseBoundedWebSocket } from "./surreal-close";
 
+/** Observe the real close listener installed during this socket's construction.
+ * The warning capture is synchronous, never held across a wait, and forwards
+ * warnings normally. Association is by connection, not by warning content. */
+function observeCloseWarnings(url: string) {
+  const lines: unknown[][] = [];
+  let constructing = true;
+  class ObservedSocket extends ServerCloseBoundedWebSocket {
+    override addEventListener(
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | AddEventListenerOptions,
+    ): void {
+      if (!constructing || type !== "close" || listener === null) {
+        super.addEventListener(type, listener, options);
+        return;
+      }
+      super.addEventListener(type, event => {
+        const warn = console.warn;
+        try {
+          console.warn = (...args: unknown[]) => { lines.push(args); warn.apply(console, args); };
+          if (typeof listener === "function") listener.call(this, event);
+          else listener.handleEvent(event);
+        } finally { console.warn = warn; }
+      }, options);
+    }
+  }
+  const socket = new ObservedSocket(url);
+  constructing = false;
+  return { socket, lines };
+}
+
+function waitForClose(socket: WebSocket) {
+  return new Promise<void>(resolve => socket.addEventListener("close", () => resolve(), { once: true }));
+}
+
 describe("server Surreal close 有界关闭", () => {
   test("服务端关闭时记录关闭码，不记录地址和原始原因", async () => {
     const server = Bun.serve({
@@ -15,18 +50,61 @@ describe("server Surreal close 有界关闭", () => {
         message() {},
       },
     });
-    const lines: unknown[][] = [];
-    const warn = console.warn;
     try {
-      console.warn = (...args: unknown[]) => { lines.push(args); };
-      const socket = new ServerCloseBoundedWebSocket(`ws://127.0.0.1:${server.port}/private`);
-      await new Promise<void>(resolve => socket.addEventListener("close", () => resolve()));
+      const { socket, lines } = observeCloseWarnings(`ws://127.0.0.1:${server.port}/private`);
+      await waitForClose(socket);
       expect(lines).toEqual([["[surrealdb] websocket closed", {
         code: 4101, wasClean: expect.any(Boolean), localCloseRequested: false,
       }]]);
     } finally {
-      console.warn = warn;
       server.stop(true);
+    }
+  });
+
+  test("独立连接重叠关闭时记录各自完整警告", async () => {
+    const targetOpened = Promise.withResolvers<() => void>();
+    const firstServer = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch(request, serve) {
+        if (serve.upgrade(request)) return undefined;
+        return new Response(null, { status: 400 });
+      },
+      websocket: {
+        open(socket) { targetOpened.resolve(() => socket.close(4101, "first fixture reason")); },
+        message() {},
+      },
+    });
+    const secondServer = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch(request, serve) {
+        if (serve.upgrade(request)) return undefined;
+        return new Response(null, { status: 400 });
+      },
+      websocket: {
+        open(socket) { socket.close(4101, "second fixture reason"); },
+        message() {},
+      },
+    });
+    try {
+      const target = observeCloseWarnings(`ws://127.0.0.1:${firstServer.port}/first`);
+      const targetClosed = waitForClose(target.socket);
+      const closeTarget = await targetOpened.promise;
+      // The first socket is already connected and waiting for its close while
+      // a completely independent ordinary socket emits the same warning shape.
+      const other = observeCloseWarnings(`ws://127.0.0.1:${secondServer.port}/second`);
+      await waitForClose(other.socket);
+      const expected = [["[surrealdb] websocket closed", {
+        code: 4101, wasClean: expect.any(Boolean), localCloseRequested: false,
+      }]];
+      expect(other.lines).toEqual(expected);
+      expect(target.lines).toEqual([]);
+      closeTarget();
+      await targetClosed;
+      expect(target.lines).toEqual(expected);
+      expect(other.lines).toEqual(expected);
+    } finally {
+      firstServer.stop(true);
+      secondServer.stop(true);
     }
   });
 
