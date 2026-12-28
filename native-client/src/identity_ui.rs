@@ -1989,6 +1989,8 @@ mod enterprise_chat {
         let mut retry_at = tokio::time::Instant::now();
         let mut timeout_at = None;
         let mut opened = false;
+        use crate::reliable::{Introduction, Next, UPGRADE};
+        let mut intro = Introduction::default();
         let mut handshake = crate::reliable::EarlyHello::default();
         let mut awaiting_answer = false;
         let mut ticker = tokio::time::interval(Duration::from_secs(4));
@@ -1997,7 +1999,7 @@ mod enterprise_chat {
         let reason = loop {
             if retry {
                 if !link.established {
-                    break "对端未完成回执协商，请双方更新客户端。".into();
+                    break "未完成回执协商，请升级吉吉客户端后重新邀请。".into();
                 }
                 if !emit(&out, epoch, generation, Update::Recovering) {
                     break "聊天界面已关闭。".into();
@@ -2077,6 +2079,46 @@ mod enterprise_chat {
                 }
                 media_events = peer.take_media_events();
             }
+            if !link.established {
+                match intro.next(std::time::Instant::now()) {
+                    Next::Wait => {}
+                    Next::Expired => {
+                        break "对方未响应新版消息回执，请升级吉吉客户端后重新邀请。".into();
+                    }
+                    Next::Announce => {
+                        let Some(active) = peer.as_ref() else {
+                            break "成员会话已失效。".into();
+                        };
+                        if active.send_text(UPGRADE).await.is_err() {
+                            retry = true;
+                        }
+                        continue;
+                    }
+                    Next::Challenge => {
+                        let Some(active) = peer.as_ref() else {
+                            break "成员会话已失效。".into();
+                        };
+                        opened = true;
+                        let Some(frame) = link.open() else {
+                            break "无法创建安全会话".into();
+                        };
+                        if active.send_frame(&frame).await.is_err() {
+                            retry = true;
+                            continue;
+                        }
+                        if let Some(bytes) = handshake.take() {
+                            let Some(Effect::Reply(reply)) = link.input(&bytes) else {
+                                retry = true;
+                                continue;
+                            };
+                            if active.send_frame(&reply).await.is_err() {
+                                retry = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
             tokio::select! {
                 biased;
                 _ = &mut stop => {
@@ -2123,8 +2165,10 @@ mod enterprise_chat {
                         Some(PeerEvent::Binary(bytes)) if !opened && bytes.starts_with(MAGIC)=>{
                             if !handshake.hold(bytes){retry=true;}
                         }
+                        Some(PeerEvent::Text(text)) if !opened && !link.established && text==UPGRADE => intro.notice(),
                         Some(PeerEvent::Open) if !opened => {
                             let Some(peer) = peer.as_ref().filter(|p| p.lease_active()) else { break "成员会话已失效。".into(); };
+                            if !link.established {intro.opened(std::time::Instant::now());continue;}
                             opened = true;
                             let Some(frame)=link.open() else {break "无法创建安全会话".into()};
                             if peer.send_frame(&frame).await.is_err(){retry=true;continue;}
