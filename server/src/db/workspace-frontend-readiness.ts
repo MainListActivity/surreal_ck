@@ -198,8 +198,8 @@ export async function checkWorkspaceFrontendReadiness(
 
 // Finite allowance for actual, normal provisioning. Existing release CLI and
 // SSH limits remain larger; no per-target or per-round renewal of this budget.
-export const FRONTEND_PROVISIONING_WAIT_MS = 420_000;
-export const FRONTEND_PROVISIONING_POLL_MS = 10_000;
+export const FRONTEND_PROVISIONING_WAIT_MS = 780_000;
+export const FRONTEND_PROVISIONING_POLL_MS = 15_000;
 
 function canReadinessWait(result: FrontendReadiness, alreadyWaiting: boolean): boolean {
   if (result.issues.some(issue => issue !== "inventory-changed")) return false;
@@ -218,14 +218,16 @@ function canReadinessWait(result: FrontendReadiness, alreadyWaiting: boolean): b
  * A single monotonic deadline includes scans, sleeps, and any new arrivals. */
 export async function waitForWorkspaceFrontendReadiness(
   source: FrontendReadinessSource, minimumSchemaVersion: number, excludedDatabases: readonly string[],
-  options: { maxWaitMs?: number; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
+  options: { maxWaitMs?: number; pollMs?: number; startedAt?: number; now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<FrontendReadiness> {
   const { maxWaitMs = FRONTEND_PROVISIONING_WAIT_MS, pollMs = FRONTEND_PROVISIONING_POLL_MS,
     now = () => performance.now(), sleep = ms => Bun.sleep(ms) } = options;
   if (!Number.isSafeInteger(maxWaitMs) || maxWaitMs <= 0 || !Number.isSafeInteger(pollMs) || pollMs <= 0) {
     throw new Error("invalid readiness wait budget");
   }
-  const deadline = now() + maxWaitMs;
+  const start = options.startedAt ?? now();
+  if (!Number.isFinite(start) || start > now()) throw new Error("invalid readiness start time");
+  const deadline = start + maxWaitMs;
   let last: FrontendReadiness | undefined;
   // A deadline during an unfinished scan cannot be represented as a complete
   // inventory. Produce only an existing anonymous failure category, no receipt

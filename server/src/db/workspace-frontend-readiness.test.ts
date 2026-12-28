@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { RecordId } from "surrealdb";
 import {
   checkWorkspaceFrontendReadiness, createFrontendReadinessReceipt, publicFrontendReadiness, waitForWorkspaceFrontendReadiness,
+  FRONTEND_PROVISIONING_WAIT_MS, FRONTEND_PROVISIONING_POLL_MS,
   type FrontendReadinessSource,
 } from "./workspace-frontend-readiness";
 
@@ -97,7 +98,7 @@ const initial = () => inventory([workspace("ws_fixture_live"), workspace("ws_fix
 ]);
 const buildVersions = { ws_fixture_archived: { version: 91 }, ws_fixture_reserve: { version: 91 } };
 type Round = { before: unknown; after?: unknown; versions?: Record<string, { version: unknown; seal?: unknown }>; unavailable?: string[] };
-function waitingFixture(rounds: Round[], maxWaitMs = 30_000) {
+function waitingFixture(rounds: Round[], maxWaitMs = 30_000, pollMs = 10_000) {
   let scans = 0, now = 0;
   const readings: string[][] = [];
   const waits: number[] = [];
@@ -116,7 +117,7 @@ function waitingFixture(rounds: Round[], maxWaitMs = 30_000) {
     },
   };
   const run = () => waitForWorkspaceFrontendReadiness(adapter, 119, excluded, {
-    maxWaitMs, pollMs: 10_000, now: () => now,
+    maxWaitMs, pollMs, now: () => now,
     sleep: async ms => { waits.push(ms); now += ms; },
   });
   return { adapter, run, readings, waits, scans: () => scans };
@@ -245,4 +246,71 @@ test("a scan not completed within the remaining deadline cannot return a success
   expect(publicFrontendReadiness(result).issues["read-failed"]).toBe(1);
   expect(publicFrontendReadiness(result).counts.checked).toBe(0);
   expect(reads).toBe(1);
+});
+
+// A normal refill may finish and start the next one while the release is
+// still verifying. Keep each finished target in the fresh registered inventory
+// after a normal claim; a new builder has a different actual physical identity.
+function sequentialRefills(total: number): Round[] {
+  const oneBuildMs = 121_000;
+  return Array.from({ length: Math.ceil(FRONTEND_PROVISIONING_WAIT_MS / FRONTEND_PROVISIONING_POLL_MS) + 1 }, (_, round) => {
+    const finished = Math.min(total, Math.floor(round * FRONTEND_PROVISIONING_POLL_MS / oneBuildMs));
+    const name = (index: number) => `ws_fixture_refill_${index}`;
+    const marker = (index: number) => `fixture-refill-${index}`;
+    const physicalId = (index: number) => 200 + index;
+    const ready = Array.from({ length: finished }, (_, index) => ({ ...workspace(name(index)),
+      provisioning_database_id: physicalId(index), provisioning_database_marker: marker(index) }));
+    const builder = finished < total ? [{ ...reserve(name(finished), false), id: new RecordId("workspace_reserve", "builder"),
+      physical_id: physicalId(finished), marker: marker(finished) }] : [];
+    const before = inventory([workspace("ws_fixture_live"), ...ready], builder);
+    (before[2] as { databases: { name: string; id: number; comment?: string }[] }).databases.push(
+      ...Array.from({ length: finished + builder.length }, (_, index) => ({ name: name(index), id: physicalId(index), comment: marker(index) })));
+    return { before, versions: builder.length ? { [name(finished)]: { version: 91 } } : {} };
+  });
+}
+
+test("successive normal reserve completions and new registrations are covered within the single budget", async () => {
+  const f = waitingFixture(sequentialRefills(6), FRONTEND_PROVISIONING_WAIT_MS, FRONTEND_PROVISIONING_POLL_MS);
+  const result = await f.run();
+  expect(result.pass).toBe(true);
+  expect(result.stable).toBe(true);
+  expect(f.waits.reduce((sum, ms) => sum + ms, 0)).toBe(735_000);
+  expect(f.scans()).toBe(2 * (f.waits.length + 1));
+  expect(f.readings.at(-1)).toEqual(["ws_fixture_live", ...Array.from({ length: 6 }, (_, index) => `ws_fixture_refill_${index}`)]);
+  expect(publicFrontendReadiness(result).counts).toMatchObject({ workspaces: 7, reserves: 0, checked: 7, blocked: 0 });
+});
+
+test("successive newly registered builders cannot renew the absolute deadline", async () => {
+  const f = waitingFixture(sequentialRefills(7), FRONTEND_PROVISIONING_WAIT_MS, FRONTEND_PROVISIONING_POLL_MS);
+  const result = await f.run();
+  expect(result.pass).toBe(false);
+  expect(f.waits.reduce((sum, ms) => sum + ms, 0)).toBe(FRONTEND_PROVISIONING_WAIT_MS);
+  expect(f.scans()).toBe(2 * f.waits.length);
+  expect(publicFrontendReadiness(result).issues).toMatchObject({ "pending-registration": 1, "below-minimum": 1 });
+  expect(f.readings.at(-1)).toContain("ws_fixture_refill_6");
+});
+
+test("a complete successful result arriving after the deadline is not accepted", async () => {
+  let scanned = 0, clock = 0;
+  const f = source(inventory());
+  const adapter: FrontendReadinessSource = {
+    ...f.adapter,
+    async readInventory() { if (++scanned === 2) clock = 101; return inventory(); },
+  };
+  const result = await waitForWorkspaceFrontendReadiness(adapter,119,excluded,{ maxWaitMs: 100, pollMs: 10, now: () => clock });
+  expect(scanned).toBe(2);
+  expect(result.pass).toBe(false);
+  expect(result.stable).toBe(false);
+  expect(publicFrontendReadiness(result).counts.checked).toBe(0);
+});
+
+
+test("time spent before the first scan consumes the same absolute release budget", async () => {
+  const f = source(inventory());
+  const result = await waitForWorkspaceFrontendReadiness(f.adapter,119,excluded,{
+    maxWaitMs: 100, pollMs: 15, startedAt: 0, now: () => 100,
+  });
+  expect(result.pass).toBe(false);
+  expect(f.reads).toEqual([]);
+  expect(publicFrontendReadiness(result).counts.checked).toBe(0);
 });

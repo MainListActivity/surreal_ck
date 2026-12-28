@@ -26,6 +26,7 @@ function parseArgs(args: string[]) {
   return { sha, deploymentId, minimum: Number(raw), privatePaused };
 }
 
+const readbackStartedAt = performance.now();
 const timeout = setTimeout(() => {
   console.error("frontend schema readback timed out");
   process.exit(2);
@@ -40,7 +41,7 @@ try {
   // The protected release path may wait for normal provisioning to complete.
   const readiness = await (args.privatePaused
     ? checkWorkspaceFrontendReadiness(source, args.minimum, excluded)
-    : waitForWorkspaceFrontendReadiness(source, args.minimum, excluded));
+    : waitForWorkspaceFrontendReadiness(source, args.minimum, excluded, { startedAt: readbackStartedAt }));
   if (args.privatePaused) {
     // Optional local operator view only. The protected deployment job never
     // requests it; public release output is the fixed aggregate receipt.
