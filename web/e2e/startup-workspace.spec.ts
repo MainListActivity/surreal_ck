@@ -1987,9 +1987,9 @@ test.describe("workspace release continuity witnesses", () => {
     expect(data.result, name + " (" + lang + ")").toBe("PASS");
   }
 
-  async function enter(page: Page, context: BrowserContext, language: "zh" | "en", fixture: ReturnType<typeof workbookLifecycleFixture>, releaseClock = true) {
+  async function enter(page: Page, context: BrowserContext, language: "zh" | "en", fixture: ReturnType<typeof workbookLifecycleFixture>) {
     await context.addCookies([{ name: "mp_lang", value: language, url: "http://127.0.0.1:18817" }]);
-    if (releaseClock) await page.clock.install();
+    await page.clock.install();
     const release = await releases.install(page);
     await prepareSessionTab(page, "http://127.0.0.1:18817");
     await fixture.install(page);
@@ -2394,7 +2394,7 @@ test.describe("workspace release continuity witnesses", () => {
       } finally { await second.close(); }
     });
 
-    test(`release witness: normal session ending clears unfinished new records ${lang}`, async ({ page, context }) => {
+    test(`release witness: normal session ending clears unfinished new records ${lang}`, async ({ page, context, baseURL }) => {
       const fixture = workbookLifecycleFixture("confirmed", { draftColumns: true });
       // Count only the new record draft type and its virtual cell capture;
       // no identity material, actual values or other account state is read.
@@ -2407,10 +2407,21 @@ test.describe("workspace release continuity witnesses", () => {
         .filter((entry: {kind?: string; value?: {rowId?: string}}) => entry.kind === "grid-row" || (entry.kind === "grid-cell" && entry.value?.rowId?.startsWith("__draft:"))).length);
       const second = await context.newPage();
       try {
-        // This is ordinary sign-out and re-entry, not a timed release poll.
-        // Use actual browser time exactly like the original login regression.
-        await enter(page, context, lang, fixture, false);
-        await enter(second, context, lang, fixture, false);
+        // Ordinary sign-out/re-entry does not publish a release. Use the same
+        // actual Vite preview build and normal login fixture as the independently
+        // passing no-draft control, with no alternate static route or fake clock.
+        // Dual-release asset routing in this ordinary scenario produced a
+        // callback asset 404 before the session even reached token exchange.
+        const origin = baseURL!;
+        await context.addCookies([{ name: "mp_lang", value: lang, url: origin }]);
+        for (const tab of [page, second]) {
+          await prepareSessionTab(tab, origin);
+          await fixture.install(tab);
+          await enterSessionTab(tab);
+          await tab.locator(".workbook-card .card-main").filter({ hasText: "Fixture lifecycle workbook" }).click();
+          await expect(ordinaryCell(tab)).toBeVisible();
+          await expect(tab.locator("html")).toHaveAttribute("data-build-sha", "a".repeat(40));
+        }
         for (const tab of [page, second]) {
           await tab.bringToFront();
           await tab.getByRole("button", { name: lang === "zh" ? "添加新记录" : "Add new record", exact: true }).click();
@@ -2451,7 +2462,7 @@ test.describe("workspace release continuity witnesses", () => {
         // response. Issue a fresh ordinary fixture session for the same subject,
         // as the existing explicit sign-in regression does. Do not modify any
         // browser session state or identity control to make this work.
-        await prepareSessionTab(second, "http://127.0.0.1:18817");
+        await prepareSessionTab(second, origin);
         try { await observedSameAccountLogin(second, lang, "unfinished-records"); }
         catch (error) {
           console.log("runtime-release-relogin-cleanup " + JSON.stringify({ lang, action, before, clearedBeforeLogin, writes: fixture.createRequests }));
@@ -2459,6 +2470,7 @@ test.describe("workspace release continuity witnesses", () => {
         }
         await second.locator(".workbook-card .card-main").filter({ hasText: "Fixture lifecycle workbook" }).click();
         await expect(ordinaryCell(second)).toBeVisible();
+        await expect(second.locator("html")).toHaveAttribute("data-build-sha", "a".repeat(40));
         await expect(second.locator(".doc-topbar .draft-hint")).toHaveCount(0);
         await expect.poll(() => storedCount(second)).toBe(0);
         expect(fixture.createRequests).toBe(0);
