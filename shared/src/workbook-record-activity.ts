@@ -90,9 +90,30 @@ function canonicalEvent(sql: string): string | undefined {
   return JSON.stringify(tokens);
 }
 
-export function isGeneratedWorkbookRecordActivity(tableName: string, definition: string): boolean {
-  if (!isSafeSheetTableName(tableName)) return false;
+export type WorkbookActivityDefinition = "legacy" | "current" | "custom" | "missing";
+
+/** Exactly the same serialization normalization used by the migration. */
+export function classifyWorkbookActivityDefinition(
+  definition: string | undefined,
+  legacy: string,
+  current: string,
+): WorkbookActivityDefinition {
+  if (definition === undefined) return "missing";
   const actual = canonicalEvent(definition);
-  return actual !== undefined && [legacyRecordActivity(tableName), buildWorkbookRecordActivity(tableName)]
-    .some(expected => actual === canonicalEvent(expected));
+  if (actual === undefined) return "custom";
+  if (actual === canonicalEvent(current)) return "current";
+  if (actual === canonicalEvent(legacy)) return "legacy";
+  return "custom";
+}
+
+export function classifyGeneratedWorkbookRecordActivity(
+  tableName: string, definition: string | undefined,
+): WorkbookActivityDefinition {
+  if (!isSafeSheetTableName(tableName)) return "custom";
+  return classifyWorkbookActivityDefinition(definition, legacyRecordActivity(tableName), buildWorkbookRecordActivity(tableName));
+}
+
+export function isGeneratedWorkbookRecordActivity(tableName: string, definition: string): boolean {
+  const kind = classifyGeneratedWorkbookRecordActivity(tableName, definition);
+  return kind === "legacy" || kind === "current";
 }
