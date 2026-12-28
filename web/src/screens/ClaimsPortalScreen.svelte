@@ -966,9 +966,9 @@
 
   {#if releaseAvailable}
     <aside class="runtime-update claims-release-notice" role="status">
-      <span>{language === "en" ? "A new version is available. Refresh to update." : "有新版本，刷新后生效"}</span>
+      <span>{portalCopy.releaseNotice}</span>
       <button type="button" class="secondary" disabled={refreshBusy || releaseRefreshing} onclick={() => void refreshFromReleaseNotice()}>
-        {language === "en" ? "Refresh" : "刷新"}
+        {portalCopy.releaseRefresh}
       </button>
       {#if refreshBusy}<p>{refreshCopy.refreshBusy}</p>{/if}
     </aside>
