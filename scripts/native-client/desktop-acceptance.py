@@ -87,7 +87,10 @@ class Screen:
         self.image = gui.screenshot()
         self.scale = gui.size().width / self.image.width
         buf = io.BytesIO()
-        self.image.convert("RGB").resize((self.image.width*2, self.image.height*2)).save(buf, format="PNG")
+        original=self.image.convert("RGB")
+        if stage == "exchange":
+            original=original.convert("L").point(lambda v:255 if v>204 else 0)
+        original.resize((self.image.width*2, self.image.height*2)).save(buf, format="PNG")
         self.scale /= 2
         self.lines = self.recognize(buf, "11")
         self.block = self.recognize(buf, "6") if stage not in ("login", "open-system-browser") else {}
@@ -383,6 +386,11 @@ def scenario(exe, account, profile):
         require(proc.poll() is None, "startup")
         if PLATFORM == "macos":
             subprocess.run(["open", str(exe.parents[2])], check=True)
+        if PLATFORM == "windows":
+            from pywinauto import Desktop
+            window = Desktop(backend="win32").window(process=proc.pid, title_re=".*吉吉.*")
+            window.maximize()
+            window.set_focus()
         wait(LOGIN).save("01-open")
         if PLATFORM == "windows":
             windows_authenticate(account)
@@ -446,8 +454,8 @@ def scenario(exe, account, profile):
             require(screen.find("合成验证a") or screen.find("1227-a") or screen.find("a@qa.maplayer.top"), "unexpected invitation")
             screen.click("接受已选邀请")
         stage = "exchange"
-        outgoing = ("alpha" if args.role == "a" else "bravo") + args.nonce
-        incoming = ("bravo" if args.role == "a" else "alpha") + args.nonce
+        outgoing = ("32" if args.role == "a" else "84") + args.nonce
+        incoming = ("84" if args.role == "a" else "32") + args.nonce
         screen = wait(COMPOSE, 120, True)
         screen.save("03-compose")
         screen.click(COMPOSE)
@@ -459,10 +467,10 @@ def scenario(exe, account, profile):
         screen.save("04-exchange")
         # Acknowledgements are sent only after the peer marker was actually seen.
         screen.click(COMPOSE)
-        gui.write("ack" + outgoing, interval=.07)
-        wait("ack" + outgoing)
+        gui.write("66" + outgoing, interval=.07)
+        wait("66" + outgoing)
         gui.press("enter")
-        screen = wait("ack" + incoming, 90)
+        screen = wait("66" + incoming, 90)
         screen.save("04-peer-confirmed")
         stage = "pages"
         for index, name in enumerate(("通讯录", "会议", "文件", "设置", "消息"), 5):

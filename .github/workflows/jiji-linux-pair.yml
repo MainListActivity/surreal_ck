@@ -1,4 +1,4 @@
-name: Linux paired message check
+name: Linux paired delivery check
 on:
   push:
     branches: [qa/jiji-gui-1227]
