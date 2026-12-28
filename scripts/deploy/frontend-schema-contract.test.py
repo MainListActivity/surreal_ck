@@ -2,6 +2,9 @@
 import datetime as dt
 import importlib.util
 import json
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -112,6 +115,34 @@ class ContractTest(unittest.TestCase):
                       {"minimumWorkspaceSchemaVersion": None}, {"minimumWorkspaceSchemaVersion": "119"}]:
             with self.subTest(patch=patch), self.assertRaises(m.Refused):
                 m.verify_build(target, {**valid, **patch}, self.deployment)
+
+
+class PublishedArtifactTest(unittest.TestCase):
+    def invoke(self, runtime, minimum):
+        # The actual shell verifier is exercised with deterministic local
+        # transport and no networking; retries do not wait in the fixture.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "curl").write_text('#!/bin/sh\nprintf "%s" "$FIXTURE_RUNTIME"\n')
+            (folder / "sleep").write_text("#!/bin/sh\nexit 0\n")
+            for name in ("curl", "sleep"):
+                (folder / name).chmod(0o700)
+            env = {**os.environ, "PATH": str(folder) + os.pathsep + os.environ["PATH"],
+                   "FIXTURE_RUNTIME": json.dumps(runtime), "RELEASE_SHA": ContractTest.sha,
+                   "EXPECTED_DEPLOYMENT_ID": ContractTest.deployment,
+                   "EXPECTED_WEB_SCHEMA_MINIMUM": str(minimum)}
+            return subprocess.run(["bash", str(Path(__file__).with_name("verify-pages-release.sh"))],
+                                  env=env, capture_output=True, text=True).returncode
+
+    def test_actual_public_runtime_minimum_and_deployment(self):
+        base = {"sha": ContractTest.sha, "deploymentId": ContractTest.deployment}
+        self.assertEqual(self.invoke({**base, "minimumWorkspaceSchemaVersion": 119}, 119), 0)
+        self.assertEqual(self.invoke(base, 118), 0)
+        self.assertNotEqual(self.invoke(base, 119), 0)
+        self.assertNotEqual(self.invoke({**base, "minimumWorkspaceSchemaVersion": 118}, 118), 0)
+        self.assertNotEqual(self.invoke({**base, "minimumWorkspaceSchemaVersion": "119"}, 119), 0)
+        self.assertNotEqual(self.invoke({**base, "minimumWorkspaceSchemaVersion": 119, "deploymentId": "1234-1"}, 119), 0)
+        self.assertNotEqual(self.invoke({**base, "minimumWorkspaceSchemaVersion": 117}, 117), 0)
 
 
 class WorkflowContractTest(unittest.TestCase):

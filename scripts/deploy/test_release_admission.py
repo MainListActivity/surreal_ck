@@ -15,6 +15,7 @@ _schema_tests = importlib.util.module_from_spec(_schema_spec)
 _schema_spec.loader.exec_module(_schema_tests)
 FrontendSchemaContractTest = _schema_tests.ContractTest
 FrontendSchemaWorkflowContractTest = _schema_tests.WorkflowContractTest
+FrontendSchemaPublishedArtifactTest = _schema_tests.PublishedArtifactTest
 
 ROOT = Path(__file__).resolve().parents[2]
 WF = ROOT / ".github/workflows"

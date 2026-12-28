@@ -5,7 +5,7 @@ set -euo pipefail
 # The protected release workflows always supply the certified target's
 # declaration. The exact historical target has no field in its artifact.
 minimum=${EXPECTED_WEB_SCHEMA_MINIMUM:-}
-if [[ -n "$minimum" && ! "$minimum" =~ ^[1-9][0-9]*$ ]]; then
+if [[ -n "$minimum" ]] && { [[ ! "$minimum" =~ ^[1-9][0-9]{1,15}$ ]] || (( minimum < 118 )); }; then
   echo "::error::expected web schema minimum is invalid"
   exit 1
 fi

@@ -142,7 +142,7 @@ jobs:
           # Existing installed release and environment only. No staging, service
           # restart, migration, source transfer or catalog mutation is performed.
           if ! timeout --kill-after=5s 960s ssh -T -o BatchMode=yes -o ConnectTimeout=20 origin \
-            "cd /home/ubuntu/surreal_ck/current/server && bun run --env-file=/etc/surreal-ck/server.env src/db/workspace-frontend-readiness-cli.ts --sha '$RELEASE_SHA' --deployment-id '$DEPLOYMENT_ID' --minimum '$MINIMUM'" \
+            "root=\${ORIGIN_ROOT:-/home/ubuntu/surreal_ck}; env_file=\${ORIGIN_ENV_FILE:-/etc/surreal-ck/server.env}; bun_bin=\${ORIGIN_BUN_BIN:-\$HOME/.bun/bin/bun}; cd \"\$root/current/server\" && \"\$bun_bin\" run --env-file=\"\$env_file\" src/db/workspace-frontend-readiness-cli.ts --sha '$RELEASE_SHA' --deployment-id '$DEPLOYMENT_ID' --minimum '$MINIMUM'" \
             > "$raw" 2>/dev/null; then
             python3 scripts/deploy/frontend-schema-contract.py diagnostic-summary --repo . --sha "$RELEASE_SHA" --deployment-id "$DEPLOYMENT_ID" --receipt "$raw" 2>/dev/null || true
             echo '::error::actual workspace schema readback failed or needs operator review'
