@@ -55,3 +55,15 @@ describe("seedSystemAdmins", () => {
     expect(db.queries).toHaveLength(0);
   });
 });
+
+test("waiting origin verifies configured bootstrap rows without writing", async () => {
+  const { assertSystemAdminsReady } = await import("./system-admin-seed");
+  const db = new FakeDb();
+  let present = ["user-1", "user-2"];
+  db.query = async (sql, params) => { db.queries.push({ sql, params }); return [present]; };
+  const options = { subjectsCsv: "user-1,user-2", namespace: "synthetic" };
+  await assertSystemAdminsReady(db, options);
+  present = ["user-1"];
+  await expect(assertSystemAdminsReady(db, options)).rejects.toThrow("not ready");
+  expect(db.queries.every(({ sql }) => sql.startsWith("SELECT"))).toBeTrue();
+});

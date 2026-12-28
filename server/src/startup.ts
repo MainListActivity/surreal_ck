@@ -14,20 +14,22 @@ import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
 import { startPaddleRevokedRenewalWatch } from "./billing/paddle-revoked-renewal";
 import { startPaddlePeriodEndChangeLoop } from "./billing/paddle-period-end-change";
 import { startPaddleLicenseReminders } from "./delivery/license-reminders";
-import { checkRootConnection, closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withPinnedRootDatabaseSession, withRootDatabaseSessions } from "./db/root-connection";
+import { checkRootConnection, closeRootConnection, createRootSessionSource, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withPinnedRootDatabaseSession, withRootDatabaseSessions } from "./db/root-connection";
 import { closeStreamsForRestart } from "./stream-restart";
 import { flushSharedHttpLog } from "./middleware/logger";
 import { closeHealthProbe, initHealthProbe } from "./db/health-probe";
 import { ensureSystemSchema, type EnsureSystemSchemaOptions } from "./db/system-schema";
-import { withStartupMigrationLease, type StartupMigrationLease } from "./db/startup-migration-lease";
+import type { StartupMigrationLease } from "./db/startup-migration-lease";
+import { withStartupMigrationReadiness, startupMigrationBudget, startupMigrationProgressReader, StartupMigrationReadinessError } from "./db/startup-migration-readiness";
+import { closeRootSessionBounded } from "./db/root-session-pool";
 import { ensurePlatformContentSchema, type EnsurePlatformContentSchemaOptions } from "./content/schema";
 import { assertLegacyContentMigrated } from "./content/migrate-legacy";
 import { reconcileCitationResolutions } from "./content/citation-resolution";
 import { initContentPublisherSession, closeContentPublisherSession, contentPublisherQuery } from "./content/publisher-session";
 import { initContentProjectionSession, closeContentProjectionSession } from "./content/reader-session";
-import { defineContentReaderAccess } from "./content/reader-access";
-import { seedSystemAdmins } from "./db/system-admin-seed";
-import { seedPlatformOperators } from "./db/platform-operator-seed";
+import { assertContentReaderAccessReady, defineContentReaderAccess } from "./content/reader-access";
+import { assertSystemAdminsReady, seedSystemAdmins } from "./db/system-admin-seed";
+import { assertPlatformOperatorsReady, seedPlatformOperators } from "./db/platform-operator-seed";
 import { assertQuotaPlansReady, seedQuotaPlans } from "./db/quota-plan-seed";
 import { migrateAllWorkspaces } from "./db/migration-runner";
 import { retryAtomicConflict } from "./db/atomic-conflict-retry";
@@ -108,6 +110,8 @@ export type StartServerDeps = {
   seedPlatformOperators?: () => Promise<unknown>;
   seedQuotaPlans?: () => Promise<unknown>;
   migrateAllWorkspaces?: () => Promise<unknown>;
+  /** Test seam: drive the startup migration barrier with isolated dependencies. */
+  runStartupMigration?: (migrate: (lease?: StartupMigrationLease) => Promise<void>) => Promise<void>;
   createApp?: () => AppLike;
   serve?: (options: {
     hostname: string;
@@ -142,6 +146,7 @@ export type RunningServer = {
 };
 
 export async function startServer(deps: StartServerDeps = {}): Promise<RunningServer> {
+  const startupStartedAt = performance.now();
   const host = deps.host ?? env.HOST;
   const port = deps.port ?? env.PORT;
   const envName = deps.envName ?? env.NODE_ENV;
@@ -464,28 +469,66 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       await bootStep("workspace-migrations", migrateWorkspaces);
     };
     if (envName === "test") {
-      await migrate();
+      if (deps.runStartupMigration) await deps.runStartupMigration(migrate);
+      else await migrate();
     } else {
-      await withRootDatabaseSessions(async (get) => withStartupMigrationLease(
+      await withRootDatabaseSessions(async (get) => withStartupMigrationReadiness(
         await get("_system", env.SURREAL_NS),
         migrate,
-        async () => {
-          await bootStep("system-schema", async () => ensureSystemSchema(
-            await get("_system", env.SURREAL_NS), { readinessOnly: true },
-          ));
-          await bootStep("seed-plans-ready", () => assertQuotaPlansReady({ getDbSession: get }));
-          await bootStep("content-schema", () => ensurePlatformContentSchema(undefined, { readinessOnly: true }));
-          await bootStep("content-migrated", assertContentMigrated);
-          await bootStep("workspace-migrations", () => migrateAllWorkspaces(undefined, { readinessOnly: true }));
-          await bootStep("content-publisher", deps.initContentPublisherSession
-            ?? (() => initContentPublisherSession({ readinessOnly: true })));
-          await bootStep("content-projection", deps.initContentProjectionSession
-            ?? (() => initContentProjectionSession({ readinessOnly: true })));
+        async (signal) => {
+          const readinessStep = async (step: string, run: () => Promise<unknown>) => {
+            signal.throwIfAborted();
+            await bootStep(step, run);
+            signal.throwIfAborted();
+          };
+          try {
+            await readinessStep("system-schema", async () => ensureSystemSchema(
+              await get("_system", env.SURREAL_NS), { readinessOnly: true },
+            ));
+            await readinessStep("seed-admins-ready", async () => assertSystemAdminsReady(await get("_system", env.SURREAL_NS)));
+            await readinessStep("seed-operators-ready", async () => assertPlatformOperatorsReady(await get("_system", env.SURREAL_NS)));
+            await readinessStep("seed-plans-ready", () => assertQuotaPlansReady({ getDbSession: get }));
+            await readinessStep("content-schema", () => ensurePlatformContentSchema(undefined, { readinessOnly: true }));
+            await readinessStep("content-migrated", assertContentMigrated);
+            await readinessStep("content-reader-ready", async () => assertContentReaderAccessReady(
+              await get(env.CONTENT_DATABASE, env.SURREAL_NS),
+              { jwksUrl: env.OIDC_JWKS_URL, issuer: env.OIDC_ISSUER, audience: env.OIDC_AUDIENCE },
+            ));
+            await readinessStep("workspace-migrations", () => migrateAllWorkspaces(undefined, { readinessOnly: true }));
+            await readinessStep("content-publisher", deps.initContentPublisherSession
+              ?? (() => initContentPublisherSession({ readinessOnly: true })));
+            await readinessStep("content-projection", deps.initContentProjectionSession
+              ?? (() => initContentProjectionSession({ readinessOnly: true })));
+          } finally {
+            // Read-only operations may settle after the deadline. Never enter a
+            // subsequent step, and close any publisher/projection session opened
+            // late in this process rather than allowing a late readiness result.
+            if (signal.aborted) await Promise.allSettled([
+              (deps.closeContentPublisherSession ?? closeContentPublisherSession)(),
+              (deps.closeContentProjectionSession ?? closeContentProjectionSession)(),
+            ]);
+          }
+        },
+        {
+          ...startupMigrationBudget(startupStartedAt, selfHosted),
+          readProgress: startupMigrationProgressReader(
+            signal => createRootSessionSource().newSession(signal), env.SURREAL_NS, env.CONTENT_DATABASE, closeRootSessionBounded,
+          ),
         },
       ));
     }
   } catch (cause) {
     stopServerQuietly();
+    if (cause instanceof StartupMigrationReadinessError) {
+      console.error("[server] startup migration waiting failed", { reason: cause.reason, message: cause.message });
+      // The observer owns no migration lease. On failure close only this origin's
+      // startup sessions; do not clear another instance's lease or serve traffic.
+      await Promise.allSettled([
+        (deps.closeContentPublisherSession ?? closeContentPublisherSession)(),
+        (deps.closeContentProjectionSession ?? closeContentProjectionSession)(),
+        closeProbe(), closeRoot(),
+      ]);
+    }
     throw cause;
   }
 

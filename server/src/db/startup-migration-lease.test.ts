@@ -82,3 +82,16 @@ test("启动迁移进行中，后台重试跳过这一轮", async () => {
   }, async () => undefined);
   expect(ran).toBeFalse();
 });
+
+test("ordinary startup contender reaches the same 120-second lease deadline without clearing its holder", async () => {
+  const { db, state } = fakeLease();
+  state.owner = "startup-holder";
+  let at = 0;
+  let called = false;
+  await expect(withStartupMigrationLease(db, async () => { called = true; }, async () => { called = true; }, {
+    now: () => at, wait: async (ms) => { at += ms; },
+  })).rejects.toThrow("Startup migration lease is still held; check the executor before clearing it");
+  expect(at).toBe(120_000);
+  expect(called).toBeFalse();
+  expect(state.owner).toBe("startup-holder");
+});
