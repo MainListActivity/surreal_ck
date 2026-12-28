@@ -1,0 +1,102 @@
+name: Mac universal and Linux workspace delivery
+on:
+  push:
+    branches: [qa/jiji-gui-1227]
+    paths: ['.github/workflows/jiji-mac-pair.yml']
+env:
+  USE_RELAY: "1"
+permissions:
+  actions: read
+  contents: read
+concurrency: jiji-mac-pair
+jobs:
+  round:
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    outputs:
+      nonce: ${{ steps.nonce.outputs.id }}
+    steps:
+      - id: nonce
+        run: python3 -c 'import secrets; print("id="+"".join(secrets.choice("23456789") for _ in range(8)))' >> "$GITHUB_OUTPUT"
+  linux:
+    needs: round
+    if: ${{ !cancelled() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
+    runs-on: ubuntu-24.04
+    environment: jiji-gui-1227
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: 52230672337
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Prepare disposable desktops
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Run paired synthetic desktops
+        env:
+          ROUND: ${{ needs.round.outputs.nonce }}
+          QA_B: ${{ secrets.JIJI_QA_B }}
+        run: |
+          set -eu
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/peer.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA_B" > "$JIJI_FIXTURE_FILE"
+          unset QA_B
+          xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/native-client/qa-linux.sh b
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: paired-linux
+          retention-days: 1
+          path: evidence/
+
+  macos:
+    needs: round
+    if: ${{ !cancelled() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
+    runs-on: macos-15-intel
+    environment: jiji-gui-1227
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-macos
+          run-id: 52230672337
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Prepare isolated Apple desktop
+        run: |
+          brew install tesseract tesseract-lang
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Exercise universal DMG
+        env:
+          QA_A: ${{ secrets.JIJI_QA_A }}
+          ROUND: ${{ needs.round.outputs.nonce }}
+          JIJI_ISOLATED_RUNNER: '1'
+        run: |
+          set -eu
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA_A" > "$JIJI_FIXTURE_FILE"
+          unset QA_A
+          export JIJI_TEST_PROFILE="$RUNNER_TEMP/qa-browser"
+          "$RUNNER_TEMP/qa/bin/python" scripts/native-client/desktop-acceptance.py --source packages --role a --nonce "$ROUND" --sha256 81ef902ac02d4a6dd2ef1887bc5e20c7b3a0b7b60b72a745f7b91385a3a1a32f --evidence evidence/a
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: paired-macos
+          retention-days: 1
+          path: evidence/

@@ -497,8 +497,9 @@ def scenario(exe, account, profile):
             mac_authenticate(account)
             subprocess.run(["open",str(exe.parents[2])],check=True)
             time.sleep(3)
-            from AppKit import NSWorkspace
-            require(NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier()==proc.pid,"client focus")
+            import ApplicationServices as ax
+            status,app=ax.AXUIElementCopyAttributeValue(ax.AXUIElementCreateSystemWide(),"AXFocusedApplication",None)
+            require(status==0 and ax.AXUIElementGetPid(app,None)[1]==proc.pid,"client focus")
         else:
             with sync_playwright() as pw:
                 authenticate(pw, profile, account)
