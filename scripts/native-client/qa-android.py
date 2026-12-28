@@ -95,8 +95,10 @@ def find(name,labels,seconds):
     deadline=time.monotonic()+seconds
     while time.monotonic()<deadline:
         im=snap(name)
-        for mode in ("6","11"):
-            rows=subprocess.run(["tesseract",str(out/(name+".png")),"stdout","-l","chi_sim+eng","--psm",mode,"tsv"],capture_output=True,check=True)
+        for mode,scale in (("6",.65),("11",.65),("6",1),("11",.45)):
+            tmp=out.parent/"current.png"
+            im.resize((int(im.width*scale),int(im.height*scale))).save(tmp)
+            rows=subprocess.run(["tesseract",str(tmp),"stdout","-l","chi_sim+eng","--psm",mode,"tsv"],capture_output=True,check=True)
             groups={}
             for r in csv.DictReader(io.StringIO(rows.stdout.decode()),delimiter="\t",quoting=csv.QUOTE_NONE):
                 if r["level"]=="5":
@@ -108,7 +110,7 @@ def find(name,labels,seconds):
                     start=line.find(label)
                     if start>=0:
                         a,b=chars[start][1],chars[start+len(label)-1][1]
-                        return ((int(a["left"])+int(b["left"])+int(b["width"]))/2,int(a["top"])+int(a["height"])/2)
+                        return ((int(a["left"])+int(b["left"])+int(b["width"]))/(2*scale),(int(a["top"])+int(a["height"])/2)/scale)
         time.sleep(4)
     raise RuntimeError(name)
 nonce=os.environ['ROUND']
@@ -116,11 +118,12 @@ w,h=im.size
 tap(w*.78,h*.364)
 time.sleep(5)
 snap("04-workspace")
-tap(*find("04-workspace",["使用会议中继","会议中继"],25))
+assert (w,h)==(1080,2400)
+tap(w*.489,h*.206)
 time.sleep(4)
 snap("05-connected")
-tap(*find("06-invite",["查看邀请详情","邀请详情"],300))
-tap(*find("07-accept",["接受已选邀请","接受已选"],35))
+tap(*find("06-invite",["查看邀请详情","邀请详情","查看邀请"],300))
+tap(*find("07-accept",["接受已选邀请","接受已选","已选邀请"],35))
 time.sleep(12)
 tap(*find("08-composer",["输入消息","Enter"],40))
 sh("input","text","84"+nonce)

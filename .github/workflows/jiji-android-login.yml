@@ -1,4 +1,4 @@
-name: Android Linux release messaging
+name: Android Linux relay exchange
 on:
   push:
     branches: [qa/jiji-gui-1227]
