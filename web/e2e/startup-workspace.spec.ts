@@ -1987,9 +1987,9 @@ test.describe("workspace release continuity witnesses", () => {
     expect(data.result, name + " (" + lang + ")").toBe("PASS");
   }
 
-  async function enter(page: Page, context: BrowserContext, language: "zh" | "en", fixture: ReturnType<typeof workbookLifecycleFixture>) {
+  async function enter(page: Page, context: BrowserContext, language: "zh" | "en", fixture: ReturnType<typeof workbookLifecycleFixture>, releaseClock = true) {
     await context.addCookies([{ name: "mp_lang", value: language, url: "http://127.0.0.1:18817" }]);
-    await page.clock.install();
+    if (releaseClock) await page.clock.install();
     const release = await releases.install(page);
     await prepareSessionTab(page, "http://127.0.0.1:18817");
     await fixture.install(page);
@@ -2001,6 +2001,72 @@ test.describe("workspace release continuity witnesses", () => {
     // comparison is invalid, rather than automatically a product result.
     await expect.poll(() => release.runtimeReads.some(item => item.sha === OLD_RELEASE), { timeout: 10000 }).toBe(true);
     return release;
+  }
+
+  async function observedSameAccountLogin(tab: Page, lang: "zh" | "en", scenario: string) {
+    // Record only normal request phases, statuses and view classification:
+    // never OIDC query parameters, token bodies, or private paths.
+    const phase = (url: string) => {
+      const pathname = new URL(url).pathname;
+      switch (pathname) {
+        case "/idp/authorize": return "authorize";
+        case "/auth/callback": return "callback";
+        case "/auth/login": return "login";
+        case "/api/auth/token": return "token";
+        case "/api/session/startup-workspace": return "startup";
+        case "/": return "root";
+        default: return pathname.startsWith("/w/") ? "workspace" : pathname.startsWith("/assets/") ? "static" : "other";
+      }
+    };
+    const responsePhases: Array<{ step: string; status: number }> = [];
+    const navigationPhases: string[] = [];
+    const dialogTypes: string[] = [];
+    const failedRequestPhases: string[] = [];
+    let pageErrors = 0;
+    const observeRequestFailure = (request: import("@playwright/test").Request) => {
+      const step = phase(request.url());
+      if (step !== "other") failedRequestPhases.push(step);
+    };
+    const observePageError = () => { pageErrors++; };
+    const observeResponse = (response: import("@playwright/test").Response) => {
+      const step = phase(response.url());
+      if (step !== "other" && (step !== "static" || response.status() >= 400)) responsePhases.push({ step, status: response.status() });
+    };
+    const observeNavigation = (frame: import("@playwright/test").Frame) => {
+      if (frame === tab.mainFrame()) navigationPhases.push(phase(frame.url()));
+    };
+    const observeDialog = async (dialog: import("@playwright/test").Dialog) => {
+      dialogTypes.push(dialog.type());
+      // The user explicitly starts re-entry after the ended session and
+      // confirmed draft clearance. A native navigation confirmation is an
+      // ordinary browser action, not an identity shortcut.
+      if (dialog.type() === "beforeunload") await dialog.accept();
+      else await dialog.dismiss();
+    };
+    tab.on("response", observeResponse);
+    tab.on("framenavigated", observeNavigation);
+    tab.on("requestfailed", observeRequestFailure);
+    tab.on("pageerror", observePageError);
+    tab.on("dialog", observeDialog);
+    try {
+      await tab.getByRole("button", { name: lang === "en" ? "Sign in again" : "重新登录", exact: true }).click();
+      await expect(tab.locator(".workspace-shell")).toBeVisible({ timeout: 15000 });
+      console.log("runtime-release-relogin-step " + JSON.stringify({ lang, scenario, result: "PASS", responsePhases, navigationPhases, dialogTypes, failedRequestPhases, pageErrors }));
+    } catch (error) {
+      console.log("runtime-release-relogin-step " + JSON.stringify({ lang, scenario, result: "FAIL", responsePhases, navigationPhases, dialogTypes, failedRequestPhases, pageErrors,
+        currentPhase: phase(tab.url()), mountedBuild: await tab.locator("html").getAttribute("data-build-sha"), headings: await texts(tab.locator("main h1")),
+      }));
+      await test.info().attach("same-account-relogin-" + lang + "-" + scenario, { body: await tab.screenshot({ timeout: 5000,
+        mask: [tab.locator(".auth-panel input, input[type=password], input[type=url]")],
+      }), contentType: "image/png" });
+      throw error;
+    } finally {
+      tab.off("response", observeResponse);
+      tab.off("framenavigated", observeNavigation);
+      tab.off("requestfailed", observeRequestFailure);
+      tab.off("pageerror", observePageError);
+      tab.off("dialog", observeDialog);
+    }
   }
 
   for (const lang of ["zh", "en"] as const) {
@@ -2303,6 +2369,31 @@ test.describe("workspace release continuity witnesses", () => {
       } finally { fixture.releaseReadback(); await second.close(); }
     });
 
+    test(`ordinary session re-entry control without unfinished records ${lang}`, async ({ page, context, baseURL }) => {
+      const origin = baseURL!;
+      await context.addCookies([{ name: "mp_lang", value: lang, url: origin }]);
+      const second = await context.newPage();
+      try {
+        // The original normal startup fixture, real browser clock, no release
+        // switching and no unfinished rows. This isolates the ordinary login
+        // path from the new record-draft implementation.
+        for (const tab of [page, second]) {
+          await prepareSessionTab(tab, origin);
+          await sessionTabDatabase(tab);
+          await enterSessionTab(tab);
+        }
+        await page.bringToFront();
+        await page.getByRole("button", { name: lang === "en" ? "Sign out" : "切换账号", exact: true }).click();
+        const signInAgain = lang === "en" ? "Sign in again" : "重新登录";
+        await expect(second.getByRole("heading", { name: lang === "en" ? "Signed out in another tab" : "已在其他标签页退出", exact: true })).toBeVisible();
+        await expect(page.getByRole("button", { name: signInAgain, exact: true })).toBeVisible();
+        await second.bringToFront();
+        await prepareSessionTab(second, origin);
+        await observedSameAccountLogin(second, lang, "ordinary-control");
+        await expect(second.locator("button.workspace-name")).toHaveText(alpha.name);
+      } finally { await second.close(); }
+    });
+
     test(`release witness: normal session ending clears unfinished new records ${lang}`, async ({ page, context }) => {
       const fixture = workbookLifecycleFixture("confirmed", { draftColumns: true });
       // Count only the new record draft type and its virtual cell capture;
@@ -2316,8 +2407,10 @@ test.describe("workspace release continuity witnesses", () => {
         .filter((entry: {kind?: string; value?: {rowId?: string}}) => entry.kind === "grid-row" || (entry.kind === "grid-cell" && entry.value?.rowId?.startsWith("__draft:"))).length);
       const second = await context.newPage();
       try {
-        await enter(page, context, lang, fixture);
-        await enter(second, context, lang, fixture);
+        // This is ordinary sign-out and re-entry, not a timed release poll.
+        // Use actual browser time exactly like the original login regression.
+        await enter(page, context, lang, fixture, false);
+        await enter(second, context, lang, fixture, false);
         for (const tab of [page, second]) {
           await tab.bringToFront();
           await tab.getByRole("button", { name: lang === "zh" ? "添加新记录" : "Add new record", exact: true }).click();
@@ -2348,6 +2441,9 @@ test.describe("workspace release continuity witnesses", () => {
         await expect.poll(() => storedCount(page)).toBe(0);
         await expect.poll(() => storedCount(second)).toBe(0);
         const clearedBeforeLogin = { local: await storedCount(page), other: await storedCount(second) };
+        // Let the initiating sign-out finish its ordinary visible navigation
+        // before starting the next explicit login from the receiving page.
+        await expect(page.getByRole("button", { name: lang === "en" ? "Sign in again" : "重新登录", exact: true })).toBeVisible();
         // Same ordinary synthetic identity signs in again through the already
         // installed normal fixture. Clearing is proved before this sign-in.
         await second.bringToFront();
@@ -2356,21 +2452,9 @@ test.describe("workspace release continuity witnesses", () => {
         // as the existing explicit sign-in regression does. Do not modify any
         // browser session state or identity control to make this work.
         await prepareSessionTab(second, "http://127.0.0.1:18817");
-        const loginResponses: Array<{ step: string; status: number }> = [];
-        second.on("response", response => {
-          const path = new URL(response.url()).pathname;
-          const step = path === "/idp/authorize" ? "authorize" : path === "/api/auth/token" ? "token" : path === "/api/session/startup-workspace" ? "startup" : null;
-          if (step) loginResponses.push({ step, status: response.status() });
-        });
-        await second.getByRole("button", { name: lang === "en" ? "Sign in again" : "重新登录", exact: true }).click();
-        try { await expect(second.locator(".workspace-shell")).toBeVisible({ timeout: 15000 }); }
+        try { await observedSameAccountLogin(second, lang, "unfinished-records"); }
         catch (error) {
-          const authHeading = await texts(second.locator(".auth-panel h1"));
-          console.log("runtime-release-relogin-step " + JSON.stringify({ lang, action, before, clearedBeforeLogin,
-            responses: loginResponses, authHeading, writes: fixture.createRequests }));
-          await test.info().attach("same-account-relogin-" + lang, { body: await second.screenshot({ timeout: 5000,
-            mask: [second.locator(".auth-panel input, input[type=password], input[type=url]")],
-          }), contentType: "image/png" });
+          console.log("runtime-release-relogin-cleanup " + JSON.stringify({ lang, action, before, clearedBeforeLogin, writes: fixture.createRequests }));
           throw error;
         }
         await second.locator(".workbook-card .card-main").filter({ hasText: "Fixture lifecycle workbook" }).click();
