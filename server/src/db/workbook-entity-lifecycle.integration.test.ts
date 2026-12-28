@@ -341,6 +341,21 @@ localTest("119 resumes and replays over existing workbooks, preserving row histo
     expect(await f.query("SELECT VALUE verb FROM activity_event WHERE target = workbook:current ORDER BY verb;")).toEqual([["workbook.create", "workbook.rename", "workbook.restore", "workbook.trash"]]);
     expect(await f.query("SELECT VALUE value FROM ent_old_archive:existing;")).toEqual([["archive kept"]]);
 
+    // A workbook that was already archived on 118 is still archived after
+    // 119; normal recovery remains the only way to resume ordinary edits.
+    const priorArchiveSql = "SELECT * FROM ent_old_archive ORDER BY id; SELECT * FROM activity_event ORDER BY id;";
+    const priorArchive = JSON.stringify(await f.query(priorArchiveSql));
+    await expect(act(owner, "UPDATE ent_old_archive:existing SET value = 'fixture change';")).rejects.toThrow(/workbook:trash-read-only/);
+    expect(JSON.stringify(await f.query(priorArchiveSql))).toBe(priorArchive);
+    await act(owner, restore("already_archived"));
+    expect(await f.query("SELECT VALUE value FROM ent_old_archive:existing;")).toEqual([["archive kept"]]);
+    await act(participant, "UPDATE ent_old_archive:existing SET value = 'after ordinary restore';");
+    expect(await f.query("SELECT VALUE value FROM ent_old_archive:existing;")).toEqual([["after ordinary restore"]]);
+    expect(await f.query("SELECT VALUE verb FROM activity_event WHERE target = workbook:already_archived ORDER BY verb;"))
+      .toEqual([["workbook.create", "workbook.rename", "workbook.restore"]]);
+    expect(await f.query("SELECT verb, actor FROM activity_event WHERE target = ent_old_archive:existing AND verb = 'record.update';"))
+      .toEqual([[{ verb: "record.update", actor: new RecordId("user", "member") }]]);
+
     // Normal approved structure changes, using an inert synthetic intent from
     // an existing legitimate task author. No employee authentication is used.
     await f.query(`CREATE user:analyst CONTENT { subject: 'fixture-analyst', email: 'analyst@example.test', kind: 'virtual', is_admin: false, virtual_profile: { role_key: 'data-analyst', status: 'active' } };`);
@@ -368,12 +383,23 @@ localTest("119 resumes and replays over existing workbooks, preserving row histo
     await act(owner, restore("current", 4));
     expect((await proposal({ op: "define_field", table: "ent_office_fixture", field: "detail", type: "string" })).status).toBe("succeeded");
 
-    // Isolated forward-stop rehearsal; do not reserve or add a real migration
-    // number here. Previous lifecycle guards and new activity history remain.
-    await f.query("DEFINE FUNCTION OVERWRITE fn::workbook_entity_guard_enabled() -> bool { RETURN false; } PERMISSIONS NONE;");
+    // The reserved forward-stop version 120 is a disposable fixture script,
+    // not shipped in the migration directory or applied to any real workspace.
+    // Previous lifecycle guards and new activity history remain.
+    const beforeStop = JSON.stringify(await f.query(snapshotSql));
+    const stopRehearsal = { version: 120, name: "120-fixture-forward-stop.surql",
+      sql: "BEGIN TRANSACTION; DEFINE FUNCTION OVERWRITE fn::workbook_entity_guard_enabled() -> bool { RETURN false; } PERMISSIONS NONE; COMMIT TRANSACTION;" };
+    await f.apply(stopRehearsal);
+    await f.apply(stopRehearsal);
+    expect(await f.query("SELECT VALUE version FROM ONLY schema_version:current;")).toEqual([120]);
     expect(await f.query("RETURN fn::workbook_entity_guard_enabled();")).toEqual([false]);
+    expect(JSON.stringify(await f.query(snapshotSql))).toBe(beforeStop);
+    // Even a deliberate replay of the preceding definition cannot re-enable
+    // the forward setting; restore the test's version to 120 after rehearsal.
     await f.apply(migration!);
     expect(await f.query("RETURN fn::workbook_entity_guard_enabled();")).toEqual([false]);
+    await f.apply(stopRehearsal);
+    expect(await f.query("SELECT VALUE version FROM ONLY schema_version:current;")).toEqual([120]);
     await act(owner, "CREATE ent_current_fixture:after_stop SET code = 'after-stop', value = 'normal';");
     expect(await f.query("SELECT VALUE verb FROM activity_event WHERE target = ent_current_fixture:after_stop;")).toEqual([["record.create"]]);
     await act(owner, archive("legacy"));
@@ -499,7 +525,7 @@ function costProgress(stage: string, start: number, detail: Record<string, unkno
   }));
 }
 
-async function seedPerfFixture(candidate: boolean, arm: "left" | "right") {
+async function seedPerfFixture(candidate: boolean, arm: "left" | "right" | "control-a" | "control-b" | "candidate") {
   const phaseStart = performance.now();
   const version = candidate ? 119 : 118;
   costProgress("setup-start", phaseStart, { arm, version });
@@ -580,16 +606,19 @@ async function measureWrite(f: PerfFixture, session: Surreal, table: CostTable, 
 }
 
 type PairedSessions = readonly [Surreal[], Surreal[]];
-async function openPairedSessions(versions: readonly [PerfFixture, PerfFixture]): Promise<PairedSessions> {
-  return await Promise.all(versions.map(async f => Promise.all([
+async function openAlignedSessions(versions: readonly PerfFixture[]): Promise<Surreal[][]> {
+  return Promise.all(versions.map(async f => Promise.all([
     f.member("perf-owner", "admin"),
     ...Array.from({ length: 4 }, (_, i) => f.member(`perf-editor-${i}`, "participant")),
-  ]))) as [Surreal[], Surreal[]];
+  ])));
 }
-async function closePairedSessions(sessions: PairedSessions | undefined) {
+async function openPairedSessions(versions: readonly [PerfFixture, PerfFixture]): Promise<PairedSessions> {
+  return await openAlignedSessions(versions) as [Surreal[], Surreal[]];
+}
+async function closePairedSessions(sessions: readonly Surreal[][] | undefined) {
   if (sessions) await Promise.all(sessions.flat().map(session => session.close()));
 }
-function sessionAges(sessions: PairedSessions) {
+function sessionAges(sessions: readonly Surreal[][]) {
   const now = Date.now();
   const times = sessions.flat().map(session => sessionTiming.get(session)!);
   const ages = times.map(t => now - t.issuedMs);
@@ -808,3 +837,201 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
 // Opt-in only: full catalog initialization and all alternating samples
 // exceed fifteen minutes on the isolated TiKV fixture.
 }, 3_600_000);
+
+// The only predeclared three-arm end-to-end fallback. Both 118 arms are
+// independent controls; 119 is a separate fixture with identical data and
+// workload. Internal query duration is retained as a reference only.
+type TripleArm = 0 | 1 | 2;
+type TripleOrder = readonly [TripleArm, TripleArm, TripleArm];
+const triplePermutations: readonly TripleOrder[] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+const tripleRounds = 12, tripleSingles = 80, tripleBatches = 10, tripleBatchSize = 20;
+const triplePairs = [[0, 1, "B/A"], [0, 2, "C/A"], [1, 2, "C/B"]] as const;
+function tripleSchedule(round: number, offset: number) {
+  const cell = (round + offset) % 12;
+  return { order: triplePermutations[cell % 6],
+    modes: cell >= 6 ? ["batch", "single"] as const : ["single", "batch"] as const };
+}
+function tripleBlockOrder(order: TripleOrder, block: number): TripleOrder {
+  const index = block % 3;
+  return [order[index], order[(index + 1) % 3], order[(index + 2) % 3]];
+}
+const tripleConcurrencyOrders: readonly (readonly TripleOrder[])[] = [
+  [[0, 1, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]],
+  [[0, 2, 1], [1, 0, 2], [0, 1, 2], [1, 2, 0]],
+];
+test("ordinary triple write schedule balances every position and directed adjacency", () => {
+  for (const offset of [0, 1, 2, 3]) {
+    const cells = Array.from({ length: tripleRounds }, (_, round) => tripleSchedule(round, offset));
+    expect(new Set(cells.map(cell => `${cell.order.join("")}:${cell.modes[0]}`)).size).toBe(12);
+    for (const blocks of [8, 10]) {
+      const orders = cells.flatMap(cell => Array.from({ length: blocks }, (_, block) => tripleBlockOrder(cell.order, block)));
+      for (const arm of [0, 1, 2]) {
+        for (const position of [0, 1, 2]) expect(orders.filter(order => order[position] === arm)).toHaveLength(orders.length / 3);
+        for (const next of [0, 1, 2].filter(other => other !== arm)) {
+          const adjacent = orders.filter(order => order.indexOf(arm as TripleArm) + 1 === order.indexOf(next as TripleArm));
+          expect(adjacent).toHaveLength(orders.length / 3);
+        }
+      }
+    }
+  }
+  const orders = tripleConcurrencyOrders.flat();
+  for (const arm of [0, 1, 2]) {
+    const positions = [0, 1, 2].map(position => orders.filter(order => order[position] === arm).length);
+    expect(Math.max(...positions) - Math.min(...positions)).toBeLessThanOrEqual(1);
+  }
+});
+function tripleSummary(samples: readonly Observations[]) {
+  return triplePairs.map(([left, right, label]) => {
+    const b = samples[left], c = samples[right], baseline = percentile(b.ms, 0.5), candidate = percentile(c.ms, 0.5);
+    const baseInternal = percentile(b.internalMs, 0.5), candidateInternal = percentile(c.internalMs, 0.5);
+    return { comparison: label, p50IncreasePct: baseline > 0 ? (candidate / baseline - 1) * 100 : null,
+      internalReferenceP50IncreasePct: baseInternal > 0 && b.internalMs.length === b.ms.length && c.internalMs.length === c.ms.length
+        ? (candidateInternal / baseInternal - 1) * 100 : null };
+  });
+}
+const tripleEndpointTest = test.skipIf(!tiKv || process.env.RUN_LOCAL_WORKBOOK_ENTITY_COST !== "1" || process.env.LOCAL_WORKBOOK_ENTITY_COST_MODE !== "triple-endpoint");
+tripleEndpointTest("ordinary three-arm TiKV write comparison and concurrent editors", async () => {
+  const experimentStart = performance.now();
+  costProgress("triple-experiment-start", experimentStart, { mode: "triple-endpoint", rounds: tripleRounds,
+    arms: [118, 118, 119], design: "short-serial-triple-blocks", primary: "end-to-end", internal: "reference-only" });
+  const versions: PerfFixture[] = [];
+  let sessions: Surreal[][] | undefined;
+  try {
+    versions.push(await seedPerfFixture(false, "control-a"));
+    versions.push(await seedPerfFixture(false, "control-b"));
+    versions.push(await seedPerfFixture(true, "candidate"));
+    expect(versions.every(f => f.initialActivity === versions[0].initialActivity)).toBe(true);
+    const costs: Array<{ enough: boolean; failures: number }> = [];
+    const reports: Array<Record<string, unknown>> = [];
+    const concurrency: Array<Record<string, unknown>> = [];
+    const concurrencyChecks: boolean[] = [];
+    async function refresh() {
+      await closePairedSessions(sessions);
+      sessions = await openAlignedSessions(versions);
+      const ages = sessionAges(sessions);
+      costProgress("triple-sessions-ready", experimentStart, ages);
+      expect(ages.issueSkewMs).toBeLessThanOrEqual(10_000);
+      expect(ages.minRemainingMs).toBeGreaterThan(1_700_000);
+      return sessions;
+    }
+    let ordinal = 0;
+    for (const [tableIndex, table] of costTables.entries()) {
+      const tableClass = table === "ent_perf_legacy" ? "prior-106-guard" : "newer-table";
+      for (const actor of ["owner", "member"] as const) {
+        let aligned = await refresh();
+        const actorStart = performance.now();
+        const session = (arm: number) => aligned[arm][actor === "owner" ? 0 : 1];
+        const offset = ordinal++;
+        for (const arm of [0, 1, 2]) {
+          const f = versions[arm], warm = observations();
+          for (let i = 0; i < 10; i++) await measureWrite(f, session(arm), table, [i], i + 1, warm);
+          for (let i = 0; i < 3; i++) await measureWrite(f, session(arm), table,
+            Array.from({ length: tripleBatchSize }, (_, n) => (i * tripleBatchSize + n) % rowsPerCostTable), 100 + i, warm);
+          expect(warm.failures).toBe(0);
+        }
+        // Metric collection is outside the endpoint timer. It is only a
+        // reference, and a missing reference is never a successful metric
+        // sample. Every measured arm follows the same collection schedule.
+        let tracker: BatchMetricTracker | undefined;
+        const openReference = async () => {
+          try { tracker = await BatchMetricTracker.open(versions); }
+          catch {
+            tracker = undefined;
+            costProgress("triple-reference-unavailable", experimentStart, { tableClass, actor });
+          }
+        };
+        await openReference();
+        const whole = { single: versions.map(() => observations()), batch: versions.map(() => observations()) };
+        const perRound: Record<CostMode, Array<unknown>> = { single: [], batch: [] };
+        for (let round = 0; round < tripleRounds; round++) {
+          if (round === 4 || round === 8) {
+            aligned = await refresh(); // fixed, synchronous, outside timed writes
+            await openReference();
+          }
+          const { order, modes } = tripleSchedule(round, offset);
+          for (const mode of modes) {
+            const roundStart = performance.now();
+            costProgress("triple-round-start", experimentStart, { tableClass, actor, mode, round: round + 1 });
+            const samples = versions.map(() => observations());
+            const count = mode === "single" ? tripleSingles : tripleBatches;
+            const blockSize = mode === "single" ? 10 : 1;
+            for (let start = 0; start < count; start += blockSize) {
+              for (const arm of tripleBlockOrder(order, start / blockSize)) {
+                for (let i = start; i < start + blockSize; i++) {
+                  const ids = mode === "single" ? [(round * tripleSingles + i) % rowsPerCostTable]
+                    : Array.from({ length: tripleBatchSize }, (_, n) => ((round * tripleBatches + i) * tripleBatchSize + n) % rowsPerCostTable);
+                  await measureWrite(versions[arm], session(arm), table, ids, 1000 * (round + 1) + i + (mode === "batch" ? 500 : 0),
+                    samples[arm], tracker ? { tracker, arm } : undefined);
+                }
+              }
+            }
+            for (const arm of [0, 1, 2]) mergeSamples(whole[mode][arm], samples[arm]);
+            const paired = { round: round + 1, order, workloadFirst: modes[0], blockSize, blocksPerArm: count / blockSize,
+              arms: samples.map(summarize), samplesMs: samples.map(s => s.ms), internalSamplesMs: samples.map(s => s.internalMs) };
+            perRound[mode].push(paired);
+            costProgress("triple-round-complete", roundStart, { tableClass, actor, mode, ...paired });
+          }
+        }
+        for (const mode of ["single", "batch"] as const) {
+          const samples = whole[mode], needed = tripleRounds * (mode === "single" ? tripleSingles : tripleBatches);
+          const failures = samples.reduce((n, arm) => n + arm.failures, 0), enough = samples.every(arm => arm.ms.length === needed);
+          costs.push({ enough, failures });
+          const report = { table: tableClass, actor, mode, arms: samples.map(summarize), pairs: tripleSummary(samples),
+            needed, failures, enough, rounds: perRound[mode] };
+          reports.push(report);
+          costProgress("triple-cost-complete", actorStart, report);
+        }
+        costProgress("triple-actor-complete", actorStart, { tableClass, actor, ...sessionAges(aligned) });
+      }
+      const aligned = await refresh();
+      const totals = versions.map(() => observations());
+      const concurrencyRounds = [];
+      for (let round = 0; round < 4; round++) {
+        const roundStart = performance.now(), order = tripleConcurrencyOrders[tableIndex][round];
+        const observationsByArm = versions.map(() => observations());
+        for (const arm of order) {
+          const lanes = Array.from({ length: 4 }, () => observations());
+          await Promise.all(aligned[arm].slice(1).map(async (editor, lane) => {
+            for (let i = 0; i < 40; i++) {
+              await measureWrite(versions[arm], editor, table, [lane * 32 + i % 32], 10000 + round * 100 + i, lanes[lane]);
+            }
+          }));
+          for (const lane of lanes) mergeSamples(observationsByArm[arm], lane);
+          mergeSamples(totals[arm], observationsByArm[arm]);
+        }
+        const result = { round: round + 1, order, arms: observationsByArm.map(summarize) };
+        concurrencyRounds.push(result);
+        costProgress("triple-concurrency-round", roundStart, { tableClass, ...result });
+      }
+      const [a, b, c] = totals;
+      const validControl = concurrencyValid(a, b, 640);
+      const candidateNotWorse = concurrencyPassed(a, c, 640) && concurrencyPassed(b, c, 640);
+      concurrencyChecks.push(validControl && candidateNotWorse);
+      const report = { table: tableClass, arms: totals.map(summarize), validControl, candidateNotWorse, rounds: concurrencyRounds };
+      concurrency.push(report);
+      costProgress("triple-concurrency-complete", experimentStart, { ...report, ...sessionAges(aligned) });
+    }
+    console.log("WORKBOOK_LIFECYCLE_TRIPLE", JSON.stringify({ arms: [118, 118, 119], workbooks: 20, sheets: 200,
+      seededRows: 1246, rounds: tripleRounds, singles: tripleSingles, batches: tripleBatches, batchSize: tripleBatchSize,
+      costs: reports, concurrency, internalReferenceOnly: true, operatorDecisionRequired: true }));
+    for (const [arm, f] of versions.entries()) {
+      const [current] = await f.query("RETURN count(SELECT id FROM activity_event);");
+      const observed = Number(current) - f.initialActivity;
+      costProgress("triple-readback", experimentStart, { arm, expected: f.written, observed });
+      expect(observed).toBe(f.written);
+    }
+    for (const result of costs) { expect(result.enough).toBe(true); expect(result.failures).toBe(0); }
+    for (const passed of concurrencyChecks) expect(passed).toBe(true);
+    // Unqualified end-to-end cost estimates and their intervals are for the
+    // operator's decision. This functional assertion cannot authorize release.
+  } finally {
+    const cleanupStart = performance.now();
+    try { await closePairedSessions(sessions); }
+    finally {
+      const outcomes = await Promise.allSettled(versions.map(f => f.close()));
+      expect(outcomes.every(result => result.status === "fulfilled")).toBe(true);
+    }
+    costProgress("triple-cleanup-complete", cleanupStart);
+  }
+// Only this single explicit triple opt-in has a larger outer fixture budget.
+}, 10_800_000);
