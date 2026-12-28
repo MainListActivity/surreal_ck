@@ -1,4 +1,5 @@
 import { defineConfig, loadEnv, normalizePath, type Plugin } from "vite";
+import workspaceSchemaContract from "./workspace-schema-contract.json";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
@@ -271,7 +272,8 @@ export default defineConfig({
         const deploymentId = process.env.SCK_DEPLOYMENT_ID;
         this.emitFile({ type: "asset", fileName: "runtime-version.json", source: JSON.stringify(
           sha && /^[a-f0-9]{40}$/.test(sha) && deploymentId && /^[0-9]+-[0-9]+$/.test(deploymentId)
-            ? { sha, deploymentId } : { sha: null, deploymentId: null },
+            ? { sha, deploymentId, minimumWorkspaceSchemaVersion: workspaceSchemaContract.minimumWorkspaceSchemaVersion }
+            : { sha: null, deploymentId: null, minimumWorkspaceSchemaVersion: workspaceSchemaContract.minimumWorkspaceSchemaVersion },
         ) });
       },
     },
