@@ -1,4 +1,4 @@
-name: Reconnect and inspect the latest messages
+name: Verify explicit invitation acceptance on desktop
 on:
   push:
     branches: [qa/jiji-gui-1227]
