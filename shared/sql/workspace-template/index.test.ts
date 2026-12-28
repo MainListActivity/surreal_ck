@@ -528,7 +528,9 @@ describe("workspace template scripts", () => {
       expect(sql).toContain(`"${verb}"`);
     }
     expect(sql).toContain("DEFINE FUNCTION IF NOT EXISTS fn::workbook_entity_guard_enabled()");
-    expect(sql).toContain("SELECT VALUE workbook FROM sheet WHERE table_name = $table LIMIT 1");
+    expect(sql).toMatch(/SELECT VALUE \(SELECT id, lifecycle FROM ONLY \$parent\.workbook\)\s+FROM sheet WHERE table_name = \$table LIMIT 1/);
+    expect(sql).toContain('IF array::len($owners) = 0 OR $owners[0] = NONE { RETURN "unbound"; }');
+    expect(sql).not.toContain("FOR UPDATE");
     expect(sql).toContain('RETURN $state = "unbound"');
     expect(sql).toContain('THROW "workbook:trash-read-only"');
     expect(sql).toContain("DEFINE FIELD IF NOT EXISTS workbook_binding_unresolved");

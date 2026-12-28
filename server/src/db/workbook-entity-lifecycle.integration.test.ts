@@ -7,6 +7,7 @@ import { decideOfficeDdl, type DdlConnection, type DdlTransactionWriter } from "
 import { officeDdlFingerprint, type OfficeDdlChange } from "@surreal-ck/shared/office-ddl";
 import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
 import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
+import { countWorkbookLifecyclePreflight } from "../../../scripts/qa/workbook-lifecycle-preflight";
 
 const localTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
 const tiKv = process.env.RUN_LOCAL_WORKBOOK_ENTITY_TIKV === "1";
@@ -45,9 +46,14 @@ async function fixture() {
     const query = (sql: string, params?: Record<string, unknown>) => root!.query(sql, params).collect();
     const scripts = await loadTemplateScripts({ oidcJwksUrl: `${issuer}/jwks` });
     const apply = async (script: WorkspaceTemplateScript) => {
-      const materialized = await materializeWorkspaceMigrationSql({ query }, script);
-      await query(materialized);
-      if (script.version >= 2) await query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version });
+      try {
+        const materialized = await materializeWorkspaceMigrationSql({ query }, script);
+        await query(materialized);
+        if (script.version >= 2) await query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version });
+      } catch (error) {
+        console.log("WORKBOOK_FIXTURE_MIGRATION_FAILURE", JSON.stringify({ version: script.version, category: failureCategory(error) }));
+        throw error;
+      }
     };
     const member = async (sub: string, ac: "admin" | "participant", lifetimeSeconds = 1800) => {
       const session = new Surreal(); clients.push(session);
@@ -59,8 +65,67 @@ async function fixture() {
       sessionTiming.set(session, { issuedMs: issued * 1000, expiresMs: (issued + lifetimeSeconds) * 1000 });
       return session;
     };
-    return { query, scripts, apply, member, close };
+    return { query, scripts, apply, member, close, scope, http };
   } catch (cause) { await close(); throw cause; }
+}
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+type MetricSnapshot = { count: number; sum: number; successCount: number; successSum: number };
+async function readQueryBatchMetric(f: Fixture): Promise<MetricSnapshot | undefined> {
+  if (!tiKv || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(f.http ?? "")) return;
+  // This is the repository's disposable loopback fixture authentication,
+  // never a real account or production metrics connection.
+  const response = await fetch(`${f.http}/metrics`, {
+    headers: { Authorization: `Basic ${btoa("root:root")}` }, redirect: "error",
+  });
+  if (!response.ok) return;
+  const out = { count: 0, sum: 0, successCount: 0, successSum: 0 };
+  let seen = false;
+  const metrics = await response.text();
+  for (const line of metrics.split("\n")) {
+    const match = /^surrealdb_query_duration_seconds_(sum|count)\{([^}]*)\}\s+([0-9.eE+-]+)(?:\s+\d+)?$/u.exec(line);
+    if (!match) continue;
+    const [, kind, labels, raw] = match;
+    if (!labels.includes(`namespace="${f.scope.namespace}"`) || !labels.includes(`database="${f.scope.database}"`)) continue;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return;
+    seen = true;
+    if (kind === "count") out.count += value;
+    else out.sum += value;
+    if (labels.includes('outcome="success"')) {
+      if (kind === "count") out.successCount += value;
+      else out.successSum += value;
+    }
+  }
+  return seen ? out : undefined;
+}
+async function ordinaryMetricProbe(f: Fixture, session: Surreal, role: string, rows: RecordId[]) {
+  for (const mode of ["single", "batch"] as const) {
+    const before = await readQueryBatchMetric(f);
+    const quiet = await readQueryBatchMetric(f);
+    const start = performance.now();
+    const responses = mode === "single"
+      ? await session.query("UPDATE $row SET value = value + 1 RETURN AFTER;", { row: rows[0] }).responses()
+      : await session.query("BEGIN TRANSACTION; UPDATE ent_current_fixture SET value = value + 1 WHERE id INSIDE $rows RETURN AFTER; COMMIT TRANSACTION;", { rows }).responses();
+    const endToEndMs = performance.now() - start;
+    const after = await readQueryBatchMetric(f);
+    expect(responses.every(result => result.success)).toBe(true);
+    expect(responses.reduce((total, result) => total + (result.success && Array.isArray(result.result) ? result.result.length : 0), 0))
+      .toBe(mode === "single" ? 1 : 20);
+    const delta = quiet && after ? {
+      count: after.count - quiet.count, durationMs: (after.sum - quiet.sum) * 1000,
+      successCount: after.successCount - quiet.successCount, successDurationMs: (after.successSum - quiet.successSum) * 1000,
+    } : undefined;
+    console.log("WORKBOOK_METRIC_AVAILABILITY", JSON.stringify({ role, mode, endToEndMs,
+      quiet: before && quiet ? { count: quiet.count - before.count, sum: quiet.sum - before.sum } : null,
+      batch: delta ?? null, responseSlots: responses.map(result => ({
+        success: result.success, durationNs: result.stats?.duration.nanoseconds.toString() ?? null,
+        scanned: result.stats?.recordsScanned ?? null, received: result.stats?.recordsReceived ?? null,
+      })),
+    }));
+    const [values] = await f.query("SELECT VALUE value FROM ent_current_fixture WHERE id INSIDE $rows;", { rows: mode === "single" ? [rows[0]] : rows });
+    expect(Array.isArray(values) && values.length === (mode === "single" ? 1 : 20)).toBe(true);
+  }
 }
 
 // Previous standard generated event in an isolated pre-119 workspace fixture.
@@ -104,6 +169,7 @@ localTest("119 resumes and replays over existing workbooks, preserving row histo
   const f = await fixture();
   try {
     for (const script of f.scripts.filter(s => s.version < 106)) await f.apply(script);
+    console.log("WORKBOOK_LIFECYCLE_PHASE", "pre106-ready");
     await f.query(`CREATE user:owner CONTENT { subject: 'fixture-owner', email: 'owner@example.test', kind: 'human', is_admin: true };
       CREATE user:member CONTENT { subject: 'fixture-member', email: 'member@example.test', kind: 'human', is_admin: false };
       CREATE workbook:legacy SET name = 'Existing workbook';
@@ -111,7 +177,9 @@ localTest("119 resumes and replays over existing workbooks, preserving row histo
       ${previousActivity("ent_legacy_fixture")}
       CREATE sheet:legacy SET workbook = workbook:legacy, table_name = 'ent_legacy_fixture', label = 'Existing table';
       CREATE ent_legacy_fixture:existing SET value = 'existing';`);
+    console.log("WORKBOOK_LIFECYCLE_PHASE", "legacy-data-ready");
     for (const script of f.scripts.filter(s => s.version >= 106 && s.version <= 118)) await f.apply(script);
+    console.log("WORKBOOK_LIFECYCLE_PHASE", "schema-118-ready");
     await f.query(`CREATE workbook:current SET name = 'Current workbook';
       CREATE workbook:already_archived SET name = 'Old archive';
       DEFINE TABLE ent_current_fixture SCHEMALESS ${buildEntityTableMemberPermissions("ent_current_fixture")};
@@ -131,6 +199,37 @@ localTest("119 resumes and replays over existing workbooks, preserving row histo
       DEFINE TABLE ent_missing_owner_fixture SCHEMALESS ${ENTITY_TABLE_MEMBER_PERMISSIONS};
       ${previousActivity("ent_missing_owner_fixture")}
       CREATE sheet:missing_owner SET workbook = workbook:missing, table_name = 'ent_missing_owner_fixture', label = 'Old binding';`);
+    console.log("WORKBOOK_LIFECYCLE_PHASE", "existing-data-ready");
+    // Read-only audit counts real reference targets, not their display form.
+    await f.query(`CREATE sheet:missing_physical SET workbook = workbook:current,
+      table_name = 'ent_absent_fixture', label = 'Missing physical table';`);
+    const auditSnapshotSql = "SELECT * FROM workbook ORDER BY id; SELECT * FROM sheet ORDER BY id; SELECT * FROM activity_event ORDER BY id;";
+    const auditSnapshot = JSON.stringify(await f.query(auditSnapshotSql));
+    const preflight = await countWorkbookLifecyclePreflight(f.query);
+    expect(JSON.stringify(await f.query(auditSnapshotSql))).toBe(auditSnapshot);
+    expect(preflight).toMatchObject({
+      schema_version: 118, registered_sheets: 5, missing_physical: 1, missing_workbook: 1,
+      valid_bindings: 3, archived_bindings: 1, static_unbound_tables: 2,
+      unsafeRegistered: 0, namedUnregistered: 1, legacyUnregistered: 1, customDynamic: 0,
+    });
+    expect(preflight).toMatchObject({ fixed_event_status: { workbook: "match", roster: "match", ledger: "match" } });
+    console.log("WORKBOOK_LIFECYCLE_PREFLIGHT", JSON.stringify(preflight));
+    const referenceSql = await Bun.file(new URL("../../../scripts/qa/workbook-lifecycle-preflight.surql", import.meta.url)).text();
+    // A different reference definition must be reported, not silently matched.
+    // Change only the comparison literal in this test, never a database event.
+    const differentReference = referenceSql.replace("DEFINE EVENT workbook_activity ON workbook WHEN", "DEFINE EVENT reference_example ON workbook WHEN");
+    expect(differentReference).not.toBe(referenceSql);
+    expect((await f.query(differentReference)).at(-1)).toMatchObject({
+      fixed_event_status: { workbook: "different", roster: "match", ledger: "match" },
+    });
+    expect(JSON.stringify(await f.query(auditSnapshotSql))).toBe(auditSnapshot);
+
+    // A normal isolated custom metadata definition is counted, not replaced.
+    await f.query(`DEFINE TABLE ent_custom_fixture SCHEMALESS;
+      DEFINE EVENT record_activity ON TABLE ent_custom_fixture WHEN $event = "CREATE" THEN { RETURN NONE; };`);
+    expect(await countWorkbookLifecyclePreflight(f.query)).toMatchObject({ customDynamic: 1 });
+    await f.query("REMOVE TABLE ent_custom_fixture;");
+    expect(await countWorkbookLifecyclePreflight(f.query)).toEqual(preflight);
     const snapshotSql = `SELECT * FROM workbook ORDER BY id; SELECT * FROM sheet ORDER BY id;
       SELECT * FROM ent_legacy_fixture ORDER BY id; SELECT * FROM ent_current_fixture ORDER BY id;
       SELECT * FROM ent_old_archive ORDER BY id; SELECT * FROM activity_event ORDER BY id;`;
@@ -150,8 +249,10 @@ localTest("119 resumes and replays over existing workbooks, preserving row histo
     expect(await f.query("SELECT VALUE version FROM ONLY schema_version:current;")).toEqual([119]);
     expect(JSON.stringify(await f.query(snapshotSql))).toBe(snapshot);
     // Binding inspection is read-only, including all three legal legacy cases.
-    const [bindings] = await f.query(`RETURN [fn::workbook_entity_binding_state('ent_unbound_fixture'), fn::workbook_entity_binding_state('legacy_unbound_fixture'), fn::workbook_entity_binding_state('ent_missing_owner_fixture')];`);
-    expect(bindings).toEqual(["unbound", "unbound", "unbound"]);
+    const [bindings] = await f.query(`RETURN [fn::workbook_entity_binding_state('ent_unbound_fixture'), fn::workbook_entity_binding_state('legacy_unbound_fixture'),
+      fn::workbook_entity_binding_state('ent_missing_owner_fixture'), fn::workbook_entity_binding_state('ent_legacy_fixture'),
+      fn::workbook_entity_binding_state('ent_current_fixture'), fn::workbook_entity_binding_state('ent_old_archive')];`);
+    expect(bindings).toEqual(["unbound", "unbound", "unbound", "active", "active", "trash"]);
 
     const owner = await f.member("fixture-owner", "admin");
     const participant = await f.member("fixture-member", "participant");
@@ -228,6 +329,30 @@ localTest("119 resumes and replays over existing workbooks, preserving row histo
     await act(owner, archive("legacy"));
     await expect(act(owner, "UPDATE ent_legacy_fixture:existing SET value = 'changed';")).rejects.toThrow(/workbook:trash-read-only/);
     expect(await f.query("SELECT VALUE value FROM ent_legacy_fixture:existing;")).toEqual([["existing"]]);
+  } finally { await f.close(); }
+}, 180_000);
+
+const metricAvailabilityTest = test.skipIf(!tiKv || process.env.LOCAL_WORKBOOK_ENTITY_METRIC_PROBE !== "1");
+metricAvailabilityTest("ordinary write query timing is observable on the local fixture", async () => {
+  const f = await fixture();
+  try {
+    for (const script of f.scripts.filter(s => s.version <= 118)) await f.apply(script);
+    console.log("WORKBOOK_METRIC_PROBE_PHASE", "schema-118-ready");
+    await f.query(`CREATE user:owner CONTENT { subject: 'fixture-owner', email: 'owner@example.test', kind: 'human', is_admin: true };
+      CREATE user:member CONTENT { subject: 'fixture-member', email: 'member@example.test', kind: 'human', is_admin: false };
+      CREATE workbook:metric SET name = 'Ordinary metric fixture';
+      DEFINE TABLE ent_current_fixture SCHEMALESS ${buildEntityTableMemberPermissions("ent_current_fixture")};
+      ${previousActivity("ent_current_fixture")}
+      CREATE sheet:metric SET workbook = workbook:metric, table_name = 'ent_current_fixture', label = 'Metric table';`);
+    const metricRows = Array.from({ length: 20 }, (_, index) => new RecordId("ent_current_fixture", `metric_${index}`));
+    await f.query(`BEGIN TRANSACTION; ${Array.from({ length: 20 }, (_, index) => `CREATE ent_current_fixture:metric_${index} SET value = 0;`).join("\n")} COMMIT TRANSACTION;`);
+    console.log("WORKBOOK_METRIC_PROBE_PHASE", "ordinary-data-ready");
+    for (const role of ["admin", "participant"] as const) {
+      const session = await f.member(role === "admin" ? "fixture-owner" : "fixture-member", role);
+      await ordinaryMetricProbe(f, session, role, metricRows);
+    }
+    const [values] = await f.query("SELECT VALUE value FROM ent_current_fixture ORDER BY value;");
+    expect(values).toEqual([...Array.from({ length: 19 }, () => 2), 4]);
   } finally { await f.close(); }
 }, 180_000);
 

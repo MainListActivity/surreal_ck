@@ -7,12 +7,13 @@ DEFINE FUNCTION IF NOT EXISTS fn::workbook_entity_guard_enabled() -> bool {
 } PERMISSIONS NONE;
 
 DEFINE FUNCTION OVERWRITE fn::workbook_entity_binding_state($table: string) -> string {
-  LET $binding = SELECT VALUE workbook FROM sheet WHERE table_name = $table LIMIT 1;
-  IF array::len($binding) = 0 OR $binding[0] = NONE { RETURN "unbound"; };
-  LET $workbook = $binding[0];
-  LET $owner = SELECT id, lifecycle FROM ONLY $workbook;
-  IF $owner = NONE { RETURN "unbound"; };
-  RETURN IF $owner.lifecycle = "trash" { "trash" } ELSE { "active" };
+  -- Resolve the actual linked record and its minimal state in the same
+  -- indexed projection. An absent sheet and an absent workbook stay
+  -- distinguishable from a valid archived workbook; no metadata is written.
+  LET $owners = SELECT VALUE (SELECT id, lifecycle FROM ONLY $parent.workbook)
+    FROM sheet WHERE table_name = $table LIMIT 1;
+  IF array::len($owners) = 0 OR $owners[0] = NONE { RETURN "unbound"; };
+  RETURN IF $owners[0].lifecycle = "trash" { "trash" } ELSE { "active" };
 } PERMISSIONS NONE;
 
 DEFINE FUNCTION OVERWRITE fn::workbook_entity_write_unbound($table: string) -> bool {
