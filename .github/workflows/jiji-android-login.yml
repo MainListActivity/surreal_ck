@@ -1,0 +1,70 @@
+name: Android browser sign-in
+on:
+  push:
+    branches: [qa/jiji-gui-1227]
+    paths: ['.github/workflows/jiji-android-login.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    environment: jiji-gui-1227
+    if: github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '18015795571'
+          merge-multiple: true
+          run-id: 52205586926
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify original APK and live association
+        run: |
+          echo '3e8f1f5ef27e2fb244a933cb3a24994a341e83f6735715ba596dd6cbcb6c36c8  candidate/Jiji-android.apk' | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.1"
+          test -x "$tools/apksigner" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.1'
+          python3 scripts/native-client/app-links.py --apksigner "$tools/apksigner" --verify-apk candidate/Jiji-android.apk
+          # Keep issuer binding mandatory. Query the verifier used by Google Android devices.
+          curl -fsS --retry 3 --max-time 30 -G https://digitalassetlinks.googleapis.com/v1/statements:list \
+            --data-urlencode source.web.site=https://l.maplayer.top \
+            --data-urlencode relation=delegate_permission/common.handle_all_urls > dal.json
+          python3 - <<'PYDAL'
+          import json
+          expected = json.load(open("web/public/.well-known/assetlinks.json"))[0]["target"]
+          for row in json.load(open("dal.json"))["statements"]:
+              target = row["target"].get("androidApp", {})
+              if (row["source"]["web"]["site"].rstrip(".") == "https://l.maplayer.top"
+                      and row["relation"] == "delegate_permission/common.handle_all_urls"
+                      and target.get("packageName") == expected["package_name"]
+                      and target["certificate"]["sha256Fingerprint"] == expected["sha256_cert_fingerprints"][0]):
+                  print("Google DAL package and certificate match")
+                  break
+          else:
+              raise SystemExit("No matching Google DAL statement")
+          PYDAL
+      - name: Verify signed app and callback without approving domains manually
+        env:
+          QA_B: ${{ secrets.JIJI_QA_B }}
+          ANDROID_SMOKE_PROFILE: google-api35
+          JIJI_VERIFY_LINK: '1'
+        run: |
+          # Ephemeral hosted VM. Grant only this job user and restore on exit.
+          python3 -m pip install -q playwright==1.56.0 Pillow==11.3.0
+          test -c /dev/kvm
+          if ! command -v setfacl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y acl; fi
+          getfacl --absolute-names /dev/kvm > "$RUNNER_TEMP/kvm.before"
+          trap 'sudo setfacl --restore="$RUNNER_TEMP/kvm.before"' EXIT
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -w /dev/kvm
+          cmd=(bash scripts/native-client/android-install-smoke.sh candidate/Jiji-android.apk "$RUNNER_TEMP/check")
+          "${cmd[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-login
+          path: ${{ runner.temp }}/accepted/*.png

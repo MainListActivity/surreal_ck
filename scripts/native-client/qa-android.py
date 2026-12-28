@@ -1,0 +1,82 @@
+import io,json,os,re,subprocess,sys,time
+from pathlib import Path
+from urllib.parse import urlsplit
+from xml.etree import ElementTree
+from PIL import Image
+from playwright.sync_api import sync_playwright
+
+acct=json.loads(os.environ.pop("QA_B"))
+assert acct["email"]=="qa-jiji-real-1227-b@qa.maplayer.top"
+out=Path(os.environ["RUNNER_TEMP"])/"accepted"
+out.mkdir()
+pkg="top.maplayer.collaboration"
+def adb(*args):
+    return subprocess.run(["adb",*args],capture_output=True,timeout=25,check=True).stdout
+def sh(*args):
+    return adb("shell",*args).decode(errors="replace")
+def focused():
+    return next((l for l in sh("dumpsys","window").splitlines() if "mCurrentFocus=" in l),"")
+def snap(name):
+    assert pkg in focused()
+    data=adb("exec-out","screencap","-p")
+    assert pkg in focused()
+    (out/(name+".png")).write_bytes(data)
+    return Image.open(io.BytesIO(data)).convert("RGB")
+stage="chrome"
+try:
+    assert "package:" in sh("pm","path","com.android.chrome")
+    sh("am","start","-W","-a","android.intent.action.VIEW","-d","about:blank","-p","com.android.chrome")
+    for _ in range(7):
+        time.sleep(3)
+        sh("uiautomator","dump","/sdcard/first.xml")
+        root=ElementTree.fromstring(sh("cat","/sdcard/first.xml"))
+        ids=[n.get("resource-id","").split("/")[-1] for n in root.iter("node")]
+        print("Chrome first run",ids[:12],flush=True)
+        if "url_bar" in ids and "terms_accept" not in ids: break
+        for n in root.iter("node"):
+            if n.get("resource-id","").split("/")[-1] in ("terms_accept","signin_fre_dismiss_button","negative_button","dismiss_button","ack_button","button_secondary","permission_deny_button") or n.get("text","") in ("Use without an account","No thanks","Got it","Skip","Not now"):
+                x,y,X,Y=map(int,re.findall(r"\d+",n.get("bounds")))
+                sh("input","tap",str((x+X)//2),str((y+Y)//2))
+                break
+    stage="launch"
+    sh("am","start","-W","-n",pkg+"/com.longbridge.nsh.AppActivity")
+    time.sleep(4)
+    im=snap("01-start")
+    pts=[(x,y) for y in range(im.height//6,im.height//2,3) for x in range(0,im.width//2,3) if im.getpixel((x,y))[0]>240 and 190<im.getpixel((x,y))[1]<235 and im.getpixel((x,y))[2]<105]
+    assert len(pts)>50
+    adb("logcat","-c")
+    sh("input","tap",*(str(sum(a)//len(a)) for a in zip(*pts)))
+    time.sleep(8)
+    stage="login-page"
+    print("Chrome foreground","com.android.chrome" in focused(),flush=True)
+    if pkg in focused(): snap("02-browser-failure")
+    adb("forward","tcp:9222","localabstract:chrome_devtools_remote")
+    with sync_playwright() as pw:
+        browser=pw.chromium.connect_over_cdp("http://127.0.0.1:9222",timeout=20000)
+        def trusted(p):
+            u=urlsplit(p.url)
+            return (u.scheme,u.netloc,u.path)==("https","auth.maplayer.top","/login/ck")
+        pages=[p for c in browser.contexts for p in c.pages if trusted(p)]
+        assert len(pages)==1
+        page=pages[0]
+        stage="form"
+        for selector,key in [('input[autocomplete=username]:visible','email'),('input[type=password]:visible','pass')]:
+            assert trusted(page)
+            page.locator(selector).fill(acct[key])
+        assert trusted(page)
+        try: page.locator('button[type=submit]:visible').click(timeout=12000)
+        except Exception: pass
+        stage="return"
+        for _ in range(30):
+            time.sleep(2)
+            if pkg in focused(): break
+        logs=adb("logcat","-d","-s","ActivityTaskManager:I")
+        seen=any(b"AuthCallbackActivity" in l and b"START" in l for l in logs.splitlines())
+        print("OS routed browser callback",seen,"client foreground",pkg in focused(),flush=True)
+        if pkg in focused():
+            time.sleep(7)
+            snap("03-after-login")
+        assert seen and pkg in focused()
+except Exception as exc:
+    print("Stopped at",stage,type(exc).__name__)
+    sys.exit(1)
