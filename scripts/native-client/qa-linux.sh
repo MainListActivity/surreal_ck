@@ -41,6 +41,9 @@ printf '[Default Applications]\nx-scheme-handler/https=qa.desktop\n' > "$XDG_CON
 cat > "$HOME/qa-browser" <<'END'
 #!/bin/bash
 set -eu
+if [[ "$1" == https://o.maplayer.top/t/ck/logout ]]; then
+  exec google-chrome --user-data-dir="$JIJI_TEST_PROFILE" --no-first-run --start-minimized "$1" >/dev/null 2>&1
+fi
 [[ "$1" == https://o.maplayer.top/* ]] || exit 1
 printf '%s\n' "$1" > "$HOME/launch.fifo"
 END

@@ -91,6 +91,7 @@ class Screen:
         if stage == "exchange":
             original=original.convert("L").point(lambda v:255 if v>204 else 0)
         original.resize((self.image.width*2, self.image.height*2)).save(buf, format="PNG")
+        self.extra=[]
         self.scale /= 2
         self.lines = self.recognize(buf, "11")
         self.block = self.recognize(buf, "6") if stage not in ("login", "open-system-browser") else {}
@@ -141,6 +142,20 @@ class Screen:
             if hits:
                 yield from hits
                 return
+
+        if stage in ("invite","workspace","pages","logout","exchange"):
+            if not self.extra:
+                buf=io.BytesIO()
+                orig=self.image.convert("L")
+                if stage!="exchange":
+                    orig=orig.point(lambda v:255 if v>204 else 0)
+                orig.resize((orig.width*2,orig.height*2)).save(buf,format="PNG")
+                self.extra=[self.recognize(buf,m) for m in ("6","11")]
+            for table in self.extra:
+                hits=list(self.find_in(table,label))
+                if hits:
+                    yield from hits
+                    return
 
     def find_in(self, table, label):
         for words in table.values():
@@ -494,6 +509,11 @@ def scenario(exe, account, profile):
         stage = "logout"
         wait("吉吉客户端合成测试a").click("吉吉客户端合成测试a")
         wait("退出登录").click("退出登录")
+        time.sleep(3)
+        if PLATFORM=="windows":
+            window.set_focus()
+        elif PLATFORM=="macos":
+            subprocess.run(["open",str(exe.parents[2])],check=True)
         wait(LOGIN).save("10-logout")
         gui.hotkey("command", "q") if PLATFORM == "macos" else gui.hotkey("alt", "f4")
         proc.wait(timeout=20)

@@ -1,4 +1,4 @@
-name: Windows and Linux message check
+name: Windows and Linux paired workspace
 on:
   push:
     branches: [qa/jiji-gui-1227]
