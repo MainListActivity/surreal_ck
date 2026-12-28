@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { expect, test, type BrowserContext, type CDPSession, type Page, type Route, type WebSocketRoute } from "@playwright/test";
 import { CborCodec, RecordId, Uuid } from "surrealdb";
+import { buildRuntimeReleases, chooseReleaseRefresh, detectPublishedRelease, OLD_RELEASE, NEW_RELEASE, type RuntimeReleases } from "./runtime-release-fixture";
 
 // Only browser fixtures on loopback. The routing test does not use a real identity, token or API.
 const jwt = (claims: Record<string, unknown>) => [
@@ -1623,7 +1624,7 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
 
 // Normal lifecycle transitions in a shared, isolated browser fixture. The
 // database model only contains one synthetic workbook and one synthetic row.
-function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed", options: { workbookId?: RecordId; holdLifecycle?: boolean; initialLifecycle?: "active" | "trash" } = {}) {
+function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed", options: { workbookId?: RecordId; holdLifecycle?: boolean; initialLifecycle?: "active" | "trash"; draftColumns?: boolean } = {}) {
   const codec = new CborCodec({});
   const workbook = options.workbookId ?? new RecordId("workbook", "fixture_lifecycle");
   const sheet = new RecordId("sheet", "fixture_lifecycle");
@@ -1632,6 +1633,8 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
   let revision = lifecycle === "trash" ? 1 : 0;
   let transitions = 0;
   let rowValue = "Synthetic unchanged";
+  const createdRows: Array<Record<string, unknown> & { id: RecordId }> = [];
+  let createRequests = 0;
   let editRequests = 0;
   let readbacks = 0;
   const acknowledgeReadback = barrier();
@@ -1640,7 +1643,17 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
   let lifecycleReads = 0;
   const subscribers = new Map<WebSocketRoute, Uuid>();
   const record = () => ({ id: workbook, name: "Fixture lifecycle workbook", lifecycle, lifecycle_revision: revision });
-  const dataTable = { id: sheet, workbook, label: "Fixture sheet", table_name: "ent_fixture_lifecycle", column_defs: [{ key: "name", label: "Fixture name", field_type: "text", required: true }] };
+  const dataTable = { id: sheet, workbook, label: "Fixture sheet", table_name: "ent_fixture_lifecycle", column_defs: [
+    { key: "name", label: "Fixture name", field_type: "text", required: true },
+    ...(options.draftColumns ? [
+      { key: "note", label: "Fixture note", field_type: "text", required: true },
+      { key: "final", label: "Fixture final", field_type: "text", required: true },
+    ] : []),
+  ] };
+  const modelRows = () => [
+    { id: row, name: rowValue, ...(options.draftColumns ? { note: "Existing note", final: "Existing final" } : {}) },
+    ...createdRows,
+  ];
 
   function publish() {
     for (const [socket, liveId] of subscribers) {
@@ -1662,7 +1675,16 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
         else if (rpc.method === "live" || rpc.method === "attach") result = new Uuid(randomUUID());
         else if (rpc.method === "query" || rpc.method === "query_stream") {
           let rows: unknown = [];
-          if (/^\s*LIVE SELECT/iu.test(sql)) {
+          if (options.draftColumns && /^\s*CREATE\s+(?:ONLY\s+)?[^;]+\s+CONTENT\s+/iu.test(sql)) {
+            const target = Object.values(bindings).find(value => value instanceof RecordId && value.table.name === "ent_fixture_lifecycle") as RecordId | undefined;
+            const value = Object.values(bindings).find((value): value is Record<string, unknown> =>
+              !!value && typeof value === "object" && "name" in value && "note" in value && "final" in value);
+            if (!target || !value) throw new Error("Isolated row create query shape was not recognized");
+            createRequests++;
+            const record = { id: target, name: value.name, note: value.note, final: value.final };
+            createdRows.push(record);
+            rows = /CREATE\s+ONLY/iu.test(sql) ? record : [record];
+          } else if (/^\s*LIVE SELECT/iu.test(sql)) {
             const liveId = new Uuid(randomUUID());
             const values = Object.values(bindings);
             if (values.some(value => String(value) === "workbook") && values.some(value => String(value) === String(workbook))) {
@@ -1700,7 +1722,7 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
           } else if (/FROM workbook WHERE lifecycle = NONE OR lifecycle = 'active'/iu.test(sql)) rows = lifecycle === "active" ? [record()] : [];
           else if (/SELECT name, template FROM \$wb/iu.test(sql)) rows = [{ name: record().name }];
           else if (/FROM sheet WHERE (?:workbook = \$wb|id = \$dataTable)/iu.test(sql)) rows = [dataTable];
-          else if (/SELECT count\(\) AS total FROM type::table/iu.test(sql)) rows = [{ total: 1 }];
+          else if (/SELECT count\(\) AS total FROM type::table/iu.test(sql)) rows = [{ total: modelRows().length }];
           else if (cellConfirmation && /^UPDATE ONLY \$record SET/iu.test(sql)) {
             editRequests++;
             if (cellConfirmation === "confirmed") rowValue = String(bindings.v0);
@@ -1710,8 +1732,11 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
           } else if (cellConfirmation && /^SELECT \* FROM \$records/iu.test(sql)) {
             readbacks++;
             await acknowledgeReadback.promise;
-            rows = [{ id: row, name: rowValue }];
-          } else if (/SELECT \* FROM type::table/iu.test(sql)) rows = [{ id: row, name: rowValue }];
+            rows = options.draftColumns ? modelRows().filter(item => {
+              const requested = Array.isArray(bindings.records) ? bindings.records : [];
+              return requested.some(value => value instanceof RecordId && value.equals(item.id));
+            }) : modelRows().slice(0, 1);
+          } else if (/SELECT \* FROM type::table/iu.test(sql)) rows = modelRows();
           const statements = sql.split(";").filter(statement => statement.trim());
           if (rpc.method === "query_stream") {
             const send = (result: unknown) => socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
@@ -1738,6 +1763,8 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
     get lifecycleReads() { return lifecycleReads; },
     get transitions() { return transitions; }, get subscriptions() { return subscribers.size; },
     get editRequests() { return editRequests; }, get readbacks() { return readbacks; },
+    get createRequests() { return createRequests; }, get rowValue() { return rowValue; },
+    get modelRows() { return modelRows(); },
   };
 }
 
@@ -1907,3 +1934,595 @@ for (const [language, confirmation] of [["zh", "unconfirmed"], ["en", "confirmed
     } finally { fixture.releaseReadback(); }
   });
 }
+
+// Measurement-only first pass on the current production UI. These witnesses
+// record the actual outcome of each independent scenario. Setup assertions
+// remain strict; product observations are classified in the resulting report,
+// then become strict regression assertions with the corresponding fix.
+test.describe("workspace release continuity witnesses", () => {
+  test.describe.configure({ timeout: 120000 });
+  let releases: RuntimeReleases;
+  test.beforeAll(async () => {
+    test.setTimeout(240000);
+    releases = await buildRuntimeReleases("http://127.0.0.1:18817", "workspace");
+  });
+  test.afterAll(() => releases?.cleanup());
+  test.afterEach(async ({ page }, info) => {
+    if (info.status !== info.expectedStatus && !page.isClosed()) {
+      // Only the isolated synthetic application viewport, not the browser URL
+      // or identity-provider inputs. Preserve real evidence for early assertions.
+      try {
+        await info.attach("release-witness-failure", { body: await page.screenshot({ timeout: 5000,
+          mask: [page.locator(".auth-panel input, input[type=password], input[type=url]")],
+        }), contentType: "image/png" });
+      } catch { /* The original assertion still decides the test. */ }
+    }
+  });
+
+  async function visible(locator: import("@playwright/test").Locator, timeout = 3000) {
+    try { await locator.waitFor({ state: "visible", timeout }); return true; }
+    catch { return false; }
+  }
+  async function inputValue(locator: import("@playwright/test").Locator) {
+    return await visible(locator, 1500) ? await locator.inputValue() : null;
+  }
+  async function texts(locator: import("@playwright/test").Locator) {
+    return (await locator.allTextContents()).map(text => text.trim());
+  }
+  async function focused(locator: import("@playwright/test").Locator) {
+    return await visible(locator, 1500) && await locator.evaluate(element => element.matches(":focus"));
+  }
+  const activeInput = (page: Page) => page.locator("revogr-data input:visible, revogr-data textarea:visible, revo-grid input:visible, revo-grid textarea:visible").first();
+  const ordinaryCell = (page: Page) => page.locator("revo-grid .rgCell:not(.disabled)").filter({ hasText: "Synthetic unchanged" }).first();
+  const currentSha = (page: Page) => page.locator("html").getAttribute("data-build-sha", { timeout: 10000 });
+  async function sample(page: Page, name: string, lang: string, data: { result: string } & Record<string, unknown>) {
+    // Capture the actual isolated UI, not a generated screenshot. The existing
+    // startup job does not itself publish a GitHub artifact; these remain normal
+    // Playwright attachments unless the job's existing archive covers them.
+    const witness = { name, lang, utc: new Date().toISOString(), data };
+    console.log("runtime-release-witness " + JSON.stringify(witness));
+    if (data.result !== "PASS") {
+      await test.info().attach(name + "-" + lang, { body: await page.screenshot({ timeout: 5000 }), contentType: "image/png" });
+    }
+    expect(data.result, name + " (" + lang + ")").toBe("PASS");
+  }
+
+  async function enter(page: Page, context: BrowserContext, language: "zh" | "en", fixture: ReturnType<typeof workbookLifecycleFixture>) {
+    await context.addCookies([{ name: "mp_lang", value: language, url: "http://127.0.0.1:18817" }]);
+    await page.clock.install();
+    const release = await releases.install(page);
+    await prepareSessionTab(page, "http://127.0.0.1:18817");
+    await fixture.install(page);
+    await enterSessionTab(page);
+    await page.locator(".workbook-card .card-main").filter({ hasText: "Fixture lifecycle workbook" }).click();
+    await expect(ordinaryCell(page)).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-build-sha", OLD_RELEASE);
+    // If the ordinary old app cannot load its old release metadata, the
+    // comparison is invalid, rather than automatically a product result.
+    await expect.poll(() => release.runtimeReads.some(item => item.sha === OLD_RELEASE), { timeout: 10000 }).toBe(true);
+    return release;
+  }
+
+  async function observedSameAccountLogin(tab: Page, lang: "zh" | "en", scenario: string) {
+    // Record only normal request phases, statuses and view classification:
+    // never OIDC query parameters, token bodies, or private paths.
+    const phase = (url: string) => {
+      const pathname = new URL(url).pathname;
+      switch (pathname) {
+        case "/idp/authorize": return "authorize";
+        case "/auth/callback": return "callback";
+        case "/auth/login": return "login";
+        case "/api/auth/token": return "token";
+        case "/api/session/startup-workspace": return "startup";
+        case "/": return "root";
+        default: return pathname.startsWith("/w/") ? "workspace" : pathname.startsWith("/assets/") ? "static" : "other";
+      }
+    };
+    const responsePhases: Array<{ step: string; status: number }> = [];
+    const navigationPhases: string[] = [];
+    const dialogTypes: string[] = [];
+    const failedRequestPhases: string[] = [];
+    let pageErrors = 0;
+    const observeRequestFailure = (request: import("@playwright/test").Request) => {
+      const step = phase(request.url());
+      if (step !== "other") failedRequestPhases.push(step);
+    };
+    const observePageError = () => { pageErrors++; };
+    const observeResponse = (response: import("@playwright/test").Response) => {
+      const step = phase(response.url());
+      if (step !== "other" && (step !== "static" || response.status() >= 400)) responsePhases.push({ step, status: response.status() });
+    };
+    const observeNavigation = (frame: import("@playwright/test").Frame) => {
+      if (frame === tab.mainFrame()) navigationPhases.push(phase(frame.url()));
+    };
+    const observeDialog = async (dialog: import("@playwright/test").Dialog) => {
+      dialogTypes.push(dialog.type());
+      // The user explicitly starts re-entry after the ended session and
+      // confirmed draft clearance. A native navigation confirmation is an
+      // ordinary browser action, not an identity shortcut.
+      if (dialog.type() === "beforeunload") await dialog.accept();
+      else await dialog.dismiss();
+    };
+    tab.on("response", observeResponse);
+    tab.on("framenavigated", observeNavigation);
+    tab.on("requestfailed", observeRequestFailure);
+    tab.on("pageerror", observePageError);
+    tab.on("dialog", observeDialog);
+    try {
+      await tab.getByRole("button", { name: lang === "en" ? "Sign in again" : "重新登录", exact: true }).click();
+      await expect(tab.locator(".workspace-shell")).toBeVisible({ timeout: 15000 });
+      console.log("runtime-release-relogin-step " + JSON.stringify({ lang, scenario, result: "PASS", responsePhases, navigationPhases, dialogTypes, failedRequestPhases, pageErrors }));
+    } catch (error) {
+      console.log("runtime-release-relogin-step " + JSON.stringify({ lang, scenario, result: "FAIL", responsePhases, navigationPhases, dialogTypes, failedRequestPhases, pageErrors,
+        currentPhase: phase(tab.url()), mountedBuild: await tab.locator("html").getAttribute("data-build-sha"), headings: await texts(tab.locator("main h1")),
+      }));
+      await test.info().attach("same-account-relogin-" + lang + "-" + scenario, { body: await tab.screenshot({ timeout: 5000,
+        mask: [tab.locator(".auth-panel input, input[type=password], input[type=url]")],
+      }), contentType: "image/png" });
+      throw error;
+    } finally {
+      tab.off("response", observeResponse);
+      tab.off("framenavigated", observeNavigation);
+      tab.off("requestfailed", observeRequestFailure);
+      tab.off("pageerror", observePageError);
+      tab.off("dialog", observeDialog);
+    }
+  }
+
+  for (const lang of ["zh", "en"] as const) {
+    const expectedNotice = lang === "zh" ? "有新版本，刷新后生效" : "A new version is available. Refresh to update.";
+    const expectedConfirm = lang === "zh" ? "刷新会丢失未保存的内容" : "Reloading will discard unsaved changes";
+    const savedLabel = lang === "zh" ? "已保存" : "Saved";
+    const formView = lang === "zh" ? "表单视图" : "Form view";
+    const fillForm = lang === "zh" ? "填写表单" : "Fill in form";
+
+    for (const offline of [false, true]) {
+      test(`release witness: ordinary cell input ${lang} ${offline ? "network return" : "online"}`, async ({ page, context }) => {
+        const fixture = workbookLifecycleFixture("confirmed");
+        try {
+          const release = await enter(page, context, lang, fixture);
+          await ordinaryCell(page).dblclick();
+          const input = activeInput(page);
+          const value = "Synthetic release cell draft";
+          await input.fill(value);
+          await expect(input).toHaveValue(value);
+          expect(fixture.editRequests).toBe(0);
+          const documentCount = release.documents.length;
+          const net: Record<string, unknown> = {};
+          if (offline) {
+            await context.setOffline(true);
+            release.setOffline(true);
+            await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+            release.publish();
+            await page.clock.fastForward(301000);
+            net.duringOnline = await page.evaluate(() => navigator.onLine);
+            net.requestFailed = await page.evaluate(async () => {
+              try { await fetch("/runtime-version.json", { cache: "no-store" }); return false; }
+              catch { return true; }
+            });
+            expect(net.requestFailed).toBe(true);
+            net.input = await inputValue(input);
+            net.documents = release.documents.length - documentCount;
+            net.edits = fixture.editRequests;
+            await context.setOffline(false);
+            release.setOffline(false);
+            await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+          } else release.publish();
+
+          const update = await detectPublishedRelease(page, release);
+          const before = { value: await inputValue(input), focused: await focused(input), reloads: release.documents.length - documentCount, edits: fixture.editRequests, sha: await currentSha(page) };
+          const cancel = update.notice ? await chooseReleaseRefresh(page, false) : [];
+          const kept = { value: await inputValue(input), focused: await focused(input), reloads: release.documents.length - documentCount, edits: fixture.editRequests, sha: await currentSha(page) };
+          const accept = update.notice ? await chooseReleaseRefresh(page, true) : [];
+          let recoveryItem = false, recovered = false, completed = false, reloadReadback = false;
+          let newDocumentCount = 0;
+          const sha = await currentSha(page);
+          if (sha === NEW_RELEASE && await visible(page.locator(".doc-topbar"), 10000)) {
+            const draft = page.locator(".draft-restore-item").filter({ hasText: value });
+            recoveryItem = await visible(draft, 12000);
+            if (recoveryItem) {
+              await draft.locator(".draft-refill").click();
+              try { await expect(activeInput(page)).toHaveValue(value, { timeout: 12000 }); recovered = true; }
+              catch { /* record the actual separate refill result */ }
+              if (recovered) {
+                await activeInput(page).press("Enter");
+                await expect.poll(() => fixture.readbacks, { timeout: 10000 }).toBe(1);
+                fixture.releaseReadback();
+                completed = await visible(page.getByText(value, { exact: true }), 10000) && fixture.editRequests === 1 && fixture.rowValue === value;
+                newDocumentCount = release.documents.filter(d => d.sha === NEW_RELEASE).length;
+                if (completed) {
+                  const beforeReadbackDocuments = release.documents.length;
+                  await page.reload();
+                  reloadReadback = await visible(page.locator("revo-grid .rgCell").filter({ hasText: value }), 10000) &&
+                    release.documents.length === beforeReadbackDocuments + 1 && fixture.editRequests === 1 && fixture.rowValue === value;
+                }
+              }
+            }
+          }
+          const pass = update.notice?.includes(expectedNotice) && update.naturalCheck && before.value === value && before.reloads === 0 && before.edits === 0 &&
+            kept.value === value && kept.focused && kept.reloads === 0 && kept.edits === 0 && cancel.some(d => d.text.includes(expectedConfirm)) &&
+            sha === NEW_RELEASE && recovered && completed && reloadReadback && newDocumentCount === 1 && !release.assetFailures.some(failure => failure.phase === "retained" && failure.oldOnly);
+          await sample(page, "ordinary cell", lang, { result: pass ? "PASS" : "FAIL", offline, net, update, before, cancel, kept, accept, sha, recoveryItem, recovered, completed, reloadReadback, newDocumentCount, finalEdits: fixture.editRequests, finalRow: fixture.rowValue, documents: release.documents, assetFailures: release.assetFailures });
+        } finally {
+          fixture.releaseReadback();
+          await context.setOffline(false);
+        }
+      });
+    }
+
+    for (const confirmation of ["confirmed", "unconfirmed"] as const) {
+    test(`release witness: pending cell receipt ${lang} ${confirmation}`, async ({ page, context }) => {
+      const fixture = workbookLifecycleFixture(confirmation);
+      try {
+        const release = await enter(page, context, lang, fixture);
+        await page.clock.fastForward(295000);
+        await ordinaryCell(page).dblclick();
+        const value = "Synthetic release pending receipt";
+        await activeInput(page).fill(value);
+        await activeInput(page).press("Enter");
+        await expect.poll(() => fixture.readbacks, { timeout: 10000 }).toBe(1);
+        const sync = page.locator(".doc-topbar .sync");
+        const before = await sync.innerText();
+        const documentCount = release.documents.length;
+        release.publish();
+        const update = await detectPublishedRelease(page, release, 6000);
+        const stillBusy = await page.locator(".doc-topbar").getAttribute("data-refresh-busy") === "true";
+        expect(stillBusy, "The measured response must still be in flight").toBe(true);
+        const dialogs = update.notice ? await chooseReleaseRefresh(page, false) : [];
+        const during = { sync: await sync.innerText(), documents: release.documents.length - documentCount, sha: await currentSha(page), edits: fixture.editRequests, reads: fixture.readbacks };
+        fixture.releaseReadback();
+        const completed = confirmation === "confirmed"
+          ? await visible(page.getByText(value, { exact: true }), 10000)
+          : await visible(page.locator(".write-issue[data-write-issue=unconfirmed]"), 10000);
+        const afterSync = await sync.innerText();
+        const errorsAfter = await texts(page.locator(".write-issue"));
+        const recoveredAfter = await texts(page.locator(".draft-restore-item"));
+        const correctFinal = confirmation === "confirmed" ? fixture.rowValue === value
+          : fixture.rowValue === "Synthetic unchanged" && afterSync.trim() !== savedLabel && errorsAfter.length > 0 && recoveredAfter.some(text => text.includes(value));
+        const pass = update.naturalCheck && update.notice?.includes(expectedNotice) && before.trim() !== savedLabel &&
+          during.sync.trim() !== savedLabel && during.documents === 0 && during.sha === OLD_RELEASE && during.edits === 1 && during.reads === 1 &&
+          dialogs.some(d => d.type === "alert") && dialogs.every(d => d.type !== "confirm") && completed && fixture.editRequests === 1 && correctFinal;
+        await sample(page, "pending receipt " + confirmation, lang, { result: pass ? "PASS" : "FAIL", update, before, dialogs, during, completed, afterSync, errorsAfter, recoveredAfter, finalEdits: fixture.editRequests, finalRow: fixture.rowValue });
+      } finally { fixture.releaseReadback(); }
+    });
+    }
+
+    test(`release witness: in-progress new grid record ${lang}`, async ({ page, context }) => {
+      const fixture = workbookLifecycleFixture("confirmed", { draftColumns: true });
+      try {
+        const release = await enter(page, context, lang, fixture);
+        await page.getByRole("button", { name: lang === "zh" ? "添加新记录" : "Add new record", exact: true }).click();
+        await expect(page.locator(".doc-topbar .draft-hint")).toBeVisible();
+        const first = page.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="0"]:not(.disabled)');
+        const second = page.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="1"]:not(.disabled)');
+        const name = "Synthetic new draft name", note = "Synthetic new draft note", final = "Synthetic final field";
+        await expect(first).toBeVisible();
+        await first.dblclick();
+        await activeInput(page).fill(name);
+        await activeInput(page).press("Enter");
+        await expect(first).toContainText(name);
+        expect(fixture.createRequests).toBe(0);
+        await second.dblclick();
+        await activeInput(page).fill(note);
+        await expect(activeInput(page)).toHaveValue(note);
+        const documentCount = release.documents.length;
+        const initialRows = fixture.modelRows.length;
+        const initialSync = await page.locator(".doc-topbar .sync").innerText();
+        expect(initialSync.trim()).not.toBe(savedLabel);
+        const draftHint = await page.locator(".doc-topbar .draft-hint").getAttribute("title");
+        release.publish();
+        const update = await detectPublishedRelease(page, release);
+        const cancel = update.notice ? await chooseReleaseRefresh(page, false) : [];
+        const retained = await first.isVisible() && (await first.innerText()).trim() === name && await inputValue(activeInput(page)) === note && await focused(activeInput(page));
+        const beforeRefresh = { rows: fixture.modelRows.length, creates: fixture.createRequests, docs: release.documents.length - documentCount };
+        const accept = update.notice ? await chooseReleaseRefresh(page, true) : [];
+        const sha = await currentSha(page);
+        const gridReady = sha === NEW_RELEASE && await visible(page.locator("revo-grid"), 10000);
+        const restoredRow = gridReady && await visible(first);
+        const restoredName = restoredRow ? await first.innerText() : null;
+        if (gridReady) await visible(page.locator(".draft-restore-item").filter({ hasText: note }));
+        const recovered = gridReady ? await texts(page.locator(".draft-restore-item")) : [];
+        const recoveredNote = recovered.some(item => item.includes(note));
+        let completed = false, readback = false;
+        const restoredSync = gridReady ? await page.locator(".doc-topbar .sync").innerText() : null;
+        if (restoredRow && restoredName?.includes(name) && recoveredNote) {
+          const draft = page.locator(".draft-restore-item").filter({ hasText: note });
+          await draft.locator(".draft-refill").click();
+          let refilled = false;
+          try { await expect(activeInput(page)).toHaveValue(note, { timeout: 10000 }); refilled = true; }
+          catch { /* sample records the actual preservation result */ }
+          if (refilled) {
+            await activeInput(page).press("Enter");
+            const last = page.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="2"]:not(.disabled)');
+            // Each edit must actually be committed to the visible row before
+            // operating on the following field; capture where any loss occurs.
+            try {
+              await expect(second).toContainText(note);
+              console.log("runtime-release-grid-step " + JSON.stringify({ lang, step: "restored-note-committed", name: await first.innerText(), note: await second.innerText(), creates: fixture.createRequests }));
+              await last.dblclick();
+              await expect(activeInput(page)).toBeVisible();
+              await activeInput(page).fill(final);
+              await expect(activeInput(page)).toHaveValue(final);
+              await activeInput(page).press("Enter");
+              await expect.poll(() => fixture.createRequests, { timeout: 10000 }).toBe(1);
+            } catch (error) {
+              console.log("runtime-release-grid-step " + JSON.stringify({ lang, step: "submit-incomplete",
+                visibleName: await visible(first, 500) ? await first.innerText() : null,
+                visibleNote: await visible(second, 500) ? await second.innerText() : null,
+                visibleFinal: await visible(last, 500) ? await last.innerText() : null,
+                sync: await texts(page.locator(".doc-topbar .sync")),
+                recovery: await texts(page.locator(".draft-restore-item")),
+                creates: fixture.createRequests, rows: fixture.modelRows.length, writes: fixture.editRequests,
+              }));
+              throw error;
+            }
+            completed = fixture.modelRows.length === 2 && fixture.modelRows.some(row => row.name === name && "note" in row && row.note === note && "final" in row && row.final === final);
+            if (completed) {
+              await expect(page.locator(".doc-topbar .draft-hint")).toHaveCount(0);
+              await page.reload();
+              readback = await visible(page.locator("revo-grid .rgCell").filter({ hasText: name }), 12000)
+                && await visible(page.locator("revo-grid .rgCell").filter({ hasText: note }))
+                && await visible(page.locator("revo-grid .rgCell").filter({ hasText: final }))
+                && fixture.createRequests === 1 && fixture.modelRows.length === 2;
+            }
+          }
+        }
+        const pass = update.naturalCheck && update.notice?.includes(expectedNotice) && retained && beforeRefresh.rows === initialRows && beforeRefresh.creates === 0 && beforeRefresh.docs === 0 &&
+          sha === NEW_RELEASE && restoredSync?.trim() !== savedLabel && completed && readback && fixture.createRequests === 1;
+        await sample(page, "new grid record", lang, { result: pass ? "PASS" : "FAIL", update, initialSync, draftHint, initialRows, cancel, retained, beforeRefresh, accept, sha, gridReady, restoredRow, restoredName, restoredSync, recovered, completed, readback, creates: fixture.createRequests, finalRows: fixture.modelRows.length, documents: release.documents });
+      } finally { fixture.releaseReadback(); }
+    });
+
+    test(`release witness: new record form ${lang}`, async ({ page, context }) => {
+      const fixture = workbookLifecycleFixture("confirmed", { draftColumns: true });
+      try {
+        const release = await enter(page, context, lang, fixture);
+        await page.getByRole("button", { name: formView, exact: true }).click();
+        await page.getByRole("button", { name: fillForm, exact: true }).click();
+        const fields = page.locator(".form-body input[type=text], .form-body textarea");
+        await expect(fields).toHaveCount(3);
+        // Establish a real ordinary create with this same fixture before
+        // classifying cross-version behavior.
+        await fields.nth(0).fill("Synthetic baseline name");
+        await fields.nth(1).fill("Synthetic baseline note");
+        await fields.nth(2).fill("Synthetic baseline final");
+        await page.getByRole("button", { name: lang === "zh" ? "提交记录" : "Submit record", exact: true }).click();
+        await expect.poll(() => fixture.createRequests, { timeout: 10000 }).toBe(1);
+        await expect.poll(() => fixture.modelRows.length).toBe(2);
+        await expect(fields.nth(0)).toHaveValue("");
+        const name = "Synthetic release form name", note = "Synthetic release form note", final = "Synthetic release form final";
+        await fields.nth(0).fill(name);
+        await fields.nth(1).fill(note);
+        await expect(fields.nth(0)).toHaveValue(name);
+        await expect(fields.nth(1)).toHaveValue(note);
+        expect(fixture.createRequests).toBe(1);
+        const initialDocuments = release.documents.length;
+        release.publish();
+        const update = await detectPublishedRelease(page, release);
+        const cancel = update.notice ? await chooseReleaseRefresh(page, false) : [];
+        const kept = { first: await inputValue(fields.nth(0)), second: await inputValue(fields.nth(1)), focused: await focused(fields.nth(1)), creates: fixture.createRequests, documents: release.documents.length - initialDocuments };
+        const accept = update.notice ? await chooseReleaseRefresh(page, true) : [];
+        const sha = await currentSha(page);
+        let restored = false, completed = false;
+        let recoveryText: string[] = [];
+        if (sha === NEW_RELEASE && await visible(page.locator(".doc-topbar"), 10000)) {
+          await page.getByRole("button", { name: formView, exact: true }).click();
+          const recovery = page.locator(".form-recovery");
+          if (await visible(recovery)) {
+            recoveryText = await texts(recovery);
+            await recovery.getByRole("button", { name: lang === "zh" ? "回填" : "Restore", exact: true }).click();
+          } else await page.getByRole("button", { name: fillForm, exact: true }).click();
+          restored = await inputValue(fields.nth(0)) === name && await inputValue(fields.nth(1)) === note;
+          if (restored) {
+            await fields.nth(2).fill(final);
+            await page.getByRole("button", { name: lang === "zh" ? "提交记录" : "Submit record", exact: true }).click();
+            await expect.poll(() => fixture.createRequests, { timeout: 10000 }).toBe(2);
+            completed = fixture.modelRows.length === 3 && fixture.modelRows.some(row => row.name === name && "note" in row && row.note === note && "final" in row && row.final === final);
+          }
+        }
+        const pass = update.naturalCheck && update.notice?.includes(expectedNotice) && kept.first === name && kept.second === note && kept.focused && kept.creates === 1 && kept.documents === 0 &&
+          sha === NEW_RELEASE && restored && completed && fixture.createRequests === 2;
+        await sample(page, "new record form", lang, { result: pass ? "PASS" : "FAIL", update, cancel, kept, accept, sha, recoveryText, restored, completed, creates: fixture.createRequests, finalRows: fixture.modelRows.length, documents: release.documents });
+      } finally { fixture.releaseReadback(); }
+    });
+
+    test(`release witness: same-browser independent drafts ${lang}`, async ({ page, context }) => {
+      const fixture = workbookLifecycleFixture("confirmed");
+      const second = await context.newPage();
+      try {
+        const firstRelease = await enter(page, context, lang, fixture);
+        await ordinaryCell(page).dblclick();
+        const firstText = "Synthetic first tab draft";
+        await activeInput(page).fill(firstText);
+        await expect(activeInput(page)).toHaveValue(firstText);
+        const secondRelease = await enter(second, context, lang, fixture);
+        const secondText = "Synthetic second tab draft";
+        await ordinaryCell(second).dblclick();
+        await activeInput(second).fill(secondText);
+        await expect(activeInput(second)).toHaveValue(secondText);
+        expect(fixture.editRequests).toBe(0);
+        const firstDocs = firstRelease.documents.length, secondDocs = secondRelease.documents.length;
+        firstRelease.publish();
+        secondRelease.publish();
+        const secondUpdate = await detectPublishedRelease(second, secondRelease);
+        const secondCancel = secondUpdate.notice ? await chooseReleaseRefresh(second, false) : [];
+        const secondBefore = { value: await inputValue(activeInput(second)), docs: secondRelease.documents.length - secondDocs, sha: await currentSha(second) };
+        await page.bringToFront();
+        const firstUpdate = await detectPublishedRelease(page, firstRelease);
+        const firstBefore = { value: await inputValue(activeInput(page)), docs: firstRelease.documents.length - firstDocs, sha: await currentSha(page) };
+        const firstAccept = firstUpdate.notice ? await chooseReleaseRefresh(page, true) : [];
+        const firstSha = await currentSha(page);
+        let firstRecovery: string[] = [];
+        if (firstSha === NEW_RELEASE && await visible(page.locator(".doc-topbar"), 10000)) {
+          const recovered = page.locator(".draft-restore-item").filter({ hasText: firstText });
+          await visible(recovered);
+          firstRecovery = await texts(page.locator(".draft-restore-item"));
+        }
+        await second.bringToFront();
+        const secondAfter = { value: await inputValue(activeInput(second)), docs: secondRelease.documents.length - secondDocs, sha: await currentSha(second) };
+        const pass = firstUpdate.naturalCheck && secondUpdate.naturalCheck && firstUpdate.notice?.includes(expectedNotice) && secondUpdate.notice?.includes(expectedNotice) &&
+          firstBefore.value === firstText && firstBefore.docs === 0 && secondBefore.value === secondText && secondBefore.docs === 0 &&
+          firstSha === NEW_RELEASE && firstRecovery.some(item => item.includes(firstText)) && !firstRecovery.some(item => item.includes(secondText)) &&
+          secondAfter.value === secondText && secondAfter.docs === 0 && secondAfter.sha === OLD_RELEASE && fixture.editRequests === 0;
+        if (!pass) await test.info().attach("other-tab-" + lang, { body: await second.screenshot(), contentType: "image/png" });
+        await sample(page, "same-browser independent drafts", lang, { result: pass ? "PASS" : "FAIL", firstUpdate, secondUpdate, secondCancel, firstBefore, secondBefore, firstAccept, firstSha, firstRecovery, secondAfter, writes: fixture.editRequests, firstDocuments: firstRelease.documents, secondDocuments: secondRelease.documents });
+      } finally { fixture.releaseReadback(); await second.close(); }
+    });
+
+    test(`ordinary session re-entry control without unfinished records ${lang}`, async ({ page, context, baseURL }) => {
+      const origin = baseURL!;
+      await context.addCookies([{ name: "mp_lang", value: lang, url: origin }]);
+      const second = await context.newPage();
+      try {
+        // The original normal startup fixture, real browser clock, no release
+        // switching and no unfinished rows. This isolates the ordinary login
+        // path from the new record-draft implementation.
+        for (const tab of [page, second]) {
+          await prepareSessionTab(tab, origin);
+          await sessionTabDatabase(tab);
+          await enterSessionTab(tab);
+        }
+        await page.bringToFront();
+        await page.getByRole("button", { name: lang === "en" ? "Sign out" : "切换账号", exact: true }).click();
+        const signInAgain = lang === "en" ? "Sign in again" : "重新登录";
+        await expect(second.getByRole("heading", { name: lang === "en" ? "Signed out in another tab" : "已在其他标签页退出", exact: true })).toBeVisible();
+        await expect(page.getByRole("button", { name: signInAgain, exact: true })).toBeVisible();
+        await second.bringToFront();
+        await prepareSessionTab(second, origin);
+        await observedSameAccountLogin(second, lang, "ordinary-control");
+        await expect(second.locator("button.workspace-name")).toHaveText(alpha.name);
+      } finally { await second.close(); }
+    });
+
+    test(`release witness: normal session ending clears unfinished new records ${lang}`, async ({ page, context, baseURL }) => {
+      const fixture = workbookLifecycleFixture("confirmed", { draftColumns: true });
+      // Count only the new record draft type and its virtual cell capture;
+      // no identity material, actual values or other account state is read.
+      const storedCount = (tab: Page) => tab.evaluate(() => Object.keys(sessionStorage)
+        .filter(key => key.startsWith("ckdraft.v1."))
+        .flatMap(key => {
+          try { return JSON.parse(sessionStorage.getItem(key) ?? "{}").entries ?? []; }
+          catch { return []; }
+        })
+        .filter((entry: {kind?: string; value?: {rowId?: string}}) => entry.kind === "grid-row" || (entry.kind === "grid-cell" && entry.value?.rowId?.startsWith("__draft:"))).length);
+      const second = await context.newPage();
+      try {
+        // Ordinary sign-out/re-entry does not publish a release. Use the same
+        // actual Vite preview build and normal login fixture as the independently
+        // passing no-draft control, with no alternate static route or fake clock.
+        // Dual-release asset routing in this ordinary scenario produced a
+        // callback asset 404 before the session even reached token exchange.
+        const origin = baseURL!;
+        await context.addCookies([{ name: "mp_lang", value: lang, url: origin }]);
+        for (const tab of [page, second]) {
+          await prepareSessionTab(tab, origin);
+          await fixture.install(tab);
+          await enterSessionTab(tab);
+          await tab.locator(".workbook-card .card-main").filter({ hasText: "Fixture lifecycle workbook" }).click();
+          await expect(ordinaryCell(tab)).toBeVisible();
+          await expect(tab.locator("html")).toHaveAttribute("data-build-sha", "a".repeat(40));
+        }
+        for (const tab of [page, second]) {
+          await tab.bringToFront();
+          await tab.getByRole("button", { name: lang === "zh" ? "添加新记录" : "Add new record", exact: true }).click();
+          const first = tab.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="0"]:not(.disabled)');
+          const note = tab.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="1"]:not(.disabled)');
+          await first.dblclick();
+          await activeInput(tab).fill("Synthetic unfinished record");
+          await activeInput(tab).press("Enter");
+          await note.dblclick();
+          await activeInput(tab).fill("Synthetic unfinished cell");
+          await expect.poll(() => storedCount(tab)).toBe(2);
+        }
+        // The initiating tab uses the ordinary Home / account action.
+        // The receiving tab stays in its editor with an active cell capture.
+        await page.bringToFront();
+        await page.getByRole("button", { name: lang === "en" ? "Back" : "返回", exact: true }).first().click();
+        await expect(page.locator(".workspace-shell")).toBeVisible();
+        const before = { local: await storedCount(page), other: await storedCount(second) };
+        expect(before.local).toBeGreaterThan(0);
+        expect(before.other).toBeGreaterThan(0);
+        const action = lang === "en" ? "Sign out" : "切换账号";
+        await page.getByRole("button", { name: action, exact: true }).click();
+        await expect(second.getByRole("heading", { name: lang === "en" ? "Signed out in another tab" : "已在其他标签页退出", exact: true })).toBeVisible();
+        // The result must be in the actual isolated application origin,
+        // never an identity-provider document with a different storage.
+        await expect.poll(() => new URL(page.url()).origin).toBe("http://127.0.0.1:18817");
+        expect(new URL(second.url()).origin).toBe("http://127.0.0.1:18817");
+        await expect.poll(() => storedCount(page)).toBe(0);
+        await expect.poll(() => storedCount(second)).toBe(0);
+        const clearedBeforeLogin = { local: await storedCount(page), other: await storedCount(second) };
+        // Let the initiating sign-out finish its ordinary visible navigation
+        // before starting the next explicit login from the receiving page.
+        await expect(page.getByRole("button", { name: lang === "en" ? "Sign in again" : "重新登录", exact: true })).toBeVisible();
+        // Same ordinary synthetic identity signs in again through the already
+        // installed normal fixture. Clearing is proved before this sign-in.
+        await second.bringToFront();
+        // The normal callback fixture originally captured an earlier sign-in's
+        // response. Issue a fresh ordinary fixture session for the same subject,
+        // as the existing explicit sign-in regression does. Do not modify any
+        // browser session state or identity control to make this work.
+        await prepareSessionTab(second, origin);
+        try { await observedSameAccountLogin(second, lang, "unfinished-records"); }
+        catch (error) {
+          console.log("runtime-release-relogin-cleanup " + JSON.stringify({ lang, action, before, clearedBeforeLogin, writes: fixture.createRequests }));
+          throw error;
+        }
+        await second.locator(".workbook-card .card-main").filter({ hasText: "Fixture lifecycle workbook" }).click();
+        await expect(ordinaryCell(second)).toBeVisible();
+        await expect(second.locator("html")).toHaveAttribute("data-build-sha", "a".repeat(40));
+        await expect(second.locator(".doc-topbar .draft-hint")).toHaveCount(0);
+        await expect.poll(() => storedCount(second)).toBe(0);
+        expect(fixture.createRequests).toBe(0);
+        await sample(second, "normal session ending clears unfinished new records", lang, { result: "PASS", action, before, clearedBeforeLogin, sameAccountAfterLogin: await storedCount(second), writes: fixture.createRequests });
+      } finally { fixture.releaseReadback(); await second.close(); }
+    });
+
+    test(`release witness: expired previous static files ${lang}`, async ({ page, context }) => {
+      const fixture = workbookLifecycleFixture("confirmed", { draftColumns: true });
+      try {
+        const release = await enter(page, context, lang, fixture);
+        const value = "Synthetic old release draft";
+        await page.getByRole("button", { name: lang === "zh" ? "添加新记录" : "Add new record", exact: true }).click();
+        const cell = page.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="0"]:not(.disabled)');
+        await cell.dblclick();
+        await activeInput(page).fill(value);
+        await activeInput(page).press("Enter");
+        await expect(cell).toContainText(value);
+        expect(fixture.createRequests).toBe(0);
+        // Two actual Vite builds can reuse unchanged content-hashed files.
+        // Choose the real field-editor chunk that is demonstrably absent from
+        // the replacement release, not a reused DataCheckDialog build output.
+        const expiredFieldChunk = release.oldOnlyAssets.find(file => /^FieldsModal-.*\.js$/u.test(file));
+        expect(expiredFieldChunk, "real old-only field editor chunk").toBeTruthy();
+        expect(release.assetRequests.some(request => request.file === expiredFieldChunk)).toBe(false);
+        const initialDocuments = release.documents.length;
+        release.publish({ keepOldAssets: false });
+        // The ordinary add-column entry only opens a dialog; no structure is
+        // changed. Its real, not-yet-fetched chunk must now return a 404.
+        await page.locator("revo-grid .grid-add-field-header").click();
+        const fallback = lang === "zh" ? "页面资源加载失败，请刷新重试" : "Page resources failed to load. Refresh to retry.";
+        try { await expect.poll(() => release.assetFailures.some(f => f.phase === "expired" && f.oldOnly && f.file === expiredFieldChunk), { timeout: 10000 }).toBe(true); }
+        catch (error) {
+          console.log("runtime-release-expiry-step " + JSON.stringify({ lang, expiredFieldChunk,
+            requestsAfterPublication: release.assetRequests.filter(request => request.phase === "expired"),
+            assetFailures: release.assetFailures, visibleLoading: await texts(page.locator(".load-state")),
+          }));
+          throw error;
+        }
+        const notice = page.locator(".runtime-update");
+        await expect(notice).toContainText(fallback);
+        const afterDetection = { value: await visible(cell) ? await cell.innerText() : null, docs: release.documents.length - initialDocuments, sha: await currentSha(page), actual404: release.assetFailures.filter(f => f.phase === "expired" && f.oldOnly).length };
+        const cancel = await chooseReleaseRefresh(page, false);
+        const afterCancel = { value: await visible(cell) ? await cell.innerText() : null, docs: release.documents.length - initialDocuments };
+        const accept = await chooseReleaseRefresh(page, true);
+        const sha = await currentSha(page);
+        const recovered = sha === NEW_RELEASE && await visible(cell, 12000) && (await cell.innerText()).includes(value);
+        const pass = afterDetection.actual404 > 0 && afterDetection.value?.includes(value) && afterDetection.docs === 0 &&
+          afterCancel.value?.includes(value) && afterCancel.docs === 0 && sha === NEW_RELEASE && recovered && fixture.createRequests === 0 &&
+          release.documents.filter(d => d.sha === NEW_RELEASE).length === 1;
+        await sample(page, "expired previous static files", lang, { result: pass ? "PASS" : "FAIL", afterDetection, cancel, afterCancel, accept, sha, recovered, documents: release.documents, assetFailures: release.assetFailures, creates: fixture.createRequests });
+      } finally { fixture.releaseReadback(); }
+    });
+  }
+});

@@ -23,6 +23,7 @@ import {
 } from "./editor-store";
 import type { ImportCsvRowsInput } from "./data-table-runtime";
 import { getCurrentWorkspace } from "./workspace-store.svelte";
+import { workbookRowDraftPersistence } from "./workbook-record-draft-session";
 import type { LegacyCreditorPresence } from "./legacy-creditor-presence";
 
 export { isDraftRowId } from "./record-drafts";
@@ -53,10 +54,12 @@ const reactive = $state<Omit<EditorSnapshot, "rows">>({
   columns: [],
   viewParams: { filters: [], filterMode: "and", sorts: [], hiddenFields: [], groupBy: null },
   draftsBySheet: {},
+  draftPersistenceFailed: false,
 });
 
 const store = createEditorStore({
   getConn: getSurreal,
+  rowDraftPersistence: workbookRowDraftPersistence,
   getQuotaFailureViewer: () =>
     getCurrentWorkspace()?.role === "admin"
       ? { kind: "workspace_admin" }
@@ -76,6 +79,7 @@ const store = createEditorStore({
     publishedRows = snapshot.rows;
     reactive.viewParams = snapshot.viewParams;
     reactive.draftsBySheet = snapshot.draftsBySheet;
+    reactive.draftPersistenceFailed = snapshot.draftPersistenceFailed;
   },
 });
 
@@ -130,6 +134,7 @@ export const editorStore = {
   },
   get tableViewAdapter(): TableViewAdapter { return tableViewAdapter(); },
   get pendingDraftCount(): number { return pendingDraftCount(); },
+  get draftPersistenceFailed(): boolean { return Boolean(reactive.draftPersistenceFailed); },
 
   loadWorkbook: (workbookId: string, sheetId?: string) => store.loadWorkbook(workbookId, sheetId),
   reloadRows: () => store.reloadRows(),

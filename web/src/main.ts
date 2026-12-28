@@ -32,7 +32,11 @@ let activeRumTemplate = webRumRouteTemplate(window.location.pathname);
 rememberEntry(activeRumTemplate);
 document.documentElement.dataset.buildSha = cachedReleaseSha ?? "";
 if (runtime) void import("./lib/deferred-startup").then(({ initRumError, installUpdateNotice }) => {
-  installUpdateNotice(cachedReleaseSha);
+  // The claims portal owns its inline, draft-aware release notice. Keep
+  // ordinary chunk-error listening even on its full-entry fallback.
+  const segments = window.location.pathname.split("/").filter(Boolean);
+  const claims = segments.length === 3 && segments[0] === "claims";
+  installUpdateNotice(claims ? undefined : cachedReleaseSha);
   initRumError({
     endpoint: `${window.location.origin}${RUM_ERROR_PATH}`,
     get pathTemplate() { return activeRumTemplate; },

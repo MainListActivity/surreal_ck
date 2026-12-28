@@ -1,3 +1,4 @@
+import { isDraftRowId } from "./record-drafts";
 import { isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { DateTime } from "surrealdb";
 import { editorRuntime } from "./i18n/editor-runtime";
@@ -135,6 +136,9 @@ export type OpenDataTableRuntimeInput = {
   onChange?: (snapshot: DataTableRuntimeSnapshot) => void;
   quotaViewer?: QuotaFailureViewer;
   pendingCreateIds?: Map<string, string>;
+  /** When a preserved new grid row begins creation, record its ordinary
+   * client-owned ID before submitting. Existing non-grid callers are unchanged. */
+  persistDraftCreateIntent?: () => void;
 };
 
 export type ImportCsvRowsInput = {
@@ -898,6 +902,11 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       }
       const recordKey = `new_${crypto.randomUUID().replaceAll("-", "")}`;
       const id = `${meta.tableName}:${recordKey}`;
+      const tracked = isDraftRowId(draftId) && !!input.persistDraftCreateIntent;
+      if (tracked) {
+        pendingCreates.set(draftId, id);
+        input.persistDraftCreateIntent?.();
+      }
       try {
         const raw = await conn.createRecord<Record<string, unknown>>(
           meta.tableName,
@@ -906,6 +915,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         );
         if (raw && confirmsUpdate(recordToGrid(raw, columns), id as RecordIdString, requested)) {
           const created = recordToGrid(raw, columns);
+          if (tracked) pendingCreates.delete(draftId);
           integrateReturnedRecord(created);
           return { status: "promoted", record: created };
         }
@@ -917,6 +927,9 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           pendingCreates.set(draftId, id);
           return verify(id);
         }
+        // A definite rejection is not an unresolved creation. The store
+        // persists the retained row and map together after this outcome.
+        if (tracked) pendingCreates.delete(draftId);
         return { status: "failed", error: failure };
       }
     }).catch(cause => ({ status: "failed", error: classifyRuntimeError(cause) }));

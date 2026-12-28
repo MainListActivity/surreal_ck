@@ -15,7 +15,7 @@
  * 错过也最多丢最后几百毫秒的输入。
  */
 
-export type DraftKind = "grid-cell" | "meeting-presence" | "form-field";
+export type DraftKind = "grid-cell" | "grid-row" | "meeting-presence" | "form-field";
 
 export interface DraftEntry {
   kind: DraftKind;
@@ -28,6 +28,8 @@ export interface DraftEntry {
   /** 捕获时的页面路径——恢复导航用。 */
   pagePath: string;
   updatedAt: number;
+  /** Only used for new-record drafts, matching the existing local session revision. */
+  recordSession?: string | null;
 }
 
 interface DraftStoreShape {
@@ -41,10 +43,73 @@ const EDITOR_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 const EDITOR_LIMIT = 100;
 
 function storage(): Storage | undefined {
-  return typeof window === "undefined" ? undefined : window.sessionStorage;
+  try { return typeof window === "undefined" ? undefined : window.sessionStorage; }
+  catch { return undefined; }
 }
 
 let currentNamespace: string | null = null;
+let recordDraftSessionRevision: string | null = null;
+
+/** Only the existing authenticated workspace-entry lifecycle enables new
+ * record draft storage. Explicit local/other-tab retirement disables its
+ * writers before later preservation callbacks can run. */
+export function activateRecordDraftSession(revision: string | null): void {
+  recordDraftSessionRevision = revision;
+  if (!revision) return; // An unverifiable session must not restore or save new rows.
+  const store = storage();
+  if (!store) return;
+  try {
+    // A suspended/old tab may have missed its ordinary retirement signal.
+    // Only this feature's drafts from an ended revision are retired here.
+    const keys = Array.from({ length: store.length }, (_, i) => store.key(i));
+    for (const key of keys) {
+      if (!key?.startsWith(PREFIX)) continue;
+      const shape = readStore(key);
+      const entries = shape.entries.filter(entry => !isNewRecordDraft(entry) || entry.recordSession === revision);
+      if (entries.length !== shape.entries.length) writeStore({ version: 1, entries }, key);
+    }
+  } catch { /* Inaccessible storage never permits recovery. */ }
+}
+
+export function recordDraftNamespace(): string | null {
+  return recordDraftSessionRevision ? currentNamespace : null;
+}
+
+export function currentRecordDraftRevision(): string | null {
+  return recordDraftSessionRevision;
+}
+
+/** Internal opaque scope includes the already established local revision —
+ * a later sign-in to the same account/workbook cannot reuse a stale writer. */
+export function recordDraftScope(): string | null {
+  const ns = recordDraftNamespace();
+  return ns ? JSON.stringify([ns, recordDraftSessionRevision]) : null;
+}
+
+function isNewRecordDraft(entry: Pick<DraftEntry, "kind" | "value">): boolean {
+  if (entry.kind === "grid-row") return true;
+  const rowId = entry.kind === "grid-cell" && entry.value && typeof entry.value === "object"
+    ? (entry.value as { rowId?: unknown }).rowId : undefined;
+  return typeof rowId === "string" && rowId.startsWith("__draft:");
+}
+
+/** Remove only new-record drafts (including their active cell captures)
+ * across this tab's workspaces. Ordinary existing-row, form and meeting
+ * draft policy stays unchanged. The inactive guard rejects late writers. */
+export function retireRecordDraftSession(): void {
+  recordDraftSessionRevision = null;
+  const store = storage();
+  if (!store) return;
+  try {
+    const keys = Array.from({ length: store.length }, (_, i) => store.key(i));
+    for (const key of keys) {
+      if (!key?.startsWith(PREFIX)) continue;
+      const shape = readStore(key);
+      const entries = shape.entries.filter(entry => !isNewRecordDraft(entry));
+      if (entries.length !== shape.entries.length) writeStore({ version: 1, entries }, key);
+    }
+  } catch { /* An inaccessible storage does not interrupt the normal sign-out. */ }
+}
 
 /** encodeURIComponent 不转义 . - _ 等 unreserved 字符——sub 可能带点（email 形态），
  * 裸点会与分隔符歧义。统一把 . 折成 %2E（百分号编码合法且不产生碰撞：
@@ -59,23 +124,25 @@ function namespaceKey(subject: string, workspaceDb: string): string {
 
 /** 配置当前用户+工作区命名空间；同时清除所有不属于该用户的草稿（换号即清）。 */
 export function configureSessionDrafts(subject: string, workspaceDb: string): void {
+  // A failed storage reconfiguration must not leave the old workspace's
+  // namespace active. Normal sign-in/renewal still use the existing key.
+  currentNamespace = null;
   const store = storage();
   if (!store) return;
   const wanted = namespaceKey(subject, workspaceDb);
   const doomed: string[] = [];
-  for (let i = 0; i < store.length; i += 1) {
-    const key = store.key(i);
-    if (!key || !key.startsWith(PREFIX)) continue;
-    // sub 段是第一个裸 . 之前的部分——encodeSegment 保证 sub 内的点已折成 %2E，
-    // 裸 . 只可能是分隔符。
-    const subPart = key.slice(PREFIX.length).split(".")[0] ?? "";
-    if (subPart !== encodeSegment(subject)) {
-      doomed.push(key);
+  try {
+    for (let i = 0; i < store.length; i += 1) {
+      const key = store.key(i);
+      if (!key || !key.startsWith(PREFIX)) continue;
+      // sub contains no literal dot, so the first separator is unambiguous.
+      const subPart = key.slice(PREFIX.length).split(".")[0] ?? "";
+      if (subPart !== encodeSegment(subject)) doomed.push(key);
     }
-  }
-  for (const key of doomed) store.removeItem(key);
-  currentNamespace = wanted;
-  trimEditorDrafts(store);
+    for (const key of doomed) store.removeItem(key);
+    currentNamespace = wanted;
+    trimEditorDrafts(store);
+  } catch { currentNamespace = null; }
 }
 
 /** 登出/会话清除时复位——避免下一账号在配置前误读上一命名空间。 */
@@ -152,36 +219,57 @@ function trimEditorDrafts(store: Storage, newest?: DraftEntry, target?: string):
   }
 }
 
-export function saveDraft(entry: Omit<DraftEntry, "updatedAt">, namespace?: string | null): void {
+export function saveDraft(entry: Omit<DraftEntry, "updatedAt">, namespace?: string | null): boolean {
   const ns = namespace ?? currentNamespace;
-  if (!ns) return;
+  const newRecord = isNewRecordDraft(entry);
+  const revision = recordDraftSessionRevision;
+  if (!ns || (newRecord && (!revision || ns !== currentNamespace
+      || (entry.recordSession !== undefined && entry.recordSession !== revision)))) return false;
+  if (newRecord) {
+    // Don't overwrite other drafts when a read could not be confirmed.
+    try {
+      const store = storage();
+      if (!store) return false;
+      const raw = store.getItem(ns);
+      if (raw) {
+        const parsed = JSON.parse(raw) as DraftStoreShape;
+        if (parsed.version !== 1 || !Array.isArray(parsed.entries)) return false;
+      }
+    } catch { return false; }
+  }
   const shape = readStore(ns);
-  const next: DraftEntry = { ...entry, updatedAt: Date.now() };
+  const next: DraftEntry = { ...entry, updatedAt: Date.now(), ...(newRecord ? { recordSession: revision } : {}) };
   const index = shape.entries.findIndex((e) => e.kind === entry.kind && e.key === entry.key);
   if (index >= 0) {
     shape.entries[index] = next;
   } else {
     shape.entries.push(next);
   }
-  if (!writeStore(shape, ns)) return;
+  if (!writeStore(shape, ns)) return false;
   if (index < 0 && entry.kind !== "meeting-presence") {
     const store = storage();
     if (store) trimEditorDrafts(store, next, ns);
   }
+  return true;
 }
 
-export function removeDraft(kind: DraftKind, key: string, namespace?: string | null): void {
+export function removeDraft(kind: DraftKind, key: string, namespace?: string | null): boolean {
   const ns = namespace ?? currentNamespace;
-  if (!ns) return;
+  const store = storage();
+  if (!ns || !store) return false;
+  try { store.getItem(ns); } catch { return false; }
   const shape = readStore(ns);
   const next = shape.entries.filter((e) => !(e.kind === kind && e.key === key));
   if (next.length !== shape.entries.length) {
-    writeStore({ version: 1, entries: next }, ns);
+    return writeStore({ version: 1, entries: next }, ns);
   }
+  return true;
 }
 
 export function loadDrafts(kind?: DraftKind, namespace?: string | null): DraftEntry[] {
-  const entries = readStore(namespace).entries;
+  const ns = namespace ?? currentNamespace;
+  const entries = readStore(ns).entries.filter(entry => !isNewRecordDraft(entry)
+    || (recordDraftSessionRevision && entry.recordSession === recordDraftSessionRevision && ns === currentNamespace));
   return kind ? entries.filter((e) => e.kind === kind) : entries;
 }
 
