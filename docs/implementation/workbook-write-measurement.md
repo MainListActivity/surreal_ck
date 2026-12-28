@@ -111,3 +111,44 @@ The standard full product/fixture assertions do not change. This one predeclared
 Use the complete matched triple rounds as uncertainty units. Bootstrap 4096 deterministic draws (seed 20261228), with replacement within each first-workload stratum of six rounds, retaining all three arms of every chosen round. Report empirical 95% intervals separately for B/A, C/A, and C/B, plus each arm's P50/P95 and exact success/failure counts. The descriptive absolute control envelope includes the B/A interval and its reverse; distinguish a candidate point beyond that envelope from an entire candidate interval beyond it. The original 10%/15% latency budgets are reported as descriptive comparisons, not automated release decisions from an unqualified measurement metric. Do not pool the two controls or subtract the control. Any incomplete or failed pair is reported as invalid, not treated as an improvement.
 
 Invoke the existing loopback isolated TiKV harness in the explicit mode LOCAL_WORKBOOK_ENTITY_COST_MODE=triple-endpoint, selecting the ordinary three-arm TiKV write comparison and concurrent editors test. The result analysis script is scripts/qa/workbook-write-triple-report.py on the local log. No production database or account is used.
+
+
+### Final three-arm fallback: 2026-12-28 UTC (red overall)
+
+Same official aa0353d1438c4fc5c6d10b70e4a7282c26657618 binary and PD/TiKV 8.5.6 checksums, one Up store, storage format 32772, five matching runtime flags verified again. Local amd64 measurements are comparisons, not absolute production latencies. Test tree c9ea98ab0adf1aa69ad8de8e6d3d79a5d58e683a. Started 04:24:06.450Z, last measured concurrency completed 05:53:51.574Z, cleanup 05:53:53.026Z; 5387.46s in the Bun test, no timeout. All predeclared 96 cost rounds and their 12 cells per combination completed, 960 single and 120 batch samples per arm per table/actor, 12,960 measured requests total; zero failed writes, zero recognized conflicts, zero missing internal attributions. A and B are independently seeded 118, C optimized 119. All intervals below use the unchanged predeclared complete-round stratified bootstrap, 4096 draws, seed 20261228. Measurements were not rerun or selected.
+
+**Endpoint fallback** (the internal timing failed its same-version qualification; operator decision required):
+
+| Table / actor / workload | A P50/P95 ms | B P50/P95 ms | C P50/P95 ms | B/A estimate (95%) | C/A estimate (95%) | C/B estimate (95%) | Control envelope |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| prior-106-guard / owner / single | 263.171/441.984 | 265.553/440.389 | 268.184/451.707 | +0.905% [-2.020%, +3.768%] | +1.905% [-0.605%, +4.362%] | +0.991% [-0.472%, +3.189%] | 3.768% |
+| prior-106-guard / owner / batch | 314.015/586.355 | 318.798/502.407 | 338.739/516.601 | +1.523% [-0.587%, +6.750%] | +7.874% [+4.841%, +10.543%] | +6.255% [+1.056%, +9.143%] | 6.750% |
+| prior-106-guard / member / single | 236.026/390.858 | 232.606/373.986 | 247.715/380.541 | -1.449% [-3.567%, +1.257%] | +4.952% [+2.270%, +6.743%] | +6.496% [+3.324%, +8.457%] | 3.699% |
+| prior-106-guard / member / batch | 274.918/453.279 | 287.761/526.042 | 326.524/504.397 | +4.672% [-3.158%, +9.968%] | +18.771% [+9.593%, +24.994%] | +13.470% [+8.584%, +18.929%] | 9.968% |
+| newer-table / owner / single | 241.786/389.630 | 240.054/406.177 | 253.160/443.581 | -0.716% [-4.625%, +5.131%] | +4.704% [+2.269%, +7.810%] | +5.460% [+0.926%, +9.159%] | 5.131% |
+| newer-table / owner / batch | 313.090/520.138 | 300.326/491.933 | 332.127/503.239 | -4.077% [-9.829%, +1.422%] | +6.080% [-2.652%, +11.130%] | +10.589% [+2.921%, +16.728%] | 10.901% |
+| newer-table / member / single | 289.648/490.528 | 287.633/516.537 | 290.912/473.421 | -0.696% [-3.906%, +2.960%] | +0.436% [-3.099%, +4.502%] | +1.140% [-1.012%, +3.404%] | 4.065% |
+| newer-table / member / batch | 368.078/595.106 | 357.779/513.125 | 400.561/603.803 | -2.798% [-6.283%, +4.543%] | +8.825% [+4.431%, +16.422%] | +11.958% [+6.316%, +18.976%] | 6.705% |
+
+Every candidate endpoint interval overlaps the same-version absolute control envelope; the legacy member batch and modern member batch point estimates exceed it against both controls. Descriptively, the legacy member batch against both controls, modern owner batch against B, and modern member batch against both controls cross 15%; all remaining candidate intervals are below the nominal corresponding limits. The qualified-primary gate is not available, so none of these descriptive relations authorizes release.
+
+**Internal timing — unqualified reference only**:
+
+| Table / actor / workload | A P50/P95 ms | B P50/P95 ms | C P50/P95 ms | B/A estimate (95%) | C/A estimate (95%) | C/B estimate (95%) | Control envelope |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| prior-106-guard / owner / single | 258.228/430.455 | 260.844/436.602 | 263.570/445.319 | +1.013% [-1.906%, +3.987%] | +2.069% [-0.510%, +4.326%] | +1.045% [-0.631%, +3.117%] | 3.987% |
+| prior-106-guard / owner / batch | 308.641/571.227 | 315.103/497.139 | 334.045/506.099 | +2.094% [-0.461%, +6.410%] | +8.231% [+5.067%, +10.948%] | +6.011% [+1.618%, +9.349%] | 6.410% |
+| prior-106-guard / member / single | 231.061/378.947 | 228.239/366.209 | 242.505/376.608 | -1.221% [-3.401%, +1.332%] | +4.952% [+2.328%, +7.073%] | +6.250% [+3.337%, +8.533%] | 3.521% |
+| prior-106-guard / member / batch | 269.879/446.545 | 284.101/517.445 | 322.271/500.464 | +5.269% [-2.386%, +9.945%] | +19.413% [+11.215%, +25.372%] | +13.436% [+8.968%, +19.266%] | 9.945% |
+| newer-table / owner / single | 236.578/384.629 | 234.514/402.298 | 247.786/436.795 | -0.872% [-4.597%, +5.113%] | +4.737% [+2.200%, +7.819%] | +5.659% [+0.809%, +9.217%] | 5.113% |
+| newer-table / owner / batch | 308.223/510.016 | 295.466/481.414 | 328.113/499.259 | -4.139% [-10.471%, +0.945%] | +6.453% [-2.565%, +11.394%] | +11.049% [+3.487%, +17.390%] | 11.696% |
+| newer-table / member / single | 284.265/483.452 | 282.391/511.414 | 286.348/468.967 | -0.659% [-3.945%, +3.177%] | +0.733% [-2.912%, +4.861%] | +1.401% [-0.986%, +3.691%] | 4.107% |
+| newer-table / member / batch | 361.906/585.045 | 349.240/505.768 | 395.849/593.791 | -3.500% [-6.920%, +3.191%] | +9.379% [+4.774%, +16.247%] | +13.346% [+7.966%, +19.034%] | 7.434% |
+
+Concurrent distinct-row ordinary editors, four lanes/four rounds for each table. Legacy A/B/C respectively 640/640, 640/640, 640/640 successful, failures and conflicts all zero, P50/P95 286.470/657.171, 379.895/799.461, 304.495/558.603 ms. Modern A/B/C respectively 640/640, 640/640, 640/640 successful, failures and conflicts all zero, P50/P95 352.207/705.429, 349.735/482.715, 361.716/638.215 ms. Both controls valid; candidate failure/conflict counts no worse than either. This establishes the concurrency observation, not whole-test success.
+
+**Final readback failed in control A:** 15000 expected new activity events versus 14808 observed (difference 192). Exact existing assertion at workbook-entity-lifecycle.integration.test.ts:1021, zero pass / one fail / seven filtered / 49 assertions, exit 1. B and C final readbacks were not reached. Every successful returned row was counted (including warmups), and the declared sequential value schedule with disjoint concurrent lanes produces exactly 15000 intended value changes, zero equal-value rewrites under an ideal successful-state model. Thus a trivial planned equal-value update explanation is not supported. The raw log lacks per-source-row persisted event counts or actual returned field values; it cannot determine when or why the discrepancy arose, whether any source write was lost, or whether the count itself differed from persisted events. Do not attribute to 119, label as a verified event loss, or reinterpret the observation as success. The synthetic fixtures closed normally; fork exited 0, stderr empty; all four isolated ports available. No performance re-run or weakened assertion.
+
+Original complete local log SHA-256: 72c0ef6a02d437358587b76c390cb2936ece58b16888220bf63d1e9c7b4c3243.
+Fixed-analysis JSON SHA-256: 626208218a0a9b6a8a05bca918cbeffc845368b28ea335bd4c8667e7dfd02a5b.
+Anonymous sample evidence is retained separately, including all failed-run terminal outcomes. No formal release decision, PR, or production action was taken.
