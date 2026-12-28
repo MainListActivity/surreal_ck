@@ -184,6 +184,62 @@ def wait(label, seconds=65, scroll=False):
     raise RuntimeError("screen timeout")
 
 
+def mac_authenticate(account):
+    global stage
+    import ApplicationServices as ax
+    from AppKit import NSWorkspace
+    def get(obj,name):
+        status, value = ax.AXUIElementCopyAttributeValue(obj, name, None)
+        return value if status == 0 else None
+    def nodes(obj, depth=0):
+        yield obj
+        if depth < 24:
+            for child in get(obj, 'AXChildren') or []:
+                yield from nodes(child, depth+1)
+    def url(doc):
+        return urlsplit(str(get(doc,'AXURL') or ''))
+    def trusted(doc):
+        loc = url(doc)
+        return (loc.scheme,loc.netloc,loc.path)==('https','auth.maplayer.top','/login/ck')
+    stage = "mac-system-browser"
+    print("AX supported", bool(ax.AXIsProcessTrusted()), flush=True)
+    wait(LOGIN).click(LOGIN)
+    seen=set()
+    deadline=time.monotonic()+80
+    while time.monotonic()<deadline:
+        time.sleep(2)
+        front=NSWorkspace.sharedWorkspace().frontmostApplication()
+        bundle=front.bundleIdentifier()
+        if bundle not in ('com.apple.Safari','com.google.Chrome','com.microsoft.edgemac'):
+            continue
+        app=ax.AXUIElementCreateApplication(front.processIdentifier())
+        window=get(app,'AXFocusedWindow')
+        documents=[n for n in nodes(window) if get(n,'AXRole')=='AXWebArea'] if window else []
+        state=(str(bundle),bool(window),len(documents),any(trusted(d) for d in documents))
+        if state not in seen:
+            seen.add(state)
+            print("Browser, window, documents, IdP",state,flush=True)
+        for doc in documents:
+            dest=url(doc)
+            if stage=="mac-loopback" and (dest.scheme,dest.netloc,dest.path)==('http','127.0.0.1:43123','/auth/callback'):
+                gui.hotkey("command","h")
+                return
+            if stage!="mac-system-browser" or not trusted(doc):
+                continue
+            fields=[n for n in nodes(doc) if get(n,'AXRole')=='AXTextField']
+            if len(fields)!=2 or get(fields[1],'AXSubrole')!='AXSecureTextField':
+                continue
+            stage="mac-input"
+            for field,key in zip(fields,("email","password")):
+                require(trusted(doc),"issuer")
+                require(ax.AXUIElementSetAttributeValue(field,'AXFocused',True)==0,"focus")
+                require(ax.AXUIElementSetAttributeValue(field,'AXValue',account[key])==0,"fill")
+            require(trusted(doc) and get(fields[1],'AXFocused'),"focus")
+            gui.press("enter")
+            stage="mac-loopback"
+    raise RuntimeError("Mac sign-in not confirmed")
+
+
 def windows_authenticate(account):
     global stage
     from pywinauto import Desktop
@@ -330,6 +386,8 @@ def scenario(exe, account, profile):
         wait(LOGIN).save("01-open")
         if PLATFORM == "windows":
             windows_authenticate(account)
+        elif PLATFORM=="macos":
+            mac_authenticate(account)
         else:
             with sync_playwright() as pw:
                 authenticate(pw, profile, account)

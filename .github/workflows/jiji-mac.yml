@@ -1,0 +1,61 @@
+name: Mac system browser login check
+on:
+  push:
+    branches: [qa/jiji-gui-1227]
+    paths: ['.github/workflows/jiji-mac.yml']
+permissions:
+  actions: read
+  contents: read
+concurrency: jiji-qa-mac
+jobs:
+  round:
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    outputs:
+      nonce: ${{ steps.nonce.outputs.id }}
+    steps:
+      - id: nonce
+        run: python3 -c 'import secrets; print("id="+"".join(secrets.choice("23456789") for _ in range(8)))' >> "$GITHUB_OUTPUT"
+  macos:
+    env:
+      LOGIN_PROBE: "1"
+    needs: round
+    if: ${{ !cancelled() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
+    runs-on: macos-15
+    environment: jiji-gui-1227
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-macos
+          run-id: 52205586916
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Prepare isolated Apple desktop
+        run: |
+          brew install tesseract tesseract-lang
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Exercise universal DMG
+        env:
+          QA_A: ${{ secrets.JIJI_QA_A }}
+          ROUND: ${{ needs.round.outputs.nonce }}
+          JIJI_ISOLATED_RUNNER: '1'
+        run: |
+          set -eu
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA_A" > "$JIJI_FIXTURE_FILE"
+          unset QA_A
+          export JIJI_TEST_PROFILE="$RUNNER_TEMP/qa-browser"
+          "$RUNNER_TEMP/qa/bin/python" scripts/native-client/desktop-acceptance.py --source packages --role a --nonce "$ROUND" --sha256 00317a1b44b4ec0dac267dc1d8443f2648be17ecbaf1ae1ec7316927922195a5 --evidence evidence/a
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: paired-macos
+          retention-days: 1
+          path: evidence/
