@@ -4,6 +4,7 @@ on:
     branches: [qa/jiji-gui-1227]
     paths: ['.github/workflows/jiji-android-login.yml']
 env:
+  ANDROID_INVITES: "1"
   USE_RELAY: "1"
   OMP_THREAD_LIMIT: "1"
 permissions:
@@ -41,7 +42,6 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr-chi-sim tesseract-ocr-eng
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
-      - run: sleep 165
       - name: Run paired synthetic desktops
         env:
           ROUND: ${{ needs.round.outputs.nonce }}

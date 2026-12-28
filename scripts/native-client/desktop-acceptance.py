@@ -573,7 +573,7 @@ def scenario(exe, account, profile):
                     screen.click("连接团队会话")
                 time.sleep(3)
                 Screen().save(prefix+"03-session")
-                if args.role == "a":
+                if args.role == "a" and not os.getenv("ANDROID_INVITES"):
                     # Exactly two members on this Test Kit fixture. Only the other member
                     # has an enabled yellow invitation action. Never click an ambiguous one.
                     for _ in range(10):
@@ -591,7 +591,11 @@ def scenario(exe, account, profile):
                     screen.save(prefix+"03-invite")
                     screen.click("查看邀请详情")
                     screen = wait("接受已选邀请", scroll=True)
-                    require(screen.find("合成验证a") or screen.find("1227-a") or screen.find("a@qa.maplayer.top"), "unexpected invitation")
+                    if os.getenv("ANDROID_INVITES"):
+                        screen.save("03-verify-invite")
+                        require(screen.find("合成验证b") or screen.find("1227-b") or screen.find("合成验焉b"), "unexpected sender")
+                    else:
+                        require(screen.find("合成验证a") or screen.find("1227-a") or screen.find("a@qa.maplayer.top"), "unexpected invitation")
                     screen.click("接受已选邀请")
                 stage = "exchange"
                 outgoing = (("62" if turn else "32") if args.role=="a" else ("74" if turn else "84")) + args.nonce
