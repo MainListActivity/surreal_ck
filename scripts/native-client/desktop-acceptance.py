@@ -187,6 +187,13 @@ def windows_authenticate(account):
             state = (process, len(docs), len(win.descendants(control_type="Edit")))
             if state not in seen:
                 print("Browser, documents, fields", state, flush=True)
+                print("UI controls", [c.element_info.control_type for c in win.descendants()][:25], flush=True)
+                for page in docs:
+                    try:
+                        loc = urlsplit(page.iface_value.CurrentValue)
+                        print("IdP origin", loc.netloc == "auth.maplayer.top", "login", loc.path == "/login/ck", "scheme", loc.scheme in ("https", "http"), flush=True)
+                    except Exception as exc:
+                        print("Document URL unsupported", type(exc).__name__, flush=True)
                 seen.add(state)
             for doc in docs:
                 try:

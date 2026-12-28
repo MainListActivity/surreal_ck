@@ -1,4 +1,4 @@
-name: Windows system browser check
+name: Windows accessible Edge sign-in check
 on:
   push:
     branches: [qa/jiji-gui-1227]

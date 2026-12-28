@@ -7,6 +7,11 @@ $env:TESSDATA_PREFIX = Join-Path $env:RUNNER_TEMP "ocr"
 try {
   [IO.File]::WriteAllText($env:JIJI_FIXTURE_FILE, $env:QA_A)
   Remove-Item Env:QA_A
+  # The hosted runner is a fresh VM. ShellExecute opens this default Edge profile.
+  if ($env:RUNNER_ENVIRONMENT -ne "github-hosted") { throw "disposable VM required" }
+  $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+  Start-Process $edge -ArgumentList @("--no-first-run", "--no-default-browser-check", "--disable-sync", "--force-renderer-accessibility", "about:blank")
+  Start-Sleep -Seconds 6
   python scripts/native-client/desktop-acceptance.py --source packages --role a --nonce $env:ROUND --sha256 7d8a916c9be14855115cda2922b7fd8e65140861bffcdda9852414d066ab5a42 --evidence evidence/a
   if ($LASTEXITCODE -ne 0) { throw 'Windows acceptance incomplete' }
 } finally {
