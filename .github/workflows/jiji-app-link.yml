@@ -1,4 +1,4 @@
-name: Jiji signed Android routing
+name: Jiji signed Android callback delivery
 on:
   push:
     branches: [feat/jiji-real-1227]
