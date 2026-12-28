@@ -380,7 +380,7 @@ impl Files {
                     text(if crate::file_dialogs::available() {
                         "Android接收会保存到应用私有文件区；导出是单独的用户操作。"
                     } else {
-                        "Android系统文件宿主未启用，文件发送与接收暂不可用。"
+                        "Android 文件收发即将推出。"
                     })
                 },
             ))
@@ -588,7 +588,7 @@ impl Files {
             ))
             .child(when(
                 move || cfg!(target_os = "android") && self.scope.is_some() && self.last_received.get().is_some(),
-                || text("企业文件已保存到应用私有区，尚未导出。原生导出流程还不能在账号切换后阻止迟到写入，本实验暂不开放导出。"),
+                || text("文件已保存到应用私有区。导出即将推出。"),
             ))
             .child(when(
                 move || self.can_export(),

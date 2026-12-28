@@ -45,7 +45,7 @@ jobs:
           python scripts/native-client/test_desktop_enterprise_preview.py
           python scripts/native-client/test_macos_arm_preview.py
       - name: Verify native collaboration layouts and motion
-        run: cargo test --locked --manifest-path native-client/preview/Cargo.toml --test ui
+        run: cargo test --locked --manifest-path native-client/Cargo.toml --test ui
       - name: Build and verify Apple Silicon test DMG
         run: bash scripts/native-client/package-macos-arm-preview.sh
       - name: Launch isolated packaged executable

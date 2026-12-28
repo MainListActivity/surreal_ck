@@ -58,3 +58,12 @@
 /oauth-authorization-server.json
   Access-Control-Allow-Origin: *
   Cache-Control: no-store
+
+/.well-known/assetlinks.json
+  Cache-Control: no-store
+  Content-Type: application/json
+/native/android/callback
+  Cache-Control: no-store
+  ! Referrer-Policy
+  Referrer-Policy: no-referrer
+  Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'

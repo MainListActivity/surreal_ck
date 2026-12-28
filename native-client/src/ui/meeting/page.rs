@@ -14,7 +14,7 @@ pub fn placeholder_video(member: &str, _join: &str, source: Source) -> AnyElemen
         .min_h(px(110.0))
         .items_center()
         .justify_center()
-        .child(text(format!("{member} · {}画面占位", source.label())))
+        .child(text(format!("{member} · {}画面即将推出", source.label())))
         .into_element()
 }
 

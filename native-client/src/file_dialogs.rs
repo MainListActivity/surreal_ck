@@ -5,13 +5,12 @@ use nsh_core::{
     prelude::*,
 };
 use std::path::PathBuf;
-pub const RECEIVE_UNAVAILABLE: &str =
-    "此平台的安全文件接收尚未通过原生验证，接收暂未启用；仍可发送文件。";
+pub const RECEIVE_UNAVAILABLE: &str = "文件接收即将推出。目前可以发送文件。";
 pub fn receive_unavailable_reason() -> &'static str {
     if available() {
         RECEIVE_UNAVAILABLE
     } else {
-        "当前平台文件宿主未启用，文件发送与接收暂不可用。"
+        "此平台的文件收发即将推出。"
     }
 }
 fn receive_size_limit(android: bool) -> u64 {
@@ -30,11 +29,11 @@ pub fn can_receive() -> bool {
     available() && surreal_ck_peer_transport::transfer::receive_supported()
 }
 pub fn available() -> bool {
-    #[cfg(all(target_os = "android", feature = "android-auto-update"))]
+    #[cfg(all(target_os = "android", feature = "android-documents"))]
     {
         crate::android_documents::available()
     }
-    #[cfg(all(target_os = "android", not(feature = "android-auto-update")))]
+    #[cfg(all(target_os = "android", not(feature = "android-documents")))]
     {
         false
     }
@@ -67,7 +66,7 @@ pub async fn receive_destination(_id: &str, name: &str) -> Result<Option<PathBuf
     )
     .await
 }
-#[cfg(all(target_os = "android", feature = "android-auto-update"))]
+#[cfg(all(target_os = "android", feature = "android-documents"))]
 async fn wait_document(id: i64) -> Result<Option<serde_json::Value>, String> {
     let (tx, rx) = async_channel::bounded(1);
     std::thread::spawn(move || {
@@ -96,7 +95,7 @@ async fn wait_document(id: i64) -> Result<Option<serde_json::Value>, String> {
         .await
         .map_err(|_| "系统文件请求已结束".to_owned())?
 }
-#[cfg(all(target_os = "android", feature = "android-auto-update"))]
+#[cfg(all(target_os = "android", feature = "android-documents"))]
 pub async fn select_source() -> Result<Option<PathBuf>, String> {
     let id = crate::android_documents::open()?;
     let Some(value) = wait_document(id).await? else {
@@ -111,7 +110,7 @@ pub async fn select_source() -> Result<Option<PathBuf>, String> {
     }
     Ok(Some(path))
 }
-#[cfg(all(target_os = "android", feature = "android-auto-update"))]
+#[cfg(all(target_os = "android", feature = "android-documents"))]
 pub async fn receive_destination(id: &str, name: &str) -> Result<Option<PathBuf>, String> {
     if !can_receive() {
         return Err(receive_unavailable_reason().into());
@@ -133,34 +132,34 @@ pub async fn receive_destination(id: &str, name: &str) -> Result<Option<PathBuf>
     std::fs::create_dir_all(&folder).map_err(|_| "无法创建接收目录")?;
     Ok(Some(folder.join(name)))
 }
-#[cfg(all(target_os = "android", feature = "android-auto-update"))]
+#[cfg(all(target_os = "android", feature = "android-documents"))]
 pub async fn export(path: PathBuf) -> Result<bool, String> {
     let id = crate::android_documents::save(path.to_str().ok_or("文件路径无效")?)?;
     Ok(wait_document(id)
         .await?
         .is_some_and(|v| v["state"] == "exported"))
 }
-#[cfg(all(target_os = "android", not(feature = "android-auto-update")))]
+#[cfg(all(target_os = "android", not(feature = "android-documents")))]
 pub async fn select_source() -> Result<Option<PathBuf>, String> {
     Err("Android文件宿主尚未启用".into())
 }
-#[cfg(all(target_os = "android", not(feature = "android-auto-update")))]
+#[cfg(all(target_os = "android", not(feature = "android-documents")))]
 pub async fn receive_destination(_: &str, _: &str) -> Result<Option<PathBuf>, String> {
     Err("Android文件宿主尚未启用".into())
 }
-#[cfg(not(all(target_os = "android", feature = "android-auto-update")))]
+#[cfg(not(all(target_os = "android", feature = "android-documents")))]
 pub async fn export(_: PathBuf) -> Result<bool, String> {
     Err("此平台不使用Android导出操作".into())
 }
 
 pub fn release_source(path: PathBuf) {
-    #[cfg(all(target_os = "android", feature = "android-auto-update"))]
+    #[cfg(all(target_os = "android", feature = "android-documents"))]
     std::thread::spawn(move || {
         if let Some(path) = path.to_str() {
             let _ = crate::android_documents::release_import(path);
         }
     });
-    #[cfg(not(all(target_os = "android", feature = "android-auto-update")))]
+    #[cfg(not(all(target_os = "android", feature = "android-documents")))]
     drop(path); // Desktop selections refer to the user's original file: never delete them.
 }
 

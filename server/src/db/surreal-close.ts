@@ -42,19 +42,28 @@ export class RootDrainActivity {
 export class ServerCloseBoundedWebSocket extends WebSocket {
   static closeGraceMs = 250;
 
+  #localCloseRequested = false;
   #closeTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(url: string | URL, options?: Bun.WebSocketOptions);
   constructor(url: string | URL, protocols?: string | string[]);
   constructor(url: string | URL, options?: Bun.WebSocketOptions | string | string[]) {
     super(url, options as Bun.WebSocketOptions);
-    this.addEventListener("close", () => this.#clearCloseTimer());
+    this.addEventListener("close", ({ code, wasClean }) => {
+      this.#clearCloseTimer();
+      // 对端原因可能包含业务数据。仅记录协议元数据，忽略本端正常收尾。
+      if (this.#localCloseRequested && wasClean && (code === 1000 || code === 1005)) return;
+      console.warn("[surrealdb] websocket closed", {
+        code, wasClean, localCloseRequested: this.#localCloseRequested,
+      });
+    });
   }
 
   override close(code?: number, reason?: string): void {
     if (this.readyState === ServerCloseBoundedWebSocket.OPEN || this.readyState === ServerCloseBoundedWebSocket.CLOSING) {
       this.#armCloseTimer();
     }
+    this.#localCloseRequested = true;
     super.close(code, reason);
   }
 

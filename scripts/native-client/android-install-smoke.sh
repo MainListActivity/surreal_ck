@@ -61,7 +61,7 @@ cleanup() {
     timeout --kill-after=2s 10 "$adb" -s "$serial" logcat -d -t 1000 > "$evidence/final-logcat.txt" 2>&1
     timeout --kill-after=2s 10 "$adb" -s "$serial" logcat -d -b crash > "$evidence/final-crash.txt" 2>&1
     if [[ ! -f "$evidence/window.txt" ]]; then
-      timeout --kill-after=2s 10 "$adb" -s "$serial" shell dumpsys window windows > "$evidence/window.txt" 2>&1
+      timeout --kill-after=2s 10 "$adb" -s "$serial" shell dumpsys window > "$evidence/window.txt" 2>&1
       printf '%s\n' "$?" > "$evidence/window.txt.status"
     fi
     if [[ ! -f "$evidence/screenshot.png" ]]; then
@@ -149,6 +149,13 @@ while ((SECONDS < boot_deadline)); do
   sleep "$pause"
 done
 [[ "$booted" == true ]] || { echo "Emulator did not boot within its recorded wall-clock limit (${boot_budget}s requested, maximum 30 minutes)"; exit 1; }
+if [[ "${JIJI_VERIFY_LINK:-0}" == 1 ]]; then
+  for n in {1..30}; do
+    if bounded 10 "$adb" -s "$serial" shell pm path android | grep -q '^package:'; then break; fi
+    sleep 2
+  done
+  bounded 10 "$adb" -s "$serial" shell pm path android | grep -q '^package:'
+fi
 capture display-size.txt 10 "$adb" -s "$serial" shell wm size
 capture display-density.txt 10 "$adb" -s "$serial" shell wm density
 bounded 300 "$adb" -s "$serial" install --no-streaming "$apk" 2>&1 | tee "$evidence/install.txt"
@@ -167,7 +174,7 @@ if grep -q 'Status: ok' "$evidence/launch.txt"; then
 fi
 capture crash.txt 15 "$adb" -s "$serial" logcat -d -b crash
 capture activity.txt 20 "$adb" -s "$serial" shell dumpsys activity activities
-capture window.txt 20 "$adb" -s "$serial" shell dumpsys window windows
+capture window.txt 20 "$adb" -s "$serial" shell dumpsys window
 capture logcat.txt 15 "$adb" -s "$serial" logcat -d -t 2000
 # exec-out output is binary; keep stderr separate from PNG bytes.
 screen_status=0
@@ -176,3 +183,8 @@ printf '%s\n' "$screen_status" > "$evidence/screenshot.png.status"
 capture ui-dump.txt 20 "$adb" -s "$serial" shell uiautomator dump /sdcard/surreal-collaboration-ci.xml
 capture ui-pull.txt 15 "$adb" -s "$serial" pull /sdcard/surreal-collaboration-ci.xml "$evidence/ui.xml"
 # The EXIT handler collects final logs and writes a passed/partial report.
+if [[ "${JIJI_VERIFY_LINK:-0}" == 1 ]]; then
+  export ANDROID_SERIAL="$serial"
+  export PATH="$ANDROID_HOME/platform-tools:$PATH"
+  bash "$script_dir/verify-app-link.sh" 2>&1 | tee "$evidence/app-link.txt"
+fi

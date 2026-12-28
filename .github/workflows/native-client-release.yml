@@ -278,7 +278,7 @@ jobs:
           SURREAL_CK_API_BASE_URL: ${{ vars.SURREAL_CK_API_BASE_URL }}
           SURREAL_CK_OIDC_CLIENT_ID: ${{ vars.SURREAL_CK_OIDC_CLIENT_ID }}
           SURREAL_CK_OIDC_AUDIENCE: ${{ vars.SURREAL_CK_OIDC_AUDIENCE }}
-          SURREAL_CK_NATIVE_REDIRECT_URI: ${{ matrix.target == 'android' && 'top.maplayer.collaboration:/auth/callback' || vars.SURREAL_CK_NATIVE_REDIRECT_URI }}
+          SURREAL_CK_NATIVE_REDIRECT_URI: ${{ matrix.target == 'android' && 'https://l.maplayer.top/native/android/callback' || vars.SURREAL_CK_NATIVE_REDIRECT_URI }}
           SURREAL_CK_OIDC_TOKEN_MODE: ${{ vars.SURREAL_CK_OIDC_TOKEN_MODE }}
           SURREAL_CK_OIDC_ALLOWED_HOSTS: ${{ vars.SURREAL_CK_OIDC_ALLOWED_HOSTS }}
           SURREAL_CK_SURREAL_URL: ${{ vars.SURREAL_CK_SURREAL_URL }}
@@ -321,6 +321,7 @@ jobs:
           NSH_KEYSTORE_PASSWORD: ${{ inputs.production && matrix.target == 'android' && secrets.NSH_KEYSTORE_PASSWORD || '' }}
         shell: bash
         run: |
+          set +x
           if [[ "$ANDROID_PRODUCTION" == 'true' ]]; then
             : "${ANDROID_KEYSTORE_BASE64:?Missing production Android keystore}"
             : "${ANDROID_KEY_ALIAS:?Missing production Android key alias}"

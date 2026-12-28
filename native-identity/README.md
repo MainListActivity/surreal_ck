@@ -9,7 +9,7 @@
 - 默认保留既有 `/api/auth/token` confidential proxy；可显式选择独立 native public client 的 OIDC discovery direct-token 路径。两种模式均没有 client secret，只请求最小 `openid`，不请求 `profile` / `email` / `offline_access`，不保存 refresh token。工作区 claim 由已登记 client 与服务端 hook 决定，不能靠增加 OAuth scope 获得。
 - 从固定 issuer JWKS（proxy）或已验证 discovery 的 JWKS（public）验证 ID 与 access JWT 的签名、issuer、audience、subject、一致性、时间、nonce、azp 与可选 at_hash。仅允许 RS256/ES256，不信任 JWT 自带的外部 key URL，不接受未实现的 critical extension。
 - Public 模式精确校验 discovery issuer，要求 `code`、`authorization_code`、`S256`、显式 `openid` scope、token auth `none` 和支持的 ID 签名算法；authorization/token/JWKS 均必须是显式主机白名单内的 HTTPS 443 地址。拒绝 userinfo/query/fragment、通配或后缀主机匹配及所有重定向。本次登录固定发现的 endpoints，回调不能改变换票目的地。
-- `/api/session/workspaces` 权威列表；只有当前已验证 token 的 db/ac 与列表记录一致，才以该用户 token 直连 WSS `/rpc`，执行 `use → authenticate → 现有成员只读查询`。
+- `/api/session/workspaces` 权威列表；只有当前已验证 token 的 db/ac 与列表记录一致，才以该用户 token 直连 WSS `/rpc`，执行 `authenticate → use → 现有成员只读查询`。
 - `switch_workspace` 为明确用户操作：先获取权威列表，再向既有 `/api/session/switch-workspace` 提交仅含 `workspaceSlug` 的 JSON 与当前 bearer。新 token 的签名、issuer/audience/sub/目标 db/ac/管理员 Owner 均须通过检查；不延长原会话期限，失败不替换旧 Session。
 - participant 即使携带 `RL=[Owner]` 也不被视为管理员。数据库 PERMISSIONS 始终是最终权限边界。不存在 root/service 身份替代。
 - `collaboration_session(_async)`：在已显式选定的工作区内，若当前 token 为 `ac=admin`（TYPE JWT，`$auth` 为空），向 `/api/session/collaboration-scope` 提交 `workspaceSlug` + `dbName`，后端核对该库存在 `kind='human'`、subject 精确匹配、未禁用的本人 user 行后，把同一主体降级为同库 `ac=participant`。新 token 必须验签且 iss/aud/sub 不变、db 为目标库、ac=participant、exp 不超过原 token；失败不替换原管理员 Session。当前 token 已是 participant 时直接复用。成员目录与信令使用该 participant 会话；管理员专用 HTTP API 仍用原管理员 Session。
@@ -53,7 +53,7 @@
 
 ## 固定数据库信令
 
-`SignalConnection::connect(&client, Arc<Session>, &surreal_config, slug).await` 会重新取得权威 workspace 列表，确认当前已验证 db/ac，再执行固定 WSS `use → authenticate`。当前仅支持真人 `participant` RECORD 会话，并额外核对 `$auth.id` 对应记录的 subject、human 与 active。`admin` TYPE JWT 没有可替代的 RECORD 身份，因此明确拒绝，不能从 UI 或成员目录代填 sender；工作区管理员需先经 `collaboration_session` 降级为本人 participant 会话。
+`SignalConnection::connect(&client, Arc<Session>, &surreal_config, slug).await` 会重新取得权威 workspace 列表，确认当前已验证 db/ac，再执行固定 WSS `authenticate → use`。当前仅支持真人 `participant` RECORD 会话，并额外核对 `$auth.id` 对应记录的 subject、human 与 active。`admin` TYPE JWT 没有可替代的 RECORD 身份，因此明确拒绝，不能从 UI 或成员目录代填 sender；工作区管理员需先经 `collaboration_session` 降级为本人 participant 会话。
 
 - `database()` / `member_id()` 是已核对的连接身份；不导出 bearer 或通用 SQL。
 - `invite(id, nonce, generation, recipient, offer, offer_hash)`、`inbox()`、`read(id)` 均为固定查询；创建 sender 只来自 `$auth.id`。
@@ -69,7 +69,7 @@
 
 1. 当前只有 Web confidential client 的公开发布配置证据，不能当作原生注册证明。`docs/oidc.md` 的 `https://docs.maplayer.top/callback` 是旧文档值；生产 runbook 与 2026-11-10 线上公开 bundle 均为 `https://l.maplayer.top/auth/callback`。`.env.example` 的 client 仍是占位配置。未读取 IdP 管理员注册配置，未确认已有原生 client/redirect，未注册 client 或读取 credentials。详见 [登记与联调检查单](REGISTRATION-CHECKLIST.md)。
 2. `/api/auth/token` 会丢弃请求自带 client_id，强制用后端 confidential client。因此独立 native public client 必须显式选择本模块的 discovery direct-token 模式。已核实 ma_hono 提交 `02ed958f`：同租户且 subject client 配置 audience 和实际 token audience 都与产品 confidential client audience 一致时，后端可跨 client 换 workspace scope；必须是未过期的 active 真人 token，`content_reader` 被拒绝。换出票由产品 client 签发且只保留原 token 剩余有效期，所以本模块不把换票后的 client_id 改变误判为换人，但严格验证 sub 与目标 scope。源码能力不等于线上部署已支持，尚需部署方确认当前版本、public client auth `none`/S256、精确 callback 白名单、同租户同 audience，以及 access-token claim 配置；本模块不创建或修改这些配置。
-3. loopback receiver 适用于桌面；custom scheme 可表示在配置里，但 receiver 会明确返回 `CallbackUnsupported`。Android 尚需平台原生回调路由，不能通过复制粘贴授权 code/token 伪装完成。
+3. 桌面只用固定端口 loopback。Android 只用 https://l.maplayer.top/native/android/callback，须通过系统域名验证。
 4. 成员访问仍只读；显式 workspace 切换方法已提供但没有自动调用。未实现成员添加/移除/改角色、refresh token 持久化、服务端 logout/revoke。本模块只提供固定信令原始行，消息对端的二次验证及通道生命周期由 native-signaling 与客户端负责。非当前 db/ac 的成员读取返回 `WorkspaceNotSelected`，不会偷偷换票或跨库查询。
 5. 默认单测使用本机合成身份与协议夹具，不是生产 IdP 联调。另已显式运行固定 SurrealDB fork 的 RECORD 信令验收，覆盖真实权限/查询，以本地 ES256 JWT 走生产 participant ACCESS（JWT URL + AUTHENTICATE，UUID subject），不验证生产 IdP 签发与 WSS 链路。没有使用真实用户令牌、修改线上数据或请求用户登录。生产集成仍需上述注册信息、授权测试账号和明确上线审批。
 
@@ -81,7 +81,7 @@ cargo test --manifest-path native-identity/Cargo.toml --locked
 cargo clippy --manifest-path native-identity/Cargo.toml --all-targets --locked -- -D warnings
 ```
 
-覆盖 RFC7636 标准向量、随机独立性、回调/过期/取消、JWT 负例与敏感错误、跨配置会话拒绝、participant 权限、真实本机 HTTP proxy 与 discovery/public token→JWKS→workspace→跨 client scope 流程、discovery/token 重定向与恶意主机拒绝、scope 失败保留旧会话、loopback 接收器和 WebSocket `use/authenticate/query` 协议。本机夹具的明文 HTTP/WS 仅在测试内部使用，公开生产配置拒绝非 TLS 服务地址。
+覆盖 RFC7636 标准向量、随机独立性、回调/过期/取消、JWT 负例与敏感错误、跨配置会话拒绝、participant 权限、真实本机 HTTP proxy 与 discovery/public token→JWKS→workspace→跨 client scope 流程、discovery/token 重定向与恶意主机拒绝、scope 失败保留旧会话、loopback 接收器和 WebSocket `authenticate/use/query` 协议。本机夹具的明文 HTTP/WS 仅在测试内部使用，公开生产配置拒绝非 TLS 服务地址。
 
 IdP跨client规则源码参考：https://github.com/MainListActivity/ma_hono/blob/02ed958f430a2b482b8c67ec4ede2aa73426e1b2/src/domain/tokens/token-service.ts#L1030-L1062 。redirect匹配仍须精确登记明确loopback端口，不假设允许随机端口。
 

@@ -9,7 +9,7 @@ public final class AuthCallbackActivity extends Activity {
         try {
             Intent intent = getIntent();
             String uri = intent.getDataString();
-            if (saved == null && Intent.ACTION_VIEW.equals(intent.getAction()) && AuthUri.accepts(uri))
+            if (saved == null && Intent.ACTION_VIEW.equals(intent.getAction()) && AuthUri.accepts(uri) && AuthBridge.verified(this))
                 AuthBridge.callback(uri);
         } catch (RuntimeException | UnsatisfiedLinkError ignored) {
             // No callback URL, code or state is logged. Missing host fails closed.

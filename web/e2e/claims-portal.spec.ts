@@ -1140,6 +1140,7 @@ test("官方测试密钥完成核验后：必填星号、逾期未缴费与收�
   const scheduleTable = page.getByRole("table", { name: "全案债权表" });
   await expect(scheduleTable.getByText("未缴", { exact: true })).toBeVisible();
 
+  console.log("SYNTHETIC_CLAIMS_OK unpaid");
   // 3. 登记已缴后刷新，确认显示已缴状态与回单说明，且不再提示未缴办理方式
   const paid = await page.request.post(`${fixturePath}/fee-paid`);
   await expect(paid).toBeOK();
@@ -1150,6 +1151,7 @@ test("官方测试密钥完成核验后：必填星号、逾期未缴费与收�
   await page.getByText("全案《债权表》核查与异议（破产法第 58 条）").click();
   await expect(scheduleTable.getByText("已缴", { exact: true })).toBeVisible();
 
+  console.log("SYNTHETIC_CLAIMS_OK paid");
   // 4. 登记债权转让：旧链接提示因转让作废，新链接显示转让溯源标注并保留已缴状态
   const transferred = await page.request.post(`${fixturePath}/transfer`);
   await expect(transferred).toBeOK();
@@ -1170,6 +1172,7 @@ test("官方测试密钥完成核验后：必填星号、逾期未缴费与收�
   await expect(page.getByText(/通知日期 2026-08-01.*转让金额\s*[¥￥]\s*500\.00/u)).toBeVisible();
   await expect(page.getByText("备注：全部债权转让")).toBeVisible();
   await expect(page.getByText("逾期补充申报（第 56 条） · 审查费状态：已缴")).toBeVisible();
+  console.log("SYNTHETIC_CLAIMS_OK transfer");
 });
 
 test("官方测试密钥 + 真实 fork 网关：名册会议渲染并计入临时表决权（第 59 条）", async ({ page, portal: _portal }) => {
@@ -1194,11 +1197,15 @@ test("官方测试密钥 + 真实 fork 网关：名册会议渲染并计入临�
   await expect(page.getByText(/未核定无财产担保债权额/u)).toHaveCount(0);
 
   await page.getByRole("button", { name: "填写表决", exact: true }).click();
+  const ballot = page.locator("section.polls article").filter({ has: page.locator("select") }).first();
+  await expect(ballot.locator(".standing")).toContainText("临时表决权");
+  await expect(ballot.locator(".standing")).toContainText("200,000");
   await page.locator("section.polls select").first().selectOption("approve");
   const voted = await responseFor(page, "POST", `/api/meeting/roster/polls/${encodeURIComponent(meeting.pollId)}/vote`, () =>
     page.getByRole("button", { name: "确认提交", exact: true }).click());
   expect(voted.status()).toBe(200);
   await expect(page.getByText(/VOT-/u)).toBeVisible();
+  console.log("SYNTHETIC_CLAIMS_OK temporary-vote");
 });
 
 for (const stage of ["draft", "submitted"]) {

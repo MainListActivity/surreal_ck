@@ -105,7 +105,7 @@ fn callback_is_exact_state_bound_and_single_use_by_ownership() {
 #[test]
 fn platform_callback_precheck_reuses_authoritative_validation_without_consuming() {
     let mut native = config();
-    native.redirect_uri = Url::parse("top.maplayer.collaboration:/auth/callback").unwrap();
+    native.redirect_uri = Url::parse("https://l.maplayer.top/native/android/callback").unwrap();
     let client = IdentityClient::new(native);
     let attempt = client.begin_login().unwrap();
     let callback = format!(
@@ -125,12 +125,9 @@ fn platform_callback_precheck_reuses_authoritative_validation_without_consuming(
     );
 
     for invalid in [
-        callback.replace("top.maplayer.collaboration:", "top.maplayer.other:"),
-        callback.replace("/auth/callback", "/auth/other"),
-        callback.replace(
-            "top.maplayer.collaboration:/",
-            "top.maplayer.collaboration://evil/",
-        ),
+        callback.replace("l.maplayer.top", "evil.example.test"),
+        callback.replace("/android/callback", "/android/other"),
+        callback.replace("https://l.maplayer.top/", "top.maplayer.collaboration:/"),
         callback.replace(attempt.state.as_str(), "old-state"),
         callback.replace("id.example.test", "evil.example.test"),
         format!("{callback}&state=duplicate"),
@@ -210,6 +207,7 @@ fn cancellation_timeout_and_configuration_fail_closed() {
         Err(IdentityError::LoginExpired)
     );
     for uri in [
+        "top.maplayer.collaboration:/auth/callback",
         "https://docs.maplayer.top/callback",
         "http://localhost:43123/callback",
         "http://0.0.0.0:43123/callback",
@@ -231,7 +229,7 @@ fn cancellation_timeout_and_configuration_fail_closed() {
         "https://app.example.test",
         "client",
         "aud",
-        "top.maplayer.collaboration:/auth/callback"
+        "https://l.maplayer.top/native/android/callback"
     )
     .is_ok());
 }
@@ -490,7 +488,10 @@ fn full_login_and_workspace_contract_over_real_local_http() {
                     json!({"workspaces":[{"slug":"fixture","name":"团队","dbName":"ws_fixture","role":"participant","lastSelectedAt":null}],"canCreate":false}).to_string()
                 }
             };
-            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
             stream.write_all(response.as_bytes()).unwrap();
         }
     });

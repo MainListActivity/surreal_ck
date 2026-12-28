@@ -58,11 +58,9 @@ namespace `main` 来自仓库约定，仍需部署方确认。业务仍受客户
 
 public native client 不能调用该 confidential proxy：代理明确丢弃传入 client_id，并使用固定后端 client。不能借用运营 public client 或运营 proxy，因为 audience、权限与用途不同。
 
-## Android 缺口
+## Android App Link
 
-默认构建与已有实验 APK 仍未包含 OAuth 接收宿主。新源码增加默认关闭的 `android-native-oauth`：系统浏览器入口、内存单次路由、Activity/JNI、精确 URI/state/issuer 验证、取消/迟到/重复回调隔离及进程重建失败关闭。双 ABI Android check/严格 clippy、实际 SDK Java 编译和纯生命周期负例已通过；尚未将独立 `auth-manifest.xml` 与 Java 类纳入打包，也未设备验收或真实登录。不能把源码检查当 APK 可登录。
-
-`top.maplayer.collaboration:/auth/callback` 仍只是候选 scheme，尚未注册或获准。待宿主打包与系统浏览器往返验收后，才申请登记；custom scheme 可能被其他应用争抢，不能称 verified App Link。若采用 App Link，还需确定 HTTPS 域名、包名和正式签名绑定。详见 `native-media-platform/android/AUTH-HOST.md`。
+仅允许 `https://l.maplayer.top/native/android/callback`。自定义 scheme 禁用。先按 `native-media-platform/android/AUTH-HOST.md` 核对固定签名、线上关联文件与模拟器回跳，完成后由总协调登记精确回调地址。登记后仍须实测真实登录。
 
 ## 动作时确认边界
 

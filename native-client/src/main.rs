@@ -33,7 +33,11 @@ fn main() -> impl std::process::Termination {
             title: "吉吉 · 团队协同".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "top.maplayer.collaboration".to_owned(),
-            size: (1100, 760),
+            size: if cfg!(target_os = "windows") {
+                (900, 510)
+            } else {
+                (1100, 760)
+            },
             ..Default::default()
         },
     )

@@ -61,7 +61,7 @@ case "$*" in
   'shell dumpsys activity activities')
     echo 'topResumedActivity=ActivityRecord{541ab10 u0 top.maplayer.collaboration/com.longbridge.nsh.AppActivity t8}'
     if test "$FAILURE" = system_anr; then echo 'mCurrentFocus=Window{b76922d u0 Application Not Responding: com.android.systemui}'; fi;;
-  'shell dumpsys window windows')
+  'shell dumpsys window')
     if test "$FAILURE" = system_anr; then
       echo 'mCurrentFocus=Window{b76922d u0 Application Not Responding: com.android.systemui}'
       echo 'mFocusedApp=ActivityRecord{541ab10 u0 top.maplayer.collaboration/com.longbridge.nsh.AppActivity t8}'

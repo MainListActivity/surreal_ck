@@ -1,0 +1,151 @@
+name: Jiji workspace Android candidate
+on:
+  push:
+    branches: [feat/jiji-real-1227]
+    paths: ['native-client/src/identity_ui.rs', 'native-identity/src/members.rs', '.github/workflows/jiji-workspace-android.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: android, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_MIN_STACK: '268435456'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: mkdir packages
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        if: matrix.target == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - if: matrix.target == 'android'
+        run: |
+          python scripts/native-client/install-nsh.py
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.1' 'ndk;29.0.14206865'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android x86_64-linux-android
+      - if: matrix.target == 'android'
+        run: |
+          cargo fetch --locked --manifest-path native-client/android-host/Cargo.toml
+          set -a
+          source native-client/config/enterprise-public.env
+          set +a
+          export SURREAL_CK_NATIVE_REDIRECT_URI=https://l.maplayer.top/native/android/callback
+          JIJI_WORKSPACE_TEST=1 bash scripts/native-client/package.sh android
+          cp dist/native-client/android/SurrealCK-android-test-key.apk packages/Jiji-android.apk
+          cd packages
+          sha256sum Jiji-android.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: jiji-workspace-android
+          path: packages/
+          if-no-files-found: error
+  sign:
+    needs: build
+    if: >-
+      always() && !cancelled() && needs.build.result == 'success' &&
+      github.event_name == 'push' && github.repository == 'MainListActivity/surreal_ck' &&
+      github.ref == 'refs/heads/feat/jiji-real-1227'
+    environment: jiji-sign-1227
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-android
+          path: input
+      - name: Check candidate checksum and package identity
+        run: |
+          set -eu
+          cd input
+          sha256sum -c SHA256SUMS.txt
+          tools="$ANDROID_HOME/build-tools/35.0.1"
+          test -x "$tools/apksigner" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.1'
+          "$tools/aapt" dump badging Jiji-android.apk | grep -F "package: name='top.maplayer.collaboration' "
+          "$tools/zipalign" -c -P 16 4 Jiji-android.apk
+      - name: Sign in a clean runner and verify the fixed certificate
+        env:
+          P12: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          NSH_KEYSTORE_PASSWORD: ${{ secrets.NSH_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ vars.ANDROID_KEY_ALIAS }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          test "$KEY_ALIAS" = jiji-release
+          test -n "$NSH_KEYSTORE_PASSWORD"
+          key=$(mktemp "$RUNNER_TEMP/jiji.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$P12" | base64 --decode > "$key"
+          unset P12
+          tools="$ANDROID_HOME/build-tools/35.0.1"
+          mkdir signed
+          "$tools/apksigner" sign --ks-type PKCS12 --ks "$key" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:NSH_KEYSTORE_PASSWORD --key-pass env:NSH_KEYSTORE_PASSWORD \
+            --v4-signing-enabled false --out signed/Jiji-android.apk input/Jiji-android.apk
+          unset NSH_KEYSTORE_PASSWORD
+          rm -f "$key"
+          cd signed
+          "$tools/zipalign" -c -P 16 4 Jiji-android.apk
+          digest=$("$tools/apksigner" verify --print-certs Jiji-android.apk | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}')
+          test "$digest" = 'e15927e237e1e0bccf18cada0ecf0ef0d73bb7b5701d39463acd4eddee6d28c6'
+          printf 'Verified certificate SHA-256 %s\n' "$digest"
+          sha256sum Jiji-android.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: jiji-signed-android
+          path: signed/
+          if-no-files-found: error
+  install:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-signed-android
+          path: packages
+      - name: Install candidate and verify the foreground activity
+        env:
+          ANDROID_SMOKE_PROFILE: google-api35
+          JIJI_VERIFY_LINK: "1"
+        run: |
+          test -c /dev/kvm
+          if ! command -v setfacl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y acl; fi
+          getfacl --absolute-names /dev/kvm > "$RUNNER_TEMP/kvm.before"
+          trap 'sudo setfacl --restore="$RUNNER_TEMP/kvm.before"' EXIT
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          (cd packages && sha256sum -c SHA256SUMS.txt)
+          bash scripts/native-client/android-install-smoke.sh packages/Jiji-android.apk "$RUNNER_TEMP/workspace-smoke"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: jiji-android-launch
+          path: ${{ runner.temp }}/workspace-smoke/*
+          if-no-files-found: warn
