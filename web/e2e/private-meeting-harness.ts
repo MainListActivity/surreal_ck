@@ -6,6 +6,10 @@ declare global {
     __roomConnected?: number;
     __roomInstances?: unknown[];
     __transcriptSockets?: FakeTranscriptSocket[];
+    __professionalLabelValues?: { subject_type: string };
+    __professionalSavedColumns?: { key: string; label: string; options?: string[] }[];
+    __professionalAppliedFilters?: { key: string; op: string; value: unknown }[];
+    __professionalSetLegacyPresence?: (value: boolean | null) => void;
   }
 }
 
@@ -46,7 +50,45 @@ window.WebSocket = FakeTranscriptSocket as never;
 
 const params = new URLSearchParams(window.location.search);
 const target = document.getElementById("app")!;
-if (params.get("mode") === "roster-admin" || params.get("mode") === "roster-polls") {
+if (params.get("mode") === "paper-intake") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  const { default: PaperClaim } = await import("../src/components/PaperClaim.svelte");
+  mount(PaperClaim, { target, props: { endpoint: "/api/fixture/paper", row: { id: "creditor_roster:fixture", name: "Fixture", identity_code: "SYNTHETIC" }, onsubmitted: () => { target.dataset.paperSubmitted = String(Number(target.dataset.paperSubmitted ?? 0) + 1); } } });
+} else if (params.get("mode") === "professional-labels") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  const { default: RecordForm } = await import("../src/features/editor/components/RecordForm.svelte");
+  const values = { subject_type: params.get("table") === "ordinary" ? "person" : "individual" };
+  window.__professionalLabelValues = values;
+  mount(RecordForm, { target, props: {
+    tableName: params.get("table") === "ordinary" ? "ent_fixture" : "creditor_roster",
+    columns: [{ key: "subject_type", label: "主体类型", fieldType: "single_select", options: ["enterprise", "person", "individual"] }],
+    values,
+  } });
+} else if (params.get("mode") === "roster-english-import") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  const { default: ClaimsImportDialog } = await import("../src/components/ClaimsImportDialog.svelte");
+  mount(ClaimsImportDialog, { target, props: { workspaceSlug: "fixture", layout: "page" } });
+} else if (params.get("mode") === "professional-field-settings" || params.get("mode") === "professional-filter") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  if (params.get("mode") === "professional-field-settings") {
+    const { editorUi } = await import("../src/features/editor/lib/editor-ui.svelte");
+    const { default: FieldsModal } = await import("../src/features/editor/modals/FieldsModal.svelte");
+    mount(FieldsModal, { target });
+    editorUi.openFieldEditor("subject_type");
+  } else {
+    const { default: FilterPanel } = await import("../src/features/editor/tool-panels/FilterPanel.svelte");
+    mount(FilterPanel, { target });
+  }
+} else if (params.get("mode") === "roster-public-schedule") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  const { default: RosterMeetingScreen } = await import("../src/features/meeting/RosterMeetingScreen.svelte");
+  mount(RosterMeetingScreen, { target, props: { pass:"fixture-only", checkLabel:"" } });
+} else if (params.get("mode") === "roster-admin" || params.get("mode") === "roster-polls") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
   setPageLocale(params.get("locale") === "en" ? "en" : "zh");
   if (params.get("mode") === "roster-admin") {

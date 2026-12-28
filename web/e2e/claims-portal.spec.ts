@@ -1,7 +1,9 @@
 import { expect, test as base, type Page, type Request, type Response } from "@playwright/test";
 import { createServer, type ServerResponse } from "node:http";
+import { readdirSync } from "node:fs";
 import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import { installTurnstileFixture, privateFixtureSitekey, verifyTurnstile } from "./turnstile-fixture";
+import { claimsProbeNetwork, claimsResourceMeter } from "./claims-portal-resource-meter";
 
 type Portal = { portalPath: string; apiPath: string; name: string; identityCode: string };
 type Records = {
@@ -393,7 +395,10 @@ test("静态首屏早于慢分包与链接核验，接管保留两项输入、�
     if (new URL(request.url()).pathname.startsWith(portal.apiPath) && request.method() !== "GET") prematureWrites++;
   });
   try {
-    await page.goto(portal.portalPath, { waitUntil: "commit" });
+    const documentResponse = await page.goto(portal.portalPath, { waitUntil: "commit" });
+    // 动态 import 会在首帧后插入 modulepreload，只有原始 HTML 能反映静态首包。
+    expect(documentResponse).not.toBeNull();
+    expect(await documentResponse!.text()).not.toMatch(/<link\b[^>]*href="[^"]*(?:claims-startup|database-sdk|support-widget|JijiAssistant)-/iu);
     const early = page.locator("#claim-start");
     await expect(early.getByRole("heading", { name: "债权申报" })).toBeVisible();
     await early.getByLabel("姓名 / 名称").fill(portal.name);
@@ -426,6 +431,85 @@ test("静态首屏早于慢分包与链接核验，接管保留两项输入、�
   } finally {
     release();
   }
+});
+
+base("public filing resource measurements with preserved identity and status", async ({ browser, request, baseURL }) => {
+  base.setTimeout(240_000);
+  const origin = new URL(baseURL!).origin;
+  expect(new URL(origin).hostname).toBe("127.0.0.1");
+  for (let sample = 1; sample <= 3; sample++) {
+    const context = await browser.newContext({ locale: "zh-CN", viewport: {width:375,height:812}, serviceWorkers:"block" });
+    try {
+      // Use the existing private-loopback fixture contract; routing may disable the HTTP cache,
+      // so the repeat is not called warm unless the browser reports cache reuse.
+      await installTurnstileFixture(context, origin);
+      for (const profile of ["cold-context", "repeat-context"] as const) {
+        const reset = await request.post(fixturePath + "/reset");
+        await expect(reset).toBeOK();
+        const portal = await reset.json() as Portal;
+        const page = await context.newPage();
+        try {
+          const cdp = await context.newCDPSession(page);
+          const meter = claimsResourceMeter(cdp, origin);
+          await cdp.send("Network.enable");
+          await cdp.send("Network.setCacheDisabled", { cacheDisabled:false });
+          await cdp.send("Network.emulateNetworkConditions", claimsProbeNetwork);
+          let writes = 0;
+          page.on("request", event => { if (new URL(event.url()).pathname.startsWith(portal.apiPath) && event.method() !== "GET") writes++; });
+          const status = page.waitForResponse(response => response.request().method() === "GET" && new URL(response.url()).pathname === portal.apiPath + "/status", { timeout:90_000 });
+          const start = Date.now();
+          await page.goto(origin + portal.portalPath + "?lang=zh", {waitUntil:"commit", timeout:90_000});
+          const name = page.getByLabel("姓名 / 名称");
+          const code = page.getByLabel("唯一识别码");
+          await expect(name).toBeEditable({timeout:60_000});
+          await expect(code).toBeEditable({timeout:60_000});
+          const editableAt = Date.now();
+          const staticShellAtEditable = await page.locator("#claim-start").count() === 1;
+          await name.fill(portal.name);
+          await code.fill(portal.identityCode);
+          const filledAt = Date.now();
+          await expect(page.locator("#claim-start")).toHaveCount(0,{timeout:90_000});
+          const live = page.locator("#app");
+          await expect(live.getByLabel("姓名 / 名称")).toHaveValue(portal.name);
+          await expect(live.getByLabel("唯一识别码")).toHaveValue(portal.identityCode);
+          const takeoverAt = Date.now();
+          const statusResponse = await status;
+          expect(statusResponse.status()).toBe(200);
+          expect(await statusResponse.json()).toMatchObject({ok:true,tokenStatus:"active"});
+          await expect(openButton(page,"zh")).toBeDisabled();
+          await expect(page.getByRole("button", {name:`Turnstile fixture / ${PUBLIC_ACTION.claims}`,exact:true})).toBeVisible({timeout:60_000});
+          const statusReadyAt = Date.now();
+          expect(writes).toBe(0);
+          await verifyTurnstile(page, PUBLIC_ACTION.claims);
+          await expect(openButton(page,"zh")).toBeEnabled();
+          const verificationStart = Date.now();
+          const opened = await responseFor(page,"POST",`${portal.apiPath}/session`,() => openButton(page,"zh").click());
+          expect(opened.status()).toBe(200);
+          await expect(page.getByRole("status").filter({hasText:"身份已核验"})).toBeVisible({timeout:60_000});
+          const verifiedAt = Date.now();
+          expect(writes).toBe(1);
+          console.log("[claims-resource-probe]", JSON.stringify({sample,profile,browser:browser.version(),viewport:{width:375,height:812},network:claimsProbeNetwork,
+            staticShellAtEditable, editable:meter.phase(start,editableAt), firstFill:meter.phase(start,filledAt),
+            takeover:meter.phase(start,takeoverAt), statusReady:meter.phase(start,statusReadyAt), verified:meter.phase(start,verifiedAt),
+            verification:meter.phase(verificationStart,verifiedAt)}));
+        } finally { await page.close(); }
+      }
+    } finally { await context.close(); }
+  }
+});
+
+test("public filing uses its form without downloading the workspace database SDK", async ({ page, portal }) => {
+  const sdk = readdirSync(new URL("../../dist/claims-portal-browser/assets",import.meta.url))
+    .filter(file => /^database-sdk-[\w-]+\.js$/u.test(file));
+  expect(sdk).toHaveLength(1);
+  const requested: string[] = [];
+  page.on("request", event => {
+    const file = new URL(event.url()).pathname.split("/").at(-1);
+    if (file && sdk.includes(file)) requested.push(file);
+  });
+  await openPortal(page, portal);
+  await expect(page.locator("#claim-start")).toHaveCount(0);
+  expect(requested).toEqual([]);
 });
 
 test("轻入口不依赖任何外部资源，英文和脚本故障提示可读，无脚本不假装可以提交", async ({ page, browser, portal, baseURL }) => {
@@ -1205,3 +1289,53 @@ base("私有版默认关闭：不加载任何外站，表单及受保护的后�
   expect(await (await request.get(fixturePath + "/siteverify")).json()).toEqual({ requests: 0 });
   expect([...outside]).toEqual([]);
 });
+
+for (const locale of ["zh", "en"] as const) {
+  test(`ordinary filing keeps input and verifies an interrupted save (${locale})`, async ({ page, portal, context, baseURL }) => {
+    await context.addCookies([{ name: "mp_lang", value: locale, url: baseURL! }]);
+    await openPortal(page, portal, locale);
+    const title = page.getByLabel(locale === "zh" ? "债权名称（合同或事由）" : "Claim name (contract or basis)");
+    const principal = page.getByLabel(locale === "zh" ? /本金（元，纯利息/u : /^Principal \(/u);
+    const save = page.getByRole("button", { name: locale === "zh" ? "保存草稿" : "Save draft", exact: true });
+    await title.fill("Synthetic filing receipt");
+    await principal.fill("1250.50");
+    const path = `${portal.apiPath}/submission`;
+    const before = await records(page);
+    let refused = 0;
+    await page.route(path, async route => {
+      if (route.request().method() !== "PUT") return route.continue();
+      refused++;
+      await route.fulfill({ status: 409, json: { error: { code: "workbook-write-archived" } } });
+    });
+    expect((await responseFor(page, "PUT", path, () => save.click())).status()).toBe(409);
+    await expect(page.getByText(locale === "zh" ? /当前无法保存申报/u : /Your filing could not be saved/u)).toBeVisible();
+    await expect(title).toHaveValue("Synthetic filing receipt");
+    await expect(save).toBeEnabled();
+    expect(refused).toBe(1);
+    expect(await records(page)).toEqual(before);
+    await page.unroute(path);
+
+    let submitted = 0;
+    await page.route(path, async route => {
+      if (route.request().method() !== "PUT") return route.continue();
+      submitted++;
+      const committed = await route.fetch();
+      expect(committed.status()).toBe(200);
+      await route.fulfill({ status: 503, json: { error: { code: "workbook-write-unconfirmed" } } });
+    });
+    expect((await responseFor(page, "PUT", path, () => save.click())).status()).toBe(503);
+    await expect(page.getByText(locale === "zh" ? /申报保存结果尚未确认/u : /The filing save is not confirmed/u)).toBeVisible();
+    await expect(title).toHaveValue("Synthetic filing receipt");
+    await expect(save).toBeDisabled();
+    const confirmedRows = await records(page);
+    expect(confirmedRows.submissions).toHaveLength(1);
+    expect(confirmedRows.submissions[0]).toMatchObject({ status: "draft", principal: 1250.5 });
+    await page.unroute(path);
+    const check = page.getByRole("button", { name: locale === "zh" ? "刷新核对结果" : "Refresh and check", exact: true });
+    page.once("dialog", dialog => void dialog.accept());
+    expect((await responseFor(page, "GET", path, () => check.click())).status()).toBe(200);
+    await expect(title).toHaveValue("Synthetic filing receipt");
+    expect(submitted).toBe(1);
+    expect(await records(page)).toEqual(confirmedRows);
+  });
+}

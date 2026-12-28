@@ -130,6 +130,18 @@ export default defineConfig({
   },
   plugins: [
     publicRuntimeHtml(),
+    {
+      name: "collaboration-design-preview",
+      apply: "serve",
+      transformIndexHtml: {
+        order: "pre",
+        handler(html, { path, originalUrl }) {
+          if (path !== "/index.html" || originalUrl?.split("?")[0] !== "/collaboration") return;
+          return html.replace("/src/main.ts", "/src/collaboration/preview.ts")
+            .replace("<title>吉吉</title>", "<title>吉吉 · 团队协作</title>");
+        },
+      },
+    },
     browserZodJitless(),
     {
       name: "claims-static-document",
@@ -297,12 +309,18 @@ export default defineConfig({
         codeSplitting: {
           // 合并选择器和工作簿首页的碎片请求，避免把共享依赖的整棵子树拉入回调页。
           groups: [{
+            // Database transport and error constructors are used by real workspace
+            // sessions, never by the public JSON filing form or its shared avatar.
+            name: "database-sdk",
+            test: /\/node_modules\/surrealdb\/dist\//,
+            includeDependenciesRecursively: false,
+          }, {
             name: "workspace-actions",
             test: /\/src\/components\/(AccountActions|WriteIssueNotice)\.svelte(?:\?|$)/,
             includeDependenciesRecursively: false,
           }, {
             name: "support-widget",
-            test: /\/src\/(lib\/keyboard-viewport\.ts|components\/(JijiSupportWidget|quota\/QuotaToast)\.svelte(?:\?|$))/,
+            test: /\/src\/(lib\/keyboard-viewport\.ts|components\/JijiSupportWidget\.svelte(?:\?|$))/,
             includeDependenciesRecursively: false,
           }, {
             // The login receipt only preloads the reader; leave writes/templates to their existing App imports.

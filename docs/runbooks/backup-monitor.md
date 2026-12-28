@@ -12,7 +12,7 @@
 ## 准备输入和身份（仅 root 在批准的主机操作）
 
 - 旧数据库备份只在 stdout 打成功 JSON，连恢复也会打印成功；巡检不读 journal 当回执。本版生产者新增 `--receipt-dir`，仅 backup 在上传及完整回读匹配后原子落盘。先给真实生产者配置持久目录，并等待生成首份新格式回执；绝不从 R2 列表、restore 输出或手写时间戳补造。
-- 会议存证读取真实 custody 回执（D51 默认根盘 `/var/lib/surreal-ck-meeting-evidence-custody`）。不使用待封存数据、删除栅栏、保留名或裸归档作为成功信号；不把完整回执、内部路径、scope 或 roots 发进告警。
+- 会议存证读取真实 custody 回执（D51 默认根盘 `/var/lib/surreal-ck-meeting-evidence-custody`）。不使用待封存数据、删除栅栏、保留名或裸归档作为成功信号；不把完整回执、内部路径、scope 或 roots 发进告警。回执写明 `complete: false`（有不认识的文件没有备份）时，对象核对照常进行，结果按 `backup_failed` 告警。
 - root 为监控准备**单独的只读** rclone 配置，只允许读取这两路指定前缀所需操作。监控不沿用 D51 备份单元的共享读写凭据；没有只读授权时不要按可验收处理。公司告警凭据应只指向批准的公司出口，禁止老板/个人通道。源配置文件 root:root 0600、父目录 0700，使用 systemd `LoadCredential`；不把内容放在命令行、unit、journal、shell history 或仓库。不输出配置，不复制备份生产者的 DB 管理身份、解密密钥或会议签名材料。
 - 监控以 ubuntu 运行以便读取既有 0700 回执目录。单元只读挂载宿主文件系统，仅给本次检查的私有 scratch 写权限。不要放宽回执目录的权限或把文件改成全机可读来排错。
 
@@ -58,6 +58,10 @@ for mode in freshness integrity; do
   [ -z "$id" ] || journalctl "_SYSTEMD_INVOCATION_ID=$id" -o cat --no-pager | grep '^backup-monitor '
 done
 ```
+
+   身份库 D1 备份未启用（两个 `IDP_D1_*` 变量都未设置）时，每轮输出 `kind=idp-d1 ... status=not_enabled`：不算成功，也不告警。只设置其中一个按 `config_invalid` 告警。启用步骤见 [INSTALL.md](../../scripts/deploy/idp-d1-backup/INSTALL.md)。
+
+   巡检与告警 helper 必须一起升级：旧 helper 不接受 `backup_failed` 分类，会使该告警投递失败并改报 `monitor_failed`。
 
    两种模式各自必须对 `kind=surrealdb` 以及会议存证各有一条对应 `check=<模式> status=ok`，且 `ExecMainStatus=0`。若系统不保留已完成 oneshot 的 InvocationID，按启动前记录的 UTC 与精确 unit 查询本轮固定格式行，不采信历史轮次。失败行形如 `backup-monitor kind=... check=... status=failed category=... alert=ok|failed`。退出 10 表示至少一路失败且已报告，公司告警确认后修复并重跑；`SuccessExitStatus=10` 仅避免重复告警，不算业务验收成功。其他错误（如 1 代表投递失败）触发独立 OnFailure 静态公司告警；若连告警配置/网络都失效，两条通路可能同时失败，人工核查 journal。不要在生产篡改/删除对象制造失败，隔离夹具验证告警分类与去敏。
 4. 两种手动检查全通过后才启用，再验证下个实际自动轮次和公司告警出口，保留 UTC、工具提交、模式、两路通过情况及脱敏回执索引。不要公开原始 journal、remote、对象名、回执、下载链接或凭据。

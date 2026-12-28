@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 
 /**
  * dot 要求的组件挂载实证：「延迟 API + 延迟 provider」下转写启动提示真的可见。
@@ -375,3 +376,317 @@ for (const locale of ["zh", "en"] as const) {
     await expect(page.getByText(locale === "zh" ? "表决已记入：" : "Vote recorded:", { exact: false })).toHaveCount(0);
   });
 }
+
+test("纸质代录：原位登记缺失主档，保存失败后可重试并自动重新核对", async ({ page }) => {
+  let reads = 0;
+  await page.route("**/api/fixture/paper", async route => {
+    const body = route.request().postDataJSON() as { action: string };
+    expect(body.action).toBe("read");
+    reads++;
+    const exists = await page.evaluate(() => Boolean((window as Window & {__paperCase?:unknown}).__paperCase));
+    return exists
+      ? route.fulfill({json:{zone:"Asia/Shanghai", fixed:false, today:"2026-12-25"}})
+      : route.fulfill({status:409,json:{error:{code:"paper-case-required"}}});
+  });
+  await page.goto("/e2e/private-meeting-harness.html?mode=paper-intake&locale=zh");
+  await expect(page.getByText("请先登记案件信息。")).toBeVisible();
+  await page.getByRole("button", {name:"登记案件主档"}).click();
+  await page.getByRole("button", {name:"建立主档"}).click();
+  await page.getByLabel("案件名称").fill("合成案件");
+  await page.evaluate(() => { (window as Window & {__paperCaseSaveFails?:boolean}).__paperCaseSaveFails = true; });
+  await page.getByRole("button",{name:"保存主档"}).click();
+  await expect(page.getByText("案件主档保存失败，请刷新后重试")).toBeVisible();
+  await expect(page.getByLabel("案件名称")).toHaveValue("合成案件");
+  expect(reads).toBe(1);
+  await page.evaluate(() => { (window as Window & {__paperCaseSaveFails?:boolean}).__paperCaseSaveFails = false; });
+  await page.getByRole("button",{name:"保存主档"}).click();
+  await expect(page.getByLabel("收到日期")).toBeVisible();
+  await expect(page.getByRole("button",{name:"建立主档"})).toHaveCount(0);
+  expect(reads).toBe(2);
+});
+
+test("纸质代录：提交前主档状态变化，返回登记不丢填写内容且重新核对", async ({ page }) => {
+  let reads = 0;
+  let begins = 0;
+  await page.route("**/api/fixture/paper", async route => {
+    const body = route.request().postDataJSON() as { action: string, source?:string, received?:string, items?:unknown[], statement?:string };
+    if (body.action === "begin") {
+      begins++;
+      expect(body.received).toBe("2026-12-24");
+      expect(body.source).toBe("合成邮寄");
+      expect(body.items).toEqual([{title:"合成债权",nature:"ordinary",principal:123}]);
+      expect(body.statement).toBe("合成说明");
+      return route.fulfill({status:409,json:{error:{code:"paper-case-required"}}});
+    }
+    reads++;
+    return route.fulfill({json:{zone:"Asia/Shanghai",fixed:false,today:"2026-12-25"}});
+  });
+  await page.goto("/e2e/private-meeting-harness.html?mode=paper-intake&locale=zh");
+  await page.getByLabel("收到日期").fill("2026-12-24");
+  await page.getByLabel(/材料来源/).fill("合成邮寄");
+  await page.getByLabel("债权名称").fill("合成债权");
+  await page.getByLabel("本金",{exact:true}).fill("123");
+  await page.getByLabel("申报说明").fill("合成说明");
+  await page.getByRole("checkbox",{name:/我已核对名册/}).check();
+  await page.getByRole("button",{name:"保存并上传材料"}).click();
+  await page.getByRole("button",{name:"登记案件主档"}).click();
+  await page.getByRole("button",{name:"建立主档"}).click();
+  await page.getByLabel("案件名称").fill("合成案件");
+  await page.getByRole("button",{name:"保存主档"}).click();
+  await expect(page.getByLabel("收到日期")).toHaveValue("2026-12-24");
+  await expect(page.getByLabel(/材料来源/)).toHaveValue("合成邮寄");
+  await expect(page.getByLabel("债权名称")).toHaveValue("合成债权");
+  await expect(page.getByLabel("本金",{exact:true})).toHaveValue("123");
+  await expect(page.getByLabel("申报说明")).toHaveValue("合成说明");
+  await expect(page.getByRole("checkbox",{name:/我已核对名册/})).not.toBeChecked();
+  await expect(page.getByRole("button",{name:"保存并上传材料"})).toBeDisabled();
+  expect(reads).toBe(2);
+  expect(begins).toBe(1);
+});
+
+for (const locale of ["zh","en"] as const) {
+  test(`Roster scheduled status: ${locale}, early admission remains unchanged`, async ({ page }) => {
+    const scheduledAt = "2090-01-10T01:00:00.000Z";
+    const base = { sheet_id:"sheet:fixture",display_field:"name",status:"open",admission:"direct",concurrency:"replace",scheduled_at:scheduledAt };
+    await page.route(/\/api\/workspaces\/fixture\/roster-meetings(?:\/[^?]*)?(?:\?.*)?$/u, async route => {
+      const path = new URL(route.request().url()).pathname;
+      if(path.endsWith("/roster-meetings")) return route.fulfill({json:{meetings:[
+        {...base,id:"roster_meeting:future",title:"Future fixture"},
+        {...base,id:"roster_meeting:early",title:"Early room fixture",room_id:"fixture-room"},
+        {...base,id:"roster_meeting:closed",title:"Closed fixture",status:"closed"},
+        {...base,id:"roster_meeting:pending",title:"Sealing fixture",settlement_pending:true},
+      ]}});
+      if (path.endsWith("/moderation")) return route.fulfill({status:409,json:{error:{code:"meeting-roster-room-unavailable"}}});
+      if (path.endsWith("/stream-token")) return route.fulfill({status:503,json:{error:{code:"service-unavailable"}}});
+      if (path.endsWith("/live-state")) return route.fulfill({json:{status:"open",room_id:null,passes:[],waiting:[],moderation:null,polls:[],statements:[]}});
+      if (path.endsWith("/archive-config")) return route.fulfill({json:{defaults:{}}});
+      return route.fulfill({json:{passes:[],rows:[],waiting:[],polls:[],statements:[],more:false}});
+    });
+    await page.goto(`/e2e/private-meeting-harness.html?mode=roster-admin&locale=${locale}`);
+    const future = page.getByRole("button",{name:/Future fixture/u});
+    await expect(future).toContainText(locale==="zh" ? "未开始" : "Not started");
+    await expect(future).toContainText(locale==="zh" ? "北京时间" : "Beijing time");
+    await expect(future.locator("time")).toHaveAttribute("datetime",scheduledAt);
+    await expect(page.getByRole("button",{name:/Early room fixture/u})).toContainText(locale==="zh" ? "已建立媒体房间" : "Media room created");
+    await expect(page.getByRole("button",{name:/Closed fixture/u})).toContainText(locale==="zh" ? "已结束" : "Ended");
+    await expect(page.getByRole("button",{name:/Sealing fixture/u})).toContainText(locale==="zh" ? "正在封存" : "Sealing");
+    await future.click();
+    await expect(page.getByText(locale==="zh" ? /有效凭证可提前进入核验/ : /Valid passes may be verified early/u)).toBeVisible();
+    await expect(page.getByRole("button",{name:locale==="zh" ? "启动媒体房间" : "Start media room"})).toBeEnabled();
+  });
+}
+
+test("未来会议的公开凭证页仅在已有开放凭证状态时提示提前核验", async ({ page, baseURL }) => {
+  let open = true;
+  let verifyPosts = 0;
+  const scheduledAt = "2090-01-10T01:00:00.000Z";
+  await page.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== baseURL) return route.abort();
+    if (url.pathname.endsWith("/pass-status")) return route.fulfill({json:{status:open?"open":"closed",title:"Fixture",scheduledAt}});
+    if (url.pathname.endsWith("/verify")) { verifyPosts++; return route.fulfill({status:400,json:{}}); }
+    return route.continue();
+  });
+  await page.goto("/e2e/private-meeting-harness.html?mode=roster-public-schedule&locale=zh");
+  await expect(page.getByText(/可提前进入核验/u)).toBeVisible();
+  await expect(page.locator("header time")).toHaveAttribute("datetime",scheduledAt);
+  await expect(page.getByLabel(/访问码/u)).toBeVisible();
+  open = false;
+  await page.reload();
+  await expect(page.getByRole("alert").filter({hasText:/会议已结束/u})).toBeVisible();
+  await expect(page.getByText(/可提前进入核验/u)).toHaveCount(0);
+  await expect(page.getByLabel(/访问码/u)).toHaveCount(0);
+  expect(verifyPosts).toBe(0);
+});
+
+test("纸质代录只有确认回执后通知案件进度刷新", async ({ page }) => {
+  let submitted = 0;
+  await page.route("**/api/fixture/paper", async route => {
+    const body = route.request().postDataJSON() as { action: string };
+    if (body.action === "read") return route.fulfill({ json: {
+      zone: "Asia/Shanghai", fixed: true, today: "2026-12-25",
+      draft: { id: "fixture", received: "2026-12-24", source: "合成邮寄", review: false,
+        items: [{ title: "合成债权", nature: "ordinary", principal: 123 }],
+        files: [{ id: "fixture-file", name: "synthetic.pdf", size: 100 }] },
+    } });
+    expect(body.action).toBe("submit");
+    submitted++;
+    return route.fulfill({ json: { receipt: "fixture-receipt" } });
+  });
+  await page.goto("/e2e/private-meeting-harness.html?mode=paper-intake&locale=zh");
+  await expect(page.getByText("synthetic.pdf (100 B)")).toBeVisible();
+  await expect(page.locator("#app")).not.toHaveAttribute("data-paper-submitted", "1");
+  await page.getByRole("button", { name: "完成代录" }).click();
+  await expect(page.getByText(/已完成管理人代录，回执编号 fixture-receipt/)).toBeVisible();
+  await expect(page.locator("#app")).toHaveAttribute("data-paper-submitted", "1");
+  expect(submitted).toBe(1);
+});
+
+test("名册仅两项主体类型，中英文显示历史个人且不改原值，普通表保留原文", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message.slice(0, 400)));
+  page.on("response", response => {
+    if (response.status() >= 400 && response.request().resourceType() === "script") {
+      errors.push(`script ${response.status()} ${new URL(response.url()).pathname}`);
+    }
+  });
+  try {
+    await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=zh");
+    await expect(page.getByRole("group", { name: "主体类型", exact: true })).toBeVisible();
+    for (const label of ["企业", "个人"]) {
+      await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
+    }
+    await expect(page.getByRole("group", { name: "主体类型", exact: true }).getByRole("button")).toHaveCount(2);
+    await expect(page.getByText("2 个选项", { exact: true })).toBeVisible();
+    await expect(page.getByText("3 个选项", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "自然人", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "个人", exact: true })).toHaveAttribute("aria-pressed", "true");
+    expect(await page.evaluate(() => window.__professionalLabelValues?.subject_type)).toBe("individual");
+    await page.getByRole("button", { name: "个人", exact: true }).click();
+    expect(await page.evaluate(() => window.__professionalLabelValues?.subject_type)).toBe("individual");
+    await expect(page.getByRole("button", { name: "企业", exact: true })).toHaveAttribute("aria-pressed", "false");
+    for (const value of ["enterprise", "person", "individual"]) {
+      await expect(page.getByRole("button", { name: value, exact: true })).toHaveCount(0);
+    }
+    await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=en");
+    for (const label of ["Organization", "Person"]) {
+      await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
+    }
+    await expect(page.getByRole("group", { name: "主体类型", exact: true }).getByRole("button")).toHaveCount(2);
+    await expect(page.getByText("2 options", { exact: true })).toBeVisible();
+    await expect(page.getByText("3 options", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Individual", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Person", exact: true })).toHaveAttribute("aria-pressed", "true");
+    expect(await page.evaluate(() => window.__professionalLabelValues?.subject_type)).toBe("individual");
+    await page.getByRole("button", { name: "Person", exact: true }).click();
+    expect(await page.evaluate(() => window.__professionalLabelValues?.subject_type)).toBe("individual");
+    await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=zh&table=ordinary");
+    await expect(page.getByText("3 个选项", { exact: true })).toBeVisible();
+    for (const value of ["enterprise", "person", "individual"]) {
+      await expect(page.getByRole("button", { name: value, exact: true })).toBeVisible();
+    }
+    await page.goto("/e2e/private-meeting-harness.html?mode=professional-labels&locale=en&table=ordinary");
+    await expect(page.getByText("3 options", { exact: true })).toBeVisible();
+    for (const value of ["enterprise", "person", "individual"]) {
+      await expect(page.getByRole("button", { name: value, exact: true })).toBeVisible();
+    }
+  } catch (error) {
+    const contents = await page.locator("#app").innerText().catch(() => "(app missing)");
+    console.error("professional-labels fixture:", { errors, contents: contents.slice(0, 600) });
+    throw error;
+  }
+});
+
+test("名册列设置仅显示本地化的两个录入值，保存其他属性不改历史枚举；普通设置仍可编辑", async ({ page }) => {
+  for (const locale of ["zh", "en"] as const) {
+    const copy = locale === "zh"
+      ? { options: "选项列表", fieldName: "字段名", save: "保存字段", values: "企业\n个人", count: "2 个选项", legacy: "名册的录入选项由业务规则固定。历史主体类型保留原值，筛选时仍可单独匹配。" }
+      : { options: "Options", fieldName: "Field name", save: "Save field", values: "Organization\nPerson", count: "2 options", legacy: "The roster defines these input options. Existing legacy values are preserved and can be filtered separately." };
+    await page.goto(`/e2e/private-meeting-harness.html?mode=professional-field-settings&locale=${locale}`);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const options = dialog.getByRole("textbox", { name: copy.options, exact: true });
+    await expect(options).toHaveValue(copy.values);
+    await expect(options).not.toBeEditable();
+    await expect(dialog.getByText(copy.count, { exact: true })).toBeVisible();
+    await expect(dialog.getByText(copy.legacy, { exact: true })).toBeVisible();
+    await dialog.getByRole("textbox", { name: copy.fieldName, exact: true }).fill("Fixture label");
+    await dialog.getByRole("button", { name: copy.save, exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__professionalSavedColumns?.[0])).toMatchObject({
+      key: "subject_type", label: "Fixture label", options: ["enterprise", "person", "individual"],
+    });
+
+    await page.goto(`/e2e/private-meeting-harness.html?mode=professional-field-settings&locale=${locale}&table=ordinary`);
+    await expect(dialog).toBeVisible();
+    const ordinary = dialog.getByRole("textbox", { name: copy.options, exact: true });
+    await expect(ordinary).toHaveValue("enterprise\nperson\nindividual");
+    await expect(ordinary).toBeEditable();
+    await ordinary.fill("enterprise\nperson\nindividual\nnew");
+    await dialog.getByRole("button", { name: copy.save, exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__professionalSavedColumns?.[0]?.options))
+      .toEqual(["enterprise", "person", "individual", "new"]);
+  }
+});
+
+test("名册筛选保持新旧个人精确匹配，中英文不把历史值隐藏或算作新录入选项", async ({ page }) => {
+  for (const locale of ["zh", "en"] as const) {
+    const copy = locale === "zh"
+      ? { filterValue: "筛选值", apply: "应用", enterprise: "企业", person: "个人", legacy: "个人（历史值）" }
+      : { filterValue: "Filter value", apply: "Apply", enterprise: "Organization", person: "Person", legacy: "Person (legacy value)" };
+    await page.goto(`/e2e/private-meeting-harness.html?mode=professional-filter&locale=${locale}`);
+    const trigger = page.getByRole("button", { name: copy.filterValue });
+    await expect(trigger).toContainText(copy.person);
+    await trigger.click();
+    for (const label of [copy.enterprise, copy.person]) await expect(page.getByRole("option", { name: label, exact: true })).toBeVisible();
+    await expect(page.getByRole("option", { name: copy.legacy, exact: true })).toHaveCount(0);
+    await expect(page.getByRole("option")).toHaveCount(3); // 两个实际值，加清空项
+
+    await page.goto(`/e2e/private-meeting-harness.html?mode=professional-filter&locale=${locale}&legacy=1`);
+    await expect(trigger).toContainText(copy.person);
+    await trigger.click();
+    for (const label of [copy.enterprise, copy.person, copy.legacy]) await expect(page.getByRole("option", { name: label, exact: true })).toBeVisible();
+    await expect(page.getByRole("option")).toHaveCount(4); // 三个业务值，以及清空项
+    await page.getByRole("option", { name: copy.legacy, exact: true }).click();
+    await page.getByRole("button", { name: copy.apply, exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__professionalAppliedFilters?.[0]?.value)).toBe("individual");
+    // 最后一条旧值消失时不显示该选项，也不悄悄把已保存的筛选改成 person。
+    await page.evaluate(() => window.__professionalSetLegacyPresence?.(false));
+    await expect(page.getByText(locale === "zh"
+      ? "没有可匹配的历史个人值，原筛选条件不变。可单独清除。"
+      : "No matching legacy person values. The original filter is unchanged; you can clear it.", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: copy.apply, exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__professionalAppliedFilters?.[0]?.value)).toBe("individual");
+    await trigger.click();
+    await expect(page.getByRole("option", { name: copy.legacy, exact: true })).toHaveCount(0);
+    await page.getByRole("option", { name: copy.person, exact: true }).click();
+    await page.getByRole("button", { name: copy.apply, exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__professionalAppliedFilters?.[0]?.value)).toBe("person");
+    await page.goto(`/e2e/private-meeting-harness.html?mode=professional-filter&locale=${locale}&table=ordinary`);
+    await trigger.click();
+    for (const label of ["enterprise", "person", "individual"]) await expect(page.getByRole("option", { name: label, exact: true })).toBeVisible();
+  }
+});
+
+test("中英文名册真实 XLSX 回导及英文混合大小写 CSV 均自动匹配官方字段", async ({ page }) => {
+  await page.goto("/e2e/private-meeting-harness.html?mode=roster-english-import&locale=en");
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download roster template", exact: true }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("creditor-roster.xlsx");
+  const path = await download.path();
+  expect(path).not.toBeNull();
+  const mapping = page.locator(".mapping-table select");
+  const expected = ["subject_type", "name", "identity_code", "contact_name", "contact_channel"];
+  const assertAutomaticMapping = async () => {
+    await expect(mapping).toHaveCount(expected.length);
+    for (const [i, field] of expected.entries()) await expect(mapping.nth(i)).toHaveValue(field);
+  };
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: download.suggestedFilename(),
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: await readFile(path!),
+  });
+  await assertAutomaticMapping();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: "synthetic-english-roster.csv", mimeType: "text/csv",
+    buffer: Buffer.from(" cREDITOR   TYPE , NAME, UNIQUE    ID, Contact   Person,contact details\r\nOrganization,Synthetic Company,SYN-001,Example Contact,example@example.invalid"),
+  });
+  await assertAutomaticMapping();
+  await page.goto("/e2e/private-meeting-harness.html?mode=roster-english-import&locale=zh");
+  const chineseLink = page.getByRole("link", { name: "下载名册模板", exact: true });
+  await expect(chineseLink).toHaveAttribute("href", "/claims-reconciliation/creditor-roster.xlsx");
+  const chineseDownloadPromise = page.waitForEvent("download");
+  await chineseLink.click();
+  const chineseDownload = await chineseDownloadPromise;
+  expect(chineseDownload.suggestedFilename()).toBe("creditor-roster.xlsx");
+  const chinesePath = await chineseDownload.path();
+  expect(chinesePath).not.toBeNull();
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: chineseDownload.suggestedFilename(),
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: await readFile(chinesePath!),
+  });
+  await assertAutomaticMapping();
+  await expect(page.getByText("当前表头与官方字段完全一致。", { exact: false })).toBeVisible();
+});

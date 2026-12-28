@@ -3,6 +3,8 @@ import { RecordId, StringRecordId } from "surrealdb";
 import {
   asBindable,
   isLikelyRecordId,
+  parseRecordIdentity,
+  recordIdentityEquals,
   recordIdString,
   recordIdStrings,
   recordValueToString,
@@ -92,5 +94,26 @@ describe("recordIdString — 只要非空字符串标识", () => {
       "ent_items:r1",
       "ent_items:r501",
     ]);
+  });
+});
+
+describe("typed record identity", () => {
+  test("legacy generated IDs compare to SDK IDs without comparing display text", () => {
+    expect(recordIdentityEquals("workbook:1234abcd5678ef90", new RecordId("workbook", "1234abcd5678ef90"))).toBe(true);
+    expect(recordIdentityEquals("workbook:ab34abcd5678ef90", new RecordId("workbook", "ab34abcd5678ef90"))).toBe(true);
+    expect(recordIdentityEquals("workbook:12345", new RecordId("workbook", 12345))).toBe(true);
+    expect(recordIdentityEquals("workbook:9876543210987654", new RecordId("workbook", 9876543210987654n))).toBe(true);
+    expect(recordIdentityEquals("workbook:⟨12345⟩", new RecordId("workbook", "12345"))).toBe(true);
+    expect(recordIdentityEquals("workbook:⟨case A-1⟩", new RecordId("workbook", "case A-1"))).toBe(true);
+    expect(recordIdentityEquals("workbook:`case A-1`", new RecordId("workbook", "case A-1"))).toBe(true);
+  });
+  test("different typed identities and malformed values never become the same record", () => {
+    expect(recordIdentityEquals("workbook:12345", "workbook:⟨12345⟩")).toBe(false);
+    expect(recordIdentityEquals("workbook:9876543210987654", "workbook:9876543210987655")).toBe(false);
+    expect(recordIdentityEquals("workbook:1234abcd5678ef90", "sheet:1234abcd5678ef90")).toBe(false);
+    expect(recordIdentityEquals("workbook:1234abcd5678ef90", "workbook:1234abcd5678ef91")).toBe(false);
+    expect(recordIdentityEquals(null, null)).toBe(false);
+    expect(recordIdentityEquals("workbook:", "workbook:")).toBe(false);
+    expect(parseRecordIdentity("workbook:bad key")).toBeNull();
   });
 });

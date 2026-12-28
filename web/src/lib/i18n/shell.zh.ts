@@ -1,3 +1,4 @@
+import { browserSessionZh } from "./browser-session.zh";
 import { supportZh } from "./support.zh";
 
 export const shellZh = {
@@ -53,6 +54,10 @@ export const shellZh = {
   embedTitle: "登录吉吉",
   embedRedirect: "正在前往登录",
   accountSwitch: "切换账号",
+  currentSignedInAccount: "当前登录账号：",
+  currentSignedInAccountUnknown: "无法识别当前登录账号，请切换账号或返回自己的工作区。",
+  backToMyWorkspaces: "回到我的工作区",
+  accountSwitchFailed: "切换账号失败，请重试。",
   accountSwitchFrame: "登录另一个吉吉账号",
   privateWindow: "使用无痕窗口登录",
   privateWindowHint: "在新的无痕窗口打开此链接，登录另一个账号。",
@@ -60,6 +65,7 @@ export const shellZh = {
   loginPausedExplanation: "登录尝试了几次都没成功，已暂停自动重试。可以点重试再登录一次，或换个账号。",
   loginPausedSwitch: "换账号",
   loginFailed: "登录失败",
+  activationMismatch: "登录账号与刚激活的账号不一致。请返回登录，使用刚激活的账号。",
   loginError: "无法登录，请重试。",
   loginAuthorizationExpired: "授权已过期",
   loginTemporarilyUnavailable: "暂时无法完成登录。请稍后点击重试，或查看服务状态。",
@@ -69,6 +75,8 @@ export const shellZh = {
   reloadPage: "重新加载",
   retry: "重试",
   signedOut: "已退出登录",
+  otherTabSignedOut: browserSessionZh.otherTabSignedOut,
+  otherTabUnsaved: browserSessionZh.otherTabUnsaved,
   signInAgain: "重新登录",
   otherAccount: "使用其他账号",
   redirecting: "正在前往安全登录…",
@@ -82,6 +90,7 @@ export const shellZh = {
   enteringWorkspace: "正在进入工作区…",
   checkingSession: "正在检查登录状态。",
   workspaceConnectionFailed: "工作区连接失败。",
+  reconnectWorkspace: "重新连接",
   workspaceRoleChanged: "你已改为普通成员，原连接已关闭。请重新加载工作区。",
   workspaceForbidden: "无权访问该工作区。",
   sessionExpired: "会话已过期，请重新登录。",

@@ -369,3 +369,24 @@ describe("createWorkbookTemplatesStore — 直连读模板", () => {
     }] })).rejects.toThrow("不存在的字段");
   });
 });
+
+describe("新实例的日期格式", () => {
+  test("普通未指定日期格式的模板列默认纯日；已明确的时刻及债权真实提交时间不改", () => {
+    const generic = recordToTemplate({
+      ...caseRow,
+      column_defs: [
+        { key: "date", label: "业务日期", field_type: "date" },
+        { key: "timestamp", label: "实际时刻", field_type: "date", date_format: "YYYY-MM-DD HH:mm:ss" },
+      ],
+    });
+    expect(templateColumnDefs(generic).map((column) => column.dateFormat)).toEqual([
+      "YYYY-MM-DD", "YYYY-MM-DD HH:mm:ss",
+    ]);
+    const claims = recordToTemplate({
+      ...caseRow, key: "bankruptcy-claims",
+      column_defs: [{ key: "declared_date", label: "申报时间", field_type: "date" }],
+    });
+    expect(templateColumnDefs(claims)[0]?.dateFormat).toBe("YYYY-MM-DD HH:mm:ss");
+    expect(claims.columnDefs[0]?.date_format).toBeUndefined();
+  });
+});

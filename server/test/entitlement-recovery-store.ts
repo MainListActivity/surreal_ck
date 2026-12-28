@@ -11,6 +11,11 @@ type GrantRow = ContentGrantFact & {
 };
 
 export class EntitlementRecoveryStore implements ProductEntitlementStore {
+  // 内存桩仅用于业务行为，数据库事务的回滚与竞争由真库集成测试覆盖。
+  async withPublicationTransaction<T>(run: (store: ProductEntitlementStore) => Promise<T>): Promise<T> {
+    return run(this);
+  }
+
   workspaces = new Map<string, WorkspaceRef>();
   /** `${subject}:${workspaceId}` → workspace 角色（admin / participant）。 */
   members = new Map<string, "admin" | "participant">();

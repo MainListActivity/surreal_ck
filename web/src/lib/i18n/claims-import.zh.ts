@@ -35,6 +35,7 @@ export const claimsImportZh = {
   column: (n: number) => `第 ${n} 列`,
   ignoreColumn: "忽略此列",
   unrecognizedColumns: (columns: readonly { index: number; header: string }[]) => "未识别的列：" + columns.map(c => `第 ${c.index + 1} 列「${c.header}」`).join("、"),
+  ambiguousFields: (labels: string[]) => "存在多个可能的来源列或目标，请人工确认：" + labels.join("、"),
   typeHint: "当前未映射「主体类型」，导入时会根据识别码和名称推断。符合企业统一社会信用代码格式或名称含企业特征的行归为企业，其余归为个人。",
   confirmImport: "确认映射并导入",
   cancel: "取消",
@@ -47,8 +48,11 @@ export const claimsImportZh = {
   fieldRequired: "（必填）",
   readFailed: "未能读取导入数据，请检查文件或台账",
   writeFailed: "导入未完成，请核对必填字段和数据后重试",
+  invalidSubjectType: "主体类型请填写「企业」或「个人」（也接受「自然人」）",
   rejectedRow: "该字段未通过导入校验，请检查数据",
-  importSummary: (imported: number, rejected: number) => `成功导入 ${imported} 行 · 拒绝 ${rejected} 处`,
+  importSummary: (imported: number, rejected: number) => rejected === 0 ? `成功导入 ${imported} 行` : `成功 ${imported} 行，拒绝 ${rejected} 行。`,
+  writeOutcomeSummary: (refused: number, unknown: number, notSubmitted: number) => `写入拒绝 ${refused} 行 · 结果待核对 ${unknown} 行 · 未提交 ${notSubmitted} 行`,
+  partialHint: "成功的行已写入，导入尚未全部完成。请修正被拒绝的行后单独补充导入，不要重复导入已成功的行。",
   fieldLabels: ROSTER_LEDGER_LABELS,
 };
 

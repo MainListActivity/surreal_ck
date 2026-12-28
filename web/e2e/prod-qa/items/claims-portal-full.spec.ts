@@ -1,5 +1,8 @@
+import { probeClaimsEntry } from "../helpers/claims-entry";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { loginWithPassword, collectConsoleErrors } from "../helpers/auth";
+
+test.skip(process.env.ITEM === "all-including-write", "门户专项仅单独派发");
 
 test.use({ trace: "off", video: "off", screenshot: "off", locale: "zh-CN" });
 test.setTimeout(600_000);
@@ -481,6 +484,12 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
         await captureViewportShots(portalPage, screenshots);
       }
 
+      // 作废前用无登录、无缓存的独立上下文复测。异常仍由外层 finally 作废测试链接。
+      for (let sample = 1; sample <= 3; sample++) {
+        await probeClaimsEntry(browser, mintedPortalPath, "active");
+      }
+      checks.push({ name: "弱网申报入口与中文切换（未提交）", result: "通过" });
+
       // 作废临时测试链接并核对失效提示
       if (mintedRow) {
         tokenRevoked = await revokeFirstActiveToken(mintedRow, page);
@@ -532,4 +541,5 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
 
   testInfo.annotations.push({ type: "summary", description: JSON.stringify(checks) });
   expect(checks.length).toBeGreaterThan(0);
+  expect(checks.filter(({ result }) => result === "不符").map(({ name }) => name), "存在不符项，详见 summary").toEqual([]);
 });

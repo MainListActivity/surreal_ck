@@ -4,7 +4,6 @@
  */
 import type { Locale } from "./locales";
 import type { ProductTone } from "../data/product";
-import { desktopRelease } from "../data/desktop";
 
 export interface BrandCopy {
   readonly name: string;
@@ -49,13 +48,11 @@ export interface SupportCopy {
 export interface DownloadCopy {
   readonly eyebrow: string;
   readonly titlePrefix: string;
-  readonly channel: string;
   readonly intro: string;
   readonly downloadButton: string;
   readonly webButton: string;
   readonly history: string;
   readonly platformsLabel: string;
-  readonly platforms: ReadonlyArray<{ name: string; detail: string; status: string; asset?: string }>;
   readonly notes: ReadonlyArray<{ title: string; description: string }>;
 }
 
@@ -98,8 +95,6 @@ export interface ChromeCopy {
   readonly stage: StageCopy;
 }
 
-const DESKTOP_ASSET = desktopRelease.macAsset;
-const CHECKSUM_FILE = desktopRelease.checksumFile;
 
 const zh = {
   brand: { name: "吉吉" },
@@ -137,36 +132,15 @@ const zh = {
   },
   download: {
     eyebrow: "客户端下载",
-    titlePrefix: "桌面客户端",
-    channel: "测试版（预发布）",
-    intro: "安装包只在官方 GitHub Release 发布，请勿从其他渠道获取。无需安装也可以直接在浏览器中使用网页版。",
-    downloadButton: "前往 GitHub Release 下载",
+    titlePrefix: "下载吉吉客户端",
+    intro: "登录团队工作区。桌面端直连失败时，请双方选择“使用会议中继”并重新邀请。",
+    downloadButton: "下载",
     webButton: "使用网页版",
-    history: "查看全部历史版本",
-    platformsLabel: "支持平台",
-    platforms: [
-      { name: "macOS", detail: "Apple Silicon（M 系列芯片）", status: "测试版可下载", asset: DESKTOP_ASSET },
-      { name: "macOS", detail: "Intel 芯片", status: "暂未发布" },
-      { name: "Windows", detail: "x64", status: "暂未发布" },
-      { name: "Linux", detail: "x86_64", status: "暂未发布" },
-    ],
+    history: "查看发布说明",
+    platformsLabel: "各平台直接下载",
     notes: [
-      {
-        title: "版本状态",
-        description: "当前为面向测试的预发布版本，需手动检查更新。企业登录、音视频设备与完整协作流程仍在验收中，正式业务请优先使用网页版。",
-      },
-      {
-        title: "签名与校验",
-        description: `安装包未经 Apple 公证。下载后请对照同一发布页的 ${CHECKSUM_FILE}，在终端执行 shasum -a 256 ${DESKTOP_ASSET}，结果一致再安装。`,
-      },
-      {
-        title: "首次打开",
-        description: "macOS 可能提示无法验证开发者并阻止启动；确认校验无误后，可在「系统设置 → 隐私与安全性」中选择「仍要打开」。",
-      },
-      {
-        title: "运行环境",
-        description: "需搭载 Apple Silicon 芯片的 Mac。Windows、Linux 与 Intel Mac 安装包尚未发布，相应系统与运行库要求将随正式版本一并公布。",
-      },
+      { title: "安装前", description: "macOS 版无开发者签名，未经 Apple 公证，Windows 版未签名，Android 使用固定签名。安装前请核对 SHA-256。" },
+      { title: "使用环境", description: "Linux 需要 GTK 4.14 和 GStreamer。暂不支持 iPhone、iPad 和 ChromeOS，可使用网页版。" },
     ],
   },
   stage: {
@@ -241,37 +215,16 @@ const en = {
     receipt: "Thanks — your message has been passed to our product team. Reference: #{id}",
   },
   download: {
-    eyebrow: "Desktop app",
-    titlePrefix: "Desktop app",
-    channel: "Pre-release",
-    intro: "Installers are published only on our official GitHub Releases page. You can also use Jiji in the browser without installing anything.",
-    downloadButton: "Download from GitHub Releases",
-    webButton: "Use the web app",
-    history: "All releases",
-    platformsLabel: "Supported platforms",
-    platforms: [
-      { name: "macOS", detail: "Apple Silicon (M-series)", status: "Pre-release available", asset: DESKTOP_ASSET },
-      { name: "macOS", detail: "Intel", status: "Not yet released" },
-      { name: "Windows", detail: "x64", status: "Not yet released" },
-      { name: "Linux", detail: "x86_64", status: "Not yet released" },
-    ],
+    eyebrow: "Downloads",
+    titlePrefix: "Download Jiji",
+    intro: "Sign in to your workspace. If a direct desktop chat fails, both people can select the meeting relay and try a new invitation.",
+    downloadButton: "Download for",
+    webButton: "Open web app",
+    history: "Release notes",
+    platformsLabel: "Direct downloads",
     notes: [
-      {
-        title: "Release status",
-        description: "This is a pre-release for testing; check for updates manually. Enterprise sign-in, audio/video devices and full collaboration are still being validated, so please use the web app for production work.",
-      },
-      {
-        title: "Signature and checksum",
-        description: `The installer is not notarized by Apple. After downloading, compare it with ${CHECKSUM_FILE} on the same release page by running shasum -a 256 ${DESKTOP_ASSET}, and install only if the values match.`,
-      },
-      {
-        title: "First launch",
-        description: "macOS may say it cannot verify the developer. After verifying the checksum, choose “Open Anyway” in System Settings → Privacy & Security.",
-      },
-      {
-        title: "Requirements",
-        description: "Requires a Mac with Apple Silicon. Windows, Linux and Intel Mac builds are not released yet; their requirements will be published with the stable release.",
-      },
+      { title: "Before installing", description: "The Mac app has no Developer ID signature or notarization, Windows is unsigned and Android uses a fixed signing key. Verify the SHA-256 checksum before installation." },
+      { title: "Requirements", description: "Linux requires GTK 4.14 and GStreamer. Use the web app on iPhone, iPad or ChromeOS." },
     ],
   },
   stage: {

@@ -1,4 +1,4 @@
-"""App 图标品牌一致性：只来自 Logo.svelte，预览与正式打包共用，拒绝旧 assets/icon.icns。"""
+"""App 图标品牌一致性：只来自 Cat.svelte，预览与正式打包共用，拒绝旧 assets/icon.icns。"""
 import importlib.util
 import json
 from pathlib import Path
@@ -25,8 +25,9 @@ builder = load('builder', ROOT / 'scripts/native-client/build-desktop-app.py')
 def fixture_root(tmp):
     """复制图标源/产物到临时仓库根，便于注入篡改而不改动真实文件。"""
     root = Path(tmp) / 'repo'
-    for rel in ('web/src/components/Logo.svelte', 'native-client/assets/brand.svg',
+    for rel in ('web/src/collaboration/Cat.svelte', 'native-client/assets/brand.svg',
                 'native-client/assets/app-icon/AppIcon.svg', 'native-client/assets/app-icon/AppIcon.icns',
+                'native-client/assets/app-icon/AppIcon.ico', 'native-client/assets/app-icon/AppIcon.png',
                 'native-client/assets/app-icon/app-icon.lock.json', 'assets/icon.icns'):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / rel, root / rel)
@@ -34,15 +35,15 @@ def fixture_root(tmp):
 
 
 class BrandIconTests(unittest.TestCase):
-    def test_committed_assets_match_logo_svelte(self):
+    def test_committed_assets_match_cat_svelte(self):
         evidence = brand.verify()
-        source = (ROOT / 'web/src/components/Logo.svelte').read_text(encoding='utf-8')
+        source = (ROOT / 'web/src/collaboration/Cat.svelte').read_text(encoding='utf-8')
         self.assertEqual((ROOT / 'native-client/assets/brand.svg').read_text(encoding='utf-8'), brand.brand_svg(source))
         svg = (ROOT / 'native-client/assets/app-icon/AppIcon.svg').read_text(encoding='utf-8')
-        for d in brand.logo_paths(source):
-            self.assertIn(f'd="{d}"', svg)
-        self.assertIn('fill="#161513"', svg)
-        self.assertIn('translate(100 100) scale(12.875)', svg)
+        self.assertIn(brand.logo_paths(source)[0], svg)
+        self.assertIn('fill="#19191b"', svg)
+        self.assertIn('fill="#ffda39"', svg)
+        self.assertIn('viewBox="0 0 48 48"', svg)
         self.assertNotEqual(evidence['icns_sha256'], brand.sha256((ROOT / 'assets/icon.icns').read_bytes()))
 
     def test_icns_structure_and_sizes(self):
@@ -71,10 +72,10 @@ class BrandIconTests(unittest.TestCase):
             'legacy icns swapped in': lambda r: shutil.copyfile(r / 'assets/icon.icns', r / 'native-client/assets/app-icon/AppIcon.icns'),
             'icns bytes changed': lambda r: (r / 'native-client/assets/app-icon/AppIcon.icns').write_bytes(
                 (r / 'native-client/assets/app-icon/AppIcon.icns').read_bytes()[:-1] + b'\0'),
-            'logo geometry changed': lambda r: (r / 'web/src/components/Logo.svelte').write_text(
-                (r / 'web/src/components/Logo.svelte').read_text(encoding='utf-8').replace('M20.5 57', 'M21.5 57', 1), encoding='utf-8'),
+            'logo geometry changed': lambda r: (r / 'web/src/collaboration/Cat.svelte').write_text(
+                (r / 'web/src/collaboration/Cat.svelte').read_text(encoding='utf-8').replace('M5 22', 'M6 22', 1), encoding='utf-8'),
             'app icon svg edited': lambda r: (r / 'native-client/assets/app-icon/AppIcon.svg').write_text(
-                (r / 'native-client/assets/app-icon/AppIcon.svg').read_text(encoding='utf-8').replace('#161513', '#000000', 1), encoding='utf-8'),
+                (r / 'native-client/assets/app-icon/AppIcon.svg').read_text(encoding='utf-8').replace('#19191b', '#000000', 1), encoding='utf-8'),
             'lock missing': lambda r: (r / 'native-client/assets/app-icon/app-icon.lock.json').unlink(),
         }
         for name, tamper in cases.items():

@@ -148,3 +148,12 @@ describe("activation outcome metrics", () => {
     expect(result.outcomes.nextWeekUpdate.windowStartedAt).toBe("2026-03-10T00:00:00.000Z");
   });
 });
+
+test("旧写入、新增、修改均能计入次周更新，但删除或归档不算更新", () => {
+  for (const verb of ["record.write", "record.create", "record.update", "record.delete", "workbook.trash"]) {
+    const result = calculateActivationSummaryV2(evidence({
+      activities: { available: true, rows: [{ verb, createdAt: "2026-03-09T00:00:00Z" }] },
+    }), new Date("2026-03-20T00:00:00Z"), "UTC");
+    expect(result.outcomes.nextWeekUpdate.state).toBe(verb === "record.delete" || verb === "workbook.trash" ? "incomplete" : "completed");
+  }
+});

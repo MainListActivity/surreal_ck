@@ -42,9 +42,9 @@ python3 scripts/deploy/surrealdb-offsite-backup.py backup \
 
 ## 安装与升级（方案 C，2026-12-16 起）
 
-主机安装用 `scripts/deploy/backup-window/sck-backup-v4-install.sh`，payload 四件套
+主机安装用 `scripts/deploy/backup-window/sck-backup-v4-install.sh`，与下列五个文件放在同一目录
 （`sck-surrealdb-daily-backup`、`surrealdb-offsite-backup.py`、`surrealdb-tikv-transfer.py`、
-`surrealdb-upgrade.py`）的 sha256 内嵌强制核验。顺序：
+`surrealdb-upgrade.py`、`surrealdb-offsite-backup.service`）的 sha256 内嵌强制核验，CI 保证校验值与仓库一致。顺序：
 
 ```bash
 sudo bash sck-backup-v4-install.sh preflight   # 只读核查（凭证 ubuntu:ubuntu 600、单元、依赖、payload）

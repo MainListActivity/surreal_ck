@@ -3,6 +3,7 @@ import { StringRecordId } from "surrealdb";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { testKitInviteKey } from "./provision-state";
 import type { Queryable } from "../test-subjects/store";
+import { needsWorkspaceMarkerReview, reviewWorkspaceMarkers, type WorkspaceMarkerReview } from "../test-subjects/workspace-marker-guard";
 
 const DAY = 86_400_000;
 const CAP = 500;
@@ -43,6 +44,8 @@ export type Candidate = {
   at: string | null;
   mode: Mode;
   reason: string;
+  markerReview?: WorkspaceMarkerReview;
+  workspacesSkipped?: number;
 };
 export type ExpiryDeps = {
   db: Queryable;
@@ -144,12 +147,16 @@ export async function classify(
     .map((w) => name(w.slug))
     .sort();
   if (all.length > CAP) return hold("inventory_limit");
+  // Counts cover every owned workspace, even ones omitted from the display-safe list.
+  const markerReview=reviewWorkspaceMarkers(all,sub);
+  if(needsWorkspaceMarkerReview(markerReview)) {response.markerReview=markerReview;response.workspacesSkipped=all.length;}
   if (sub.length !== 1 || !allowedOrigin(sub[0]!.origin)) return hold("owner_provenance_missing");
   const s = sub[0]!;
   const a = age(s.expires_at, s.created_at);
   response.basis = a.basis;
   response.at = a.at ? new Date(a.at).toISOString() : null;
   if (protectedSubject(d, s) || all.some((w) => reserved(d, w.slug))) return hold("protected_fixture");
+  if(needsWorkspaceMarkerReview(markerReview)) return hold("workspace_marker_unverified");
   if (s.purge_in_progress === true && !(ownClaim && s.expiry_claim === ownClaim))
     return hold("other_purge_in_progress");
   if (!a.at) return hold("unknown_date");
@@ -175,8 +182,8 @@ export async function classify(
     return hold("workspace_provenance_or_status");
   if (
     all.some((w) => {
-      const x = age(w.test_expires_at, w.created_at);
-      return !x.at || x.at > d.now.getTime();
+      const at=dateTimeTimestamp(w.test_expires_at);
+      return !at || at > d.now.getTime();
     })
   )
     return hold("workspace_unknown_or_not_due");
@@ -307,7 +314,7 @@ export async function previewExpiry(d: ExpiryDeps) {
   );
   const tagged = await readRows(
     d.db,
-    `SELECT owner_subject, slug FROM workspace WHERE string::starts_with(test_origin ?? '', 'test-kit:') ORDER BY slug LIMIT 501;`,
+    `SELECT owner_subject, slug, test_origin, test_expires_at FROM workspace WHERE string::starts_with(test_origin ?? '', 'test-kit:') ORDER BY slug LIMIT 501;`,
   );
   if (source.length > CAP || tagged.length > CAP) throw new Error("expiry_inventory_limit");
   const ids = new Set(
@@ -340,6 +347,7 @@ export async function previewExpiry(d: ExpiryDeps) {
       basis: "unknown",
       mode: "held",
       reason: "owner_provenance_missing",
+      markerReview:reviewWorkspaceMarkers([w],[]),workspacesSkipped:1,
     });
   return { asOf: d.now.toISOString(), dryRun: true, protectionSha256: protectionFingerprint(d), rows };
 }

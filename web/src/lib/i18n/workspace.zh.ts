@@ -4,6 +4,7 @@ export const legacyTrialExpiryNotice = "到期直接进入保留模式，自己�
 export const workspaceZh = {
   switchWorkspace: "切换工作区",
   hostedReadOnly: "试用或订阅已到期，工作区只读。仍可查看数据，管理员可在工作区设置中导出业务数据。债权人申报链接已暂停。付费服务恢复后，工作区自动恢复编辑，仍有效的申报链接也会自动恢复。",
+  upgradeReadOnly: "工作区正在维护，暂时只能查看和导出数据。维护完成后会自动恢复编辑，无需任何操作。",
   upgradeOrRenew: "升级或续费",
   writeStatusChecking: "正在确认工作区写入权限，暂时只能查看和导出数据。",
   databaseReconnecting: "数据库连接中断，正在自动重连。当前数据可能已过期，暂时无法保存。",
@@ -49,7 +50,7 @@ export const workspaceZh = {
   confirmScope: "我确认范围并主动启动七日试用",
   name: "名称",
   nameExample: "例如：运营部",
-  slug: "标识（slug）",
+  slug: "工作区标识",
   slugHint: "1–40 位小写字母、数字或连字符；用于 URL，创建后不可改",
   retryingEnter: "进入中…",
   retryEnter: "重试进入",
@@ -68,6 +69,7 @@ export const workspaceZh = {
     resume: "继续查看进度",
   },
   start: "开始七日 Pro 试用",
+  retryStart: "重试",
   exclusions: {
     speciality: "专业模块",
     autoBilling: "自动充值和自动转付费",
@@ -95,6 +97,7 @@ export const workspaceZh = {
     trialForbidden: "仅有资格的计费账户管理员可开始试用",
     trialExpired: "试用已到期，请重新核对试用资格",
     trialProvisioning: "正在开通试用…",
+    trialInterrupted: "系统多次尝试后仍未完成开通。已填写的内容已保留，请点「重试」；重试不会重复创建工作区。",
     trialProgressTimeout: "暂未确认试用是否开通。系统可能仍在处理；请稍后使用原请求重试，无需更改名称或标识。",
     trialJobProgressTimeout: "试用可能仍在开通中。请稍后继续查看进度，无需重新提交。",
     trialOfferChanged: "试用配置已变更，请重新核对范围",

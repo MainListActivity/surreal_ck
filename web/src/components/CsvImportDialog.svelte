@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dateImportHasTime, dateImportTimeHint } from "../lib/date-import-preview";
   import { officeCatalog, officeError } from "../lib/i18n/office";
   import { FileSpreadsheet, X } from "@lucide/svelte";
   import { untrack } from "svelte";
@@ -150,6 +151,7 @@
             <h3 id="csv-preview-title">{copy.preview}</h3>
             <span>{copy.previewRows(parsed.previewRows.length)}</span>
           </div>
+          {#if dateImportHasTime(parsed.rows)}<p role="note">{dateImportTimeHint($officeCatalog.language)}</p>{/if}
           <div class="table-wrap">
             <table>
               <thead><tr>{#each fields as field}<th>{field.label || field.key}</th>{/each}</tr></thead>

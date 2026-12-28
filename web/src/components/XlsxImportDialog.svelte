@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { writeIssueText, type WriteIssue } from "../lib/write-issue";
+  import { WORKBOOK_WRITE_ARCHIVED } from "@surreal-ck/shared/workbook-entity-lifecycle";
   import { modalDialog } from "../lib/modal-dialog";
+  import { creditorSubjectTypeIssue } from "../lib/i18n/claims-import";
   import { editorCatalog } from "../lib/i18n/editor";
   import { localeTag } from "../lib/i18n/locale";
   import { FileSpreadsheet, X } from "@lucide/svelte";
@@ -8,6 +11,8 @@
   import { createImportBatchService, rejectedRowsToCsv } from "../lib/import-batch";
   import { createImportBatchUndoService, type ImportUndoPreview } from "../lib/import-batch-undo";
   import { getSurreal } from "../lib/surreal";
+  import { dateImportHasTime, dateImportPreviewValue, dateImportTimeHint } from "../lib/date-import-preview";
+  import { isCalendarDateFormat } from "@surreal-ck/shared/date-format";
   import { convertCsvImportRows } from "../lib/csv-import";
   import type { ParsedXlsxImport, ParsedXlsxSheet } from "../lib/xlsx-import";
   import { suggestXlsxSheetTarget, type XlsxTemplateTarget } from "../lib/xlsx-template-import";
@@ -30,7 +35,7 @@
       sheet: ParsedXlsxSheet,
       batch?: { id: string; sheetName: string },
       mappings?: TemplateImportMapping[],
-    ) => Promise<{ importedCount: number; skippedCount: number; outcomeUnknownCount?: number }>;
+    ) => Promise<{ importedCount: number; skippedCount: number; outcomeUnknownCount?: number; writeIssue?: WriteIssue }>;
   };
 
   let {
@@ -57,6 +62,14 @@
   const initialParsed = untrack(() => parsed);
   const initialNewWorkbookAllowed = untrack(() => newWorkbookAllowed);
   const initialExistingTargets = untrack(() => existingTargets);
+
+  function rejectedFieldLabel(sheetName: string, field: string): string {
+    const action = view.actions.find((entry) => entry.sheetName === sheetName)?.action;
+    const mapped = action?.kind === "map-existing"
+      ? initialExistingTargets.find((target) => target.id === action.targetSheetId)?.targets.find((target) => target.column.key === field)?.column.label
+      : undefined;
+    return mapped ?? parsed.sheets.find((sheet) => sheet.name === sheetName)?.fields.find((column) => column.key === field)?.label ?? field;
+  }
   let mappingStates = $state<Record<string, { targetId: string; mappings: TemplateImportMapping[] }>>({});
   let undoPreview = $state<ImportUndoPreview | null>(null);
   let undoing = $state(false);
@@ -82,7 +95,10 @@
     existingTargetOrder: initialExistingTargets.map((target) => target.id),
     importNewWorkbook: async ({ workbookName, sheets, batch }) => {
       const imported = await workbooksStore.importXlsxWorkbook({ workbookName, sheets, batch });
-      if (!imported) throw new Error(workbooksStore.importError ?? $editorCatalog.messages.xlsxImportFailed);
+      if (!imported) {
+        if (workbooksStore.writeIssue?.code === "workbook-archived") throw { code: WORKBOOK_WRITE_ARCHIVED };
+        throw new Error(workbooksStore.importError ?? $editorCatalog.messages.xlsxImportFailed);
+      }
       return { workbookId: imported.workbook.id, sheets: imported.sheets };
     },
     importExistingSheet: async ({ sheet, targetSheetId, batch }) => {
@@ -142,9 +158,11 @@
   function previewCell(sheet: ParsedXlsxSheet, row: string[], sourceIndex: number): string {
     const raw = row[sourceIndex] ?? "";
     let converted: unknown;
+    let dateFormat = sheet.fields[sourceIndex]?.dateFormat;
     if (activeTarget) {
       const targetKey = activeMappings.find((mapping) => mapping.sourceIndex === sourceIndex)?.targetKey;
       const target = activeTarget.targets.find((candidate) => candidate.column.key === targetKey);
+      dateFormat = target?.column.dateFormat;
       if (raw && target?.column.fieldType === "reference") return $editorCatalog.messages.xlsxCheckReference(raw);
       const normalized = normalizeTemplateImportRows({
         rows: [row],
@@ -157,9 +175,7 @@
     } else {
       converted = convertCsvImportRows([row], sheet.fields).records[0]?.[sheet.fields[sourceIndex]?.key ?? ""];
     }
-    const rendered = converted instanceof Date
-      ? converted.toISOString().slice(0, 10)
-      : converted == null ? raw : String(converted);
+    const rendered = dateImportPreviewValue(raw, converted, dateFormat);
     return rendered !== raw ? `${raw} → ${rendered}` : raw;
   }
 
@@ -281,18 +297,19 @@
           <div><strong>{view.summary.importedCount}</strong><span>{$editorCatalog.messages.xlsxSuccessfulRecords}</span></div>
           <div><strong>{view.summary.skippedCount}</strong><span>{$editorCatalog.messages.xlsxSkippedRecords}</span></div>
           <div><strong>{view.summary.successfulSheetCount}</strong><span>{$editorCatalog.messages.xlsxSuccessfulSheets}</span></div>
+          {#if view.summary.outcomeUnknownSheetCount}<div><strong>{view.summary.outcomeUnknownSheetCount}</strong><span>{copy.xlsxOutcomeUnknown}</span></div>{/if}
         </div>
         <section><h3>{$editorCatalog.messages.xlsxResultsBySheet}</h3><ul class="results">
           {#each view.results as item}
             <li class:item-failed={item.status === "failed"}>
               <strong>{item.sheetName}</strong>
-              <span>{item.status === "success" ? copy.xlsxSheetResult(item.importedCount, item.skippedCount)
+              <span>{item.writeIssue ? writeIssueText(item.writeIssue, $editorCatalog.language) : item.status === "success" ? copy.xlsxSheetResult(item.importedCount, item.skippedCount)
                 : !english ? item.error ?? copy.xlsxIgnored
                 : item.status === "outcome-unknown" ? copy.xlsxOutcomeUnknown
                 : item.status === "failed" ? copy.importFailed : copy.xlsxIgnored}</span>
               {#if item.rejected?.length}
-                <ul class="rejections">{#each item.rejected as rejected}<li>{copy.xlsxSourceRowPrefix} {rejected.rowNumber} {copy.xlsxSourceRowSuffix} {rejected.field}{english ? `: ${copy.importFailed}` : `：${rejected.reason}`}</li>{/each}</ul>
-                {#if item.rejected.some((row) => row.sourceCells)}
+                <ul class="rejections">{#each item.rejected as rejected}<li>{copy.xlsxSourceRowPrefix} {rejected.rowNumber} {copy.xlsxSourceRowSuffix} {rejectedFieldLabel(item.sheetName, rejected.field)}{english ? `: ${creditorSubjectTypeIssue(rejected.reason, "en") ?? copy.importFailed}` : `：${creditorSubjectTypeIssue(rejected.reason, "zh") ?? rejected.reason}`}</li>{/each}</ul>
+                {#if item.status !== "outcome-unknown" && item.rejected.some((row) => row.sourceCells)}
                   <button class="download" type="button" onclick={() => downloadRejected(item.sheetName)}>{$editorCatalog.messages.xlsxDownloadRejected}</button>
                 {/if}
               {/if}
@@ -343,7 +360,8 @@
             </div></section>
           {/if}
           <section><div class="section-head"><h3>{$editorCatalog.messages.xlsxDataPreview} {activeSheet.name}</h3><span>{$editorCatalog.messages.xlsxPreviewRowsPrefix} {activeSheet.previewRows.length} {$editorCatalog.messages.xlsxPreviewRowsSuffix}</span></div>
-            {#if activeSheet.fields.length}<div class="table-wrap"><table><thead><tr><th>{$editorCatalog.messages.xlsxSourceRowNumber}</th>{#each activeSheet.fields as field}<th>{field.label}<small>{field.fieldType}</small></th>{/each}</tr></thead><tbody>{#each activeSheet.previewRows as row, rowIndex}<tr><td>{rowIndex + 2}</td>{#each activeSheet.fields as field}<td>{previewCell(activeSheet, row, field.sourceIndex)}</td>{/each}</tr>{/each}</tbody></table></div>{/if}
+            {#if dateImportHasTime(activeSheet.rows)}<p class="hint" role="note">{dateImportTimeHint($editorCatalog.language)}</p>{/if}
+            {#if activeSheet.fields.length}<div class="table-wrap"><table><thead><tr><th>{$editorCatalog.messages.xlsxSourceRowNumber}</th>{#each activeSheet.fields as field}<th>{field.label}<small>{field.fieldType === "date" ? isCalendarDateFormat(field.dateFormat) ? $editorCatalog.messages.calendarDateFormat : $editorCatalog.messages.dateTimeFormat : field.fieldType}</small></th>{/each}</tr></thead><tbody>{#each activeSheet.previewRows as row, rowIndex}<tr><td>{rowIndex + 2}</td>{#each activeSheet.fields as field}<td>{previewCell(activeSheet, row, field.sourceIndex)}</td>{/each}</tr>{/each}</tbody></table></div>{/if}
           </section>
         {/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}

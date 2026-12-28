@@ -1,4 +1,5 @@
-import { RecordId, StringRecordId } from "surrealdb";
+import { AlreadyExistsError, InternalError, RecordId, StringRecordId, ThrownError, ValidationError } from "surrealdb";
+import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { SOURCE_LICENSE_ACTIONS } from "@surreal-ck/shared/product-entitlement";
 import {
   PublishBatchResponseSchema,
@@ -216,6 +217,23 @@ function parseBatch(row: Row, entryRows: Row[]): StoredContentBatch {
 
 function publicationRequestId(publicationId: string): StringRecordId {
   return new StringRecordId(new RecordId("publication_request", publicationId));
+}
+
+function publicationResultId(publicationId: string, entryKey: string): StringRecordId {
+  return new StringRecordId(new RecordId("publication_item_result", [publicationId, entryKey]));
+}
+
+// Existing rows can have the legacy random record key. Always guard by the unique logical pair,
+// and create (never upsert/overwrite) a stable receipt inside the same transaction as the content.
+const ENTRY_RECEIPT_GUARD = 'IF (SELECT VALUE id FROM publication_item_result WHERE request = $publicationRequest AND entry_key = $entryKey LIMIT 1)[0] != NONE { THROW "platform-content-entry-already-applied"; };';
+const ENTRY_RECEIPT_CREATE = "LET $receipt = CREATE $resultRecord CONTENT { request: $publicationRequest, entry_key: $entryKey, status: $resultStatus, version: $version, issues: $resultIssues, created_at: time::now() } RETURN VALUE id;";
+const ENTRY_RECEIPT_VERIFY = 'IF array::len($receipt) != 1 { THROW "platform-content-entry-receipt-missing"; };';
+
+function definitePublicationRejection(error: unknown): boolean {
+  // The fork reports a THROW from an event as an InternalError with this explicit statement
+  // rejection message. Do NOT treat general InternalError, timeout, or lost COMMIT as rollback.
+  return error instanceof ThrownError || error instanceof ValidationError || error instanceof AlreadyExistsError
+    || (error instanceof InternalError && /^Error while processing event .+: An error occurred: /u.test(error.message));
 }
 
 function itemRecordId(itemId: string): StringRecordId {
@@ -629,48 +647,134 @@ export class SurrealPlatformContentStore implements PlatformContentStore {
     }
   }
 
-  async completePublication(input: { reservation: PublicationReservation; response: PublishBatchResponse }): Promise<void> {
-    const status = input.response.status;
-    const requestId = publicationRequestId(input.reservation.publicationId);
-    await this.db.query(
-      `UPDATE $request SET status = $status, response = $response, updated_at = time::now();
-       UPDATE ingestion_batch SET status = IF $status = "completed" THEN "published" ELSE status END
-         WHERE public_id = $batchId;
-       CREATE platform_content_audit_event CONTENT {
-         kind: "publication_completed",
-         batch: (SELECT VALUE id FROM ingestion_batch WHERE public_id = $batchId LIMIT 1)[0],
-         actor_subject: $actorSubject,
-         details: { publication_id: $publicationId, status: $status },
-         occurred_at: time::now()
-       };`,
-      {
-        request: requestId,
-        status,
-        response: input.response,
-        batchId: input.reservation.batchId,
-        actorSubject: input.reservation.actorSubject,
-        publicationId: input.reservation.publicationId,
-      },
-    );
+  async completePublication(input: { reservation: PublicationReservation; response: PublishBatchResponse }): Promise<PublishBatchResponse> {
+    const { reservation, response } = input;
+    const requestId = publicationRequestId(reservation.publicationId);
+    const read = async () => {
+      const committed = await this.findPublicationByIdempotency({ actorSubject: reservation.actorSubject, idempotencyKey: reservation.idempotencyKey });
+      if (committed && (committed.publicationId !== reservation.publicationId || committed.batchId !== reservation.batchId)) {
+        throw new Error("platform content publication completion receipt does not match reservation");
+      }
+      return committed;
+    };
+    try {
+      await retryAtomicConflict(async () => await this.db.query(`BEGIN TRANSACTION;
+        LET $current = SELECT * FROM ONLY $request;
+        IF $current = NONE OR $current.batch.public_id != $batchId { THROW "platform-content-reservation-missing"; };
+        IF $current.response = NONE {
+          IF $current.status != "pending" { THROW "platform-content-reservation-state"; };
+          LET $written = UPDATE $request SET status = $status, response = $response, updated_at = time::now()
+            WHERE status = "pending" AND response = NONE RETURN VALUE id;
+          IF array::len($written) != 1 { THROW "platform-content-reservation-state"; };
+          LET $batch = UPDATE $current.batch SET status = IF $status = "completed" THEN "published" ELSE status END RETURN VALUE id;
+          IF array::len($batch) != 1 { THROW "platform-content-batch-missing"; };
+          LET $audit = CREATE platform_content_audit_event CONTENT {
+            kind: "publication_completed", batch: $current.batch, actor_subject: $actorSubject,
+            details: { publication_id: $publicationId, status: $status }, occurred_at: time::now()
+          } RETURN VALUE id;
+          IF array::len($audit) != 1 { THROW "platform-content-publication-audit-missing"; };
+        };
+        COMMIT TRANSACTION;`, {
+        request: requestId, status: response.status, response, batchId: reservation.batchId,
+        actorSubject: reservation.actorSubject, publicationId: reservation.publicationId,
+      }), undefined, 6);
+    } catch (error) {
+      // A lost response is only successful if an actual committed, same-key receipt is readable.
+      // After a confirmed rollback (or ambiguous outcome without a receipt), leave the request pending.
+      const committed = await read();
+      if (committed) return committed;
+      throw error;
+    }
+    const committed = await read();
+    if (!committed) throw new Error("platform content publication completion not confirmed");
+    return committed;
   }
 
-  async applyPublication(input: {
-    batch: StoredContentBatch;
-    entryKey: string;
-    actorSubject: string;
-    publicationId?: string;
-  }): Promise<PublicationApplyResult> {
-    const requestEntry = input.batch.request.items.find((candidate) => candidate.entryKey === input.entryKey);
-    if (!requestEntry) return { status: "blocked", versionId: null, issues: [issue("identity_ambiguous", "发布条目不存在")] };
-    if (requestEntry.operation === "upsert") {
-      const result = await this.applyUpsert(input, requestEntry);
-      if (result.versionId && (result.status === "published" || result.status === "unchanged")) {
-        // Derived indexing failures never invalidate a committed publication.
-        await indexPublishedVersion(this.db as Pick<import("surrealdb").Surreal, "query">, result.versionId);
-      }
-      return result;
+  async findPublicationEntryResult(input: { publicationId: string; entryKey: string }): Promise<PublicationApplyResult | null> {
+    const result = await this.db.query(`SELECT status, version.public_id AS version_id, issues FROM publication_item_result
+      WHERE request = $publicationRequest AND entry_key = $entryKey LIMIT 1;`, {
+      publicationRequest: publicationRequestId(input.publicationId), entryKey: input.entryKey,
+    });
+    const row = rows(result)[0];
+    if (!row) return null;
+    const parsed = PublishBatchResponseSchema.shape.entries.element.parse({
+      entryKey: input.entryKey, status: row.status, versionId: row.version_id ?? null, issues: row.issues,
+    });
+    if (parsed.status === "pending" || ((parsed.status === "published" || parsed.status === "unchanged") && !parsed.versionId)) {
+      throw new Error("platform content publication entry receipt is not a confirmed terminal result");
     }
-    return this.applyPublicationState(input, requestEntry);
+    return { status: parsed.status, versionId: parsed.versionId, issues: parsed.issues };
+  }
+
+  async savePublicationEntryResult(input: { publicationId: string; entryKey: string; result: PublicationApplyResult }): Promise<PublicationApplyResult> {
+    const read = () => this.findPublicationEntryResult(input);
+    const saved = await read();
+    if (saved) return saved;
+    if (input.result.status === "published") throw new Error("platform content success receipt missing from content transaction");
+    try {
+      await retryAtomicConflict(async () => await this.db.query(`BEGIN TRANSACTION;
+        IF (SELECT VALUE id FROM publication_item_result WHERE request = $publicationRequest AND entry_key = $entryKey LIMIT 1)[0] = NONE {
+          ${ENTRY_RECEIPT_CREATE}
+          ${ENTRY_RECEIPT_VERIFY}
+        };
+        COMMIT TRANSACTION;`, {
+        publicationRequest: publicationRequestId(input.publicationId), entryKey: input.entryKey,
+        resultRecord: publicationResultId(input.publicationId, input.entryKey), resultStatus: input.result.status,
+        resultIssues: input.result.issues, version: input.result.versionId ? versionRecordId(input.result.versionId) : undefined,
+      }), undefined, 6);
+    } catch (error) {
+      const committed = await read();
+      if (committed) return committed;
+      throw error;
+    }
+    const committed = await read();
+    if (!committed) throw new Error("platform content publication entry result not confirmed");
+    return committed;
+  }
+
+  async applyPublication(input: { batch: StoredContentBatch; entryKey: string; actorSubject: string; publicationId: string }): Promise<PublicationApplyResult> {
+    const read = () => this.findPublicationEntryResult(input);
+    const requestEntry = input.batch.request.items.find((candidate) => candidate.entryKey === input.entryKey);
+    const save = (result: PublicationApplyResult) => this.savePublicationEntryResult({ ...input, result });
+    const saved = await read();
+    if (saved) return saved;
+    if (!requestEntry) return save({ status: "blocked", versionId: null, issues: [issue("identity_ambiguous", "发布条目不存在")] });
+    let result: PublicationApplyResult;
+    try {
+      const applied = await retryAtomicConflict(async () => {
+        const existing = await read();
+        if (existing) return { existing };
+        const fresh = requestEntry.operation === "upsert"
+          ? await this.applyUpsert(input, requestEntry)
+          : await this.applyPublicationState(input, requestEntry);
+        return { fresh };
+      }, error => error instanceof AlreadyExistsError, 6);
+      if (applied.existing) return applied.existing;
+      result = applied.fresh!;
+    } catch (error) {
+      const committed = await read();
+      if (committed) return committed;
+      // Only explicit rollback/rejection is a failed item. A disconnected or unknown COMMIT
+      // cannot be declared failed nor be re-applied based merely on the current source body.
+      if (!isAtomicConflict(error) && !definitePublicationRejection(error)) throw error;
+      const target = requestEntry.payload.target?.itemId;
+      const current = target ? await this.readItem(target) : requestEntry.operation === "upsert" && requestEntry.payload.source.recordKey
+        ? await this.findBySourceRecord({ sourceKey: requestEntry.payload.source.sourceKey, recordKey: requestEntry.payload.source.recordKey })
+        : null;
+      const versionId = current ? ("version" in current ? current.version.versionId : current.versionId) : null;
+      if (error instanceof ThrownError && error.message.includes("platform-content-stale")) {
+        return save({ status: "blocked", versionId, issues: [issue("stale_version", "目标内容版本或发布修订已变化，请重新 inspect_batch")] });
+      }
+      return save({ status: "failed", versionId, issues: [issue("publish_failed", String(error), true)] });
+    }
+    const wroteContent = result.status === "published" || (result.status === "unchanged" && requestEntry.operation === "upsert" && Boolean(requestEntry.payload.collections?.length));
+    const committed = wroteContent ? await read() : await save(result);
+    if (!committed) throw new Error("platform content success receipt missing from content transaction");
+    if (requestEntry.operation === "upsert" && committed.versionId && (committed.status === "published" || committed.status === "unchanged")) {
+      // Derived indexing failures never invalidate committed publication. This path is not used for recovered receipts.
+      await indexPublishedVersion(this.db as Pick<import("surrealdb").Surreal, "query">, committed.versionId);
+    }
+    return committed;
   }
 
   async findPublicationByIdempotency(input: { actorSubject: string; idempotencyKey: string }): Promise<PublishBatchResponse | null> {
@@ -682,23 +786,8 @@ export class SurrealPlatformContentStore implements PlatformContentStore {
     return isRow(response) ? PublishBatchResponseSchema.parse(response) : null;
   }
 
-  async savePublication(input: { actorSubject: string; idempotencyKey: string; response: PublishBatchResponse }): Promise<void> {
-    const result = await this.db.query(
-      "SELECT * FROM publication_request WHERE actor_subject = $actorSubject AND idempotency_key = $idempotencyKey LIMIT 1;",
-      input,
-    );
-    const row = rows(result)[0];
-    const request = row ? internalRecordId(row.id, "publication_request") : null;
-    if (!request) return;
-    await this.db.query("UPDATE $request SET status = $status, response = $response, updated_at = time::now();", {
-      request,
-      status: input.response.status,
-      response: input.response,
-    });
-  }
-
   private async applyUpsert(
-    input: { batch: StoredContentBatch; entryKey: string; actorSubject: string; publicationId?: string },
+    input: { batch: StoredContentBatch; entryKey: string; actorSubject: string; publicationId: string },
     entry: Extract<IngestionEntry, { operation: "upsert" }>,
   ): Promise<PublicationApplyResult> {
     const payload = entry.payload;
@@ -719,26 +808,22 @@ export class SurrealPlatformContentStore implements PlatformContentStore {
         if (!entryRecord || !input.publicationId) {
           return { status: "blocked", versionId: existingBySource.version.versionId, issues: [issue("identity_ambiguous", "发布记录不存在")] };
         }
-        try {
-          await this.db.query([
-            "BEGIN TRANSACTION;",
-            BIND_COLLECTION_SQL,
-            "CREATE publication_event CONTENT { request: $publicationRequest, entry: $entry, item: $item, version: $version, event_kind: \"corrected\", actor_subject: $actorSubject, reason: \"content collections updated\", occurred_at: time::now() };",
-            "UPSERT publication_item_result CONTENT { request: $publicationRequest, entry_key: $entryKey, status: \"unchanged\", version: $version, issues: [], created_at: time::now() };",
-            "UPDATE $entry SET status = \"published\", publication_status = \"published\";",
-            "COMMIT TRANSACTION;",
-          ].join("\n"), {
-            item: itemRecordId(existingBySource.itemId),
-            collections: [...payload.collections],
-            version: versionRecordId(existingBySource.version.versionId),
-            publicationRequest: publicationRequestId(input.publicationId),
-            entry: entryRecord,
-            actorSubject: input.actorSubject,
-            entryKey: input.entryKey,
-          });
-        } catch (error) {
-          return { status: "failed", versionId: existingBySource.version.versionId, issues: [issue("publish_failed", String(error), true)] };
-        }
+        await this.db.query([
+          "BEGIN TRANSACTION;",
+          ENTRY_RECEIPT_GUARD,
+          'IF (SELECT VALUE id FROM $item WHERE current_version = $version AND publication_revision = $expectedRevision)[0] = NONE { THROW "platform-content-stale"; };',
+          BIND_COLLECTION_SQL,
+          'CREATE publication_event CONTENT { request: $publicationRequest, entry: $entry, item: $item, version: $version, event_kind: "corrected", actor_subject: $actorSubject, reason: "content collections updated", occurred_at: time::now() };',
+          ENTRY_RECEIPT_CREATE,
+          ENTRY_RECEIPT_VERIFY,
+          'UPDATE $entry SET status = "published", publication_status = "published";',
+          "COMMIT TRANSACTION;",
+        ].join("\n"), {
+          item: itemRecordId(existingBySource.itemId), collections: [...payload.collections],
+          version: versionRecordId(existingBySource.version.versionId), expectedRevision: existingBySource.publicationRevision,
+          publicationRequest: publicationRequestId(input.publicationId), resultRecord: publicationResultId(input.publicationId, input.entryKey),
+          resultStatus: "unchanged", resultIssues: [], entry: entryRecord, actorSubject: input.actorSubject, entryKey: input.entryKey,
+        });
       }
       return { status: "unchanged", versionId: existingBySource.version.versionId, issues: [] };
     }
@@ -765,7 +850,7 @@ export class SurrealPlatformContentStore implements PlatformContentStore {
     const entryRecord = await this.entryRecord(input.batch.batchId, input.entryKey);
     if (!entryRecord) return { status: "blocked", versionId: null, issues: [issue("identity_ambiguous", "发布条目的持久化记录不存在")] };
 
-    const statements: string[] = ["BEGIN TRANSACTION;"];
+    const statements: string[] = ["BEGIN TRANSACTION;", ENTRY_RECEIPT_GUARD];
     const binds: Record<string, unknown> = {
       item: itemRecord,
       version: versionRecord,
@@ -799,7 +884,8 @@ export class SurrealPlatformContentStore implements PlatformContentStore {
       retrievalQuality: payload.document.fieldIssues.length === 0 ? 1 : 0,
       actorSubject: input.actorSubject,
       entry: entryRecord,
-      publicationRequest: input.publicationId ? publicationRequestId(input.publicationId) : undefined,
+      publicationRequest: publicationRequestId(input.publicationId),
+      resultRecord: publicationResultId(input.publicationId, input.entryKey), resultStatus: "published", resultIssues: [],
       searchableText: [payload.document.title, payload.document.bodyText, JSON.stringify(payload.kind === "legislation" ? payload.legislation : payload.judgment)].join("\n"),
       entryKey: input.entryKey,
     };
@@ -867,7 +953,8 @@ export class SurrealPlatformContentStore implements PlatformContentStore {
       "IF $facet = [] { CREATE content_search_facet CONTENT { item: $item, version: $version, kind: $kind, jurisdiction: $source.jurisdiction, published_on: $publishedOn, effective_on: $version.content_kind_payload.legislation.effectiveOn }; } ELSE { UPDATE $facet[0] SET version = $version, kind = $kind, jurisdiction = $source.jurisdiction, published_on = $publishedOn, effective_on = $version.content_kind_payload.legislation.effectiveOn; };",
       "UPDATE content_search_facet SET procedure = $retrievalProcedure, issue = $retrievalIssue, authority = $retrievalAuthority, quality = $retrievalQuality WHERE item = $item;",
       "CREATE publication_event CONTENT { request: $publicationRequest, entry: $entry, item: $item, version: $version, event_kind: IF $revision = 1 THEN \"published\" ELSE \"corrected\" END, actor_subject: $actorSubject, reason: NONE, occurred_at: time::now() };",
-      "UPSERT publication_item_result CONTENT { request: $publicationRequest, entry_key: $entryKey, status: \"published\", version: $version, issues: [], created_at: time::now() };",
+      ENTRY_RECEIPT_CREATE,
+      ENTRY_RECEIPT_VERIFY,
       "UPDATE $entryRecord SET status = \"published\", publication_status = \"published\";",
     );
     if (payload.collections && payload.collections.length > 0) {
@@ -877,29 +964,12 @@ export class SurrealPlatformContentStore implements PlatformContentStore {
     statements.push("COMMIT TRANSACTION;");
     binds.versionLabel = payload.kind === "legislation" ? (payload.legislation.versionLabel ?? undefined) : undefined;
     binds.entryRecord = entryRecord;
-    try {
-      await this.db.query(statements.join("\n"), binds);
-      return { status: "published", versionId, issues: [] };
-    } catch (error) {
-      const committed = payload.source.recordKey
-        ? await this.findBySourceRecord({
-          sourceKey: payload.source.sourceKey,
-          recordKey: payload.source.recordKey,
-        })
-        : null;
-      if (committed?.bodySha256 === bodySha256) {
-        return { status: "unchanged", versionId: committed.version.versionId, issues: [] };
-      }
-      if (String(error).includes("platform-content-stale")) {
-        const current = await this.readItem(itemId);
-        return { status: "blocked", versionId: current?.versionId ?? null, issues: [issue("stale_version", "目标内容版本或发布修订已变化，请重新 inspect_batch")] };
-      }
-      return { status: "failed", versionId: null, issues: [issue("publish_failed", String(error), true)] };
-    }
+    await this.db.query(statements.join("\n"), binds);
+    return { status: "published", versionId, issues: [] };
   }
 
   private async applyPublicationState(
-    input: { batch: StoredContentBatch; entryKey: string; actorSubject: string; publicationId?: string },
+    input: { batch: StoredContentBatch; entryKey: string; actorSubject: string; publicationId: string },
     entry: Extract<IngestionEntry, { operation: "withdraw" | "restore" }>,
   ): Promise<PublicationApplyResult> {
     const target = await this.readItem(entry.payload.target.itemId);
@@ -915,42 +985,28 @@ export class SurrealPlatformContentStore implements PlatformContentStore {
     const itemRecord = itemRecordId(entry.payload.target.itemId);
     const nextStatus = entry.operation === "withdraw" ? "withdrawn" : "published";
     const nextRevision = target.publicationRevision + 1;
-    const requestRecord = input.publicationId ? publicationRequestId(input.publicationId) : undefined;
+    const requestRecord = publicationRequestId(input.publicationId);
     const statements = [
       "BEGIN TRANSACTION;",
+      ENTRY_RECEIPT_GUARD,
       "LET $updated_item = UPDATE $item SET publication_status = $status, publication_revision = $revision WHERE public_id = $itemId AND publication_revision = $expectedRevision;",
       "IF $updated_item = [] { THROW \"platform-content-stale\" };",
       "LET $projection = SELECT VALUE id FROM content_publication_projection WHERE item = $item LIMIT 1;",
       "IF $projection != [] { UPDATE $projection[0] SET publication_revision = $revision, indexed_at = time::now(); };",
       "CREATE publication_event CONTENT { request: $publicationRequest, entry: $entry, item: $item, version: $version, event_kind: $eventKind, actor_subject: $actorSubject, reason: $reason, occurred_at: time::now() };",
-      "UPSERT publication_item_result CONTENT { request: $publicationRequest, entry_key: $entryKey, status: \"published\", version: $version, issues: [], created_at: time::now() };",
+      ENTRY_RECEIPT_CREATE,
+      ENTRY_RECEIPT_VERIFY,
       "UPDATE $entryRecord SET status = \"published\", publication_status = $status;",
       "COMMIT TRANSACTION;",
     ];
-    try {
-      await this.db.query(statements.join("\n"), {
-        item: itemRecord,
-        itemId: entry.payload.target.itemId,
-        status: nextStatus,
-        revision: nextRevision,
-        expectedRevision: target.publicationRevision,
-        publicationRequest: requestRecord,
-        entry: entryRecord,
-        version: versionRecordId(target.versionId),
-        eventKind: entry.operation === "withdraw" ? "withdrawn" : "restored",
-        actorSubject: input.actorSubject,
-        reason: entry.payload.reason,
-        entryRecord,
-        entryKey: input.entryKey,
-      });
-      return { status: "published", versionId: target.versionId, issues: [] };
-    } catch (error) {
-      if (String(error).includes("platform-content-stale")) {
-        const current = await this.readItem(entry.payload.target.itemId);
-        return { status: "blocked", versionId: current?.versionId ?? target.versionId, issues: [issue("stale_version", "发布状态前提已变化，请重新 inspect_batch")] };
-      }
-      return { status: "failed", versionId: target.versionId, issues: [issue("publish_failed", String(error), true)] };
-    }
+    await this.db.query(statements.join("\n"), {
+      item: itemRecord, itemId: entry.payload.target.itemId, status: nextStatus,
+      revision: nextRevision, expectedRevision: target.publicationRevision, publicationRequest: requestRecord,
+      resultRecord: publicationResultId(input.publicationId, input.entryKey), resultStatus: "published", resultIssues: [],
+      entry: entryRecord, version: versionRecordId(target.versionId), eventKind: entry.operation === "withdraw" ? "withdrawn" : "restored",
+      actorSubject: input.actorSubject, reason: entry.payload.reason, entryRecord, entryKey: input.entryKey,
+    });
+    return { status: "published", versionId: target.versionId, issues: [] };
   }
 
   private async entryRecord(batchId: string, entryKey: string): Promise<StringRecordId | null> {

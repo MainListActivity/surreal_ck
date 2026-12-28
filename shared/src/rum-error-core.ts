@@ -6,6 +6,30 @@ export const RUM_ERROR_VERSION = 1 as const;
 export const RUM_ERROR_KINDS = ["error", "unhandledrejection", "resource", "chunkload"] as const;
 export type RumErrorKind = (typeof RUM_ERROR_KINDS)[number];
 
+export const WORKSPACE_ENTRY_FAILURE_CATEGORIES = [
+  "selection", "selection-unconfirmed", "transport", "authentication",
+  "connection-unavailable", "entry-aborted", "timeout", "initialization",
+] as const;
+export type WorkspaceEntryFailureCategory = (typeof WORKSPACE_ENTRY_FAILURE_CATEGORIES)[number];
+
+export function createWorkspaceEntryFailureChannel() {
+  let report: ((category: WorkspaceEntryFailureCategory) => void) | undefined;
+  const pending: WorkspaceEntryFailureCategory[] = [];
+  return {
+    publish(category: WorkspaceEntryFailureCategory) {
+      // Runtime defense too: never forward arbitrary upstream messages.
+      if (!WORKSPACE_ENTRY_FAILURE_CATEGORIES.includes(category)) return;
+      if (report) report(category);
+      else if (pending.length < 8) pending.push(category);
+    },
+    install(reporter: (category: WorkspaceEntryFailureCategory) => void) {
+      report = reporter;
+      for (const category of pending.splice(0)) reporter(category);
+    },
+  };
+}
+export const workspaceEntryFailures = createWorkspaceEntryFailureChannel();
+
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 // JWT：三段 base64url（头部以 eyJ 开头为典型特征，放宽到任意三段长 token）
 const JWT_RE = /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g;

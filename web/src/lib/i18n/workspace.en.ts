@@ -3,6 +3,7 @@ import type { WorkspaceMessages } from "./workspace.zh";
 export const workspaceEn = {
   switchWorkspace: "Switch workspace",
   hostedReadOnly: "The trial or subscription has ended. The workspace is read-only. You can still view data; admins can export business data in workspace settings. Creditor filing links are paused. When paid access is restored, editing and any still-valid filing links resume automatically.",
+  upgradeReadOnly: "This workspace is under maintenance. You can view and export data for now. Editing returns automatically; no action is needed.",
   upgradeOrRenew: "Upgrade or renew",
   writeStatusChecking: "Checking workspace write access. You can still view and export data.",
   databaseReconnecting: "Reconnecting to the database. Data may be stale and saving is paused.",
@@ -47,7 +48,7 @@ export const workspaceEn = {
   confirmScope: "I confirm what’s included and choose to start the 7-day trial",
   name: "Name",
   nameExample: "e.g. Operations",
-  slug: "Slug",
+  slug: "Workspace identifier",
   slugHint: "Use 1–40 lowercase letters, numbers, or hyphens. This is part of the URL and can’t be changed later.",
   retryingEnter: "Opening workspace…",
   retryEnter: "Retry opening workspace",
@@ -66,6 +67,7 @@ export const workspaceEn = {
     resume: "Check setup progress",
   },
   start: "Start 7-day Pro trial",
+  retryStart: "Retry",
   exclusions: {
     speciality: "specialty modules",
     autoBilling: "automatic top-ups and automatic conversion to a paid plan",
@@ -93,6 +95,7 @@ export const workspaceEn = {
     trialForbidden: "Only eligible billing account admins can start the trial.",
     trialExpired: "The trial has expired. Check trial eligibility again.",
     trialProvisioning: "Setting up your trial…",
+    trialInterrupted: "Setup did not finish after several automatic attempts. Your details are saved. Select “Retry” to continue; this won’t create a duplicate workspace.",
     trialProgressTimeout: "We haven’t confirmed that your trial is ready yet. Setup may still be running. Try again later with the original request, without changing the name or slug.",
     trialJobProgressTimeout: "Trial setup may still be running. Check progress again later without resubmitting.",
     trialOfferChanged: "The trial offer has changed. Review what’s included again.",

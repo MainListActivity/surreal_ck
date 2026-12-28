@@ -18,6 +18,8 @@ export function inactiveLinkText(language: Locale, status: InactiveStatus): stri
 
 export function claimsPortalErrorText(language: Locale, { code, status, message }: ClaimsPortalHttpError): string {
   const english = language === "en";
+  if (code === "workbook-write-archived") return (english ? claimsPortalEn : claimsPortalZh).workbookWriteArchived;
+  if (code === "workbook-write-unconfirmed") return (english ? claimsPortalEn : claimsPortalZh).workbookWriteUnconfirmed;
   if (status === 429) return (english ? errorsEn : errorsZh).codes["public-rate-limited"];
   if (!english && message && /\p{Script=Han}/u.test(message)) return message;
   if (english && code) {

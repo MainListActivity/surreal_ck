@@ -1,4 +1,4 @@
-import { preferredLocaleFromCookie, setPageLocale, type Locale } from "./locale";
+import { preferredLocaleFromCookie, selectLocale, setPageLocale, type Locale } from "./locale";
 
 function supportedLanguage(value: string): Locale | undefined {
   const language = value.toLowerCase().split("-")[0];
@@ -16,6 +16,10 @@ export function resolvePublicLocale(search: string, browserLanguages: readonly s
     if (language) return language;
   }
   return "zh";
+}
+
+export function rememberLoginLocale(search: string, browserLanguages: readonly string[], cookie: string): void {
+  selectLocale(resolvePublicLocale(search, browserLanguages, cookie));
 }
 
 export function publicLocaleUrl(href: string, language: Locale): URL {

@@ -1,5 +1,7 @@
 import { mount } from "svelte";
 import GridView from "../src/features/editor/views/GridView.svelte";
+import ChangesPanel from "../src/features/editor/panels/ChangesPanel.svelte";
+import { editorUi } from "../src/features/editor/lib/editor-ui.svelte";
 import FormView from "../src/features/editor/views/FormView.svelte";
 import { editorStore } from "../src/lib/editor-store.svelte";
 import { enterWorkspace } from "../src/lib/workspace-store.svelte";
@@ -22,7 +24,12 @@ if (parameters.has("virtual-rows")) {
   document.body.style.margin = "0";
 }
 if (parameters.get("recover") === "form") mount(FormView, { target });
-else mount(GridView, { target });
+else if (parameters.has("history")) {
+  await import("../src/app.css");
+  editorUi.selectRow("enterprise_ledger:r1");
+  (globalThis as typeof globalThis & { __selectRow?: (id: string) => void }).__selectRow = (id) => editorUi.selectRow(id as never);
+  mount(ChangesPanel, { target });
+} else mount(GridView, { target });
 
 const resort = document.createElement("button");
 resort.textContent = "重新排序";

@@ -26,16 +26,20 @@ export type TallyDifference = {
   /** 当前债权数据对应的权重。缺省表示已不在名册中。 */
   current?: TallyWeight;
 };
-export const TALLY_NOTICE_KINDS = ["snapshot", "snapshot_changed", "weight_changed"] as const;
+export const TALLY_NOTICE_KINDS = ["snapshot", "snapshot_changed", "weight_changed", "corrected", "corrected_snapshot"] as const;
 export type TallyNotice = {
   kind: typeof TALLY_NOTICE_KINDS[number]; tallyNoticeText: string; capturedAt?: string; differences: TallyDifference[];
   /** 归档只保留部分明细时的总人数。 */
   differenceTotal?: number;
+  /** 归档后更正过的会议：更正时间，以及该议题是否有归档后补录的线下票。 */
+  correctedAt?: string; offlineBackfilled?: true;
 };
 export const tallyNoticeZh: Record<TallyNotice["kind"], string> = {
   snapshot: "计票按到期前快照",
   snapshot_changed: "计票按到期前快照，之后债权数据有变更",
   weight_changed: "计票权重与投票时记录的权重不同，计票结果未作改动",
+  corrected: "结果已更正",
+  corrected_snapshot: "结果已更正，已偏离到期前快照",
 };
 
 export type TallyPoll = RosterVotingPoll & { weighted?: boolean };
@@ -54,6 +58,92 @@ function frozenSettings(basis: FrozenVotingBasis, current: RosterVotingSettings)
     approveKeys: { ...current.approveKeys, ...frozen.approveKeys },
     employeeOfflineBallots: current.employeeOfflineBallots ?? frozen.employeeOfflineBallots,
   };
+}
+
+/** 首次归档采用的人员、权重和规则。归档后据此重算，结果不随名册和设置变化。 */
+export type ArchivedTallyBasis = {
+  version: 1; cutoff: number; threshold: ResolutionThresholdKind; settings: RosterVotingSettings;
+  hasWeightField: boolean; employeeTotalAmount?: unknown; procedureType?: unknown; votingSettings?: unknown; voters: FrozenVoter[];
+  /** 出席按人员编号记录：先是 voters 的顺序，再是 others。 */
+  others: string[]; joined: Record<string, number[]>;
+  /** 归档时使用的到期前快照份数，用于核对。 */
+  frozenCount: number;
+  /** 由更正记录推算得出，不写入首次归档的依据。 */
+  correction?: AppliedCorrection;
+};
+export type AppliedCorrection = {
+  version: number; correctedAt: string;
+  /** 有归档后补录线下票的议题。 */
+  offlinePolls: string[];
+  /** 更正时增加或改过出席状态的人员，签到归档需要列出。 */
+  people: { subject: string; name: string }[];
+};
+
+export function captureArchivedTally(input: {
+  source: RosterVotingSource & { procedureType?: unknown; votingSettings?: unknown }; polls: readonly TallyPoll[]; frozenCount: number;
+  threshold: ResolutionThresholdKind; settings?: RosterVotingSettings; cutoff: number;
+}): ArchivedTallyBasis {
+  const { source, polls } = input;
+  const claimFor = createCaseClaimResolver(source);
+  const voters = source.rows.map((row): FrozenVoter => {
+    const claim = claimFor(row);
+    return { subject: String(row.id), name: typeof row.name === "string" ? row.name : row.name == null ? undefined : String(row.name),
+      votingWeight: row.voting_weight == null ? undefined : String(row.voting_weight), groups: row.reorg_group_summary,
+      ...(row.employee_only ? { employeeOnly: true } : {}),
+      ...(claim ? { claim: { ...claim, unsecuredWeight: String(claim.unsecuredWeight) } } : {}) };
+  });
+  const position = new Map(voters.map(({ subject }, index) => [subject, index]));
+  const others: string[] = [];
+  const joined = Object.fromEntries(polls.map((poll) => [poll.id, poll.joinedSubjects.map((subject) => {
+    let index = position.get(subject);
+    if (index === undefined) {
+      index = voters.length + others.push(subject) - 1;
+      position.set(subject, index);
+    }
+    return index;
+  })]));
+  const { employeeTotalAmount } = source;
+  return { version: 1, cutoff: input.cutoff, threshold: input.threshold, settings: input.settings ?? {}, hasWeightField: source.hasWeightField,
+    employeeTotalAmount: employeeTotalAmount == null ? undefined : String(employeeTotalAmount),
+    procedureType: source.procedureType, votingSettings: source.votingSettings, voters, others, joined, frozenCount: input.frozenCount };
+}
+
+/** 出席人员恢复为首次归档时的名单。 */
+export function restoreJoinedSubjects<T extends TallyPoll>(basis: ArchivedTallyBasis, polls: readonly T[]): T[] {
+  const subjectAt = (index: number) => basis.voters[index]?.subject ?? basis.others[index - basis.voters.length];
+  return polls.map((poll) => ({ ...poll,
+    joinedSubjects: (basis.joined[poll.id] ?? []).map(subjectAt).filter((subject): subject is string => subject !== undefined) }));
+}
+
+/** 按归档依据计票。更正过的会议，依据和快照都已套用更正。 */
+export function buildArchivedMeetingTally(basis: ArchivedTallyBasis, frozen: readonly FrozenVotingBasis[], polls: readonly TallyPoll[]): RosterMeetingTally {
+  const resolvedClaims = new Map<string, CaseUnsecuredVotingWeight>();
+  const rows = basis.voters.map((voter): RosterVotingRow => {
+    const claim = restoredClaim(voter.claim);
+    if (claim) resolvedClaims.set(voter.subject, claim);
+    return { id: voter.subject, name: voter.name, voting_weight: voter.votingWeight, reorg_group_summary: voter.groups, employee_only: voter.employeeOnly };
+  });
+  const tally = buildRosterMeetingTally({ rows, hasWeightField: basis.hasWeightField, employeeTotalAmount: basis.employeeTotalAmount, resolvedClaims },
+    frozen, restoreJoinedSubjects(basis, polls), basis.threshold, basis.settings);
+  const { correction } = basis;
+  if (!correction) return tally;
+  const notices = new Map(polls.map(({ id }): [string, TallyNotice] => {
+    const noted = tally.notices.get(id);
+    const kind = tally.frozenPolls.has(id) ? "corrected_snapshot" : "corrected";
+    return [id, { ...noted, kind, tallyNoticeText: tallyNoticeZh[kind], differences: noted?.differences ?? [],
+      correctedAt: correction.correctedAt, ...(correction.offlinePolls.includes(id) ? { offlineBackfilled: true as const } : {}) }];
+  }));
+  return { ...tally, notices };
+}
+
+/** 旧归档只保存了判定结果，没有保存计票依据。 */
+export type ArchivedEvaluation = RosterMeetingVoting["evaluations"] extends Map<string, infer Evaluation> ? Evaluation : never;
+export function readArchivedEvaluation(value: unknown): ArchivedEvaluation | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const found = value as Partial<{ threshold: string; approveKey: string; results: unknown; evaluation: unknown; reorganizationGroups: unknown }>;
+  const judged = found.threshold === "reorganization_grouped" ? found.reorganizationGroups : found.evaluation;
+  return typeof found.threshold === "string" && typeof found.approveKey === "string" && Array.isArray(found.results) && judged !== null && typeof judged === "object"
+    ? value as ArchivedEvaluation : undefined;
 }
 
 const restoredClaim = (claim: FrozenVoter["claim"]): CaseUnsecuredVotingWeight | undefined =>
@@ -178,7 +268,7 @@ export function buildRosterMeetingTally(
 }
 
 /** 参会人在快照计票议题中的表决权口径。不在快照中时返回 undefined，由当前口径处理。 */
-export function frozenVoterStanding(basis: FrozenVotingBasis, subject: string): VoterStanding | undefined {
+export function frozenVoterStanding(basis: Pick<FrozenVotingBasis, "voters" | "procedureType" | "votingSettings" | "hasWeightField">, subject: string): VoterStanding | undefined {
   const voter = basis.voters.find((entry) => entry.subject === subject);
   return voter && describeVoterStanding({
     procedureType: basis.procedureType, votingSettings: basis.votingSettings, hasWeightField: basis.hasWeightField,

@@ -23,8 +23,9 @@ describe("吉吉首页与个人设置账号操作", () => {
     const login = source("../routes/auth/login.svelte");
     expect(login).toContain("{copy.signedOut}");
     expect(shellZh.signedOut).toBe("已退出登录");
-    expect(login).toContain("createAccountSwitchUrl()");
-    expect(login).toContain('setAttribute("credentialless", "")');
+    expect(login).toContain("await switchAccount()");
+    expect(login).not.toContain("createAccountSwitchUrl()");
+    expect(login).not.toContain('setAttribute("credentialless", "")');
     expect(login).toContain("{copy.privateWindowHint}");
     expect(shellZh.privateWindowHint).toBe("在新的无痕窗口打开此链接，登录另一个账号。");
   });

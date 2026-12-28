@@ -1,10 +1,16 @@
 [Unit]
-Description=主机配置漂移检查（只报路径：白名单缺失+扫描目录未登记文件）
+Description=主机配置漂移检查（手装文件落后于主线、白名单缺失、扫描目录未登记文件）
 OnFailure=sck-ops-alert@%n.service
 
 [Service]
 Type=oneshot
 User=root
+StateDirectory=surreal-ck-host-files
+StateDirectoryMode=0700
+TimeoutStartSec=5min
+# 手装文件核对自行告警到公司系统，有待处理文件时仍以 0 退出，不影响下面的检查。
+ExecStart=/usr/bin/python3 -I /opt/surreal-ck-backup/sck-host-files-check.py --patrol \
+  --state-dir /var/lib/surreal-ck-host-files --ops-alert-env /etc/surreal-ck/server.env
 ExecStart=/usr/bin/python3 -I /opt/surreal-ck-backup/sck-host-config-backup.py drift-check \
   --whitelist /opt/surreal-ck-backup/host-config-whitelist.txt \
   --scratch /var/lib/surreal-ck-backup/scratch \

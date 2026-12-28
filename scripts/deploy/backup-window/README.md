@@ -25,6 +25,7 @@
 
 - `sck-surrealdb-daily-backup`：每日入口（v4，全程 ubuntu，无 root 编排）
 - `sck-backup-v4-install.sh`：主机安装/测量/回退（preflight 只读核查 + payload sha256 强制核验）
+- `surrealdb-offsite-backup.service`：每日备份单元，由安装脚本写入主机
 - `../surrealdb-offsite-backup.py`：导出→加密→上传→回执；`measure` 子命令评估耗时
 - `../surrealdb-tikv-transfer.py`：逐库导出/恢复/核验核心
 - `fork-write-quiescence-proposal.md`：fork 写静止能力的设计文档（保留作未来参考，与备份无关）

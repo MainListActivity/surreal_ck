@@ -5,6 +5,7 @@
   import Logo from "../../components/Logo.svelte";
   import InviteVerificationHint from "../../components/InviteVerificationHint.svelte";
   import WorkspaceChoiceRows from "../../components/WorkspaceChoiceRows.svelte";
+  import WorkspaceAccessRecovery from "../../components/WorkspaceAccessRecovery.svelte";
   import type { WorkspaceListItem } from "@surreal-ck/shared/dto";
   import { freshSessionToken, handleCallback } from "../../lib/auth";
   import { localeTag } from "../../lib/i18n/locale";
@@ -25,6 +26,7 @@
     onready?: (startup: InitialStartup, current: () => boolean, stale: () => void) => void;
   } = $props();
 
+  let loginHref = $state("/auth/login");
   let error = $state<string | null>(null);
   let temporarilyUnavailable = $state(false);
   let embeddedDone = $state(false);
@@ -198,6 +200,9 @@
       return;
     }
 
+    if (result.activationRetry !== undefined) {
+      loginHref = "/auth/login#activated=" + encodeURIComponent(result.activationRetry);
+    }
     temporarilyUnavailable = result.temporarilyUnavailable === true;
     if (isFramed()) {
       postAuthEmbedMessage({
@@ -210,7 +215,7 @@
   }
 
   onMount(() => {
-    // 切换账号的 PKCE 状态保存在外层登录页，由外层兑换授权码。
+    // 仅兼容更新前已打开的登录窗口；新登录统一使用顶层回调。
     if (started || handledBySwitchAccountPage()) return;
     started = true;
     void completeLogin().catch(() => {
@@ -244,7 +249,7 @@
       {#if !isFramed()}<div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>{/if}
       <h1>{copy.callbackFailed}</h1>
       <p class="message">{signInErrorText(error, language, copy, temporarilyUnavailable)}</p>
-      <a href="/auth/login" referrerpolicy="no-referrer">{copy.backToLogin}</a>
+      <a href={loginHref} referrerpolicy="no-referrer">{copy.backToLogin}</a>
       {#if hostedProviderLink("status")}<a href={hostedProviderLink("status")} target="_blank" rel="noopener noreferrer">{copy.loginServiceStatus}</a>{/if}
     {:else if picker}
       <div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>
@@ -256,11 +261,14 @@
         {:else if issue === "sessionExpired"}
           <a href="/auth/login" referrerpolicy="no-referrer">{copy.backToLogin}</a>
         {:else}
-          <InviteVerificationHint {language} />
-          <div class="startup-choices" use:pickerReady>
-            <WorkspaceChoiceRows workspaces={rows} labels={workspaceCopy} {checking} onchoose={(slug) => void choose(slug)} />
-          </div>
-          {#if rows.length === 0}<button type="button" class="workspace-recheck"
+          {#if issue === "forbidden"}<WorkspaceAccessRecovery />{/if}
+          {#if issue !== "forbidden" || rows.length > 0}
+            <InviteVerificationHint {language} />
+            <div class="startup-choices" use:pickerReady>
+              <WorkspaceChoiceRows workspaces={rows} labels={workspaceCopy} {checking} onchoose={(slug) => void choose(slug)} />
+            </div>
+          {/if}
+          {#if rows.length === 0 && issue !== "forbidden"}<button type="button" class="workspace-recheck"
             disabled={!canLoadCurrentChoices()} onclick={() => void recheckChoices()}>{issue === "membershipInactive" ? workspaceCopy.otherWorkspaces : workspaceCopy.retryWorkspaceChoices}</button>{/if}
         {/if}
       </div>

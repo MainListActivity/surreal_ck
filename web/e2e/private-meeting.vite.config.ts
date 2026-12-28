@@ -12,7 +12,24 @@ function meetingMocks(): Plugin {
     resolveId(source, importer) {
       // auth 模块全局拦截：夹具页没有真实 OIDC，sfu 请求层只需要一个非空 token。
       if (source === "../auth" || source.endsWith("/lib/auth")) return "\0pm-auth-mock";
+      // 只给专业字段的真实组件挂载测试提供编辑器状态与写入回执，不访问数据库。
+      if (/\/(?:FieldsModal|FilterPanel)\.svelte$/u.test(importer ?? "")
+        && source === "../../../lib/editor-store.svelte") return "\0professional-editor-fixture";
+      if (importer?.endsWith("/ClaimsImportDialog.svelte")) {
+        if (source === "../lib/workspace-store.svelte") return "\0roster-import-workspace-fixture";
+        if (source === "../lib/workbooks.svelte") return "\0roster-import-workbooks-fixture";
+        if (source === "../lib/surreal") return "\0pm-surreal-mock";
+      }
+      if (importer?.endsWith("/FieldsModal.svelte")) {
+        if (source === "../../../lib/permissions.svelte") return "\0professional-admin-fixture";
+        if (source === "../lib/editor-structure.svelte") return "\0professional-mutation-fixture";
+        if (source === "../../../lib/surreal") return "\0pm-surreal-mock";
+      }
       if (source === "../../lib/surreal" && /\/RosterMeeting(?:Admin|Records)\.svelte$/u.test(importer ?? "")) return "\0pm-roster-db-mock";
+      if (importer?.endsWith("/BankruptcyCasePanel.svelte")) {
+        if (source === "../lib/surreal") return "\0paper-case-db-fixture";
+        if (source === "../lib/workspace-store.svelte") return "\0paper-case-workspace-fixture";
+      }
       if (importer?.endsWith("RosterMeetingRecords.svelte") && source === "../../components/CreditorAnnouncementsDialog.svelte") {
         return fileURLToPath(new URL("./mocks/Empty.svelte", import.meta.url));
       }
@@ -25,8 +42,32 @@ function meetingMocks(): Plugin {
       return null;
     },
     load(id) {
+      if (id === "\0professional-editor-fixture") return `
+        const tableName = new URLSearchParams(location.search).get("table") === "ordinary" ? "ent_fixture" : "creditor_roster";
+        const columns = [{ key: "subject_type", label: "主体类型", fieldType: "single_select", options: ["enterprise", "person", "individual"] }];
+        export const editorStore = {
+          columns,
+          sheets: [{ id: "sheet:fixture", tableName, label: "Fixture", columns }],
+          activeSheetId: "sheet:fixture",
+          saving: false, loading: false, saveError: null,
+          viewParams: { filters: [{ key: "subject_type", op: "eq", value: "person" }], filterMode: "and" },
+          async updateFields(next) { window.__professionalSavedColumns = structuredClone(next); return true; },
+          async setFilters(next) { window.__professionalAppliedFilters = structuredClone(next); return true; },
+          watchLegacyCreditorPresence(listener) {
+            window.__professionalSetLegacyPresence = listener;
+            listener(new URLSearchParams(location.search).get("legacy") === "1");
+            return () => { delete window.__professionalSetLegacyPresence; };
+          },
+          clearCalendarFormatPreview() {}
+        };
+      `;
+      if (id === "\0roster-import-workspace-fixture") return "export function getCurrentWorkspace() { return null; } export function getConnectionState() { return \"closed\"; }";
+      if (id === "\0roster-import-workbooks-fixture") return "export const workbooksStore = { async load() {} };";
+      if (id === "\0professional-admin-fixture") return "export function canWriteSharedStructure() { return true; }";
+      if (id === "\0professional-mutation-fixture") return "export function runEditorMutation(run) { return run(); }";
       if (id === "\0pm-auth-mock") {
         return `export async function refresh() { return "fixture-token"; }
+          export function getToken() { return "fixture-token"; }
           export function getUser() { return { profile: { name: "主持人" } }; }
           export async function signinRedirect() { return undefined; }
           export async function signoutRedirect() { return undefined; }`;
@@ -81,6 +122,22 @@ function meetingMocks(): Plugin {
           }
         `;
       }
+      if (id === "\0paper-case-workspace-fixture") return `export function getCurrentWorkspace() { return {slug:"fixture", dbName:"fixture",role:"admin"}; }
+        export function getConnectionState() { return "open"; }`;
+      if (id === "\0paper-case-db-fixture") return `
+        const connection = {
+          async query(sql, bindings = {}) {
+            if (sql.startsWith("SELECT * FROM bankruptcy_case:current")) return window.__paperCase ? [window.__paperCase] : [];
+            if (sql.startsWith("UPSERT $id MERGE $data")) {
+              if (window.__paperCaseSaveFails) throw new Error("fixture case save refused");
+              window.__paperCase = { ...bindings.data, id: "bankruptcy_case:current", updated_at: new Date() };
+              return [{ id: "bankruptcy_case:current" }];
+            }
+            return [];
+          },
+          async transaction(run) { return run(connection); }
+        };
+        export function getSurreal() { return connection; }`;
       if (id === "\0pm-surreal-mock") return `export function getSurreal() { return {}; }`;
       if (id === "\0pm-roster-db-mock") return `export function getSurreal() { return { async query() { return []; } }; }
         export function isWorkspaceConnectionWriteLocked() { return false; }`;
@@ -106,5 +163,10 @@ function meetingMocks(): Plugin {
 }
 
 export default mergeConfig(base, {
+  // The browser fixture loads editor and roster modules outside the application entry graph.
+  // Discover this graph before navigation, as in the shadcn fixture, rather than
+  // reloading the page when the first new dependency is discovered during a test.
+  optimizeDeps: { entries: ["e2e/private-meeting-harness.html"] },
+  server: { hmr: false },
   plugins: [meetingMocks()],
 });

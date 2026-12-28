@@ -1019,7 +1019,26 @@ pub(crate) fn enterprise_identity(
                                 #[cfg(feature = "experimental-enterprise-media")]
                                 media.invalidate();
                                 let reason = if next.signed_in {
-                                    "已退出登录。"
+                                    #[cfg(not(target_os = "android"))]
+                                    if let Some(issuer) = option_env!("SURREAL_CK_OIDC_ISSUER")
+                                        .filter(|issuer| issuer.starts_with("https://"))
+                                    {
+                                        let url = format!("{}/logout", issuer.trim_end_matches('/'));
+                                        spawn(async move {
+                                            if !open_url(url).await {
+                                                let mut latest = state.get_untracked();
+                                                if latest.epoch == id {
+                                                    latest.status = "本机已退出，无法打开浏览器。请到认证中心退出。 / Signed out locally. Open the identity service to finish signing out.".into();
+                                                    state.set(latest);
+                                                }
+                                            }
+                                        });
+                                    }
+                                    #[cfg(not(target_os = "android"))]
+                                    let message = "本机已退出，请在浏览器确认退出认证中心。 / Signed out locally. Confirm sign-out in your browser.";
+                                    #[cfg(target_os = "android")]
+                                    let message = "已退出登录。";
+                                    message
                                 } else {
                                     "登录已取消。"
                                 };
@@ -1168,10 +1187,19 @@ pub(crate) fn enterprise_identity(
                                     member.get_untracked(),
                                 )));
                             })
-                            .px_3()
-                            .py_2()
-                            .rounded(px(8.0))
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .p_2()
+                            .rounded(px(9.))
                             .bg(move || nsh_base::theme().card)
+                            .hover(|s| s.bg(nsh_base::theme().muted))
+                            .transition_colors()
+                            .duration(|| crate::motion::duration(150.))
+                            .child(ui::avatar(
+                                move || member.get().name.chars().take(1).collect(),
+                                40.,
+                            ))
                             .child(text(move || {
                                 let member = member.get();
                                 if member.pending {
@@ -2378,7 +2406,6 @@ mod enterprise_chat {
                 move || state.get().chat.peer.is_some(),
                 move || {
                     let submit = commands.clone();
-                    let enter = commands.clone();
                     let retry = commands.clone();
                     view()
                         .gap_2()
@@ -2432,7 +2459,7 @@ mod enterprise_chat {
                                                 .unwrap_or_default()
                                         }
                                     };
-                                    view()
+                                    crate::motion::appear(220.)
                                         .gap_1()
                                         .style_when(mine, |style| style.items_end())
                                         .child(when(starts, move || {
@@ -2463,33 +2490,36 @@ mod enterprise_chat {
                                         }))
                                         .child(
                                             view()
-                                                .p_2()
-                                                .rounded(px(8.0))
+                                                .px_4()
+                                                .py(px(11.))
+                                                .rounded(px(14.))
+                                                .style_when(mine, |s| s.rounded_tr(px(4.)))
+                                                .style_when(
+                                                    move || !mine(),
+                                                    |s| s.rounded_tl(px(4.)),
+                                                )
                                                 .border_1()
                                                 .border_color(move || {
                                                     if failed() {
                                                         nsh_base::theme().destructive
                                                     } else {
-                                                        nsh_base::theme().border
+                                                        AdaptiveColor::TRANSPARENT
                                                     }
                                                 })
                                                 .style_when(failed, |style| style.border_dashed())
-                                                .bg(move || {
-                                                    if mine() {
-                                                        nsh_base::theme().accent
-                                                    } else {
-                                                        nsh_base::theme().card
-                                                    }
-                                                })
-                                                .child(text(move || {
-                                                    state
-                                                        .get()
-                                                        .chat
-                                                        .messages
-                                                        .get(index)
-                                                        .map(|m| m.text.clone())
-                                                        .unwrap_or_default()
-                                                })),
+                                                .bg(move || crate::bubble_fill(mine()))
+                                                .child(
+                                                    text(move || {
+                                                        state
+                                                            .get()
+                                                            .chat
+                                                            .messages
+                                                            .get(index)
+                                                            .map(|m| m.text.clone())
+                                                            .unwrap_or_default()
+                                                    })
+                                                    .text_size(px(15.)),
+                                                ),
                                         )
                                         .child(ui::note(move || {
                                             let c = state.get().chat;
@@ -2521,37 +2551,18 @@ mod enterprise_chat {
                             .estimated_item_size(px(67.0))
                             .h(px(245.0)),
                         )
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    nsh_base::input()
-                                        .value(move || state.get().chat.draft)
-                                        .on_change(move |value: &str| {
-                                            state.update(|s| s.chat.draft = value.to_owned())
-                                        })
-                                        .on_submit(move |_: &str| {
-                                            submit_message(state, &enter, None)
-                                        })
-                                        .placeholder(first_screen::COMPOSER_PLACEHOLDER)
-                                        .flex_1()
-                                        .p_2()
-                                        .border_1(),
-                                )
-                                .child(ui::action(
-                                    "发送消息",
-                                    move || {
-                                        let s = state.get();
-                                        s.chat.phase != ChatPhase::Connected
-                                            || s.chat.busy
-                                            || s.chat.draft.trim().is_empty()
-                                            || s.chat.draft.len() > MAX_TEXT_BYTES
-                                    },
-                                    move || submit_message(state, &submit, None),
-                                )),
-                        )
+                        .child(ui::composer(
+                            move || state.get().chat.draft,
+                            move |value| state.update(|s| s.chat.draft = value.to_owned()),
+                            move || {
+                                let s = state.get();
+                                s.chat.phase != ChatPhase::Connected
+                                    || s.chat.busy
+                                    || s.chat.draft.trim().is_empty()
+                                    || s.chat.draft.len() > MAX_TEXT_BYTES
+                            },
+                            move || submit_message(state, &submit, None),
+                        ))
                 },
             ))
     }

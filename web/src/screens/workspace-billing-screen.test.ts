@@ -424,6 +424,12 @@ test("到期的成员仍能核对共享额度；管理员保留工作区升级�
   expect(member).not.toMatch(/synthetic-only|private-label|100|href=|升级此工作区/);
   const admin = renderLimit(true);
   expect(admin).toContain("导出业务数据");
+  expect(admin).toContain("2026-01-10T00:00:00Z");
+  expect(member).not.toContain("2026-01-10T00:00:00Z");
+  const active = renderLimit(true, { ...trial, state: "active", remainingSeconds: 86400 });
+  expect(active).toContain("共享 Pro 试用");
+  expect(active).toContain("2026-01-10T00:00:00Z");
+  expect(renderLimit(false, { ...trial, state: "active", remainingSeconds: 86400 })).not.toContain("2026-01-10T00:00:00Z");
   expect(admin).toContain('href="/w/example/admin"');
   expect(renderLimit(true, { ...trial, state: "converted" })).not.toContain("试用已到期");
   expect(renderLimit(true, { ...trial, state: "active" })).toContain("试用已到期");

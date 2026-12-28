@@ -387,21 +387,27 @@ test("Mesh→switching：关闭旧边、等设备释放才确认；保持房间�
   await c.leave(); expect(base.rpc.left).toBe(true);
 });
 
-test("请求预算：捎带下稳态每轮恰好一次心跳且慢速，10 分钟会议在上限内", async () => {
+test.each([0, 2])("请求预算：捎带下稳态每轮恰好一次心跳且慢速，10 分钟会议在上限内（Answer 延后 %i 个快照）", async (deferAnswerSnapshots) => {
   // 压缩 100 倍（fast 15ms / steady 100ms / warmup 150ms ↔ 生产 1.5s/10s/15s），真实计时器驱动。
   // 生产等比结论：稳态 6 次/分钟/人；10 分钟三人会议 ≈ 每人 60 心跳 + 热身突发 ~10 次，
   // 远低旧设计（每秒级双循环）——本测试用计数器断言压缩后的同比例上限。
   const base = harness();
   base.setMembers([ME, HIGH]);
   const counts = { snapshot: 0, pollOffers: 0, pollAnswers: 0, postOffer: 0, other: 0 };
-  let answerRows: MeetingSdpRow[] = [];
+  const answerRows: MeetingSdpRow[] = [];
+  let heldSnapshots = 0;
   const rpc = {
     ...base.rpc,
-    snapshot: async () => ({
-      ...(await base.rpc.snapshot("room", ME)),
-      offers: [] as MeetingSdpRow[],
-      answers: answerRows.splice(0),
-    }),
+    snapshot: async () => {
+      // 固定按快照数推迟 Answer；无需碰巧将一次异步回包卡在某个毫秒。
+      const hold = answerRows.length > 0 && heldSnapshots < deferAnswerSnapshots;
+      if (hold) heldSnapshots++;
+      return {
+        ...(await base.rpc.snapshot("room", ME)),
+        offers: [] as MeetingSdpRow[],
+        answers: hold ? [] : answerRows.splice(0),
+      };
+    },
     pollOffers: async () => { counts.pollOffers++; return []; },
     pollAnswers: async () => { counts.pollAnswers++; return []; },
     postOffer: async (input: Parameters<MeetingRpc["postOffer"]>[0]) => {
@@ -435,24 +441,34 @@ test("请求预算：捎带下稳态每轮恰好一次心跳且慢速，10 分�
     autoTick: true,
     intervals: { fastMs: 15, steadyMs: 100, warmupMs: 150 },
   });
-  await controller.create();
-  // 边建立：offer 投递后 answer 经捎带返回，FakeEdge 手动置连通。
-  const deadline = Date.now() + 2_000;
-  while ((!edges.length || edges[0]!.state !== "connected") && Date.now() < deadline) {
-    await Bun.sleep(20);
-    if (edges.length) edges[0]!.connect();
+  try {
+    await controller.create();
+    // 创建边不是连通：先等真实协商路径把 Answer 应用到 FakeEdge（new → connecting），
+    // 再模拟浏览器的 connected 事件。若信令停滞，限时失败，不得伪造连通。
+    const deadline = performance.now() + 2_000;
+    while (edges[0]?.state !== "connecting" && performance.now() < deadline) await Bun.sleep(5);
+    expect(edges).toHaveLength(1);
+    expect(edges[0]!.state).toBe("connecting");
+    expect(heldSnapshots).toBe(deferAnswerSnapshots);
+    edges[0]!.connect();
+    expect(controller.view.peers[0]?.status).toBe("direct");
+
+    // 保留真实计时器、热身及 500ms 稳态预算；不能靠放宽门槛掩盖请求放大。
+    await Bun.sleep(200);
+    counts.snapshot = 0; counts.pollOffers = 0; counts.pollAnswers = 0;
+    await Bun.sleep(500);
+    console.info("MEETING_HEARTBEAT_BUDGET", { heldSnapshots, snapshots: counts.snapshot,
+      pollOffers: counts.pollOffers, pollAnswers: counts.pollAnswers, edge: edges[0]!.state });
+    expect(counts.snapshot).toBeGreaterThanOrEqual(3);
+    expect(counts.snapshot).toBeLessThanOrEqual(7);
+    expect(counts.pollOffers).toBe(0);
+    expect(counts.pollAnswers).toBe(0);
+    expect(counts.postOffer).toBe(1);
+    expect(controller.view.peers[0]?.status).toBe("direct");
+  } finally {
+    // 即使断言失败也停止真实心跳链，避免污染后续用例。
+    await controller.leave();
   }
-  expect(edges.length).toBe(1);
-  // 稳态窗口：热身结束后 500ms（压缩）内统计——期望 5±2 次心跳，零信令轮询。
-  await Bun.sleep(200);
-  counts.snapshot = 0; counts.pollOffers = 0; counts.pollAnswers = 0;
-  await Bun.sleep(500);
-  expect(counts.snapshot).toBeGreaterThanOrEqual(3);
-  expect(counts.snapshot).toBeLessThanOrEqual(7);
-  expect(counts.pollOffers).toBe(0);
-  expect(counts.pollAnswers).toBe(0);
-  // 信令活跃期（热身内）请求密度显著高于稳态——保留媒体建立速度。
-  await controller.leave();
 });
 
 test("长时浸泡：3 小时等比心跳链全程存活，故障窗自愈，预算守得住", async () => {
@@ -501,13 +517,12 @@ test("长时浸泡：3 小时等比心跳链全程存活，故障窗自愈，预
     autoTick: false,
   });
   await controller.create();
-  // 建边：offer 投递 → answer 捎带回收 → 连通。
-  for (let i = 0; i < 6 && (!edges.length || edges[0]!.state !== "connected"); i++) {
-    await controller.tick();
-    if (edges.length) edges[0]!.connect();
-  }
-  expect(edges.length).toBe(1);
-  expect(edges[0]!.state).toBe("connected");
+  // 与真实浏览器顺序一致：offer 投递 → Answer 捎带并应用 → 连通。
+  for (let i = 0; i < 6 && edges[0]?.state !== "connecting"; i++) await controller.tick();
+  expect(edges).toHaveLength(1);
+  expect(edges[0]!.state).toBe("connecting");
+  edges[0]!.connect();
+  expect(controller.view.peers[0]?.status).toBe("direct");
   // 推过热身期进入稳态。
   base.clock.now += 20_000;
   await controller.tick();
@@ -527,7 +542,10 @@ test("长时浸泡：3 小时等比心跳链全程存活，故障窗自愈，预
   // 全程存活：未终止、未进 failed/removed。
   expect(controller.view.phase).toBe("live");
   expect(base.terminated).toEqual([]);
-  // 预算：稳态心跳 1:1（每次 tick 恰好一次 snapshot），零信令轮询。
+  // 预算：稳态心跳 1:1（每次 tick 恰好一次 snapshot），仅同一条已连通边，零信令轮询。
+  expect(counts.snapshot - warmupSnapshots).toBe(1080);
+  expect(edges).toHaveLength(1);
+  expect(controller.view.peers[0]?.status).toBe("direct");
   expect(counts.pollOffers).toBe(0);
   expect(counts.pollAnswers).toBe(0);
   // 失败窗 4 次（500-503 各一次，clock 推进 10s/次，40s 窗），之后恢复——失败次数有界。

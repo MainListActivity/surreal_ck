@@ -17,6 +17,8 @@ export type WorkspaceListItem = {
   availability?: "unverifiable" | "inactive";
   /** 待加入：登记行按邮箱落在名单、subject 未绑。只读展示，选中后才绑定。 */
   pending?: true;
+  /** 工作区升级未完成，暂时只读。 */
+  upgradeHold?: true;
 };
 
 /** `GET /api/session/workspaces` */

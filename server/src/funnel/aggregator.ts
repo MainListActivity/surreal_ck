@@ -196,7 +196,7 @@ export async function aggregateFunnelCounts(
         const windowEndIso = `${addDays(successDay, FIRST_SUCCESS_WINDOW_END_DAYS + 1)}T00:00:00Z`;
         const writeDays = rowsOf(
           await client.query(
-            "SELECT VALUE time::format(created_at, \"%Y-%m-%d\") AS day FROM activity_event WHERE verb = \"record.write\" AND created_at >= <datetime>$startIso AND created_at < <datetime>$endIso;",
+            "SELECT VALUE time::format(created_at, \"%Y-%m-%d\") AS day FROM activity_event WHERE verb IN [\"record.write\", \"record.create\", \"record.update\"] AND created_at >= <datetime>$startIso AND created_at < <datetime>$endIso;",
             { startIso: windowStartIso, endIso: windowEndIso },
           ),
         ).filter((value): value is string => typeof value === "string");

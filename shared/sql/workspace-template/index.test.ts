@@ -520,6 +520,26 @@ describe("workspace template scripts", () => {
     expect(sql).toContain("CREATE activity_event CONTENT");
   });
 
+  test("119 preserves the activity vocabulary and adds normal workbook lifecycle classifications", async () => {
+    const migration = (await loadTemplateScripts()).find(script => script.version === 119);
+    expect(migration?.name).toBe("119-workbook-entity-lifecycle.surql");
+    const sql = migration!.sql;
+    for (const verb of ["workbook.create", "workbook.rename", "workbook.delete", "workbook.trash", "workbook.restore", "workbook.delete_permanent", "sheet.create", "sheet.delete", "dashboard.create", "dashboard.delete", "field.define", "field.remove", "record.write", "record.create", "record.update", "record.delete", "ai.write", "resource.save"]) {
+      expect(sql).toContain(`"${verb}"`);
+    }
+    expect(sql).toContain("DEFINE FUNCTION IF NOT EXISTS fn::workbook_entity_guard_enabled()");
+    expect(sql).toMatch(/SELECT VALUE \(SELECT id, lifecycle FROM ONLY \$parent\.workbook\)\s+FROM sheet WHERE table_name = \$table LIMIT 1/);
+    expect(sql).toContain('IF array::len($owners) = 0 OR $owners[0] = NONE { RETURN "unbound"; }');
+    expect(sql).not.toContain("FOR UPDATE");
+    expect(sql).toContain('RETURN $state = "unbound"');
+    expect(sql).toContain('THROW "workbook:trash-read-only"');
+    expect(sql).toContain("DEFINE FIELD IF NOT EXISTS workbook_binding_unresolved");
+    expect(sql).toContain('change_kind: string::lowercase($event)');
+    expect(sql).toContain('fn::claims_record_changes($before, $after)');
+    expect(sql).not.toMatch(/(?:UPDATE|DELETE)\s+(?:workbook|sheet|activity_event)\b/iu);
+    expect(sql).not.toContain("DEFINE EVENT OVERWRITE workbook_trash_lifecycle_guard");
+  });
+
   test("通知终态增量把结构化 answer 纳入与 resolution 同一守卫事件", async () => {
     const scripts = await loadTemplateScripts();
     const migration = scripts.find((script) => script.name === "032-notification-answer-terminal.surql");

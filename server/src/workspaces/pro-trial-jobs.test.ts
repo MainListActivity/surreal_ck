@@ -1,8 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { TrialJobProgress, TrialJobResult, TrialJobStatus } from "@surreal-ck/shared/pro-trial-job";
+import type { OpsAlert } from "../ops-alert/ops-alert";
 import type { CreateWorkspaceResult } from "./create-workspace";
 import type { TrialClaim, TrialStart, TrialStore } from "./pro-trial";
 import type { TrialJobStore } from "./pro-trial-job-store";
+import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
+import { WorkspaceProvisioningConflict, WorkspaceProvisioningOwnershipLost } from "./provisioning-conflict";
 import { ProTrialJobs } from "./pro-trial-jobs";
 
 const input: TrialStart = {
@@ -22,7 +25,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function harness(lease: string | null = "claim-lease") {
+function harness(lease: string | null = "claim-lease", interruption?: Error, now?: () => number, alert: (alert: OpsAlert) => Promise<void> = async () => {}) {
   const job = { id: "id", lease: "job-lease", input };
   const delivery = deferred<CreateWorkspaceResult>();
   const firstProgress = deferred<void>();
@@ -51,10 +54,11 @@ function harness(lease: string | null = "claim-lease") {
   const service = new ProTrialJobs(store, trials, {
     createWorkspace: async request => {
       starts++;
+      if (interruption) throw interruption;
       await request.onProgress?.({ stage: "templates", completed: 1, total: 3 });
       return delivery.promise;
     },
-  });
+  }, now, alert);
   return { service, firstProgress, delivery, finished, deferredJob, starts: () => starts };
 }
 
@@ -100,3 +104,55 @@ test("交付错误作为任务终态返回，保留错误码与可重试性", as
     worker.stop();
   }
 });
+
+test("结果未知的超时由任务自己续跑；超过 10 分钟才报失败", async () => {
+  let clock = 0;
+  const h = harness("claim-lease", new AtomicConflictTimeout(), () => clock);
+  await h.service.submit(input);
+  const worker = h.service.startWorker();
+  try {
+    await h.deferredJob.promise;
+    expect(await h.service.status(input.subject, "id")).not.toMatchObject({ state: "failed" });
+    clock = 10 * 60_000;
+    await h.service.submit(input);
+    expect(await h.finished.promise).toMatchObject({ state: "failed", error: { status: 503, code: "trial-delivery-timeout", retryable: true } });
+    expect(h.starts()).toBe(2);
+  } finally {
+    worker.stop();
+  }
+}, 10_000);
+
+test("归属失效时续跑，不计入冲突", async () => {
+  const lost = harness("claim-lease", new WorkspaceProvisioningOwnershipLost(new Error("fixture")));
+  await lost.service.submit(input);
+  const worker = lost.service.startWorker();
+  await lost.deferredJob.promise;
+  worker.stop();
+});
+
+test("冲突由任务自己续跑并记下次数和原文；满 10 分钟才报可重试失败并告警", async () => {
+  let clock = 0;
+  const alerts: OpsAlert[] = [];
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  const h = harness("claim-lease", new WorkspaceProvisioningConflict(new Error("engine conflict text")), () => clock,
+    async alert => { alerts.push(alert); });
+  await h.service.submit(input);
+  const worker = h.service.startWorker();
+  try {
+    await h.deferredJob.promise;
+    expect(await h.service.status(input.subject, "id")).not.toMatchObject({ state: "failed" });
+    expect(alerts).toEqual([]);
+    clock = 10 * 60_000;
+    await h.service.submit(input);
+    expect(await h.finished.promise).toMatchObject({ state: "failed", error: { status: 409, code: "workspace-provisioning-conflict", retryable: true } });
+    expect(warn.mock.calls.filter(([label]) => label === "[pro-trial] job hit transaction conflict").map(([, detail]) => detail)).toEqual([
+      expect.objectContaining({ conflicts: 1, elapsedMs: 0, reason: "engine conflict text" }),
+      expect.objectContaining({ conflicts: 2, elapsedMs: 600_000, reason: "engine conflict text" }),
+    ]);
+    expect(alerts).toEqual([expect.objectContaining({ key: "pro-trial-conflict:id", severity: "critical",
+      detail: { slug: "trial", code: "workspace-provisioning-conflict", count: 2, elapsedMs: 600_000 } })]);
+  } finally {
+    worker.stop();
+    warn.mockRestore();
+  }
+}, 10_000);

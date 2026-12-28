@@ -11,7 +11,8 @@ import { getRootDatabaseSession } from "../db/root-connection";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import { env, type ServerEnv } from "../env";
 import { deliverCompanyOpsAlert, sendCompanyOpsAlert, sendOpsAlert } from "../ops-alert/ops-alert";
-import { dispatchPaddleChargebackAlerts, revokeChargebackEntitlements } from "./paddle-chargeback";
+import { entitlementOperationId } from "../quota/entitlement-refresh";
+import { dispatchPaddleChargebackAlerts, revokeChargebackEntitlements, settleChargebackQuota } from "./paddle-chargeback";
 import { dispatchDuplicateSubscriptionAlerts } from "./paddle-duplicate-subscription-alert";
 import { deliveryPaymentFacts, parseDeliveryPurchase } from "./paddle-delivery-payment";
 import { paddleHostedEnvironment, paddleTimestamp, type PaddleEnvironment } from "./paddle-api";
@@ -382,7 +383,7 @@ export function createPaddleEventProcessor(
     // 唯一键冲突时 INSERT IGNORE 返回空数组。事件与快照在同一事务中提交。
     type Outcome = {
       review?: PaddleReview; adjustments?: HostedAdjustment[]; chargebacks?: { workspace: RecordId; event: string }[];
-      alerts?: RecordId[]; recovery?: RecordId;
+      alerts?: RecordId[]; recovery?: RecordId; resumeChargeback?: RecordId;
     };
     const outcome = await retryAtomicConflict(async () => {
       const tx = await db.beginTransaction();
@@ -585,6 +586,9 @@ export function createPaddleEventProcessor(
         ?? (IF $projectsSubscription OR $annual != NONE { $stateId.quota_claim.workspace } ELSE { NONE })`, "defer")}
       RETURN { review: $review, adjustments: IF $paymentKnown { $adjustments } ELSE { [] },
         recovery: IF $needsWriteRecovery { $writeTarget } ELSE { NONE },
+        -- 提交后中断时，原订阅项已结束，不能再依赖 active_workspace 找回待办。
+        resumeChargeback: IF ($hostedPayment OR $adjustment.action = "chargeback")
+          AND $priorOperation.reason = "chargeback" { $priorOperation.workspace } ELSE { NONE },
         chargebacks: IF $charges != [] { $revocations.map(|$item| { workspace: $item.workspace, event: $event.event_id }) } ELSE { [] },
         alerts: IF $paymentKnown {
           $charges.map(|$applied| type::record("paddle_chargeback_alert", [$environment, $applied.id]))
@@ -593,6 +597,7 @@ export function createPaddleEventProcessor(
     `, {
       event: { ...eventForStorage(event), environment, billing_country_lookup_at: lookupAt }, stateId, snapshot, billingCountry,
       environment, adjustment, sandboxFinalCancellation: environment === "sandbox" && event.event_type === "subscription.canceled" && data?.status === "canceled",
+      priorOperation: entitlementOperationId(event.event_id, "provider_update"),
       hostedPayment: hostedEnvironment !== undefined && state?.kind === "transaction",
       inheritsCountry: state?.kind === "subscription", projectsSubscription,
       transaction: state?.kind === "transaction", annual, tokenId, licenseRenewal,
@@ -600,7 +605,7 @@ export function createPaddleEventProcessor(
       planRevision: new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY),
       ...deliveryPaymentFacts({ environment, eventType: event.event_type, data: event.data, billingCountry, customData: data?.custom_data }),
         }).signal(signal).collect();
-        const result = results.find((row) => row?.review || row?.adjustments?.length || row?.recovery);
+        const result = results.find((row) => row?.review || row?.adjustments?.length || row?.recovery || row?.resumeChargeback || row?.chargebacks?.length);
         for (const revoked of result?.chargebacks ?? []) {
           await revokeChargebackEntitlements(tx, new StringRecordId(String(revoked.workspace)), revoked.event);
         }
@@ -613,6 +618,8 @@ export function createPaddleEventProcessor(
         throw error;
       }
     }, undefined, 3);
+    const chargeback = toStringRecordId(outcome?.chargebacks?.[0]?.workspace ?? outcome?.resumeChargeback);
+    if (chargeback) await settleChargebackQuota(db, chargeback, signal);
     const recovery = toStringRecordId(outcome?.recovery);
     if (recovery) await restoreHostedWorkspaceWrites(db, recovery, event.event_id, signal);
     const review = outcome?.review;

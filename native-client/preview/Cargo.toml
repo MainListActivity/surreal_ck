@@ -1,0 +1,32 @@
+[package]
+name = "jiji-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "=0.4.0"
+nsh-base = { version = "=0.4.0", default-features = false }
+
+[dev-dependencies]
+nsh-testing = { version = "=0.4.0", default-features = false }
+nsh-engine = { version = "=0.4.0", default-features = false }
+
+[features]
+desktop = ["dep:nsh-platform-linux", "dep:nsh-platform-macos", "dep:nsh-platform-windows"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "=0.4.0", default-features = false, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "=0.4.0", default-features = false, optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "=0.4.0", default-features = false, optional = true }
+
+[[bin]]
+name = "jiji-preview"
+path = "src/main.rs"
+required-features = ["desktop"]

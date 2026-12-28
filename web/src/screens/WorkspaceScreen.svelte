@@ -1,4 +1,5 @@
 <script lang="ts">
+  import WorkspaceLanguagePicker from "../components/WorkspaceLanguagePicker.svelte";
   import type { InitialWorkbooks } from "../lib/initial-workbooks";
   import LazyScreen from "../components/LazyScreen.svelte";
   import SideNav from "../components/SideNav.svelte";
@@ -120,6 +121,7 @@
         {$shellCatalog.messages.workspaceActivity}
       </button>
     {/if}
+    <div class="mobile-language"><WorkspaceLanguagePicker /></div>
   </div>
   <SideNav
     {page}
@@ -276,7 +278,8 @@
 
   @media (max-width: 960px) {
     .workspace-shell { flex: 1; min-height: 0; flex-direction: column; }
-    .mobile-bar { display: flex; justify-content: space-between; padding: 4px 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
+    .mobile-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
+    .mobile-language :global(select) { min-height: 40px; }
     .mobile-bar button { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px; color: var(--brand-strong); border: none; border-radius: 8px; background: transparent; }
     .mobile-bar button[aria-expanded="true"] { background: var(--primary-light); }
     .workspace-content { min-height: 0; }

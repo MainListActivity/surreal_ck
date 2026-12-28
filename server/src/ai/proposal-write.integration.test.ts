@@ -61,6 +61,10 @@ beforeAll(async () => {
   await db.query(`
     DEFINE TABLE sheet SCHEMALESS;
     DEFINE TABLE p1 SCHEMALESS;
+    DEFINE TABLE strict SCHEMAFULL;
+    DEFINE FIELD amount ON strict TYPE number;
+    CREATE sheet:strict SET table_name = "strict", column_defs = [{ key: "amount", label: "金额", field_type: "decimal" }];
+    CREATE strict:v1 SET amount = 1;
     CREATE sheet:s1 SET table_name = "p1", column_defs = [
       { key: "field_1", label: "field 1", field_type: "checkbox" },
       { key: "field_2", label: "field 2", field_type: "text" }
@@ -105,6 +109,16 @@ describe("proposal-write 真实 fork SDK FROM ONLY 裸对象形状", () => {
       record: new StringRecordId("p1:v1"),
     });
     expect(after[0]).toMatchObject({ field_1: false, field_2: "原值" });
+  }, 60_000);
+
+  localTest("严格结构表：只写用户确认的字段，不附带表里没有的字段", async () => {
+    const db = sessions[0]!;
+    const tx = await db.beginTransaction();
+    await writeProposalValues(tx, {
+      target: { sheetId: "sheet:strict", recordId: "strict:v1", operation: "patch" }, values: { amount: 2 },
+    });
+    await tx.commit();
+    expect((await db.query("SELECT VALUE amount FROM ONLY strict:v1;"))[0]).toBe(2);
   }, 60_000);
 
   localTest("缺失 sheet 的 ONLY 无行 → 具名 403", async () => {

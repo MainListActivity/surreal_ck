@@ -3,7 +3,7 @@ import { HttpError } from "../http-error";
 import { AtomicConflictTimeout, isAtomicConflict } from "../db/atomic-conflict-retry";
 import { TrialDeliveryStageError } from "./pro-trial-delivery-stage";
 import type { WorkspaceCreator } from "./create-workspace";
-import { WORKSPACE_QUOTA_DEFINITION_FAILED, WORKSPACE_PROVISIONING_CONFLICT, WORKSPACE_PROVISIONING_REPAIR, WorkspaceProvisioningConflict } from "./provisioning-conflict";
+import { WORKSPACE_QUOTA_DEFINITION_FAILED, WORKSPACE_PROVISIONING_CONFLICT, WORKSPACE_PROVISIONING_REPAIR, WorkspaceProvisioningConflict, WorkspaceProvisioningOwnershipLost } from "./provisioning-conflict";
 import { ProvisioningBudget } from "./provisioning-budget";
 import { ProvisioningLeaseLost } from "./provisioning-lease";
 
@@ -93,7 +93,7 @@ export class ProTrialService {
       claimed = await budget.run(() => this.store.claim(input, budget));
     } catch (error) {
       if (error instanceof HttpError) throw error;
-      if (isAtomicConflict(error)) throw new HttpError(409, "trial-claim-conflict", "试用申请遇到事务冲突，请使用原请求重试", { retryable: true });
+      if (isAtomicConflict(error)) throw new HttpError(409, "trial-claim-conflict", "试用申请遇到事务冲突，请使用原请求重试", { retryable: true }, { cause: error });
       const code = error instanceof AtomicConflictTimeout ? "trial-claim-timeout"
         : "trial-claim-failed";
       console.error("[pro-trial] claim failed", { slug: input.slug, code });
@@ -130,13 +130,15 @@ export class ProTrialService {
       }
     } catch (error) {
       if (error instanceof ProvisioningLeaseLost) throw provisioning();
-      releaseLease = !(error instanceof AtomicConflictTimeout || (error instanceof TrialDeliveryStageError && error.outcome === "timeout"));
+      // 超时和归属失效都不能断定交付失败：不释放租约，等到期后由任务接着原库完成。
+      releaseLease = !(error instanceof AtomicConflictTimeout || error instanceof WorkspaceProvisioningOwnershipLost || (error instanceof TrialDeliveryStageError && error.outcome === "timeout"));
       failure = error instanceof HttpError ? error
-        : error instanceof WorkspaceProvisioningConflict
-          ? new HttpError(409, WORKSPACE_PROVISIONING_CONFLICT, error.message, { retryable: true })
+        // 清理本身也冲突时，库和预留记录都还在：同一请求只会接手原库，不会另建一个。
+        : releaseLease && (error instanceof WorkspaceProvisioningConflict || isAtomicConflict(error))
+          ? new HttpError(409, WORKSPACE_PROVISIONING_CONFLICT, "工作区开通遇到事务冲突，请使用原请求重试", { retryable: true }, { cause: error })
           : new HttpError(503,
         error instanceof TrialDeliveryStageError ? error.code : releaseLease ? "trial-delivery-failed" : "trial-delivery-timeout",
-        "试用尚未完成交付，请使用原请求重试");
+        "试用尚未完成交付，请使用原请求重试", releaseLease ? undefined : { outcome: "unknown" });
       console.error("[pro-trial] delivery failed", { claim: claim.id, slug: claim.slug, code: failure.code,
         ...(error instanceof TrialDeliveryStageError ? { stage: error.stage } : {}), elapsedMs: Math.round(performance.now() - started) });
     }

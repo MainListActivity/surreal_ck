@@ -41,7 +41,7 @@ describe("OIP-18 employee SurrealDB store", () => {
         }
         if (sql.includes("INSERT INTO user_notification")) {
           inserted = params?.content as Record<string, unknown>;
-          return [];
+          return [{ id: "user_notification:fixture" }];
         }
         return [];
       },
@@ -71,8 +71,8 @@ describe("OIP-18 employee SurrealDB store", () => {
   test("已完成的检查日返回 completed，阻止 runner 再读业务记录", async () => {
     // UPSERT ... WHERE status != "completed"：completed 行不命中 WHERE → 空集 = 已完成。
     const session: EmployeeQuerySession = {
-      async query() {
-        return [];
+      async query(sql) {
+        return sql.includes("SELECT status FROM risk_check_run") ? [{ status: "completed" }] : [];
       },
     };
 
@@ -80,4 +80,18 @@ describe("OIP-18 employee SurrealDB store", () => {
 
     expect(await store.beginDailyRun("2026-07-17")).toBe("completed");
   });
+});
+
+test("风险检查没有持久回执时不误报已完成或零风险", async () => {
+  const queries: string[] = [];
+  const store = createSurrealClaimsRiskStore({
+    async query<T>(sql: string) {
+      queries.push(sql);
+      return [] as T[];
+    },
+  });
+  await expect(store.beginDailyRun("2026-01-02")).rejects.toThrow("workbook-write-unconfirmed");
+  await expect(store.completeDailyRun("2026-01-02", new Date("2026-01-02T00:00:00Z"))).rejects.toThrow("workbook-write-unconfirmed");
+  await store.failDailyRun("2026-01-02", new Error("workbook-write-unconfirmed"));
+  expect(queries.at(-1)).toContain('AND status != "completed"');
 });

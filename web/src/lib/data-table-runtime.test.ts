@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { CallTerminatedError, DateTime, Surreal } from "surrealdb";
-import { formatDateValue } from "@surreal-ck/shared/date-format";
+import { CallTerminatedError, DateTime, RecordId, Surreal } from "surrealdb";
+import { formatDateValue, calendarDateGroupKey, CALENDAR_DATE_REVIEW } from "@surreal-ck/shared/date-format";
 import { gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
 import type { GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
 import { createBrowserConn, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
@@ -50,10 +50,10 @@ function runtimeHarness(
       rows[index] = { ...rows[index], ...patch };
       return { ...rows[index] };
     },
-    async createRecord(table: string, data: Record<string, unknown>) {
+    async createRecord(table: string, data: Record<string, unknown>, key?: string) {
       creates.push({ table, data });
       createSeq += 1;
-      const created = { id: `${table}:new${createSeq}`, ...data };
+      const created = { id: `${table}:${key ?? "new"+createSeq}`, ...data };
       if (table === "data_check_finding_event") {
         findingEvents.set(String(data.idempotency_key), created);
         return created;
@@ -276,21 +276,38 @@ describe("数据表运行时打开与记录入口", () => {
     expect(runtime.snapshot.records).toEqual([{ id: "ent_items:a", values: { name: "甲", amount: 1 } }]);
   });
 
-  test("D9：直连日期穿过网格读边界后可显示，文本和数字保持原值", async () => {
+  test("D9：直连纯日期与旧非零点独立展示，日期时间、文本和数字保持原值", async () => {
     const dates = ["2026-06-02", "2026-06-15"];
-    const h = runtimeHarness(dates.map((day, index) => ({
-      id: `ent_items:d${index}`, name: `记录${index}`, amount: index,
-      due_at: new DateTime(new Date(`${day}T12:00:00`)),
-    })), [...storedColumns(), { key: "due_at", label: "截止日期", field_type: "date", required: false }]);
+    const old = new DateTime("2026-06-02T12:00:00.000000001Z");
+    const h = runtimeHarness([
+      ...dates.map((day, index) => ({
+        id: `ent_items:d${index}`, name: `记录${index}`, amount: index,
+        due_at: new DateTime(`${day}T00:00:00Z`),
+        at: new DateTime(new Date(`${day}T12:00:00`)),
+      })),
+      { id: "ent_items:d2", name: "记录2", amount: 2, due_at: old, at: old },
+    ], [...storedColumns(),
+      { key: "due_at", label: "截止日期", field_type: "date", date_format: "YYYY-MM-DD", required: false },
+      { key: "at", label: "真实时刻", field_type: "date", required: false },
+    ]);
     const runtime = await openDataTableRuntime({
       conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
     });
     try {
-      expect(runtime.snapshot.records).toHaveLength(2);
+      expect(runtime.snapshot.records).toHaveLength(3);
       runtime.snapshot.records.forEach((row, index) => {
         expect(row.values.due_at).toBeInstanceOf(DateTime);
-        // GridView 日期 cellTemplate 使用同一入口。
-        expect(formatDateValue(row.values.due_at, "YYYY-MM-DD")).toBe(dates[index]);
+        expect(row.values.at).toBeInstanceOf(DateTime);
+        if (index < dates.length) {
+          expect(formatDateValue(row.values.due_at, "YYYY-MM-DD", "待核对")).toBe(dates[index]);
+          expect(calendarDateGroupKey(row.values.due_at)).toBe(dates[index]);
+          expect(formatDateValue(row.values.at, undefined)).toBe(`${dates[index]} 12:00:00`);
+        } else {
+          expect(String(row.values.due_at)).toBe(old.toISOString());
+          expect(formatDateValue(row.values.due_at, "YYYY-MM-DD", "待核对")).toBe(`[待核对] ${old.toISOString()}`);
+          expect(calendarDateGroupKey(row.values.due_at)).toBe(CALENDAR_DATE_REVIEW);
+          expect(String(row.values.at)).toBe(old.toISOString());
+        }
         expect(row.values.name).toBe(`记录${index}`);
         expect(row.values.amount).toBe(index);
       });
@@ -501,6 +518,39 @@ describe("数据表运行时打开与记录入口", () => {
     } finally { releaseWrites(); await runtime.close(); }
   });
 
+  test("archived editor retirement does not replay a queued cell edit", async () => {
+    const h = runtimeHarness([{ id: "ent_items:a", name: "Synthetic", amount: 1 }]);
+    const runtime = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let sent = 0;
+    const query = h.conn.query.bind(h.conn);
+    h.conn.query = async <T>(sql: string, bindings?: Record<string, unknown>) => {
+      if (sql.startsWith("UPDATE ONLY")) {
+        sent++;
+        if (sent === 1) { started.resolve(); await release.promise; }
+      }
+      return query<T>(sql, bindings);
+    };
+    try {
+      const inFlight = runtime.updateRecords([{ id: "ent_items:a", values: { amount: 2 } }]);
+      await started.promise;
+      const queued = runtime.updateRecords([{ id: "ent_items:a", values: { amount: 3 } }]);
+      const retired = runtime.close({ retirePending: true });
+      release.resolve();
+      await inFlight; // An already sent statement is not claimed to be rolled back.
+      await expect(queued).resolves.toMatchObject({ ok: false, error: { code: "closed" } });
+      await retired;
+      expect(sent).toBe(1);
+      const reopened = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+      try {
+        expect(reopened.snapshot.records[0]?.values.amount).toBe(2);
+        expect(await reopened.updateRecords([{ id: "ent_items:a", values: { amount: 4 } }])).toMatchObject({ ok: true });
+        expect(sent).toBe(2);
+      } finally { await reopened.close(); }
+    } finally { release.resolve(); await runtime.close(); }
+  });
+
   test("排序列写回及 LIVE 更新都原地合并，直到显式刷新或重新排序", async () => {
     const a = { id: "ent_items:a" as const, name: "甲", amount: 1 };
     const b = { id: "ent_items:b" as const, name: "乙", amount: 2 };
@@ -580,7 +630,7 @@ describe("数据表运行时打开与记录入口", () => {
     expect((await runtime.promoteDraft({ amount: 1 })).status).toBe("incomplete");
     const promoted = await runtime.promoteDraft({ name: "乙", amount: 2 });
     expect(promoted.status).toBe("promoted");
-    if (promoted.status === "promoted") expect(promoted.record.id).toBe("ent_items:new1");
+    if (promoted.status === "promoted") expect(promoted.record.id).toMatch(/^ent_items:new_[a-f0-9]{32}$/u);
   });
 
   test("原表导入的拒绝由调用方消费，不从排序队列额外抛出未处理错误", async () => {
@@ -1075,4 +1125,117 @@ test("已有快照时刷新恰遇断线，保留网格并在重订阅后补快�
   await Bun.sleep(70);
   expect(runtime.snapshot.records[0]?.values.name).toBe("during the gap");
   await runtime.close();
+});
+
+// An ordinary server response is not a save receipt unless the returned record
+// confirms the requested value. In either case only the original row is read.
+for (const persisted of [false, true]) {
+  test(`incomplete ordinary cell receipt ${persisted ? "confirmed" : "unconfirmed"} by readback`, async () => {
+    const h = runtimeHarness([{ id: "ent_items:receipt", name: "before", amount: 1 }]);
+    const runtime = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+    const query = h.conn.query.bind(h.conn);
+    const queried = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let attempts = 0;
+    let checks = 0;
+    h.conn.query = (async (sql: string, bindings?: Record<string, unknown>) => {
+      if (sql.startsWith("UPDATE ONLY")) {
+        attempts++;
+        if (persisted) await query(sql, bindings);
+        return [{ id: "ent_items:receipt" }];
+      }
+      if (sql === "SELECT * FROM $records") {
+        checks++;
+        queried.resolve();
+        await release.promise;
+      }
+      return query(sql, bindings);
+    }) as SurrealConn["query"];
+    try {
+      let settled = false;
+      const operation = runtime.updateRecords([{ id: "ent_items:receipt", values: { name: "after" } }])
+        .then(result => { settled = true; return result; });
+      await queried.promise;
+      expect(settled).toBe(false);
+      expect(runtime.snapshot.records[0]?.values.name).toBe("before");
+      release.resolve();
+      const result = await operation;
+      if (persisted) {
+        expect(result).toMatchObject({ ok: true, reconciled: true, value: [{ values: { name: "after" } }] });
+        expect(runtime.snapshot.records[0]?.values.name).toBe("after");
+      } else {
+        expect(result).toMatchObject({ ok: false, error: { code: "outcome-unknown" } });
+        expect(runtime.snapshot.records[0]?.values.name).toBe("before");
+      }
+      expect(attempts).toBe(1);
+      expect(checks).toBe(1);
+    } finally { release.resolve(); await runtime.close(); }
+  });
+}
+
+test("a generated row's bare route and typed receipt confirm the same saved value once", async () => {
+  const raw = "ent_items:1234abcd5678ef90";
+  const actual = new RecordId("ent_items", "1234abcd5678ef90");
+  const h = runtimeHarness([{ id: String(actual), name: "before", amount: 1 }]);
+  const runtime = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+  const query = h.conn.query.bind(h.conn);
+  let writes = 0;
+  let reads = 0;
+  h.conn.query = (async (sql: string, bindings?: Record<string, unknown>) => {
+    if (sql.startsWith("UPDATE ONLY")) {
+      writes++;
+      await query(sql, bindings);
+      return [{ id: actual }]; // incomplete acknowledgement
+    }
+    if (sql === "SELECT * FROM $records") reads++;
+    return query(sql, bindings);
+  }) as SurrealConn["query"];
+  try {
+    const result = await runtime.updateRecords([{ id: raw, values: { name: "after" } }]);
+    expect(result).toMatchObject({ ok: true, reconciled: true, value: [{ values: { name: "after" } }] });
+    expect(runtime.snapshot.records[0]?.values.name).toBe("after");
+    expect(writes).toBe(1);
+    expect(reads).toBe(1);
+  } finally { await runtime.close(); }
+});
+
+test("an ordinary receipt for a different typed numeric-text row never confirms a numeric row", async () => {
+  const h = runtimeHarness([{ id: "ent_items:12345", name: "before", amount: 1 }]);
+  const runtime = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+  const query = h.conn.query.bind(h.conn);
+  let writes = 0;
+  let reads = 0;
+  const different = { id: new RecordId("ent_items", "12345"), name: "after", amount: 1 };
+  h.conn.query = (async (sql: string, bindings?: Record<string, unknown>) => {
+    if (sql.startsWith("UPDATE ONLY")) { writes++; return [different]; }
+    if (sql === "SELECT * FROM $records") { reads++; return [different]; }
+    return query(sql, bindings);
+  }) as SurrealConn["query"];
+  try {
+    const result = await runtime.updateRecords([{ id: "ent_items:12345", values: { name: "after" } }]);
+    expect(result).toMatchObject({ ok: false, error: { code: "outcome-unknown" } });
+    expect(runtime.snapshot.records[0]?.values.name).toBe("before");
+    expect(writes).toBe(1);
+    expect(reads).toBe(1);
+  } finally { await runtime.close(); }
+});
+
+test("同一个未确认的新建草稿只核对原编号，不再次创建", async () => {
+  const h = runtimeHarness([]);
+  let writes = 0;
+  let submitted: string | undefined;
+  h.conn.createRecord = (async (_table: string, _data: Record<string, unknown>, key: string) => {
+    writes++;
+    submitted = key;
+    throw { code: "workbook-write-unconfirmed" };
+  }) as SurrealConn["createRecord"];
+  const original = await openDataTableRuntime({ conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView });
+  try {
+    const result = await original.promoteDraft({ name: "synthetic draft", amount: 1 }, "draft-local");
+    expect(result).toMatchObject({status:"failed",error:{code:"outcome-unknown"}});
+    expect(submitted).toBeTruthy();
+    const again = await original.promoteDraft({ name: "synthetic draft", amount: 1 }, "draft-local");
+    expect(again).toMatchObject({status:"failed",error:{code:"outcome-unknown"}});
+    expect(writes).toBe(1);
+  } finally { await original.close(); }
 });

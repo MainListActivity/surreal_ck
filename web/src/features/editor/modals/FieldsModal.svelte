@@ -1,6 +1,7 @@
 <script lang="ts">
   import { localeTag } from "../../../lib/i18n/locale";
   import { editorCatalog } from "../../../lib/i18n/editor";
+  import { isCreditorSubjectType, professionalEntryOptions, professionalOptionLabel } from "../../../lib/professional-field-label";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { SelectMenu } from "$lib/components/ui/select/index.js";
   import DatePicker from "../../../components/DatePicker.svelte";
@@ -11,6 +12,7 @@
   import { trackKeyboardViewport } from "../../../lib/keyboard-viewport";
   import { editorUi, NEW_FIELD_KEY } from "../lib/editor-ui.svelte";
   import { runEditorMutation } from "../lib/editor-structure.svelte";
+  import { isCalendarFormatChange, onlyCalendarFormatChanged, type CalendarFormatPreview } from "../../../lib/date-format-preview";
   import { getFieldTypeMeta } from "../lib/field-type-meta";
   import {
     buildGridFieldDraft,
@@ -22,6 +24,7 @@
     DATE_FORMAT_PRESETS,
     DEFAULT_DATE_FORMAT,
     formatDateValue,
+    isCalendarDateFormat,
   } from "@surreal-ck/shared/date-format";
   import type { GridColumnDef, ReferenceTargetOption } from "@surreal-ck/shared/dto";
 
@@ -35,12 +38,17 @@
   const dateFormatOptions = $derived([
     ...DATE_FORMAT_PRESETS.map((preset) => ({
       value: preset.value,
-      label: `${preset.label} (${preset.value})`,
+      label: `${preset.hasTime ? copy.dateTimeFormat : copy.calendarDateFormat}: ${preset.label} (${preset.value})`,
     })),
     { value: "__custom__", label: copy.custom },
   ]);
 
   let draftError = $state<string | null>(null);
+  let calendarPreview = $state<CalendarFormatPreview | null>(null);
+  let calendarPreviewLoading = $state(false);
+  let calendarPreviewPage = $state(0);
+  const calendarPreviewPageSize = 20;
+
   let fieldDraft = $state<GridFieldDraft | null>(null);
   let dateFormatMode = $state<"preset" | "custom">("preset");
   let referenceTargets = $state<ReferenceTargetOption[]>([]);
@@ -48,6 +56,9 @@
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
   const fieldKey = $derived(editorUi.editingFieldKey);
   const addingField = $derived(fieldKey === NEW_FIELD_KEY);
+  const activeTableName = $derived(editorStore.sheets.find((sheet) => sheet.id === editorStore.activeSheetId)?.tableName);
+  const professionalSubject = $derived(!addingField && isCreditorSubjectType(activeTableName, fieldDraft?.key));
+  const subjectChoices = $derived(professionalSubject ? professionalEntryOptions(activeTableName, "subject_type", undefined) : []);
   const formulaSources = $derived(editorStore.columns.filter((column) =>
     column.key !== fieldKey && (column.fieldType === "number" || column.fieldType === "decimal")));
   const formulaExample = "1 + 2";
@@ -81,7 +92,7 @@
   });
 
   function handleOpenChange(next: boolean) {
-    if (!next) editorUi.closeFieldEditor();
+    if (!next) close();
   }
 
   /** 直连枚举可引用目标（替代 legacy appApi.listReferenceTargets），惰性加载一次。 */
@@ -115,10 +126,9 @@
       return;
     }
 
-    const dateFormat = source.dateFormat?.trim() || DEFAULT_DATE_FORMAT;
-    const isPreset = DATE_FORMAT_PRESETS.some((preset) => preset.value === dateFormat);
-
-    fieldDraft = buildGridFieldDraft(source);
+    const nextDraft = buildGridFieldDraft(source);
+    const isPreset = DATE_FORMAT_PRESETS.some((preset) => preset.value === nextDraft.dateFormat);
+    fieldDraft = nextDraft;
     dateFormatMode = isPreset ? "preset" : "custom";
     draftError = null;
   });
@@ -138,8 +148,23 @@
     fieldDraft.constraints[target] = next ? next.toISOString() : undefined;
   }
 
+  function cancelCalendarPreview() {
+    editorStore.clearCalendarFormatPreview();
+    calendarPreview = null;
+    calendarPreviewPage = 0;
+  }
+
   function close() {
+    cancelCalendarPreview();
     editorUi.closeFieldEditor();
+  }
+
+  async function confirmCalendarPreview() {
+    const preview = calendarPreview;
+    if (!preview || !canWriteSharedStructure || editorStore.saving) return;
+    const ok = await runEditorMutation(() => editorStore.confirmCalendarFormat(preview.token));
+    if (ok) close();
+    else { cancelCalendarPreview(); draftError = editorStore.saveError || copy.calendarFormatConfirmFailed; }
   }
 
   async function save() {
@@ -154,6 +179,23 @@
       return;
     }
 
+    const before = editorStore.columns.find((column) => column.key === fieldKey);
+    if (!addingField && before && isCalendarFormatChange(before, updatedField)) {
+      if (!onlyCalendarFormatChanged(before, updatedField)) {
+        draftError = copy.calendarFormatOnly;
+        return;
+      }
+      const key = fieldKey, sheet = editorStore.activeSheetId;
+      calendarPreviewLoading = true;
+      try {
+        const preview = await editorStore.planCalendarFormat(key, updatedField.dateFormat!);
+        if (fieldKey !== key || editorStore.activeSheetId !== sheet) return;
+        if (!preview) { draftError = editorStore.saveError || copy.calendarFormatPreviewFailed; return; }
+        calendarPreviewPage = 0;
+        calendarPreview = preview;
+      } finally { calendarPreviewLoading = false; }
+      return;
+    }
     const nextColumns = editorStore.columns.map((column) => column.key === fieldKey ? updatedField : column);
     const ok = await runEditorMutation(() =>
       addingField ? editorStore.addField(updatedField) : editorStore.updateFields(nextColumns));
@@ -220,6 +262,26 @@
         <Dialog.Description>{copy.fieldSettingsDescription}</Dialog.Description>
       </Dialog.Header>
 
+      {#if calendarPreview}
+        <section class="calendar-preview" aria-label={copy.calendarFormatPreview}>
+          <h3>{copy.calendarFormatPreview} · {calendarPreview.fieldLabel}</h3>
+          <p role="note">{copy.calendarFormatExplanation}</p>
+          <p>{copy.calendarFormatTotal} {calendarPreview.total} · {copy.calendarFormatCanonical} {calendarPreview.canonical} · {copy.calendarDateReview} {calendarPreview.review} · {copy.calendarFormatEmpty} {calendarPreview.empty}</p>
+          {#if calendarPreview.rows.length}
+            <div class="calendar-preview-table">
+              <table><thead><tr><th>{copy.calendarFormatOriginal}</th><th>{copy.calendarFormatCandidate}</th><th>{copy.calendarFormatAfter}</th></tr></thead>
+                <tbody>{#each calendarPreview.rows.slice(calendarPreviewPage * calendarPreviewPageSize, (calendarPreviewPage + 1) * calendarPreviewPageSize) as row (row.recordId)}
+                  <tr><td>{row.original}</td><td>{row.candidate}</td><td>{row.review ? "[" + copy.calendarDateReview + "] " : ""}{row.display}</td></tr>
+                {/each}</tbody></table>
+            </div>
+            <div class="calendar-preview-pages">
+              <button type="button" disabled={calendarPreviewPage === 0} onclick={() => calendarPreviewPage--}>{copy.calendarFormatPrevious}</button>
+              <span>{calendarPreviewPage + 1} / {Math.ceil(calendarPreview.rows.length / calendarPreviewPageSize)}</span>
+              <button type="button" disabled={(calendarPreviewPage + 1) * calendarPreviewPageSize >= calendarPreview.rows.length} onclick={() => calendarPreviewPage++}>{copy.calendarFormatNext}</button>
+            </div>
+          {/if}
+        </section>
+      {:else}
       <div class="field-card" bind:this={fieldCard}>
         <div class="field-head">
           <div class="field-title">
@@ -317,7 +379,14 @@
               <div class="field-grid rule-grid">
                 <label class="span-2">
                   <span>{copy.options}</span>
-                  <textarea bind:value={fieldDraft.optionsText} rows="4" placeholder={copy.exampleOptions}></textarea>
+                  {#if professionalSubject}
+                    <!-- 只展示录入名单；保留草稿原始枚举以便保存其他字段属性，不改动历史选项。 -->
+                    <textarea readonly rows="2" aria-label={copy.options} value={subjectChoices.map((option) => professionalOptionLabel(activeTableName, "subject_type", option, $editorCatalog.language)).join("\n")}></textarea>
+                    <small class="options-hint">{copy.fieldHints.options(subjectChoices.length)}</small>
+                    <small class="options-hint">{copy.creditorSubjectOptionsHint}</small>
+                  {:else}
+                    <textarea bind:value={fieldDraft.optionsText} rows="4" placeholder={copy.exampleOptions}></textarea>
+                  {/if}
                 </label>
                 <label>
                   <span>{copy.optionMaxLength}</span>
@@ -421,7 +490,7 @@
                       bind:value={fieldDraft.dateFormat}
                     />
                     <small class="hint">
-                      {copy.previewPrefix}{formatDateValue(new Date(), fieldDraft.dateFormat) || copy.invalidFormat}
+                      {copy.previewPrefix}{formatDateValue(isCalendarDateFormat(fieldDraft.dateFormat) ? new Date(new Date().setUTCHours(0, 0, 0, 0)) : new Date(), fieldDraft.dateFormat) || copy.invalidFormat}
                     </small>
                   </label>
                 {/if}
@@ -451,20 +520,34 @@
         {/if}
       </div>
 
+      {/if}
+
       <footer>
+        {#if calendarPreviewLoading}<span role="status">{copy.calendarFormatLoading}</span>{/if}
         {#if draftError}
           <span class="modal-error">{draftError}</span>
         {:else if editorStore.saveError}
           <span class="modal-error">{$editorCatalog.language === "zh" ? editorStore.saveError : copy.saveFailed}</span>
         {/if}
-        <button class="secondary-btn" onclick={close}>{copy.cancel}</button>
-        <button class="primary-btn" onclick={save} disabled={!canWriteSharedStructure || editorStore.saving}>{copy.saveField}</button>
+        {#if calendarPreview}
+          <button class="secondary-btn" onclick={cancelCalendarPreview} disabled={editorStore.saving}>{copy.calendarFormatBack}</button>
+          <button class="primary-btn" onclick={confirmCalendarPreview} disabled={!canWriteSharedStructure || editorStore.saving}>{copy.calendarFormatConfirm}</button>
+        {:else}
+          <button class="secondary-btn" onclick={close}>{copy.cancel}</button>
+          <button class="primary-btn" onclick={save} disabled={!canWriteSharedStructure || editorStore.saving || calendarPreviewLoading}>{copy.saveField}</button>
+        {/if}
       </footer>
     {/if}
   </Dialog.Content>
 </Dialog.Root>
 
 <style>
+  .calendar-preview { padding: 12px 18px; font-size: 13px; overflow-wrap: anywhere; }
+  .calendar-preview-table { max-height: 320px; overflow: auto; }
+  .calendar-preview-table table { width: 100%; border-collapse: collapse; }
+  .calendar-preview-table th, .calendar-preview-table td { text-align: left; padding: 6px; border-bottom: 1px solid var(--border); }
+  .calendar-preview-pages { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
+
   :global(.field-modal) {
     width: min(720px, calc(100vw - 32px));
     max-width: min(720px, calc(100vw - 32px));
@@ -655,6 +738,12 @@
     font-size: 13px;
     font-family: inherit;
     background: var(--surface);
+  }
+
+  .options-hint {
+    color: var(--text-3);
+    font-size: 11px;
+    line-height: 1.5;
   }
 
   @media (pointer: coarse) {

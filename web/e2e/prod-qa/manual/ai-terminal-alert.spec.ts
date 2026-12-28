@@ -7,7 +7,7 @@ import type { Surreal } from "surrealdb";
 import { suspendPathKeyFromState } from "@surreal-ck/shared/chat-write-fence";
 import { qaEnv } from "../helpers/env";
 import { skipUnlessWrite, test } from "../helpers/session";
-import { gotoConfiguredWorkspace } from "../helpers/workspace";
+import { enterWritableWorkspace } from "../helpers/workspace";
 import { openAuthenticatedWorkspaceDb } from "../helpers/workspace-db";
 
 type WorkflowRunRow = {
@@ -81,7 +81,7 @@ test("ai-terminal-alert: QA 工作区制造 failed 终态并核验恰好一次�
   const env = qaEnv();
   // 登录后先进入目标工作区，等待票据里的 db 变为目标库（避免拿到 _system 票据），
   // 并严格按 connect -> authenticate -> use 顺序连接生产 SurrealDB。
-  await gotoConfiguredWorkspace(authedPage);
+  await enterWritableWorkspace(authedPage);
   const { db, token, database } = await openAuthenticatedWorkspaceDb(authedPage, {
     baseUrl: env.baseUrl,
     targetSlug: env.workspaceSlug,

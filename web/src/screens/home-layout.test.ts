@@ -135,7 +135,7 @@ describe("HR-05 首页快捷操作与 AI 入口", () => {
     expect(homeSteps).toContain("<CaseWorkflowSteps steps={caseSteps}");
     const workbench = readFileSync(new URL("../features/case/CaseWorkbenchScreen.svelte", import.meta.url), "utf8");
     expect(workbench).toContain('<ClaimsImportDialog layout="page"');
-    expect(workbench).toContain('<ClaimsTokenDialog layout="page" />');
+    expect(workbench).toContain('<ClaimsTokenDialog layout="page" onupdated={() => reloadTick++} />');
     expect(home).not.toContain("导入文件功能尚未迁移");
     expect(home).toContain("workbooksStore.createBlank(copy.untitledWorkbook, copy.blankNameColumn)");
     expect(homeZh.untitledWorkbook).toBe("未命名工作簿");

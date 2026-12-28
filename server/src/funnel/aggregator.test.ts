@@ -149,6 +149,18 @@ describe("aggregateFunnelCounts", () => {
     expect(outsideResult.written).toBe(3);
   });
 
+  test("次周更新兼容新旧三类写入，同一天多条只计一次工作区", async () => {
+    const h = fakeClient(baseRoutes({
+      funnelRows: [[{ event: "first_success", day: "2026-10-20" }]],
+      writeDays: [["2026-10-27", "2026-10-27", "2026-10-27"]],
+    }));
+    const result = await aggregateFunnelCounts(h.client, { hashKey: HASH_KEY });
+    expect(result.computed).toBe(4);
+    const query = h.calls.find(call => call.sql.includes("FROM activity_event"))?.sql;
+    expect(query).toContain('verb IN ["record.write", "record.create", "record.update"]');
+    expect(query).not.toContain("record.delete");
+  });
+
   test("重复执行幂等：INSERT 带 ON DUPLICATE KEY UPDATE 且 count 恒为重算值", async () => {
     const routes = baseRoutes({
       funnelRows: [[{ event: "first_login", day: "2026-10-28" }]],

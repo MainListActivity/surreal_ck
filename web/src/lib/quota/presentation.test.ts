@@ -13,6 +13,7 @@ import {
   quotaApiErrorMessage,
   quotaExceededMessage,
   quotaResourceLabel,
+  customerQuotaHighlights,
   statusCards,
   summarizeQuotaMatches,
 } from "./presentation";
@@ -20,6 +21,11 @@ import { QuotaApiError } from "./client";
 
 describe("quota UI presentation", () => {
   test("旧资源名不冒充商业商品；只凭实际商品键显示现售名", () => {
+    expect(resourcePlanLabel("Trial", "trial", "zh")).toBe("试用资源规则");
+    expect(resourcePlanLabel("Trial", "trial", "en")).toBe("Trial resource rules");
+    expect(resourcePlanLabel("Custom trial", "private-plan", "zh")).toBe("Custom trial");
+    expect(resourcePlanLabel("Trial v4", "trial_v4", "zh")).toBe("试用资源规则");
+    expect(resourcePlanLabel("Trial v4", "trial_v4", "en")).toBe("Trial resource rules");
     expect(resourcePlanLabel("Max", "max", "en")).toBe("Workspace resource rules");
     expect(resourcePlanLabel("Max", "max_v4", "zh")).toBe("工作区资源规则");
     expect(productPlanLabel("Max", "hosted_team", "zh")).toBe("Hosted Team");
@@ -140,6 +146,34 @@ describe("quota UI presentation", () => {
     const names = Array.from({ length: 100 }, (_, i) => `table_${i}`);
     expect(summarizeQuotaMatches([...names, names[0]])).toEqual({ names: names.slice(0, 3), more: 97 });
     expect(summarizeQuotaMatches([])).toEqual({ names: [], more: 0 });
+  });
+
+  test("shows three understandable business limits instead of hundreds of physical names", () => {
+    type Resource = Parameters<typeof customerQuotaHighlights>[0][number];
+    const finite = (key: string, used: number | null, limit: number): Resource => ({
+      key, resource: key === "entity-tables" ? "table" : key.startsWith("entity-fields") ? "field" : "record",
+      label: `internal ${key}`, selector: { kind: "regex", description: "internal pattern" },
+      usage: { kind: "finite", used, limit, remaining: used === null ? null : Math.max(0, limit - used),
+        over_by: used === null ? null : Math.max(0, used - limit), utilization_percent: used === null ? null : used / limit * 100,
+        at_limit: used === null ? null : used === limit, over_limit: used === null ? null : used > limit },
+    });
+    const input = [finite("entity-tables", 2, 20), finite("entity-fields:ent_a", 5, 10),
+      finite("entity-fields:ent_b", 8, 8), finite("entity-records:ent_a", 70, 100),
+      finite("entity-records:ent_b", null, 100), ...Array.from({ length: 241 }, (_, i) => finite(`fallback-record:internal_${i}`, 100, 10))];
+    const result = customerQuotaHighlights(input);
+    expect(result).toHaveLength(3);
+    expect(result.map(({ key, usage, perTable, incomplete }) => [key, usage.used, perTable, incomplete])).toEqual([
+      ["entity-tables", 2, false, false], ["entity-fields", 8, true, false], ["entity-records", 70, true, true],
+    ]);
+    expect(result[1].usage).toMatchObject({ limit: 8, at_limit: true, utilization_percent: 100 });
+    expect(JSON.stringify(result)).not.toMatch(/ent_[ab]|internal|fallback/);
+    expect(customerQuotaHighlights([finite("entity-fields", null, 10)])[0]).toMatchObject({ incomplete: true, usage: { used: null } });
+    expect(customerQuotaHighlights(input.slice(5))).toEqual([]);
+    const unlimited = (key: string, used: string): Resource => ({ ...finite(key, null, 10),
+      usage: { kind: "unlimited", used, utilization_percent: null, at_limit: false, over_limit: false } });
+    expect(customerQuotaHighlights([unlimited("entity-records:ent_a", "9007199254740992"),
+      unlimited("entity-records:ent_b", "9007199254740993")])[0].usage).toMatchObject({ kind: "unlimited", used: "9007199254740993" });
+    expect(input).toHaveLength(246);
   });
 
   test("describes built-in resource rules in English without translating custom labels or table names", () => {

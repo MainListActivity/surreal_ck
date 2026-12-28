@@ -81,7 +81,8 @@ def latest_receipt(directory, kind, remote, now):
             raise Failed("receipt_invalid")
         if now - when > MAX_AGE:
             raise Failed("receipt_stale")
-        return obj, data["bytes"], data["sha256"]
+        # Older receipts have no such field; only an explicit partial backup is reported.
+        return obj, data["bytes"], data["sha256"], data.get("complete", True) is True
     except (OSError, ValueError, TypeError, AttributeError):
         raise Failed("receipt_invalid") from None
     finally:
@@ -161,11 +162,13 @@ def check(args, kind, directory, remote, now):
         raise Failed("config_invalid")
     if not re.fullmatch(r"[A-Za-z0-9_-]+:[a-z0-9][a-z0-9.-]*/" + PREFIXES[kind], remote):
         raise Failed("config_invalid")
-    obj, size, sha = latest_receipt(directory, kind, remote, now)
+    obj, size, sha, complete = latest_receipt(directory, kind, remote, now)
     if remote_size(args.rclone_config, remote, obj) != size:
         raise Failed("size_mismatch")
     if args.mode == "integrity":
         check_digest(args.rclone_config, remote + "/" + obj, args.scratch, size, sha)
+    if not complete:
+        raise Failed("backup_failed")
 
 
 def alert(env, kind, category):
@@ -212,8 +215,11 @@ def main(argv=None, now=None):
         ("surrealdb", args.db_receipts, args.db_remote),
         ("meeting", args.meeting_receipts, args.meeting_remote),
     ]
-    if "IDP_D1_MONITOR_REMOTE" in os.environ or "IDP_D1_SOURCE_SHA256" in os.environ:
+    # Neither field set means this backup is not enabled; one alone is a broken configuration.
+    if os.getenv("IDP_D1_MONITOR_REMOTE") or os.getenv("IDP_D1_SOURCE_SHA256"):
         targets.append(("idp-d1", IDP_DIR, os.getenv("IDP_D1_MONITOR_REMOTE", "")))
+    else:
+        print(f"backup-monitor kind=idp-d1 check={args.mode} status=not_enabled")
     for kind, directory, remote in targets:
         label = f"backup-monitor kind={kind} check={args.mode}"
         try:

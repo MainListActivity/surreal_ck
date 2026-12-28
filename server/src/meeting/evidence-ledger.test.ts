@@ -37,6 +37,18 @@ describe("独立会议存证", () => {
     await expect(vault.create(scope, "../secret", plain)).rejects.toThrow("路径无效");
   });
 
+  test("封存中断后重试沿用已写入的产物；清单已定稿的旧存证包不再加入新产物", async () => {
+    const { vault } = fixture();
+    const ledger = new MeetingEvidenceLedger(vault);
+    expect(await ledger.pendingArtifact(scope, "tally-notices.json")).toBeUndefined();
+    await vault.create(scope, "files/tally-notices.json", Buffer.from("首次"));
+    expect((await ledger.pendingArtifact(scope, "tally-notices.json"))?.toString()).toBe("首次");
+    const old = { ...scope, meeting: "sealed-before" };
+    const root = await ledger.seal(old, at, null, new Map([["votes.json", Buffer.from("{}")]]));
+    expect(await ledger.pendingArtifact(old, "tally-notices.json")).toBeNull();
+    expect((await ledger.verifiedManifest(old, root.toString("hex"))).files.map(({ path }) => path)).toEqual(["ledger.json", "votes.json"]);
+  });
+
   test("并发只追加、重试幂等，封存后检测清单、视频、表决及工作区投影篡改", async () => {
     const { vault } = fixture();
     const ledger = new MeetingEvidenceLedger(vault);

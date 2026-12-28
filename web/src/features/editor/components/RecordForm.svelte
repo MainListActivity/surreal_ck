@@ -1,24 +1,28 @@
 <script lang="ts">
+  import { professionalEntryOptions, professionalEntryValue, professionalOptionLabel } from "../../../lib/professional-field-label";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { fieldHints, fieldIssue } from "../../../lib/i18n/field-feedback";
   import LazyScreen from "../../../components/LazyScreen.svelte";
   import RecordPicker from "../components/DeferredRecordPicker.svelte";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
+  import { calendarDateReviewValue, formatDateValue, isCalendarDateFormat, toDateInputValue } from "@surreal-ck/shared/date-format";
 
   const copy = $derived($editorCatalog.messages);
 
   // ── 字段输入支持（07e 起）──────────────────────────────────────
   // 文本/数字/勾选/单选/引用 输入均已接通（引用走 RecordPicker 直连）。
-  // 日期输入仍用只读 stub（DatePicker 迁移不在 07e 范围，留后续簇），不阻断其它字段提交。
+  // 日历日可直接填写，旧日期时间字段的表单暂仍为只读展示。
 
   let {
     columns,
+    tableName,
     values,
     errors = {},
     disabled = false,
     dense = false,
   }: {
     columns: GridColumnDef[];
+    tableName?: string;
     values: Record<string, unknown>;
     errors?: Record<string, string>;
     disabled?: boolean;
@@ -63,8 +67,11 @@
 
 <div class:form-grid={!dense} class:form-stack={dense}>
   {#each columns as col}
-    {@const hints = fieldHints(col, copy)}
-    <label class="field" class:span-all={!dense && isLongText(col)}>
+    {@const choices = professionalEntryOptions(tableName, col.key, col.options)}
+    {@const hints = fieldHints(col, copy, choices)}
+    {@const currentChoice = professionalEntryValue(tableName, col.key, String(values[col.key] ?? ""))}
+    {@const shortChoiceGroup = col.fieldType === "single_select" && choices.length > 0 && choices.length <= 5}
+    <svelte:element this={shortChoiceGroup ? "div" : "label"} class="field" class:span-all={!dense && isLongText(col)}>
       <span class="field-label">
         <span>
           {col.label}
@@ -76,16 +83,17 @@
       {#if col.fieldType === "formula"}
         <input type="text" value={values[col.key] == null ? "" : String(values[col.key])} readonly />
       {:else if col.fieldType === "single_select"}
-        {#if (col.options?.length ?? 0) > 0 && (col.options?.length ?? 0) <= 5}
-          <div class="radio-list" aria-label={col.label}>
-            {#each col.options ?? [] as opt}
+        {#if shortChoiceGroup}
+          <div class="radio-list" role="group" aria-label={col.label}>
+            {#each choices as opt}
               <button
                 type="button"
-                class:active={String(values[col.key] ?? "") === opt}
+                class:active={currentChoice === opt}
+                aria-pressed={currentChoice === opt}
                 disabled={disabled}
-                onclick={() => updateText(col.key, opt)}
+                onclick={() => { if (currentChoice !== opt) updateText(col.key, opt); }}
               >
-                <span></span>{opt}
+                <span></span>{professionalOptionLabel(tableName, col.key, opt, $editorCatalog.language)}
               </button>
             {/each}
           </div>
@@ -93,11 +101,11 @@
           <LazyScreen load={() => import("$lib/components/ui/select/select-menu.svelte")}>
             {#snippet children(SelectMenu)}
               <SelectMenu
-                value={String(values[col.key] ?? "")}
+                value={currentChoice}
                 disabled={disabled}
-                options={[{ value: "", label: copy.selectOption }, ...(col.options ?? []).map((opt) => ({ value: opt, label: opt }))]}
+                options={[{ value: "", label: copy.selectOption }, ...choices.map((opt) => ({ value: opt, label: professionalOptionLabel(tableName, col.key, opt, $editorCatalog.language) }))]}
                 ariaLabel={col.label}
-                onChange={(next) => updateText(col.key, next)}
+                onChange={(next) => { if (currentChoice !== next) updateText(col.key, next); }}
               />
             {/snippet}
           </LazyScreen>
@@ -113,10 +121,24 @@
           <i>{Boolean(values[col.key]) ? copy.yes : copy.no}</i>
         </span>
       {:else if col.fieldType === "date"}
-        <!-- 日期选择器（DatePicker）随 07e 接入；此处只读展示当前值。 -->
-        <span class="stub-input" title={copy.dateEditorHint}>
-          {values[col.key] == null || values[col.key] === "" ? copy.dateEditorUnavailable : String(values[col.key])}
-        </span>
+        {#if isCalendarDateFormat(col.dateFormat) && calendarDateReviewValue(values[col.key])}
+          <span class="stub-input">{formatDateValue(values[col.key], col.dateFormat, copy.calendarDateReview)}</span>
+        {:else if isCalendarDateFormat(col.dateFormat)}
+          <input
+            type="date"
+            value={toDateInputValue(values[col.key])}
+            disabled={disabled}
+            onchange={(event) => {
+              // 未改变日历日时，不把旧值中可能存在的时刻重写成零点。
+              const next = event.currentTarget.value;
+              if (next !== toDateInputValue(values[col.key])) updateText(col.key, next);
+            }}
+          />
+        {:else}
+          <span class="stub-input" title={copy.dateEditorHint}>
+            {formatDateValue(values[col.key], col.dateFormat) || copy.dateEditorUnavailable}
+          </span>
+        {/if}
       {:else if col.fieldType === "reference"}
         {#if col.referenceTable}
           <RecordPicker
@@ -171,7 +193,7 @@
           {/if}
         </small>
       {/if}
-    </label>
+    </svelte:element>
   {/each}
 </div>
 

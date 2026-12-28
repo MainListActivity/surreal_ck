@@ -7,6 +7,7 @@
   import LazyScreen from "./components/LazyScreen.svelte";
   import QuotaToast from "./components/quota/QuotaToast.svelte";
   import WorkspaceTrialReminder from "./components/quota/WorkspaceTrialReminder.svelte";
+  import WorkspaceAccessRecovery from "./components/WorkspaceAccessRecovery.svelte";
   import { onMount, untrack } from "svelte";
   import type { InitialWorkspaces } from "./lib/initial-workspaces";
   import type { InitialStartup } from "./lib/startup-workspace";
@@ -19,6 +20,7 @@
   import { freshSessionToken, isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
   import { contentReaderPath, editorPath, isPublicRoute, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
   import { bootstrapWorkspace } from "./lib/switch-workspace.svelte";
+  import { reportWorkspaceEntryFailure, workspaceEntryFailureCategory } from "./lib/workspace-entry-error";
   import { buildRiskReminderAiContext } from "./lib/risk-reminder-context";
   import type { RiskNotification } from "./lib/risk-notifications";
   import { pendingRun } from "./lib/ai-pending";
@@ -74,11 +76,16 @@
   let wsCanCreate = $state(false);
   // 上一次已 bootstrap 的 slug；slug 不变就不重复连库。
   let bootstrappedSlug = $state<string | null>(null);
+  let workspaceEntry = 0;
   let firstBooks = $state.raw<InitialWorkbooks>();
   const supportEnabled = hostedProviderEnabled();
   let supportOpen = $state(false);
   let aiDrawerOpen = $state(false);
+  let editorActiveScope = $state<string | null>(null);
   let aiContextOverride = $state<AiDrawerContextSnapshot | null>(null);
+  $effect(() => {
+    if (route.kind !== "editor" && editorActiveScope !== null) editorActiveScope = null;
+  });
   const shellCopy = $derived($shellCatalog.messages);
   const shellLanguage = $derived($shellCatalog.language);
   const shellLang = $derived(localeTag(shellLanguage));
@@ -141,6 +148,8 @@
   /** 按当前路由建立 / 复用 workspace 直连；home 落地后跳到具体 /w/:slug。 */
   async function ensureWorkspace(initial?: InitialWorkspaces, startup?: InitialStartup): Promise<void> {
     const r = route;
+    const entry = ++workspaceEntry;
+    const current = () => workspaceEntry === entry && route === r && isAuthenticated();
     if (isPublicRoute(r) || r.kind === "ops" || r.kind === "billing-quota" || r.kind === "billing-claim" || r.kind === "delivery") {
       return;
     }
@@ -157,7 +166,7 @@
     const ticket = freshSessionToken();
     if (home && !initial && !startup && !bootstrappedSlug) {
       const saved = await reopen(slug, freshSessionToken);
-      if (route !== r || !isAuthenticated()) return;
+      if (!current()) return;
       if (slug && saved?.denied) {
         wsState = "error";
         wsError = { key: "workspaceForbidden" };
@@ -174,11 +183,14 @@
     for (;;) {
       try {
         result = await bootstrapWorkspace(slug, initial, startup, home && (startup || initial) ? (conn) => {
-          incoming = startWorkbookRead(conn, freshSessionToken);
-        } : undefined);
+          if (current()) incoming = startWorkbookRead(conn, freshSessionToken);
+        } : undefined, current);
+        if (!current()) return;
         if (result.ok || result.reason !== "error" || result.noStartupReplay || !pendingRecovery()) break;
       } catch (error) {
+        if (!current()) return;
         if (!pendingRecovery()) {
+          reportWorkspaceEntryFailure(workspaceEntryFailureCategory(error));
           wsState = "error";
           wsError = { key: "workspaceConnectionFailed", detail: error instanceof Error ? error.message : undefined };
           return;
@@ -186,16 +198,25 @@
       }
       preview = [];
       await pendingRecovery();
-      if (route !== r || !isAuthenticated()) return;
+      if (!current()) return;
       initial = undefined;
       startup = undefined;
     }
+    if (!current()) return;
     if (!result.ok) {
       // 账号无任何 workspace 不是连接错误：交给 NoWorkspaceScreen 引导创建 / 提示邀请。
+      if (result.reason === "none" && slug !== undefined) {
+        wsState = "error";
+        wsError = { key: "workspaceForbidden" };
+        return;
+      }
       if (result.reason === "none") {
         wsCanCreate = result.canCreate;
         wsState = "empty";
         return;
+      }
+      if (result.reason === "error" || result.reason === "result-unknown") {
+        reportWorkspaceEntryFailure(result.category ?? (result.reason === "result-unknown" ? "selection-unconfirmed" : "selection"));
       }
       wsState = "error";
       wsError =
@@ -207,7 +228,7 @@
       return;
     }
 
-    if (route !== r) return;
+    if (!current()) return;
     const read = incoming;
     const readyToken = freshSessionToken();
     const selectedSlug = result.slug;
@@ -222,7 +243,7 @@
     if (preview.length && firstBooks) {
       const active = getSurreal();
       const rows = await firstBooks(active);
-      if (route !== r || getMembershipChange()) return;
+      if (!current() || getMembershipChange()) return;
       if (readyToken !== freshSessionToken()) {
         preview = [];
         wsState = "error";
@@ -274,6 +295,7 @@
     window.addEventListener("popstate", handlePopState);
 
     return () => {
+      workspaceEntry++;
       stopRefresh();
       window.removeEventListener("popstate", handlePopState);
     };
@@ -299,6 +321,7 @@
       <span role="status">{connection === "closing" ? messages.databaseReconnecting
         : connection === "closed" ? messages.databaseDisconnected
         : status === "lapsed" ? messages.hostedReadOnly
+        : status === "upgrading" ? messages.upgradeReadOnly
         : status === "checking" ? messages.writeStatusChecking : messages.writeStatusUnverified}</span>
       {#if connection === "closed"}
         <button type="button" onclick={() => void logout()}>{shellCopy.signInAgain}</button>
@@ -327,7 +350,7 @@
       <button type="button" onclick={() => window.location.reload()}>{shellCopy.reloadPage}</button>
     {:else}
       <p>{shellCopy.workspaceForbidden}</p>
-      <button type="button" onclick={() => window.location.replace("/")}>{shellCopy.pages.back}</button>
+      <WorkspaceAccessRecovery />
     {/if}
   </main>
 {:else if route.kind === "login"}
@@ -448,9 +471,12 @@
         <NoWorkspaceScreen
           canCreate={wsCanCreate}
           oncreated={() => {
-            // 创建对话框已 enterWorkspace + navigate /w/:slug；重新同步路由并 bootstrap 进入。
-            syncRoute();
-            void ensureWorkspace();
+            // The successful switch already navigated and dispatched popstate.
+            // Only a no-op that actually leaves the empty root needs fallback.
+            if (route.kind === "home" && wsState === "empty") {
+              syncRoute();
+              void ensureWorkspace();
+            }
           }}
         />
       {/snippet}
@@ -458,10 +484,17 @@
   {:else if wsState === "error"}
     <main class="loading" lang={shellLang} aria-live="polite">
       <p>{wsErrorText}</p>
-      <button type="button" onclick={() => void logout()}>{shellCopy.signInAgain}</button>
+      {#if wsError?.key === "workspaceForbidden"}<WorkspaceAccessRecovery />
+      {:else}
+        {#if wsError?.key === "workspaceConnectionFailed"}
+          <button type="button" onclick={() => void ensureWorkspace()}>{shellCopy.reconnectWorkspace}</button>
+        {/if}
+        <button type="button" onclick={() => void logout()}>{shellCopy.signInAgain}</button>
+      {/if}
     </main>
   {:else if route.kind === "editor"}
     {@const r = route}
+    {@const editorScope = `${r.slug}/${r.workbookId}`}
     <div class="app-with-ai">
       <main class="editor-shell app-main">
         {@render writeStatusBanner()}
@@ -474,11 +507,17 @@
               sheetId={r.sheetId}
               onback={() => navigatePage(r.slug, "home")}
               onroute={navigateTo}
+              onavailabilitychange={(available) => {
+                if (route.kind !== "editor" || `${route.slug}/${route.workbookId}` !== editorScope) return;
+                editorActiveScope = available ? editorScope : null;
+                if (!available) aiDrawerOpen = false;
+              }}
               selectedRecordId={new URLSearchParams(window.location.search).get("record")}
             />
           {/snippet}
         </LazyScreen>
       </main>
+      {#if editorActiveScope === editorScope}
       <LazyScreen load={() => import("./components/AiDrawer.svelte")} enabled={aiDrawerOpen || hasPendingRun(r.slug)}>
         {#snippet children(AiDrawer)}
           <AiDrawer
@@ -492,6 +531,7 @@
       </LazyScreen>
       {#if !aiDrawerOpen}
         <AiLauncher onclick={openAiDrawer} />
+      {/if}
       {/if}
     </div>
   {:else if route.kind === "content-reader"}

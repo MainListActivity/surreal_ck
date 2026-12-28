@@ -24,13 +24,13 @@ node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts e2e/
 | #577 匿名可验部分 | `items/anon-i18n-577.spec.ts` | 否 | 无（匿名） |
 | D45 切换器 panel 冒烟 | `items/d45-workspace-switcher.spec.ts` | 否 | `QA_LOGIN_EMAIL` / `QA_LOGIN_PASSWORD` |
 | #580 RecordPicker | `items/record-picker-580.spec.ts` | 否（只读检索+核验，不选中写入） | 同上；QA 工作区需含引用字段的工作簿 |
-| 07h LIVE 跨 tab | `items/live-cross-tab-07h.spec.ts` | **是**（编辑单元格并还原） | 同上 + `QA_ENABLE_WRITE=1` |
+| 07h LIVE 跨 tab | `items/live-cross-tab-07h.spec.ts` | **是**（新建专用工作簿，编辑后移入回收站，独立读回） | 同上 + `QA_ENABLE_WRITE=1` |
 | AI 慢模型静默期 | `items/ai-silent-period.spec.ts` | **是**（消耗 AI 额度） | 同上 + `QA_ENABLE_WRITE=1` |
 | AI-006/007 提案卡与快照 | `items/ai-proposal-cards.spec.ts` | **是**（触发提案；不点确认） | 同上 + `QA_ENABLE_WRITE=1` |
 | #511 断线续读 | `items/reconnect-resume-511.spec.ts` | **是**（AI run + CDP 断网） | 同上 + `QA_ENABLE_WRITE=1` |
 | #550 试用单次消费 | `items/trial-single-use-550.spec.ts` | **是**（一次性消费，不可复跑） | 同上 + `QA_ENABLE_WRITE=1`；QA 账号须未消费过试用 |
 | #551 额度用尽停转写 | `items/transcription-quota-551.spec.ts` | **是** | 同上 + `QA_ENABLE_WRITE=1`；需运营预置接近用尽的配额帧 |
-| #557 访客等候室 | `items/guest-waiting-room-557.spec.ts` | **是**（建会议+准入，结束清理） | 主账号 + 匿名访客 context（无需账号）+ `QA_ENABLE_WRITE=1` |
+| #557 访客等候室 | `items/guest-waiting-room-557.spec.ts` | **是**（建会议+准入，结束会议；整组最后跑，房间到期前可能阻止回收站操作） | 主账号 + 匿名访客 context（无需账号）+ `QA_ENABLE_WRITE=1` |
 | VO04 办公室页 | `items/vo04-office-page.spec.ts` | 否 | 主账号 + `QA_MEMBER_EMAIL`/`QA_MEMBER_PASSWORD` |
 | /ops/ 配额页 | `items/ops-quota-readonly.spec.ts` | 否（严格只读，路由层拦截一切非 GET/HEAD） | `QA_OPS_EMAIL`/`QA_OPS_PASSWORD`；匿名子项无需凭证 |
 | MCP OAuth | `items/mcp-oauth.spec.ts` | 否（只到授权页，不点授权） | discovery 匿名；授权页用主账号 |
@@ -56,7 +56,21 @@ GitHub 配置（仓库管理员创建，本自动化不创建、不读取内容�
 勾选 `validate_alert_path` 发送 [演练] 标题告警验证链路。合成流量 UA 含 `SckSynth/1`：
 edge 给 rum_vital/rum_error 行打 `syn=1`（读出默认排除），API 分钟聚合不收录。
 
+同一监控每轮还会查 `Production QA acceptance` 在主线上的手动运行：最近一次失败或被取消、挂起超过 3 小时、
+超过 7 天没有成功跑过，或连续 3 轮查不到状态，都会以 `prod-qa:acceptance` 告警一次，恢复后再通知一次。
+
+### 写入保护
+
+写入类验收只在 `QA_WORKSPACE_SLUG` 指定的合成工作区（`qa-` 或 `kit-` 开头）运行。目标是受保护的巡检工作区、
+不是合成工作区，或登录后被带到别的工作区，都会直接失败，不写入也不显示为跳过。
+巡检自己的 `synth-monitor` 用例除外，它只在巡检工作区写一行并随即删除。
+
+会消耗 AI、转写额度或一次性试用资格的项，在「全部」类选项里一律跳过，只有单独选中才跑。
+`claims-hints` 会调用 AI 且没有对应选项，只能在本机设 `ITEM=claims-hints` 运行。
+
 ## fixture 自检
+
+网页改动也会让自检失效，所以它同时接在 `test:private-meeting-browser` 后面，随主干门禁的浏览器作业运行。
 
 `fixture-selftest/` + `fixture/fake-idp-server.ts` 复刻登录链路结构（应用 → IdP 表单 → 回调 → 应用），
 在本地/CI 无需任何 secret 验证脚本逻辑：正确凭证登录成功、错误凭证报错可读且不含密码、
@@ -98,3 +112,11 @@ edge 给 rum_vital/rum_error 行打 `syn=1`（读出默认排除），API 分钟
   见证者收到过期后新事件而旧订阅不收，独立读确认拒绝的写未落盘；结束仅清本次三个合成标记并读回。
   网络中断、控制组失效及条件不明一律不通过。输出区分人工 IdP 证明与机器 WSS 证明，不表示 TCP
   一定断开、取消在途操作、撤销既有长票或证明生产配置在本次运行后未变化。
+
+### 公开申报入口弱网验收
+
+整组中的 anon-claims-entry 使用固定无效地址，仅计到应用显示失效说明，不能证明有效表单可用。
+单独派发 claims-portal-full 时，作废刚签发的合成链接前依次打开三个独立、无登录、无缓存的 Chromium 上下文，任一次失败即停止。
+375×812、CDP 延迟 400ms、上下行各 50,000 B/s。CLAIMS_ENTRY 记录从导航到英文核验表单可编辑、
+验证组件已挂载可用的 readyMs，再记录切到中文后的 switchMs 和等待状态。时间包含运行机器的实际线路。
+必须读到预期的链接状态，期间不得请求 database-sdk 分包或写申报接口。不会点击验证或提交申报。

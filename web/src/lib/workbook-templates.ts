@@ -1,6 +1,7 @@
 import { workbookRead } from "./i18n/workbook-read";
 import { editorRuntime } from "./i18n/editor-runtime";
 import { storedColumnToDTO, type StoredGridFieldDef } from "@surreal-ck/shared/field-schema";
+import { CALENDAR_DATE_FORMAT, DEFAULT_DATE_FORMAT } from "@surreal-ck/shared/date-format";
 import type {
   GridColumnDef,
   RecordIdString,
@@ -186,10 +187,22 @@ export function templateSheetKeyForInstance(
   return index >= 0 ? template.sheets[index]?.key : undefined;
 }
 
+/** 模板实例化时才填新增列语义，不更新模板记录或已有实体表。 */
+function columnForNewTemplate(template: WorkbookTemplate, stored: StoredGridFieldDef): GridColumnDef {
+  const column = storedColumnToDTO(stored);
+  if (column.fieldType !== "date" || column.dateFormat) return column;
+  return {
+    ...column,
+    // 内置债权模板该列由现有申报同步写入完整 submitted_at，不能丢弃时间。
+    dateFormat: template.key === "bankruptcy-claims" && column.key === "declared_date"
+      ? DEFAULT_DATE_FORMAT : CALENDAR_DATE_FORMAT,
+  };
+}
+
 /** 模板列定义（stored snake_case）→ 建实体表用的 {@link GridColumnDef}（camelCase）。 */
 export function templateColumnDefs(template: WorkbookTemplate): GridColumnDef[] {
   const storedDefs = template.sheets[0]?.columnDefs ?? template.columnDefs;
-  return storedDefs.map(storedColumnToDTO);
+  return storedDefs.map((column) => columnForNewTemplate(template, column));
 }
 
 /** 把模板包的全部数据表转为工作簿实例化输入。 */
@@ -198,7 +211,7 @@ export function templateSheetsForCreate(template: WorkbookTemplate): TemplateShe
     key: sheet.key,
     label: sheet.label,
     columns: sheet.columnDefs.map((column) => ({
-      ...storedColumnToDTO(column),
+      ...columnForNewTemplate(template, column),
       referenceSheetKey: column.reference_sheet_key,
     })),
     ...(sheet.sampleRecords ? { sampleRecords: sheet.sampleRecords.map((sample) => ({

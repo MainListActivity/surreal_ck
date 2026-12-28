@@ -2,11 +2,6 @@
 pub mod icons;
 pub mod meeting;
 
-/// 左侧图标导航的总宽度。
-pub const RAIL_WIDTH: f32 = 72.0;
-/// 导航项尺寸：图标在上、短标签在下。
-pub const RAIL_NAV: f32 = 58.0;
-pub const RAIL_BRAND: f32 = 40.0;
 /// 消息页会话栏宽度，其余空间给聊天内容。
 pub const SESSION_COLUMN: f32 = 300.0;
 /// 设置、通讯录、会议等内容页的最大宽度，避免长行。
@@ -37,7 +32,12 @@ pub fn action(
         .rounded(px(8.0))
         .bg(move || theme().primary)
         .hover(|s| s.opacity(0.9))
-        .active(|s| s.opacity(0.65))
+        .active(|s| {
+            s.opacity(0.85)
+                .scale(if reduce_motion() { 1. } else { 0.975 })
+        })
+        .transition()
+        .duration(|| crate::motion::duration(150.))
         // 禁用态换成中性底与中性字：半透明金色像「加载中」或「坏了」，
         // 墨黑字在暗色中性底上又看不见，所以文字颜色随禁用状态切换。
         .disabled_style(|s| s.bg(theme().muted))
@@ -78,10 +78,9 @@ pub fn search_field(value: Signal<String>, placeholder: &'static str) -> impl In
         .items_center()
         .gap_2()
         .px_3()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().card)
+        .h(px(39.))
+        .rounded(px(11.))
+        .bg(move || theme().muted)
         .child(Icon::Search.view(MUTED, 16.0))
         .child(
             input()
@@ -95,42 +94,109 @@ pub fn search_field(value: Signal<String>, placeholder: &'static str) -> impl In
         )
 }
 
-/// 手写桌面入口没有NSH打包器的asset_base，内嵌同一原始SVG以免品牌图消失。
-/// 由原生SVG图像解码器渲染，不使用WebView或网络资源。
-/// 预览入口改用 brand_mark；正式更新门闩仍使用此函数。
-#[cfg_attr(manual_update_preview, allow(dead_code))]
-pub fn brand() -> ImageSrc {
-    ImageSrc::svg_markup(include_str!("../../assets/brand.svg"))
-}
-
-/// 品牌标：与 brand.svg 相同的 Logo.svelte 几何，提高内禀尺寸以免缩小平铺发糊。
 pub fn brand_mark(size: f32) -> impl IntoElement {
-    let markup = include_str!("../../assets/brand.svg")
-        .replace(r#"width="64" height="64""#, r#"width="256" height="256""#);
-    view()
-        .w(px(size))
-        .h(px(size))
-        .rounded(px((size * 15.0 / 64.0).round()))
-        .overflow_hidden()
-        .child(image(ImageSrc::svg_markup(&markup)).w(px(size)).h(px(size)))
+    crate::motion::cat(size)
 }
 
-/// 消息输入框：回车即提交，保证仅用键盘即可发送。
+/// Direct and workspace chats share one editor. Both keyboard and button
+/// submissions use the same live-session checks.
 pub fn composer(
-    value: Signal<String>,
-    placeholder: &'static str,
-    submit: impl Fn() + 'static,
+    value: impl Fn() -> String + 'static,
+    change: impl Fn(&str) + 'static,
+    disabled: impl Fn() -> bool + 'static,
+    send: impl Fn() + 'static,
 ) -> impl IntoElement {
-    input()
-        .value(move || value.get())
-        .on_change(move |s: &str| value.set(s.to_owned()))
-        .on_submit(move |_: &str| submit())
-        .placeholder(placeholder)
-        .flex_1()
-        .px_2()
-        .py_2()
-        .text_color(move || theme().foreground)
-        .text_size(px(15.0))
+    let expanded = signal(false);
+    let amount = signal(0f32);
+    let generation = signal(0u64);
+    let disabled = Rc::new(disabled);
+    let gate = disabled.clone();
+    let submit = Rc::new(move || {
+        if !gate() {
+            send()
+        }
+    });
+    let enter = submit.clone();
+    view()
+        .p_3()
+        .gap_2()
+        .rounded(px(18.))
+        .border_1()
+        .border_color(move || theme().input)
+        .bg(move || theme().card)
+        .shadow_sm()
+        .child(
+            view()
+                .flex_row()
+                .h(move || {
+                    let h = window().height.0;
+                    let small = (h * 0.065).clamp(46., 78.);
+                    px(small + (h * 0.35 - small) * amount.get())
+                })
+                .child(
+                    input()
+                        .multiline(true)
+                        .submit_behavior(SubmitBehavior::Submit)
+                        .value(value)
+                        .on_change(change)
+                        .on_submit(move |_: &str| enter())
+                        .placeholder(crate::first_screen::COMPOSER_PLACEHOLDER)
+                        .flex_1()
+                        .text_color(move || theme().foreground)
+                        .text_size(px(15.)),
+                )
+                .child(
+                    button()
+                        .accessibility_label("切换输入框大小")
+                        .self_start()
+                        .p_1()
+                        .on_press(move || {
+                            expanded.update(|v| *v = !*v);
+                            generation.update(|id| *id += 1);
+                            let id = generation.get_untracked();
+                            let from = amount.get_untracked();
+                            let to = if expanded.get_untracked() { 1. } else { 0. };
+                            crate::motion::tween(260., move |t| {
+                                if id != generation.get_untracked() {
+                                    return false;
+                                }
+                                amount.set(from + (to - from) * t * t * (3. - 2. * t));
+                                true
+                            });
+                        })
+                        .child(
+                            image(ImageSrc::svg_markup(include_str!(
+                                "../../preview/assets/maximize-2.svg"
+                            )))
+                            .w(px(20.))
+                            .h(px(20.)),
+                        ),
+                ),
+        )
+        .child(
+            view().flex_row().justify_end().child(
+                button()
+                    .accessibility_label(crate::first_screen::SEND_LABEL)
+                    .disabled(move || disabled())
+                    .on_press(move || submit())
+                    .h(px(37.))
+                    .px_4()
+                    .rounded(px(11.))
+                    .items_center()
+                    .justify_center()
+                    .bg(move || theme().primary)
+                    .disabled_style(|s| s.opacity(0.5))
+                    .hover(|s| s.opacity(0.9))
+                    .active(|s| s.scale(if reduce_motion() { 1. } else { 0.975 }))
+                    .transition()
+                    .duration(|| crate::motion::duration(150.))
+                    .child(
+                        text("发送")
+                            .text_size(px(14.))
+                            .text_color(move || theme().primary_foreground),
+                    ),
+            ),
+        )
 }
 
 /// 次要说明文字。
@@ -214,55 +280,6 @@ pub fn radio(
         )
 }
 
-/// 导航项：线框图标在上、短标签在下；选中为金色圆角块。
-/// 可访问名称即标签文字，桌面侧栏与窄屏底栏共用。
-pub fn nav_item(
-    label: &'static str,
-    icon: Icon,
-    selected: impl Fn() -> bool + Copy + 'static,
-    press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .accessibility_label(label)
-        .on_press(press)
-        .w(px(RAIL_NAV))
-        .py_2()
-        .gap_1()
-        .items_center()
-        .justify_center()
-        .rounded(px(12.0))
-        // 不设 .selected()：平台层会为 a11y selected 状态绘制系统选中色块
-        // （GTK/macos 均把 :selected 渲染成深色系统色，压住元素自定义 bg），
-        // 选中态完全由显式样式表达——金色圆角块 + 深色图标与文字。
-        .bg(move || {
-            if selected() {
-                theme().primary
-            } else {
-                rgba(0x00000000).to_hsla().into()
-            }
-        })
-        .hover(|s| s.opacity(0.85))
-        .active(|s| s.opacity(0.65))
-        .child(
-            image(move || icon.src(if selected() { INK } else { MUTED }))
-                .w(px(22.0))
-                .h(px(22.0)),
-        )
-        .child(
-            text(label)
-                .text_size(px(11.0))
-                .text_color(move || nav_label(selected())),
-        )
-}
-
-fn nav_label(selected: bool) -> AdaptiveColor {
-    if selected {
-        theme().primary_foreground
-    } else {
-        theme().muted_foreground
-    }
-}
-
 fn emphasis(on: bool) -> AdaptiveColor {
     if on {
         theme().foreground
@@ -323,7 +340,12 @@ pub fn secondary(
         .border_color(move || theme().input)
         .bg(move || theme().card)
         .hover(|s| s.bg(theme().muted))
-        .active(|s| s.opacity(0.65))
+        .active(|s| {
+            s.opacity(0.85)
+                .scale(if reduce_motion() { 1. } else { 0.975 })
+        })
+        .transition()
+        .duration(|| crate::motion::duration(150.))
         .disabled_style(|s| s.bg(theme().muted).opacity(0.55))
         .child(
             text(label)
@@ -348,41 +370,18 @@ pub fn danger(
         .border_1()
         .border_color(move || theme().destructive)
         .hover(|s| s.opacity(0.85))
-        .active(|s| s.opacity(0.65))
+        .active(|s| {
+            s.opacity(0.85)
+                .scale(if reduce_motion() { 1. } else { 0.975 })
+        })
+        .transition()
+        .duration(|| crate::motion::duration(150.))
         .disabled_style(|s| s.opacity(0.4))
         .child(
             text(label)
                 .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().destructive),
-        )
-}
-
-/// 金色发送按钮，可访问名称保持「发送消息」。
-pub fn send_control(
-    label: &'static str,
-    disabled: impl Fn() -> bool + 'static,
-    press: impl Fn() + 'static,
-) -> impl IntoElement {
-    let disabled = Rc::new(disabled);
-    let gate = disabled.clone();
-    button()
-        .accessibility_label(label)
-        .disabled(move || gate())
-        .on_press(press)
-        .w(px(40.0))
-        .h(px(36.0))
-        .items_center()
-        .justify_center()
-        .rounded(px(8.0))
-        .bg(move || theme().primary)
-        .hover(|s| s.opacity(0.9))
-        .active(|s| s.opacity(0.65))
-        .disabled_style(|s| s.bg(theme().muted))
-        .child(
-            image(move || Icon::Send.src(if disabled() { MUTED } else { INK }))
-                .w(px(18.0))
-                .h(px(18.0)),
         )
 }
 
@@ -417,7 +416,7 @@ pub fn card() -> View {
     view()
         .gap_3()
         .p_4()
-        .rounded(px(12.0))
+        .rounded(px(18.0))
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().card)
@@ -451,11 +450,11 @@ pub fn entry_card(
 ) -> View {
     view()
         .flex_1()
-        .min_w(px(240.0))
+        .min_w(px(220.0))
         .flex_row()
         .gap_3()
         .p_4()
-        .rounded(px(12.0))
+        .rounded(px(18.0))
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().card)

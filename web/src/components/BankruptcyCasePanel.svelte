@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import { withBeijingZone } from "../lib/beijing-time-display";
   import { claimLabels, localizedClaimIdentityHint } from "../lib/i18n/claim-labels";
   import { localeTag } from "../lib/i18n/locale";
   import { bankruptcyCaseCatalog } from "../lib/i18n/bankruptcy-case";
@@ -271,8 +272,8 @@
                 <h4>{recordCopy.heldMeetings}</h4>
                 <ul>
                   {#each snapshot.meetings_summary as meeting}
-                    <li>{meeting.title} {recordCopy.planned} {formatBeijingTime(meeting.scheduled_at)} · {meeting.status === "closed" ? recordCopy.closed : recordCopy.notClosed}
-                      {meeting.ended_at ? `${recordCopy.ended}${formatBeijingTime(meeting.ended_at)}` : ""}</li>
+                    <li>{meeting.title} {recordCopy.planned} {withBeijingZone(formatBeijingTime(meeting.scheduled_at))} · {meeting.status === "closed" ? recordCopy.closed : recordCopy.notClosed}
+                      {meeting.ended_at ? `${recordCopy.ended}${withBeijingZone(formatBeijingTime(meeting.ended_at))}` : ""}</li>
                   {:else}<li>{recordCopy.noMeetings}</li>{/each}
                 </ul>
               </div>

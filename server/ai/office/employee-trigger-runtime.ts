@@ -1,3 +1,4 @@
+import { isWorkbookWriteArchived, WORKBOOK_WRITE_ARCHIVED, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { StringRecordId } from "surrealdb";
 import type { EmployeeEffects } from "./employee-effects";
 import {
@@ -400,6 +401,7 @@ type TriggerRow = {
 };
 
 function errorMessage(cause: unknown): string {
+  if (isWorkbookWriteArchived(cause)) return WORKBOOK_WRITE_ARCHIVED;
   const message = cause instanceof Error ? cause.message : String(cause);
   return message.slice(0, 500);
 }
@@ -410,6 +412,8 @@ function errorMessage(cause: unknown): string {
  * 原始信息只进服务端日志。会话层失效统一归为 "employee-session-closed"。
  */
 const KNOWN_DELIVERY_ERROR_CODES = new Set([
+  WORKBOOK_WRITE_ARCHIVED,
+  WORKBOOK_WRITE_UNCONFIRMED,
   "employee-session-blocked",
   "employee-session-closed",
   "employee-session-unavailable",
@@ -434,6 +438,7 @@ const KNOWN_DELIVERY_ERROR_PREFIXES = [
 ];
 
 export function normalizeDeliveryError(message: string): string {
+  if (isWorkbookWriteArchived(message)) return WORKBOOK_WRITE_ARCHIVED;
   if (KNOWN_DELIVERY_ERROR_CODES.has(message)) return message;
   if (KNOWN_DELIVERY_ERROR_PREFIXES.some((prefix) => message.startsWith(prefix))) return message;
   console.warn("[employee-trigger] delivery error normalized", { message });

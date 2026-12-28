@@ -162,6 +162,35 @@ stop-old 只在旧色连续 8 秒满足以下条件时停机：`draining=true`�
 从没有返回全部六项的版本换走时，自动停旧一定会被拒绝，这是预期行为：必须由维护者人工
 核对后停机，再手工完成 stop-old 剩余的步骤（只让接流色自启、接流色恢复 `sole-writer true`）。
 
+### 旧色没有返回维护任务计数时的人工核对
+
+只在 stop-old 因缺字段拒绝时使用；返回全部六项的版本直接用 stop-old。
+
+1. **先核对主机实际的任务间隔**，不要按默认值判断：
+
+   ```bash
+   sudo podman inspect surrealdb-<旧色> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep _INTERVAL=
+   # 生产的索引压缩、断点索引恢复、变更日志清理是 300s（引擎默认为 5s、30s、30s）
+   ```
+
+2. 其余各项（排空、连接、待发送字节、索引就绪、会议）先过，最后跑：
+
+   ```bash
+   sudo python3 -I scripts/ops/sck-old-db-idle-check.py <旧色端口>
+   # 索引压缩间隔不是 300s 时加 COMPACTION_INTERVAL=<秒>（sudo 后面写：sudo COMPACTION_INTERVAL=5 python3 …）
+   ```
+
+   它会等索引压缩刚做完一次，再报「空闲」和可停机的秒数，一般 6 分钟内。退出码 1 是仍在忙，2 是无法确认，都不能停。
+   库多时，任务每次只翻一页目录，「做到上限仍有剩余」是常态；判据是翻完一整圈且没有实际迁移，不是剩余次数为 0。
+
+3. 在它给出的秒数内正常停止旧色（`systemctl stop`），**不要 `kill -9`**。预期几秒内退出，退出码 0。
+
+4. 停后到新色 `/metrics` 核对任务已接手：`surrealdb_task_pass_total{lease="held",outcome="success"}` 从 0 变为正数。
+   没有主动交出租约的命令，靠租约过期（间隔的 2 倍），加新色下一次检查（1 个间隔）：
+   - `index_compaction`、`resume_index_builds`、`changefeed_gc`：间隔 300s 时最长约 15 分钟；
+   - `reclaim_tombstones` 约 3 分钟，`live_query_gc` 约 90 秒，其余约 30 秒。
+   空档只会让索引压缩晚一点做，不影响查询结果，也不必等它们全部接手才恢复 `sole-writer true`。超过 20 分钟仍没有接手，按异常排查。
+
 ## 第 6 段：切换后核对
 
 ```bash

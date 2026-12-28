@@ -2,12 +2,13 @@ import { getWebRuntimeConfig } from "../runtime-config";
 import type { WebHostedProfile } from "@surreal-ck/shared/web-runtime-config";
 import { runLoginAttempt } from "./login-loop";
 import { sanitizeReturnTo } from "./auth-embed-protocol";
-import { ErrorResponse, ErrorTimeout, OidcClient, UserManager, WebStorageStateStore } from "oidc-client-ts";
+import { ErrorResponse, ErrorTimeout, UserManager, WebStorageStateStore } from "oidc-client-ts";
 import type { SigninRedirectArgs, SigninSilentArgs, SignoutRedirectArgs, User, UserManagerSettings } from "oidc-client-ts";
 import { get } from "svelte/store";
 import { silentRenewal, type SilentRenewalOutcome } from "./silent-renew";
 import { requestSignal, retryDelay } from "./renewal-http";
 import { locale, localeTag } from "./i18n/locale";
+import { browserTabSession, type BrowserTabSession } from "./browser-tab-session";
 
 export type AuthSession = {
   accessToken: string;
@@ -15,17 +16,20 @@ export type AuthSession = {
 };
 
 type AuthLoginOptions = {
+  activation?: string;
   force?: boolean;
   bypassLocalSession?: boolean;
   preferCkInteractiveEndpoint?: boolean;
+  /** Only an explicit click on the other-tab signed-out screen may continue. */
+  explicitAfterRemoteEnd?: boolean;
 };
 
 type AuthClientOptions = {
   storage?: Storage;
+  tabSession?: BrowserTabSession;
   now?: () => Date;
   userManager?: AuthUserManager;
   interactiveRedirectManager?: () => Pick<AuthUserManager, "signinRedirect"> | undefined;
-  oidcClient?: Pick<OidcClient, "createSigninRequest">;
   currentPath?: () => string;
   navigate?: (url: string) => void;
   /** 静默续期执行器（默认生产手写 iframe 实现；测试注入替身）。
@@ -76,15 +80,13 @@ export type AuthClient = {
   storeAccessToken(accessToken: string, expiresIn?: number | null): string | null;
   logout(): Promise<void>;
   switchAccount(): Promise<void>;
-  prepareAccountSwitch(): Promise<void>;
-  createAccountSwitchUrl(): Promise<string>;
   requireAuthenticatedRoute(path?: string): boolean;
   login(returnTo?: string, options?: AuthLoginOptions): Promise<void>;
 };
 
 export type AuthCallbackResult =
   | { ok: true; returnTo: string }
-  | { ok: false; error: string; temporarilyUnavailable?: true };
+  | { ok: false; error: string; activationRetry?: string; temporarilyUnavailable?: true };
 
 type AuthUser = {
   access_token?: string;
@@ -119,7 +121,6 @@ const EXP_KEY = "oidc.exp";
 const LEGACY_ID_TOKEN_KEY = "oidc.id_token";
 const LEGACY_CLAIMS_KEY = "oidc.claims";
 const SIGNED_OUT_URL = "/auth/login?signedOut=1";
-const SWITCH_ACCOUNT_URL = "/auth/login?switchAccount=1";
 const REFRESH_SKEW_MS = 5 * 60 * 1000;
 
 /** 生产默认静默续期执行器：手写 iframe 严格绑定实现（lib/silent-renew.ts）。 */
@@ -396,6 +397,37 @@ function runSessionPreservers(): void {
   }
 }
 
+export function hostedLogoutEndpoint(hosted: WebHostedProfile | undefined, origin: string): string | undefined {
+  if (!hosted || hosted.appOrigin !== origin) return undefined;
+  const url = new URL(hosted.interactiveOidc.authorizeUrl);
+  if (url.protocol !== "https:" || !/^\/api\/t\/[^/]+\/authorize$/.test(url.pathname)) return undefined;
+  return new URL("logout", url).href;
+}
+
+function endHostedSession(): boolean {
+  if (typeof window === "undefined") return false;
+  const endpoint = hostedLogoutEndpoint(getWebRuntimeConfig()?.hosted, browserOrigin());
+  if (!endpoint) return false;
+  // Top-level same-site POST carries the IdP's host-only cookie. No tokens in URLs.
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = endpoint;
+  document.body.append(form);
+  form.submit();
+  return true;
+}
+
+async function matchesActivation(user: AuthUser): Promise<boolean> {
+  if (!user.state || typeof user.state !== "object" || !("activation" in user.state)) return true;
+  const check = user.state.activation;
+  const subject = parseUserFromToken(user.access_token)?.subject;
+  if (!subject || typeof check !== "string" || !/^[a-f0-9-]{36}\.[A-Za-z0-9_-]{43}$/.test(check)) return false;
+  const input = new TextEncoder().encode(check.slice(0, 36) + ":" + subject);
+  const digest = await crypto.subtle.digest("SHA-256", input);
+  return check.slice(37) === btoa(String.fromCharCode(...new Uint8Array(digest)))
+    .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
 function returnToFromState(state: unknown): string {
   if (!state || typeof state !== "object") return "/";
   const returnTo = (state as { returnTo?: unknown }).returnTo;
@@ -495,9 +527,43 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
     await userManager?.removeUser?.().catch(() => {});
   }
 
-  async function prepareAccountSwitch(): Promise<void> {
+  function explicitSessionEnd(): boolean {
+    const alreadyRemote = options.tabSession?.check();
     endLocalSession();
+    if (!alreadyRemote) options.tabSession?.endHere();
+    return !alreadyRemote;
+  }
+
+  options.tabSession?.subscribe(() => {
+    runSessionPreservers();
+    endLocalSession();
+    void removeOidcUser();
+  });
+
+  async function prepareActivationLogin(): Promise<void> {
+    explicitSessionEnd();
     await removeOidcUser();
+  }
+
+  async function terminateSession(): Promise<void> {
+    const initiate = explicitSessionEnd();
+    const user = initiate ? await userManager?.getUser?.().catch(() => null) : null;
+    await removeOidcUser();
+    // Receiving tabs already retire locally. Only the initiating action
+    // requests the normal provider termination and navigation.
+    if (initiate) {
+      try {
+        if (!options.userManager && endHostedSession()) return;
+        if (userManager?.signoutRedirect) {
+          await userManager.signoutRedirect(user?.id_token ? { id_token_hint: user.id_token } : undefined);
+          return;
+        }
+      } catch {
+        // An unconfigured provider can only end the local session. The
+        // explicit sign-in screen does not silently resume an old login.
+      }
+    }
+    navigate(SIGNED_OUT_URL);
   }
 
   function redirectToLogin(): void {
@@ -505,12 +571,13 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
   }
 
   function isCurrentAuthenticated(): boolean {
+    if (options.tabSession?.check()) return false;
     const session = readStoredSession(storage);
     return Boolean(session && session.expiresAt * 1000 > now().getTime());
   }
 
   async function refreshOnce(token: string, expiresAt: number, epoch: number, signal: AbortSignal): Promise<string | null> {
-    const same = () => !signal.aborted && !sessionEnding && epoch === renewalEpoch && storage?.getItem(ACCESS_TOKEN_KEY) === token;
+    const same = () => !options.tabSession?.check() && !signal.aborted && !sessionEnding && epoch === renewalEpoch && storage?.getItem(ACCESS_TOKEN_KEY) === token;
     const keep = async () => {
       if (!same()) return null;
       if (expiresAt > now().getTime()) return token;
@@ -570,9 +637,11 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
   }
   return {
     getToken() {
+      if (options.tabSession?.check()) return null;
       return storage?.getItem(ACCESS_TOKEN_KEY) ?? null;
     },
     getSession() {
+      if (options.tabSession?.check()) return null;
       return readStoredSession(storage);
     },
     async getUserClaims(token) {
@@ -613,8 +682,29 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         return { ok: false, error: "OIDC client is not configured" };
       }
 
+      const endedElsewhere = () => ({ ok: false as const, error: "session_ended_elsewhere" });
+      const callbackRevision = options.tabSession?.captureCallback();
+      if (callbackRevision === null) return endedElsewhere();
+      const currentCallback = () => callbackRevision === undefined || options.tabSession?.callbackCurrent(callbackRevision) === true;
+      async function discardedCallback() {
+        // A genuinely retired tab may have received an SDK user late. Never
+        // clear a newer login on the same tab because an older task returned.
+        if (options.tabSession?.check()) await removeOidcUser();
+        return endedElsewhere();
+      }
       try {
         const user = (await userManager.signinRedirectCallback(currentUrl)) as User;
+        if (!currentCallback()) return discardedCallback();
+        const activationMatches = await matchesActivation(user);
+        if (!currentCallback()) return discardedCallback();
+        if (!activationMatches) {
+          endLocalSession();
+          await removeOidcUser();
+          const activationRetry = user.state && typeof user.state === "object" && "activation" in user.state
+            && typeof user.state.activation === "string" ? user.state.activation : undefined;
+          return { ok: false, error: "activation_account_mismatch", activationRetry };
+        }
+        if (callbackRevision !== undefined && !options.tabSession?.commitLogin(callbackRevision)) return discardedCallback();
         const accessToken = persistUser(storage, user, now);
         if (!accessToken) {
           const problem = sessionProblem(user, now);
@@ -624,8 +714,12 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
           };
         }
 
+        if (callbackRevision !== undefined && !options.tabSession?.finishLogin(callbackRevision)) return discardedCallback();
+        if (options.tabSession?.check()) return discardedCallback();
+        sessionEnding = false;
         return { ok: true, returnTo: returnToFromState(user.state) };
       } catch (error) {
+        if (!currentCallback()) return discardedCallback();
         clearStoredSession(storage);
         return {
           ok: false,
@@ -635,6 +729,7 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       }
     },
     async refresh({ force = false } = {}) {
+      if (options.tabSession?.check()) return null;
       const token = storage?.getItem(ACCESS_TOKEN_KEY) ?? null;
       const exp = Number(storage?.getItem(EXP_KEY));
       if (!token || !Number.isFinite(exp)) return null;
@@ -652,49 +747,29 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       finally { activeRenewals.delete(controller); if (pending?.promise === promise) pending = undefined; }
     },
     storeAccessToken(accessToken, expiresIn) {
-      if (sessionEnding) return null;
+      if (sessionEnding || options.tabSession?.check()) return null;
       invalidateRenewal();
       return persistAccessToken(storage, accessToken, now, expiresIn);
     },
-    async logout() {
-      endLocalSession();
-      const user = await userManager?.getUser?.().catch(() => null);
-      await removeOidcUser();
-      try {
-        if (userManager?.signoutRedirect) {
-          await userManager.signoutRedirect(user?.id_token ? { id_token_hint: user.id_token } : undefined);
-          return;
-        }
-      } catch {
-        // ma_hono 未发布 end_session_endpoint，本地会话已清理。
-      }
-      navigate(SIGNED_OUT_URL);
-    },
-    prepareAccountSwitch,
-    async switchAccount() {
-      await prepareAccountSwitch();
-      navigate(SWITCH_ACCOUNT_URL);
-    },
-    async createAccountSwitchUrl() {
-      const oidcClient = options.oidcClient ?? (userManager instanceof UserManager
-        ? new OidcClient(userManager.settings, userManager.metadataService)
-        : undefined);
-      if (!oidcClient) throw new Error("OIDC client is not configured");
-      // ma_hono 会复用 IdP cookie。账号切换页把授权请求放进隔离的登录窗口。
-      const request = await oidcClient.createSigninRequest({
-        request_type: "si:r",
-        prompt: "login",
-        ui_locales: localeTag(get(locale)),
-        state: { returnTo: "/" },
-      });
-      return request.url;
-    },
+    logout: terminateSession,
+    switchAccount: terminateSession,
     requireAuthenticatedRoute(path = currentPath()) {
+      if (options.tabSession?.check()) return false;
       if (isAuthRoute(path) || isCurrentAuthenticated()) return true;
       navigate(loginUrl(path));
       return false;
     },
-    async login(returnTo = currentPath(), { force, bypassLocalSession, preferCkInteractiveEndpoint } = {}) {
+    async login(returnTo = currentPath(), { force, bypassLocalSession, preferCkInteractiveEndpoint, activation, explicitAfterRemoteEnd } = {}) {
+      const deliberate = explicitAfterRemoteEnd === true || activation !== undefined;
+      if (options.tabSession?.check() && !deliberate) throw new Error("session_ended_elsewhere");
+      if (options.tabSession?.requiresExplicitLogin()) {
+        if (!deliberate) throw new Error("explicit_signin_required");
+        force = true;
+      }
+      if (activation !== undefined) {
+        await prepareActivationLogin();
+        force = true;
+      }
       const dest = sanitizeReturnTo(returnTo);
       if (!force && !bypassLocalSession && isCurrentAuthenticated()) {
         navigate(dest);
@@ -704,12 +779,13 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         ? (interactiveRedirectManager?.() ?? userManager)
         : userManager;
       if (!redirectManager?.signinRedirect) throw new Error("OIDC client is not configured");
-      await redirectManager.signinRedirect({ state: { returnTo: dest }, ui_locales: localeTag(get(locale)), ...(force && { prompt: "login" }) });
+      if (options.tabSession && !options.tabSession.beginLogin(deliberate)) throw new Error("session_ended_elsewhere");
+      await redirectManager.signinRedirect({ state: { returnTo: dest, ...(activation !== undefined && { activation }) }, ui_locales: localeTag(get(locale)), ...(force && { prompt: "login" }) });
     },
   };
 }
 
-const defaultAuth = createAuthClient();
+const defaultAuth = createAuthClient({ tabSession: browserTabSession });
 
 export function getToken(): string | null {
   return defaultAuth.getToken();
@@ -745,16 +821,8 @@ export function logout(): Promise<void> {
   return defaultAuth.logout();
 }
 
-export function prepareAccountSwitch(): Promise<void> {
-  return defaultAuth.prepareAccountSwitch();
-}
-
 export function switchAccount(): Promise<void> {
   return defaultAuth.switchAccount();
-}
-
-export function createAccountSwitchUrl(): Promise<string> {
-  return defaultAuth.createAccountSwitchUrl();
 }
 
 export function requireAuthenticatedRoute(path?: string): boolean {

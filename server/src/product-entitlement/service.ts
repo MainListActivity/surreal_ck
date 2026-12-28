@@ -27,6 +27,9 @@ export class ProductEntitlementError extends Error {
   }
 }
 
+/** 只有本次未获得唯一发布记录时使用；调用方确认整笔回滚后才能重试。 */
+export class ProductPublicationRace extends Error {}
+
 export type ProductActor = { subject: string; capabilities: readonly string[] };
 
 export type WorkspaceRef = { id: string; slug: string };
@@ -55,6 +58,8 @@ export type GrantFactRow = ContentGrantFact & {
 };
 
 export interface ProductEntitlementStore {
+  /** 发布的读取、模板/版本、当前指针与审计由同一个事务提交。 */
+  withPublicationTransaction<T>(run: (store: ProductEntitlementStore) => Promise<T>): Promise<T>;
   workspaceBySlug(slug: string): Promise<WorkspaceRef | null>;
   workspaceById(id: string): Promise<WorkspaceRuntimeRef | null>;
   membership(subject: string, workspaceId: string): Promise<"admin" | "participant" | null>;
@@ -170,45 +175,43 @@ export class ProductEntitlementService {
     assertActions(input.actions);
     assertActions(input.aiActions);
     const requestDigest = digestOf(input);
-    const prior = await this.store.auditByKey(actor.subject, input.idempotencyKey);
-    if (prior) {
-      if (prior.requestDigest !== requestDigest || !prior.productPlanRevisionId) throw new ProductEntitlementError("conflict", "幂等键已用于其他请求");
-      return { productPlanRevisionId: prior.productPlanRevisionId };
-    }
-    if (!(await this.store.resourceTemplateExists(input.resourceTemplateId))) {
-      throw new ProductEntitlementError("invalid_request", "资源模板不存在");
-    }
-    const planId = await this.store.upsertPlan(input.planKey, input.displayName);
-    const existing = await this.store.productRevisionId(planId, input.revision);
-    if (existing) {
-      const current = await this.store.productRevision(existing);
-      if (!current || !sameRevisionContent(current, input)) {
-        throw new ProductEntitlementError("conflict", "产品版本已存在且内容不一致，请发布新的版本号");
+    // 所有持久化步骤（含幂等记录）在一个事务中。相同键的竞争者必须先回滚，
+    // 从新的快照核验已提交的发布回执，而不是把局部发布当作重放完成。
+    return await this.store.withPublicationTransaction(async store => {
+      const prior = await store.auditByKey(actor.subject, input.idempotencyKey);
+      if (prior) {
+        if (prior.requestDigest !== requestDigest || !prior.productPlanRevisionId) {
+          throw new ProductEntitlementError("conflict", "幂等键已用于其他请求");
+        }
+        return { productPlanRevisionId: prior.productPlanRevisionId };
       }
-      return await this.finishPublish(actor, input.reason, input.idempotencyKey, requestDigest, planId, existing);
-    }
-    const collections = [];
-    for (const collection of input.collections) collections.push(await this.store.upsertCollection(collection.key, collection.label));
-    const created = await this.store.insertProductRevision({
-      planId,
-      revision: input.revision,
-      resourceTemplateId: input.resourceTemplateId,
-      contentTemplateId: await this.store.insertContentTemplate(actor.subject, collections, input.actions),
-      aiTemplateId: await this.store.insertAiTemplate(actor.subject, input.aiActions),
-      featureTemplateId: await this.store.insertFeatureTemplate(actor.subject, input.features),
-      actor: actor.subject,
-      correlationId: input.idempotencyKey,
+      if (!(await store.resourceTemplateExists(input.resourceTemplateId))) {
+        throw new ProductEntitlementError("invalid_request", "资源模板不存在");
+      }
+      const planId = await store.upsertPlan(input.planKey, input.displayName);
+      const existing = await store.productRevisionId(planId, input.revision);
+      if (existing) {
+        const current = await store.productRevision(existing);
+        if (!current || !sameRevisionContent(current, input)) {
+          throw new ProductEntitlementError("conflict", "产品版本已存在且内容不一致，请发布新的版本号");
+        }
+        return await this.finishPublish(store, actor, input.reason, input.idempotencyKey, requestDigest, planId, existing);
+      }
+      const collections = [];
+      for (const collection of input.collections) collections.push(await store.upsertCollection(collection.key, collection.label));
+      const created = await store.insertProductRevision({
+        planId,
+        revision: input.revision,
+        resourceTemplateId: input.resourceTemplateId,
+        contentTemplateId: await store.insertContentTemplate(actor.subject, collections, input.actions),
+        aiTemplateId: await store.insertAiTemplate(actor.subject, input.aiActions),
+        featureTemplateId: await store.insertFeatureTemplate(actor.subject, input.features),
+        actor: actor.subject,
+        correlationId: input.idempotencyKey,
+      });
+      if (!created) throw new ProductPublicationRace();
+      return await this.finishPublish(store, actor, input.reason, input.idempotencyKey, requestDigest, planId, created);
     });
-    if (!created) {
-      // 并发竞争：同号修订刚被并排请求写入；同样必须内容一致才认幂等。
-      const raced = await this.store.productRevisionId(planId, input.revision);
-      const current = raced ? await this.store.productRevision(raced) : null;
-      if (!raced || !current || !sameRevisionContent(current, input)) {
-        throw new ProductEntitlementError("conflict", "产品版本已存在且内容不一致，请发布新的版本号");
-      }
-      return await this.finishPublish(actor, input.reason, input.idempotencyKey, requestDigest, planId, raced);
-    }
-    return await this.finishPublish(actor, input.reason, input.idempotencyKey, requestDigest, planId, created);
   }
 
   async assign(actor: ProductActor, input: AssignProductEntitlement): Promise<ProductEntitlementView> {
@@ -314,6 +317,7 @@ export class ProductEntitlementService {
   }
 
   private async finishPublish(
+    store: ProductEntitlementStore,
     actor: ProductActor,
     reason: string,
     idempotencyKey: string,
@@ -321,18 +325,12 @@ export class ProductEntitlementService {
     planId: string,
     revisionId: string,
   ): Promise<{ productPlanRevisionId: string }> {
-    await this.store.setActiveRevision(planId, revisionId);
-    const audit = await this.store.insertAudit({
+    await store.setActiveRevision(planId, revisionId);
+    const audit = await store.insertAudit({
       actor: actor.subject, action: "publish", reason, idempotencyKey, requestDigest,
       entitlementId: null, productPlanRevisionId: revisionId, workspaceId: null,
     });
-    if (audit === "conflict") {
-      const prior = await this.store.auditByKey(actor.subject, idempotencyKey);
-      if (!prior || prior.requestDigest !== requestDigest || !prior.productPlanRevisionId) {
-        throw new ProductEntitlementError("conflict", "幂等键已用于其他请求");
-      }
-      return { productPlanRevisionId: prior.productPlanRevisionId };
-    }
+    if (audit === "conflict") throw new ProductPublicationRace();
     return { productPlanRevisionId: revisionId };
   }
 

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer } from "node:net";
 import { Surreal } from "surrealdb";
+import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { ensureSystemSchema } from "../db/system-schema";
 import { OpsFollowUpService } from "../ops-follow-up/service";
 import { SurrealOpsFollowUpStore } from "../ops-follow-up/store";
@@ -68,7 +69,8 @@ describe("ops autonomy Surreal store", () => {
     const root = sessions[0]!;
     const store = new SurrealOpsAutonomyStore(async (database) => await session(database), "main");
     const autonomy = new OpsAutonomyService(store);
-    const followUps = new OpsFollowUpService(new SurrealOpsFollowUpStore(async (database) => await session(database), "main"), undefined, autonomy);
+    const followUpStore = new SurrealOpsFollowUpStore(async (database) => await session(database), "main");
+    const followUps = new OpsFollowUpService(followUpStore, undefined, autonomy);
     const manager = { subject: "ops-human", kind: "human" as const, capabilities: ["activation.autonomy.read", "activation.autonomy.manage", "activation.followup.read", "activation.followup.write"] };
     const agent = { subject: "agent-ops", kind: "agent" as const, capabilities: ["activation.followup.read", "activation.followup.write"] };
     const policy = await autonomy.configure(manager, { agentSubject: "agent-ops", workspaceSlug: "team-a", actions: ["opportunity.read", "follow_up.create", "follow_up.read"], expectedVersion: null, idempotencyKey: "autonomy-create-001" });
@@ -76,14 +78,19 @@ describe("ops autonomy Surreal store", () => {
     const opportunity = (await followUps.listOpportunities(agent, {})).items[0]!;
     expect(opportunity.workspaceSlug).toBe("team-a");
     expect((await followUps.listOpportunities(agent, {})).items).toHaveLength(1);
+    const createInFlight = () => followUps.create(agent, { opportunityId: opportunity.opportunityId, dueCheckAt: null, idempotencyKey: "autonomy-inflight-001" });
     const [pauseResult, inFlight] = await Promise.allSettled([
       autonomy.changeStatus(manager, { policyId: policy.policyId, expectedVersion: 1, status: "paused", reason: "人工暂停", idempotencyKey: "autonomy-pause-001" }),
-      followUps.create(agent, { opportunityId: opportunity.opportunityId, dueCheckAt: null, idempotencyKey: "autonomy-inflight-001" }),
+      createInFlight(),
     ]);
     expect(pauseResult.status).toBe("fulfilled");
     const paused = (pauseResult as PromiseFulfilledResult<Awaited<ReturnType<typeof autonomy.changeStatus>>>).value;
     if (inFlight.status === "fulfilled") expect(inFlight.value.followUpId).toStartWith("activation_follow_up:");
-    else expect(inFlight.reason).toMatchObject({ code: "paused" });
+    else if (isAtomicConflict(inFlight.reason)) {
+      // 暂停已提交，竞争事务明确回滚。用原幂等键再请求一次，仍须拒绝且不能产生跟进。
+      await expect(createInFlight()).rejects.toMatchObject({ code: "paused" });
+      expect(await followUpStore.findIdempotent(agent.subject, "autonomy-inflight-001")).toBeNull();
+    } else expect(inFlight.reason).toMatchObject({ code: "paused" });
     await expect(followUps.create(agent, { opportunityId: opportunity.opportunityId, dueCheckAt: null, idempotencyKey: "autonomy-followup-001" })).rejects.toMatchObject({ code: "paused" });
     const resumed = await autonomy.changeStatus(manager, { policyId: policy.policyId, expectedVersion: paused.version, status: "active", reason: "恢复", idempotencyKey: "autonomy-resume-001" });
     await expect(followUps.create({ ...agent, capabilities: ["activation.followup.read"] }, { opportunityId: opportunity.opportunityId, dueCheckAt: null, idempotencyKey: "autonomy-followup-001" })).rejects.toMatchObject({ code: "capability_missing" });

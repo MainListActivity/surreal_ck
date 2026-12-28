@@ -7,7 +7,7 @@ test("案件办理按户展示已提交的债权申报，并按办案顺序渲�
   const home = readFileSync(new URL("./HomeScreen.svelte", import.meta.url), "utf8");
   const card = readFileSync(new URL("../components/CreditorCaseProgressCard.svelte", import.meta.url), "utf8");
   expect(home).toContain("copy.caseSummary(caseOverview.externalSubmitted, caseOverview.openRosterMeetingCount)");
-  expect(homeZh.caseSummary(3, 1)).toBe("已提交申报 3 户 · 开放中正式会议 1 场");
+  expect(homeZh.caseSummary(3, 1)).toBe("已提交申报 3 户 · 未关闭正式会议 1 场");
   expect(home).toContain('import("../features/case/HomeCaseSteps.svelte")');
   const homeSteps = readFileSync(new URL("../features/case/HomeCaseSteps.svelte", import.meta.url), "utf8");
   expect(homeSteps).toContain("caseWorkflowSteps(caseOverview, undefined, $caseWorkflowCatalog.messages)");

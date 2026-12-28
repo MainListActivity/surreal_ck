@@ -1,4 +1,6 @@
 <script lang="ts">
+  import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
+  import { productPlanLabel } from "../lib/quota/presentation";
   import { hostedProviderLink } from "../lib/provider-links";
   import type { Snippet } from "svelte";
   import TrialNotice from "../components/quota/TrialNotice.svelte";
@@ -14,7 +16,7 @@
   import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
   import type { WorkspaceWriteStatus } from "../lib/workspace-write-state";
 
-  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, directCheckout = "disabled", changeEntry, paymentPhase = "none", paymentOrder = "", onverifyPayment, onretry, onportal, writeStatus }: {
+  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, currentPlan = null, directCheckout = "disabled", resourceUsage, changeEntry, paymentPhase = "none", paymentOrder = "", onverifyPayment, onretry, onportal, writeStatus }: {
     workspaceName: string;
     slug?: string;
     trial?: TrialStatus | null;
@@ -30,7 +32,9 @@
     transcription?: Usage | null;
     aiCredits?: number | null;
     entitlementBase?: string | null;
+    currentPlan?: CustomerProductEntitlementView["baseSource"] | null;
     directCheckout?: "available" | "legacy-pending" | "disabled";
+    resourceUsage?: Snippet;
     changeEntry?: Snippet;
     paymentPhase?: CheckoutReturnPhase;
     paymentOrder?: string;
@@ -86,9 +90,15 @@
     </header>
 
     {#if trial && !hasPaymentReturn}
-      <TrialNotice {trial} language={languageTag.startsWith("zh") ? "zh" : "en"} admin={canManage} />
+      <TrialNotice {trial} language={languageTag.startsWith("zh") ? "zh" : "en"} admin={canManage} details={canManage && state.kind !== "forbidden"} />
     {:else if trialUnavailable && !hasPaymentReturn}
       <p class="card message" role="status">{quotaCopy.trialError}</p>
+    {/if}
+
+    {#if canManage && state.kind === "ready" && !waitingForPaymentReturn && currentPlan?.planName}
+      <section class="card summary" aria-label={copy.plan}>
+        <div><span>{copy.plan}</span><strong>{productPlanLabel(currentPlan.planName, currentPlan.planKey, languageTag.startsWith("zh") ? "zh" : "en", currentPlan.planNameEn)}</strong></div>
+      </section>
     {/if}
 
     {#if transcription || aiCredits !== null}
@@ -102,6 +112,10 @@
         </div>
         <TranscriptionUsage usage={transcription} {languageTag} />
       </section>
+    {/if}
+
+    {#if canManage && state.kind === "ready" && !waitingForPaymentReturn && resourceUsage}
+      {@render resourceUsage()}
     {/if}
 
     {#if hasPaymentReturn}

@@ -25,11 +25,12 @@ FAILED=0
 
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 
-# payload sha256 在打包时填入（install 强制核验）
+# payload sha256（install 强制核验）；CI 由 scripts/deploy/host-files/generate.py --check 保证与仓库一致
 WANT_SHA_ENTRY="51f6f9018875b3551cef108a770cc23b08f0d37f0bce27ae4efa0254e516e080"
 WANT_SHA_OFFSITE="f423c18c88e021a0d1db2675347e2ca2aa41f118245849fc88f8ac7b734f4c51"
-WANT_SHA_TRANSFER="da6f08981f512a27f23174fbd22bc82cb090ae28455fc93b122d21a9338c8ae4"
-WANT_SHA_UPGRADE="3ce7fb9aa11e78577d18a13f50c12dc4e21ce24d049b37aac47ae72d0788fb68"
+WANT_SHA_TRANSFER="261b58be3018b1a33d8cb58b2b7ac4716e6ffad6f1a370c29842626f6a6fd60a"
+WANT_SHA_UPGRADE="c932d8701adb1ed2a332a431a9f338ac1a27deadd7fea9f2c8a65eb9f2b13212"
+WANT_SHA_UNIT="8f4a8560e1fcb6a7a222dabf5223a45d755fd5617a7338417f958c396488648b"
 
 db_probe() {
   /usr/bin/python3 - "$1" << 'PYEOF'
@@ -74,7 +75,8 @@ preflight() {
   done
   # payload 文件与 sha256 强制核验
   for pair in "sck-surrealdb-daily-backup:$WANT_SHA_ENTRY" "surrealdb-offsite-backup.py:$WANT_SHA_OFFSITE" \
-              "surrealdb-tikv-transfer.py:$WANT_SHA_TRANSFER" "surrealdb-upgrade.py:$WANT_SHA_UPGRADE"; do
+              "surrealdb-tikv-transfer.py:$WANT_SHA_TRANSFER" "surrealdb-upgrade.py:$WANT_SHA_UPGRADE" \
+              "surrealdb-offsite-backup.service:$WANT_SHA_UNIT"; do
     f="${pair%%:*}"; want="${pair##*:}"
     if [ ! -f "$HERE/$f" ]; then fail "payload 缺 $f（与安装脚本同目录放置）"; continue; fi
     got="$(sha "$HERE/$f")"
@@ -140,30 +142,7 @@ install() {
     rm -f "$SBIN/sck_backup_quiesce.py" && pass "已移除 v3 编排器 sck_backup_quiesce.py（方案 C 不需要）"
   fi
   # systemd 单元写为 User=ubuntu
-  cat > /etc/systemd/system/surrealdb-offsite-backup.service << 'UNITEOF'
-[Unit]
-Description=offsite backup (plan C, no-quiesce)
-Wants=network-online.target
-After=network-online.target
-# timer Persistent=true 开机补跑可能早于数据库就绪—— ordering 依赖 + 入口 /ready 等待双保险
-After=surrealdb.service
-
-[Service]
-Type=oneshot
-User=ubuntu
-Group=ubuntu
-# /run/surreal-ck-backup 由 systemd 以 ubuntu 属主创建——入口写 stdout 回执中转。
-# 没有它 ubuntu 无法在 root 属主的 /run 下建目录（生产事故形态：归档已上传但
-# tee 失败、无回执、监控误报过期）。
-RuntimeDirectory=surreal-ck-backup
-RuntimeDirectoryMode=0700
-# 超时按方案 C 实测重定：生产 measure 813MB/98 库/并发 4 导出 195s，
-# 加密+上传+回读核验叠加后给约 3 倍余量。
-TimeoutStartSec=1800
-StandardOutput=journal
-StandardError=journal
-ExecStart=/usr/local/sbin/sck-surrealdb-daily-backup
-UNITEOF
+  install_file "$HERE/surrealdb-offsite-backup.service" /etc/systemd/system/surrealdb-offsite-backup.service root:root 0644 || exit 1
   systemctl daemon-reload
   pass "systemd 单元更新为 User=ubuntu"
   say "== install 完成。下一步：measure 观察导出耗时与在线影响，再 dry-run，再手动备份一次。"

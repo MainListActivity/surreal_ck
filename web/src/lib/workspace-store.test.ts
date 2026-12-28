@@ -187,3 +187,39 @@ describe("workspace 状态层", () => {
     expect(names).toEqual(["Acme", "Acme Legal"]);
   });
 });
+
+test("a late connection cannot publish the superseded workspace snapshot", async () => {
+  const old = fakeConn();
+  const next = fakeConn();
+  const delayed = Promise.withResolvers<SurrealConn>();
+  const state = createWorkspaceState({
+    surrealUrl: "ws://localhost:8000/rpc",
+    namespace: "main",
+    connect: input => input.dbName === workspaceInput.dbName ? delayed.promise : Promise.resolve(next.conn),
+  });
+  let current = true;
+  const first = state.enterWorkspace({ ...workspaceInput, current: () => current });
+  current = false;
+  await state.enterWorkspace({ ...workspaceInput, dbName: "ws_next" });
+  delayed.resolve(old.conn);
+  await expect(first).rejects.toThrow("Workspace entry superseded");
+  expect(state.currentWorkspace?.dbName).toBe("ws_next");
+  expect(state.connectionState).toBe("open");
+  expect(old.conn.status).toBe("disconnected");
+  expect(next.conn.status).toBe("connected");
+});
+
+
+test("retiring a workspace clears its identity and ignores a late profile update", async () => {
+  const fake = fakeConn();
+  const profile = Promise.withResolvers<{ displayName: string; email: string }>();
+  const state = createWorkspaceState({ surrealUrl: "ws://localhost:8000/rpc", namespace: "main", connect: async () => fake.conn, loadCurrentUser: () => profile.promise });
+  await state.enterWorkspace(workspaceInput);
+  state.endSession();
+  profile.resolve({ displayName: "Late fixture", email: "fixture@example.test" });
+  await profile.promise;
+  fake.emit("connected");
+  expect(state.currentWorkspace).toBeNull();
+  expect(state.currentUser).toBeNull();
+  expect(state.connectionState).toBe("closed");
+});

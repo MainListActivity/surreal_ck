@@ -46,7 +46,7 @@ function csvCell(value: unknown, column?: GridColumnDef): string {
 
 /** 与表格页相同的展示口径：日期按字段 dateFormat 格式化，其余值原样写出。 */
 function cellText(column: GridColumnDef, value: unknown): unknown {
-  if (column.fieldType === "date") return formatDateValue(value, column.dateFormat);
+  if (column.fieldType === "date") return formatDateValue(value, column.dateFormat, editorRuntime().calendarDateReview);
   return value;
 }
 

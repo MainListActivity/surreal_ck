@@ -1,57 +1,58 @@
 {
   "schema": 1,
-  "icon_version": 1,
-  "source": "web/src/components/Logo.svelte",
-  "logo_paths_sha256": "2790075f89a53c977fbd8e36a770dd7ccd3293d28c4a663db5b976f7b4929f46",
-  "brand_svg_sha256": "af70e6d7759ee171fbdec2155d825d78b402e6c316aacaa2812d0c1a7b0728d3",
-  "app_icon_svg_sha256": "e22d1e323b240b30fb16170fa2ae93472aacd598dc942d2d11aa0666cf4d7a36",
+  "icon_version": 2,
+  "source": "web/src/collaboration/Cat.svelte",
+  "logo_paths_sha256": "08d4c19fd38f740e1c2d61a9d58720d8ef9f2d3000a02a751eb9cf10b79ffe00",
+  "brand_svg_sha256": "1456229bde6ce31bbad7330828708a616317fdc2d8793173a20a2e73cc0c4434",
+  "app_icon_svg_sha256": "141a5026649bd5320cdf8834a4d86f3157e5b28855075b1885bd205e43294ddc",
   "canvas": 1024,
-  "padding": 100,
-  "background": "#161513",
-  "accent": "#f5c542",
-  "rasterizer": "resvg 0.46.0",
+  "padding": 0,
+  "background": "transparent",
+  "foreground": "#19191b",
+  "accent": "#ffda39",
+  "rasterizer": "rsvg-convert version 2.60.0",
   "icns": "native-client/assets/app-icon/AppIcon.icns",
-  "icns_sha256": "c5ed290a261b49d59d545742e2672f1cb78765c6e4fa3e29e7ea95f2e28f498b",
+  "icns_sha256": "9aadf722bfd6f71c92c511822a562c8fe33101d608180336329d7a4c7c19a14a",
   "icns_entries": {
     "icp4": {
       "size": 16,
-      "sha256": "27f77f1cf2865085506be8bcddf7b992203b959086466a8732ed8aafbd67181e"
+      "sha256": "7a80c70658ab3bcb866a5104025ee6b9eabae98ed034aa42a501c342b0d41053"
     },
     "ic11": {
       "size": 32,
-      "sha256": "7c7501e3b540555689dd2b28de7044cc6fdb646cb98158732826a32efa2fac18"
+      "sha256": "fd79c9e5f6a80276ecd92a339501e84e1446752b462715e0e48215eea22684b7"
     },
     "icp5": {
       "size": 32,
-      "sha256": "7c7501e3b540555689dd2b28de7044cc6fdb646cb98158732826a32efa2fac18"
+      "sha256": "fd79c9e5f6a80276ecd92a339501e84e1446752b462715e0e48215eea22684b7"
     },
     "ic12": {
       "size": 64,
-      "sha256": "58f716fceb7ef7724c3e6049f1194279b0ceae8b26a2b2c325c58dca3ab3dd22"
+      "sha256": "184d4e23700153c48427d6778ec429e3b2f51ad0c620d573862413d96b9b2874"
     },
     "ic07": {
       "size": 128,
-      "sha256": "9333fbe1e494395edda7e38a0dd7a3d3cb935f86308c772b88562cc1e5b6d4de"
+      "sha256": "a140a6cd695e45730bad6ae196f474707aa1be0c4927a752439043dce5650343"
     },
     "ic13": {
       "size": 256,
-      "sha256": "e4d27c4612d1c6cc3824ef0ba56987380e9238fd33416b85ebc86737b08e1b88"
+      "sha256": "4e931757a39e5a84ad3b9bf6f8ee5d8d68766d7f264d81cffc4d77285178a580"
     },
     "ic08": {
       "size": 256,
-      "sha256": "e4d27c4612d1c6cc3824ef0ba56987380e9238fd33416b85ebc86737b08e1b88"
+      "sha256": "4e931757a39e5a84ad3b9bf6f8ee5d8d68766d7f264d81cffc4d77285178a580"
     },
     "ic14": {
       "size": 512,
-      "sha256": "fdb15d1e7ca8ecaa89b6ea3bef07f68af7cc5e514b2c58496d406194869a1dbb"
+      "sha256": "1bf3904871afa7299b6467e32e5b3c05482881a68c7f1943d9dd324802b0ab2e"
     },
     "ic09": {
       "size": 512,
-      "sha256": "fdb15d1e7ca8ecaa89b6ea3bef07f68af7cc5e514b2c58496d406194869a1dbb"
+      "sha256": "1bf3904871afa7299b6467e32e5b3c05482881a68c7f1943d9dd324802b0ab2e"
     },
     "ic10": {
       "size": 1024,
-      "sha256": "367ecfadcd175342dcb6e4909646e487d72513d6cd42b914b0c92d169ecf1a4c"
+      "sha256": "4659a380c77416d636bd71b8df38006a3b6664b345cb0d577ad0b776c458b7d6"
     }
   },
   "rejected_legacy": {

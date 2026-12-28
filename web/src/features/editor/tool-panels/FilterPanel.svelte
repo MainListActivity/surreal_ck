@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { isCreditorSubjectType, professionalEntryOptions, professionalFilterOptionLabel } from "../../../lib/professional-field-label";
   import { editorCatalog } from "../../../lib/i18n/editor";
+  import { CALENDAR_DATE_REVIEW, isCalendarDateFormat } from "@surreal-ck/shared/date-format";
   import { X, Plus } from "@lucide/svelte";
   import { SelectMenu } from "$lib/components/ui/select/index.js";
   import { editorStore } from "../../../lib/editor-store.svelte";
@@ -7,6 +9,22 @@
   import { cleanFilterDrafts, filterValueKind, type FilterDraft } from "./tool-drafts";
 
   const copy = $derived($editorCatalog.messages);
+  const tableName = $derived(editorStore.sheets.find((sheet) => sheet.id === editorStore.activeSheetId)?.tableName);
+  let legacyPresent = $state<boolean | null>(null);
+  $effect(() => {
+    // 切表/工作簿重新绑定，取消旧查询的回执；普通表无此额外检查。
+    if (tableName !== "creditor_roster" || !editorStore.activeSheetId) {
+      legacyPresent = null;
+      return;
+    }
+    return editorStore.watchLegacyCreditorPresence((value) => { legacyPresent = value; });
+  });
+
+  function filterOptions(column: GridColumnDef): readonly string[] {
+    if (!isCreditorSubjectType(tableName, column.key)) return column.options ?? [];
+    const choices = professionalEntryOptions(tableName, column.key, column.options);
+    return legacyPresent === true ? [...choices, "individual"] : choices;
+  }
 
   let nextId = 0;
   let drafts = $state<FilterDraft[]>(
@@ -80,30 +98,39 @@
   {#each drafts as draft (draft.id)}
     {@const col = editorStore.columns.find((c) => c.key === draft.key)}
     {@const valueKind = filterValueKind(draft.op)}
+    {@const calendar = col?.fieldType === "date" && isCalendarDateFormat(col.dateFormat)}
     <div class="row">
       <SelectMenu
         compact
         value={draft.key}
         options={fieldOptions}
         ariaLabel={copy.filterField}
-        onChange={(next) => (draft.key = next)}
+        onChange={(next) => { draft.key = next; if (draft.value === CALENDAR_DATE_REVIEW) draft.value = ""; }}
       />
       <SelectMenu
         compact
         value={draft.op}
-        options={filterOpOptions}
+        options={calendar ? filterOpOptions.filter((opt) => !["contains", "not_contains"].includes(opt.value)) : filterOpOptions}
         ariaLabel={copy.filterCondition}
-        onChange={(next) => (draft.op = next as FilterOp)}
+        onChange={(next) => { draft.op = next as FilterOp; if (draft.value === CALENDAR_DATE_REVIEW && next !== "eq" && next !== "neq") draft.value = ""; }}
       />
       {#if valueKind === "scalar"}
         {#if col?.fieldType === "single_select"}
-          <SelectMenu
-            compact
-            value={String(draft.value ?? "")}
-            options={[{ value: "", label: "—" }, ...(col.options ?? []).map((opt) => ({ value: opt, label: opt }))]}
-            ariaLabel={copy.filterValue}
-            onChange={(next) => (draft.value = next)}
-          />
+          <div class="select-filter-value">
+            <SelectMenu
+              compact
+              value={String(draft.value ?? "")}
+              options={[{ value: "", label: "—" }, ...filterOptions(col).map((opt) => ({ value: opt, label: professionalFilterOptionLabel(tableName, col.key, opt, $editorCatalog.language) }))]}
+              ariaLabel={copy.filterValue}
+              onChange={(next) => (draft.value = next)}
+            />
+            {#if isCreditorSubjectType(tableName, col.key) && legacyPresent === null}
+              <small class="hint" role="status">{copy.creditorLegacyUnknown}</small>
+            {:else if isCreditorSubjectType(tableName, col.key) && legacyPresent === false && draft.value === "individual"}
+              <small class="hint">{copy.creditorLegacyUnavailable}</small>
+              <button type="button" class="ghost-btn" onclick={() => removeClause(draft.id)}>{copy.clear}</button>
+            {/if}
+          </div>
         {:else if col?.fieldType === "checkbox"}
           <SelectMenu
             compact
@@ -112,6 +139,16 @@
             ariaLabel={copy.checkboxValue}
             onChange={(next) => (draft.value = next)}
           />
+        {:else if calendar && (draft.op === "eq" || draft.op === "neq")}
+          <div class="calendar-filter-value">
+            {#if draft.value !== CALENDAR_DATE_REVIEW}
+              <input type="date" bind:value={draft.value} placeholder={copy.value} />
+            {/if}
+            <button type="button" class="ghost-btn" aria-pressed={draft.value === CALENDAR_DATE_REVIEW}
+              onclick={() => (draft.value = draft.value === CALENDAR_DATE_REVIEW ? "" : CALENDAR_DATE_REVIEW)}>
+              {copy.calendarDateReview}{draft.value === CALENDAR_DATE_REVIEW ? " ✓" : ""}
+            </button>
+          </div>
         {:else}
           <input type={inputTypeFor(col)} bind:value={draft.value} placeholder={copy.value} />
         {/if}
@@ -139,6 +176,8 @@
 </div>
 
 <style>
+  .calendar-filter-value, .select-filter-value { display: flex; flex-direction: column; min-width: 0; }
+  .calendar-filter-value input { width: 100%; }
   .tool-panel {
     display: flex;
     flex-direction: column;

@@ -36,7 +36,7 @@ describe("CK 第六轮 · 首页建表导入入口提前说明管理员要求", 
     const home = readScreen("HomeScreen.svelte");
 
     expect(home).toContain("const writeStatus = $derived(getWorkspaceWriteStatus())");
-    expect(home).toMatch(/const structureDisabledHint = \$derived\(\{\s*checking: \$workspaceCatalog\.messages\.writeStatusChecking,\s*unverified: \$workspaceCatalog\.messages\.writeStatusUnverified,\s*lapsed: \$workspaceCatalog\.messages\.hostedReadOnly,\s*writable: copy\.needsAdmin,\s*\}\[writeStatus\]\)/);
+    expect(home).toMatch(/const structureDisabledHint = \$derived\(\{\s*checking: \$workspaceCatalog\.messages\.writeStatusChecking,\s*unverified: \$workspaceCatalog\.messages\.writeStatusUnverified,\s*lapsed: \$workspaceCatalog\.messages\.hostedReadOnly,\s*upgrading: \$workspaceCatalog\.messages\.upgradeReadOnly,\s*writable: copy\.needsAdmin,\s*\}\[writeStatus\]\)/);
     expect(home).toContain("canWriteSharedStructure ? copy.blankHint : structureDisabledHint");
   });
 

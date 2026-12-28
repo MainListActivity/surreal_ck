@@ -20,6 +20,7 @@ import { env } from "../src/env";
 import { createPublicProtection, createSiteverify } from "../src/public-entry/protection";
 import { createClaimsPortalRoutes } from "../src/routes/claims-portal";
 import { createMeetingRosterRoutes } from "../src/routes/meeting-roster";
+import { pickForkPort } from "./memory-surreal-fork";
 
 const binary = process.env.SURREAL_BINARY;
 const [port, webDir] = Bun.argv.slice(2);
@@ -41,9 +42,7 @@ const privateClaimsDocument = injectWebRuntimeConfig(
     turnstileSiteKey: "1x00000000000000000000AA" },
   { pageOrigin: fixtureOrigin },
 );
-const reserve = Bun.listen({ hostname, port: 0, socket: { data() {} } });
-const dbPort = reserve.port;
-reserve.stop(true);
+const dbPort = pickForkPort();
 const password = crypto.randomUUID();
 const { privateKey, publicKey } = await generateKeyPair("ES256");
 const publicJwk = await exportJWK(publicKey);

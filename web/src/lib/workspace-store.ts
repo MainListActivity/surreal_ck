@@ -19,6 +19,7 @@ export type CurrentWorkspace = {
 
 export type EnterWorkspaceInput = {
   onConnected?: (connection: SurrealConn) => void;
+  current?: () => boolean;
   rawToken: string;
   dbName: string;
   user?: CurrentUser;
@@ -48,6 +49,7 @@ export type WorkspaceState = {
   readonly currentWorkspace: CurrentWorkspace | null;
   readonly connectionState: ConnectionState;
   enterWorkspace(input: EnterWorkspaceInput): Promise<void>;
+  endSession(): void;
   /** 个人中心保存 display_name 后回写，让首页和侧栏同步刷新。 */
   setCurrentUserDisplayName(displayName: string | null): void;
   /** 工作区设置保存 name 后回写，让侧栏、标题等消费方同步刷新；未签入时 no-op。 */
@@ -90,6 +92,7 @@ export function createWorkspaceState(options: WorkspaceStateOptions): WorkspaceS
       return connectionState;
     },
     async enterWorkspace(input) {
+      if (input.current && !input.current()) throw new DOMException("Workspace entry superseded", "AbortError");
       const workspace: CurrentWorkspace = {
         dbName: input.dbName,
         ...(input.role === undefined ? {} : { role: input.role }),
@@ -102,6 +105,10 @@ export function createWorkspaceState(options: WorkspaceStateOptions): WorkspaceS
         namespace: options.namespace,
         dbName: workspace.dbName,
       });
+      if (input.current && !input.current()) {
+        void conn.close().catch(() => {});
+        throw new DOMException("Workspace entry superseded", "AbortError");
+      }
       trackConnection(conn);
 
       currentUser = input.user ?? null;
@@ -110,10 +117,18 @@ export function createWorkspaceState(options: WorkspaceStateOptions): WorkspaceS
       setConnectionState("open");
       options.onAuthenticatedEntry?.();
       void options.loadCurrentUser?.(conn).then((profile) => {
-        if (!profile || revision !== profileRevision) return;
+        if (!profile || revision !== profileRevision || (input.current && !input.current())) return;
         currentUser = { ...currentUser, email: profile.email, displayName: profile.displayName };
         emitChange();
       }).catch(() => { /* 读取失败时继续使用登录身份派生默认名。 */ });
+    },
+    endSession() {
+      profileRevision++;
+      for (const off of unsubscribe) off();
+      unsubscribe = [];
+      currentUser = null;
+      currentWorkspace = null;
+      setConnectionState("closed");
     },
     setCurrentUserDisplayName(displayName) {
       // 即使 currentUser 尚未从 token 初始化（解析失败的兜底），保存后也要让消费方

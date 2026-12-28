@@ -91,9 +91,17 @@ sys.exit(0 if body.get("surrealdb") == "up" and (body.get("status") == "ok" or l
 ' 2>/dev/null
 }
 
-# healthy [url] [window-cs]：默认探测正式端口，窗口 240 秒。
+# unit_dead <unit>：只有明确的 failed / inactive 才算退出；启动中、查询失败都不算。
+unit_dead() {
+  local value
+  value=$(sudo -n systemctl show "$1" -p ActiveState --value 2>/dev/null) || return 1
+  [ "$value" = failed ] || [ "$value" = inactive ]
+}
+
+# healthy [url] [window-cs] [unit]：默认探测正式端口，窗口 240 秒。
+# 给出 unit 时，该进程退出即返回 1，不等窗口走完。
 healthy() {
-  local url=${1:-$health_url} window=${2:-24000}
+  local url=${1:-$health_url} window=${2:-24000} watched=${3:-}
   local now deadline remaining limit pause duration body matched
   now=$(health_clock_cs) || return 1
   deadline=$((now + window))
@@ -113,6 +121,9 @@ healthy() {
     now=$(health_clock_cs) || return 1
     if ((matched && now <= deadline)); then
       return 0
+    fi
+    if [ -n "$watched" ] && unit_dead "$watched"; then
+      return 1
     fi
     remaining=$((deadline - now))
     if ((remaining <= 0)); then
@@ -925,7 +936,8 @@ start_bridge() {
   fi
   bridge_up=1
   : >"$state_dir/bridge.active"
-  if ! healthy "$bridge_health_url" "$bridge_health_cs"; then
+  if ! healthy "$bridge_health_url" "$bridge_health_cs" "$bridge_unit"; then
+    record_bridge_failure
     echo "bridge: $bridge_unit did not become healthy on port $bridge_port" >&2
     dump_bridge_log
     stop_bridge
@@ -937,6 +949,7 @@ start_bridge() {
 # 同端口桥接：桥接与正式 unit 同绑主端口（reusePort），内核按流分发新连接。
 # 返回 0=桥接在组健康（调用方进入同端口模式，正式健康检查须用 wait_identity）；
 # 返回 3=同端口不可用（无 sha 载体 / 旧二进制无 reusePort / 分发组不成立），调用方回退 8081 旁路；
+# 返回 1=新版本已监听端口后退出（启动步骤失败，换端口也一样），直接判失败；
 # 返回 2=systemd-run 本身失败（不再尝试旁路，不冒险重启唯一监听者）。
 start_bridge_sameport() {
   local sha
@@ -976,6 +989,15 @@ start_bridge_sameport() {
     local active_state
     active_state=$(sudo -n systemctl show "$bridge_unit" -p ActiveState --value 2>/dev/null || echo unknown)
     if [ "$active_state" = failed ] || [ "$active_state" = inactive ]; then
+      if grep -qF '[server] listening' "$bridge_log" 2>/dev/null; then
+        record_bridge_failure
+        echo "bridge: $bridge_unit exited after it started listening; the release itself failed to start" >&2
+        dump_bridge_log
+        stop_bridge
+        return 1
+      fi
+      # 旁路会清空 bridge.log，先把这次的输出留在发布日志里。
+      dump_bridge_log
       echo "bridge: same-port unit $active_state before joining the group (main without reusePort?); falling back to port $bridge_port" >&2
       stop_bridge
       return 3
@@ -992,6 +1014,20 @@ start_bridge_sameport() {
   dump_bridge_log
   stop_bridge
   return 3
+}
+
+# 公开日志可用的启动失败摘要：只含固定原因、退出码和已完成的启动步骤名。
+# 错误原文可能带库名或数据，只写主机上的发布日志。须在 stop_bridge 之前调用。
+record_bridge_failure() {
+  local reason=timeout code step summary
+  if unit_dead "$bridge_unit"; then reason=process-exited; fi
+  code=$(sudo -n systemctl show "$bridge_unit" -p ExecMainStatus --value 2>/dev/null || true)
+  [[ "$code" =~ ^[0-9]{1,3}$ ]] || code=unknown
+  step=$(grep -F '[server] boot step' "$bridge_log" 2>/dev/null \
+    | sed -nE 's/.*"?step"?: *"([a-z0-9-]{1,40})".*/\1/p' | tail -n 1 || true)
+  summary="startup-failure: reason=$reason exit=$code last-completed-step=${step:-none}"
+  echo "$summary" >&2
+  if [ "$log_file" != "(foreground)" ]; then echo "$summary" >"${log_file}.startup" || true; fi
 }
 
 # 桥接健康失败时把 unit 状态与应用输出尾部写入发布日志：没有这一步，
@@ -2005,6 +2041,9 @@ case "${1:-}" in
     load_state "$1"
     if [ -f "${log_file}.drift" ]; then
       LC_ALL=C grep -Ex 'drift-preflight: scanned databases=[0-9]{1,9} tables=[0-9]{1,9} drifted=[0-9]{1,9} auto-repairable=[0-9]{1,9} human=[0-9]{1,9} errors=[0-9]{1,9}' "${log_file}.drift" | tail -n 1 || true
+    fi
+    if [ -f "${log_file}.startup" ]; then
+      LC_ALL=C grep -Ex 'startup-failure: reason=(process-exited|timeout) exit=([0-9]{1,3}|unknown) last-completed-step=[a-z0-9-]{1,40}' "${log_file}.startup" | tail -n 1 || true
     fi ;;
   --log) shift; log_main "${1:-}" ;;
   --recover) shift; recover_main "${1:-}" ;;

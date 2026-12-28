@@ -56,5 +56,5 @@ test("manual retry bypasses a still-valid local token without forcing IdP creden
   const auth=createAuthClient({storage,navigate:()=>{navigations++},userManager:{signinRedirect:async args=>{prompt=(args as {prompt?:string})?.prompt;}}});
   await auth.login("/w/test",{bypassLocalSession:true});
   expect(navigations).toBe(0);expect(prompt).toBeUndefined();
-  await auth.prepareAccountSwitch();expect(auth.getToken()).toBeNull();
+  await auth.switchAccount();expect(auth.getToken()).toBeNull();
 });

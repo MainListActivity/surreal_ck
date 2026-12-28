@@ -16,6 +16,7 @@
 /etc/surreal-ck/surrealdb-upgrade.env
 /etc/surreal-ck/tikv-ingress-guard.nft
 /etc/surreal-ck/silent-renew.enabled
+?/etc/surreal-ck-host-files/exceptions.json
 # ---- 备份与监控凭证 ----
 /etc/surreal-ck-backup/offsite-backup-cert.pem
 /etc/surreal-ck-backup/rclone-rw.conf
@@ -111,6 +112,14 @@
 /etc/systemd/system/netfilter-persistent.service.d/iptables.conf
 /etc/systemd/system/tikv-20160.service
 /etc/systemd/system/pd-2379.service
+# ---- Bun 优化编译开关（升级 Bun 后移除）----
+?/etc/environment
+?/etc/systemd/system/surreal-ck-hono.service.d/90-bun-jit.conf
+?/etc/systemd/system/surreal-ck-hono-bridge.service.d/90-bun-jit.conf
+?/etc/systemd/system/surreal-ck-delivery.service.d/90-bun-jit.conf
+?/etc/systemd/system/sck-owner-backend.service.d/90-bun-jit.conf
+?/etc/systemd/system/sck-owner-minute.service.d/90-bun-jit.conf
+?/etc/systemd/system/sck-owner-daily.service.d/90-bun-jit.conf
 # ---- TiKV ----
 /opt/sck-tikv-251-retry2/ca.pem
 /opt/sck-tikv-251-retry2/tikv/config.toml

@@ -1,10 +1,22 @@
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
+import { isUnresolvedLock } from "@surreal-ck/shared/unresolved-lock";
 import { isRetryableConflict, QueryError } from "surrealdb";
 
 export class AtomicConflictTimeout extends Error {
   constructor() {
     super("atomic database operation exceeded its retry deadline");
   }
+}
+
+/** 只在等锁失败这类原因不明的回滚上多试几次；超限写入等固定失败不值得反复重做。 */
+const ROLLED_BACK_ATTEMPTS = 4;
+
+/**
+ * 提交失败但数据库确认整笔没有生效。事务里全部语句都只报「未执行」时，SDK 不带出真正原因；
+ * 结果未知时数据库不会用这个标记。
+ */
+export function isRolledBackCommit(error: unknown): boolean {
+  return isUnresolvedLock(error) || (error instanceof QueryError && error.isNotExecuted);
 }
 
 export function isAtomicConflict(error: unknown): boolean {
@@ -14,6 +26,7 @@ export function isAtomicConflict(error: unknown): boolean {
   while (error instanceof Error && !seen.has(error)) {
     if (isRetryableConflict(error)) return true;
     if (error instanceof QueryError && /^(?:Cannot COMMIT: |There was a problem with the key-value store: )?Transaction conflict:[\s\S]+ This transaction can be retried$/.test(error.message)) return true;
+    if (isRolledBackCommit(error)) return true;
     seen.add(error);
     error = error.cause;
   }
@@ -35,6 +48,7 @@ export async function retryAtomicConflict<T>(
       reject(timeout);
     }, timeoutMs);
   });
+  let rolledBack = 0;
   try {
     for (let attempt = 1; ; attempt += 1) {
       if (timeout) throw timeout;
@@ -43,6 +57,12 @@ export async function retryAtomicConflict<T>(
         return await (deadline ? Promise.race([operation, deadline]) : operation);
       } catch (error) {
         if (timeout || attempt >= maxAttempts || (!isAtomicConflict(error) && !wasNotExecuted?.(error))) throw error;
+        if (isRolledBackCommit(error)) {
+          rolledBack += 1;
+          const lock = isUnresolvedLock(error) || (error instanceof Error && isUnresolvedLock(error.cause));
+          console.warn("[db] commit rolled back", { reason: lock ? "lock-wait" : "other", attempt: rolledBack });
+          if (rolledBack >= ROLLED_BACK_ATTEMPTS) throw error;
+        }
         const wait = Bun.sleep(Math.min(500, 10 * 2 ** (attempt - 1)) * (0.5 + Math.random()));
         await (deadline ? Promise.race([wait, deadline]) : wait);
       }

@@ -1,13 +1,15 @@
 <script lang="ts">
+  import { writeIssueText } from "../lib/write-issue";
+  import { dateImportHasTime, dateImportTimeHint } from "../lib/date-import-preview";
   import { localeTag } from "../lib/i18n/locale";
   import { claimsImportCatalog } from "../lib/i18n/claims-import";
   import { handleOverlayClick, modalDialog } from "../lib/modal-dialog";
   import { Download, FileSpreadsheet, Upload, X } from "@lucide/svelte";
   import {
+    buildRosterXlsx,
     describeClaimsFieldSpec,
     detectClaimsFieldMapping,
     ensureClaimsWorkbook,
-    formatClaimsImportSummary,
     importCreditorRoster,
     importEnterpriseLedger,
     LEDGER_FIELD_SPEC,
@@ -52,6 +54,7 @@
     data: ArrayBuffer;
     /** 源文件表头，按列顺序。 */
     headers: string[];
+    hasTime: boolean;
     detection: ClaimsMappingDetection;
     /** 源列下标 → 官方字段 key（null 表示忽略该列）。 */
     choice: Record<number, string | null>;
@@ -60,8 +63,10 @@
   let rosterInput = $state<HTMLInputElement>();
   let ledgerInput = $state<HTMLInputElement>();
   let busy = $state(false);
+  let downloadingRoster = $state(false);
   let error = $state<string | null>(null);
   let lastResult = $state<ClaimsImportWriteResult | null>(null);
+  const unconfirmed = $derived(lastResult?.writeIssue?.code === "unconfirmed");
   let lastKind = $state<ImportKind | null>(null);
   let pending = $state<PendingImport | null>(null);
   let mappingError = $state<string | null>(null);
@@ -110,9 +115,30 @@
   const inferSubjectType = $derived(pending?.kind === "roster" && !Object.values(pending.choice).includes("subject_type"));
   const fileAccept = ".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.csv,text/csv";
 
+  async function downloadEnglishRoster() {
+    if (downloadingRoster) return;
+    downloadingRoster = true;
+    try {
+      const data = await buildRosterXlsx([
+        ["Organization", "Example organization", "EXAMPLE-ORG-001", "Example contact", "example@example.invalid"],
+        ["Person", "Example person", "EXAMPLE-PERSON-001", "", ""],
+      ], "en");
+      const url = URL.createObjectURL(new Blob([data], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "creditor-roster.xlsx";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch {
+      error = importCopy.readFailed;
+    } finally {
+      downloadingRoster = false;
+    }
+  }
+
   /** 解析文件并给出建议映射；不直接导入，先让用户确认列映射。 */
   async function prepareImport(kind: ImportKind, file: File | undefined) {
-    if (!file || busy) return;
+    if (!file || busy || unconfirmed) return;
     try {
       await prepareSource(kind, file.name, () => file.arrayBuffer());
     } finally {
@@ -124,7 +150,7 @@
   /** 把台账表的行转成 CSV，走与上传文件完全相同的映射确认与校验流程。 */
   async function prepareFromSheet() {
     const sheet = ledgerSheets.find((item) => item.id === sourceSheetId);
-    if (!sheet || busy) return;
+    if (!sheet || busy || unconfirmed) return;
     busy = true;
     try {
       const title = [sheet.workbookName, sheet.label].filter(Boolean).join(" / ");
@@ -148,9 +174,8 @@
         error = importCopy.emptySheet(sheetLabel ?? fileName);
         return;
       }
-      const headers = kind === "roster"
-        ? (await parseRosterWorkbook(data))[0] ?? []
-        : (await parseLedgerWorkbook(data))[0] ?? [];
+      const rows = kind === "roster" ? await parseRosterWorkbook(data) : await parseLedgerWorkbook(data);
+      const headers = rows[0] ?? [];
       if (!headers.length || headers.every((cell) => !cell.trim())) {
         error = importCopy.noHeaders;
         return;
@@ -163,7 +188,7 @@
       detection.sourceTargets.forEach((field, index) => {
         choice[index] = field;
       });
-      pending = { kind, fileName, data, headers, detection, choice };
+      pending = { kind, fileName, data, headers, hasTime: dateImportHasTime(rows.slice(1)), detection, choice };
     } catch (cause) {
       error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : importCopy.readFailed;
     }
@@ -190,7 +215,7 @@
   }
 
   async function confirmImport() {
-    if (!pending || busy) return;
+    if (!pending || busy || unconfirmed) return;
     const mapping = confirmedMapping(pending);
     if (!mapping) return;
     const item = pending;
@@ -206,7 +231,7 @@
         ? await importCreditorRoster(conn, item.data, options)
         : await importEnterpriseLedger(conn, item.data, options);
       lastResult = result;
-      await workbooksStore.load();
+      await workbooksStore.load().catch(() => { error = importCopy.listFailed; });
       onupdated?.();
     } catch (cause) {
       error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : importCopy.writeFailed;
@@ -262,18 +287,24 @@
     <section class="panel">
       <h3>{importCopy.roster}</h3>
       <div class="actions">
-        <a class="secondary" href={ROSTER_TEMPLATE_PATH} download="creditor-roster.xlsx">
-          <Download size={14} />{importCopy.downloadRoster}
-        </a>
+        {#if language === "en"}
+          <button type="button" class="secondary" disabled={downloadingRoster} onclick={downloadEnglishRoster}>
+            <Download size={14} />{importCopy.downloadRoster}
+          </button>
+        {:else}
+          <a class="secondary" href={ROSTER_TEMPLATE_PATH} download="creditor-roster.xlsx">
+            <Download size={14} />{importCopy.downloadRoster}
+          </a>
+        {/if}
         <input
           class="file-input"
           bind:this={rosterInput}
           type="file"
           accept={fileAccept}
-          disabled={busy}
+          disabled={busy || unconfirmed}
           onchange={handleRosterChange}
         />
-        <button type="button" class="primary" disabled={busy} onclick={() => rosterInput?.click()}>
+        <button type="button" class="primary" disabled={busy || unconfirmed} onclick={() => rosterInput?.click()}>
           <Upload size={14} />{busy && lastKind === "roster" ? importCopy.importing : importCopy.importRoster}
         </button>
       </div>
@@ -286,7 +317,7 @@
                 <option value={sheet.id}>{sheet.workbookName ? `${sheet.workbookName} / ` : ""}{sheet.label}</option>
               {/each}
             </select>
-            <button type="button" class="secondary-btn" disabled={busy || !sourceSheetId} onclick={() => void prepareFromSheet()}>
+            <button type="button" class="secondary-btn" disabled={busy || unconfirmed || !sourceSheetId} onclick={() => void prepareFromSheet()}>
               <FileSpreadsheet size={14} />{importCopy.importFromTable}
             </button>
           </div>
@@ -306,10 +337,10 @@
           bind:this={ledgerInput}
           type="file"
           accept={fileAccept}
-          disabled={busy}
+          disabled={busy || unconfirmed}
           onchange={handleLedgerChange}
         />
-        <button type="button" class="primary" disabled={busy} onclick={() => ledgerInput?.click()}>
+        <button type="button" class="primary" disabled={busy || unconfirmed} onclick={() => ledgerInput?.click()}>
           <Upload size={14} />{busy && lastKind === "ledger" ? importCopy.importing : importCopy.importLedger}
         </button>
       </div>
@@ -322,6 +353,7 @@
           {importCopy.source}{pending.fileName}{importCopy.mappingHint}
           {pending.detection.exact ? importCopy.matched : importCopy.unmatched}
         </p>
+        {#if pending.hasTime}<p class="requirements-note" role="note">{dateImportTimeHint(language, true)}</p>{/if}
         <table class="mapping-table">
           <thead><tr><th>{importCopy.sourceColumn}</th><th>{importCopy.officialField}</th></tr></thead>
           <tbody>
@@ -351,6 +383,9 @@
             {/each}
           </tbody>
         </table>
+        {#if pending.detection.ambiguous.length}
+          <p class="requirements-note">{importCopy.ambiguousFields(pending.detection.ambiguous.map(fieldLabel))}</p>
+        {/if}
         {#if pending.detection.unmapped.length}
           <p class="requirements-note">{importCopy.unrecognizedColumns(pending.detection.unmapped)}</p>
         {/if}
@@ -361,7 +396,7 @@
           <p class="status error" role="alert">{mappingError}</p>
         {/if}
         <div class="actions">
-          <button type="button" class="primary" disabled={busy} onclick={() => void confirmImport()}>
+          <button type="button" class="primary" disabled={busy || unconfirmed} onclick={() => void confirmImport()}>
             {importCopy.confirmImport}
           </button>
           <button type="button" class="secondary-btn" disabled={busy} onclick={cancelPending}>{importCopy.cancel}</button>
@@ -374,13 +409,24 @@
     {/if}
 
     {#if lastResult}
-      <div class="status" class:partial={lastResult.rejected.length > 0}>
-        {language === "zh" ? formatClaimsImportSummary(lastResult) : importCopy.importSummary(lastResult.importedCount, lastResult.rejected.length)}
+      <div class="status" class:partial={lastResult.rejected.length > 0 || !!lastResult.writeIssue}>
+        {importCopy.importSummary(lastResult.importedCount, lastResult.rejected.filter(row => !row.writeIssue).length)}
       </div>
+      {#if lastResult.writeIssue}
+        <p class="requirements-note" role="alert">{writeIssueText(lastResult.writeIssue, language)}</p>
+        <p>{importCopy.writeOutcomeSummary(
+          lastResult.rejected.filter(row => row.writeIssue && row.writeIssue.code !== "unconfirmed" && row.writeIssue.code !== "not-submitted").length,
+          lastResult.outcomeUnknownCount ?? 0,
+          lastResult.rejected.filter(row => row.writeIssue?.code === "not-submitted").length,
+        )}</p>
+      {/if}
+      {#if lastResult.rejected.length > 0 && lastResult.importedCount > 0 && !lastResult.writeIssue}
+        <p class="requirements-note">{importCopy.partialHint}</p>
+      {/if}
       {#if lastResult.rejected.length}
         <ul class="rejects">
           {#each lastResult.rejected.slice(0, 20) as row}
-            <li>{importCopy.row(row.rowNumber)} {fieldLabel(row.field)} · {language === "zh" ? row.reason : importCopy.rejectedRow}</li>
+            <li>{importCopy.row(row.rowNumber)} {fieldLabel(row.field)} · {row.writeIssue ? writeIssueText(row.writeIssue, language) : row.field === "subject_type" ? importCopy.invalidSubjectType : language === "zh" ? row.reason : importCopy.rejectedRow}</li>
           {/each}
           {#if lastResult.rejected.length > 20}
             <li>{importCopy.morePrefix} {lastResult.rejected.length} {importCopy.rejections}</li>

@@ -20,9 +20,13 @@ function deny(): () => MiddlewareHandler<AppBindings> {
 function fakeDb(seed: { sql: string; rows?: Record<string, unknown>[] }[] = []) {
   const writes: { sql: string; params: Record<string, unknown> }[] = [];
   const tables = new Map<string, Record<string, unknown>[]>();
-  const db: Queryable = {
+  const db: Queryable & { beginTransaction(): Promise<Queryable & { commit(): Promise<void>; cancel(): Promise<void> }> } = {
+    async beginTransaction() { return { query: db.query, async commit() {}, async cancel() {} }; },
     async query(sql: string, params: Record<string, unknown> = {}) {
       if (sql.trimStart().startsWith("BEGIN")) {writes.push({sql,params});return [[]];}
+      if (sql.includes("FROM ONLY $wid FOR UPDATE")) {
+        return [seed.find(rule => rule.sql === "FROM workspace WHERE id")?.rows?.[0] ?? null];
+      }
       for (const rule of seed) {
         if (sql.includes(rule.sql)) return [rule.rows ?? []];
       }
@@ -45,6 +49,15 @@ function fakeDb(seed: { sql: string; rows?: Record<string, unknown>[] }[] = []) 
             origin: params.origin,
           });
           tables.set("test_subject", rows);
+        }
+        if (sql.startsWith("INSERT INTO platform_operator {")) {
+          return [[{ id: "platform_operator:fixture", kind: "agent", status: "active" }]];
+        }
+        if (sql.startsWith("INSERT INTO platform_operator_capability {")) {
+          return [[{ operator: params.operator, capability: params.capability, status: "active" }]];
+        }
+        if (sql.startsWith("UPDATE $wid SET test_expires_at")) {
+          return [[{ test_origin: params.origin, test_expires_at: params.expiresAt }]];
         }
         if (sql.includes("DELETE test_subject")) {
           tables.set("test_subject", (tables.get("test_subject") ?? []).filter((r) => r.subject !== params.subject));
@@ -197,12 +210,16 @@ describe("GET /api/ops/test-subjects", () => {
 });
 
 describe("DELETE /api/ops/test-subjects/:subject", () => {
+  const origin = "synthetic-route-fixture";
+  const owner = { id:"test_subject:s1", subject:"s1", origin };
+  const marked = { id:"workspace:w1", slug:"w1", db_name:"ws_unit_test", owner_subject:"s1", test_origin:origin, test_expires_at:FUTURE };
+  const ownedSql = "SELECT id, db_name, owner_subject, test_origin, test_expires_at FROM workspace WHERE owner_subject";
   test("清除 workspace 与 operator 并删除 test_subject", async () => {
     const { db, writes } = fakeDb([
-      { sql: "FROM test_subject", rows: [{ id:"test_subject:s1",subject: "s1" }] },
+      { sql: "FROM test_subject", rows: [owner] },
       { sql: "FROM user_workspace_index WHERE workspace =", rows: [{ id:"test_subject:s1",subject: "s1" }] },
-      { sql: "SELECT id, db_name FROM workspace WHERE owner_subject", rows: [{ id: "workspace:w1", db_name: "ws_unit_test" }] },
-      { sql: "FROM workspace WHERE id", rows: [{ id: "workspace:w1", slug: "w1", db_name: "ws_unit_test", owner_subject: "s1", test_origin: null }] },
+      { sql: ownedSql, rows: [marked] },
+      { sql: "FROM workspace WHERE id", rows: [marked] },
     ]);
     const dropped: string[] = [];
     const app = createOpsTestSubjectsRoutes({
@@ -219,10 +236,10 @@ describe("DELETE /api/ops/test-subjects/:subject", () => {
 
   test("含非测试成员的 workspace 跳过，全程零写", async () => {
     const { db,writes } = fakeDb([
-      { sql: "FROM test_subject", rows: [{ id:"test_subject:s1",subject: "s1" }] },
+      { sql: "FROM test_subject", rows: [owner] },
       { sql: "FROM user_workspace_index WHERE workspace =", rows: [{ id:"test_subject:s1",subject: "s1" }, { subject: "normal_user" }] },
-      { sql: "SELECT id, db_name FROM workspace WHERE owner_subject", rows: [{ id: "workspace:w1", db_name: "ws_unit_test" }] },
-      { sql: "FROM workspace WHERE id", rows: [{ id: "workspace:w1", slug: "w1", db_name: "ws_unit_test", owner_subject: "s1", test_origin: null }] },
+      { sql: ownedSql, rows: [marked] },
+      { sql: "FROM workspace WHERE id", rows: [marked] },
     ]);
     const dropped: string[] = [];
     const app = createOpsTestSubjectsRoutes({
@@ -236,6 +253,24 @@ describe("DELETE /api/ops/test-subjects/:subject", () => {
     expect(body).toMatchObject({workspacesSkipped:1,workspacesPurged:0,skipReason:"foreign_members"});
     expect(dropped).toEqual([]);
     expect(writes).toEqual([]);
+  });
+  test("完整拥有清单中任一工作区缺标则全批保留，返回准确计数", async () => {
+    for (const field of ["test_origin", "test_expires_at"] as const) {
+      const incomplete={...marked,id:"workspace:w2",slug:"w2",db_name:"ws_unit_test_second",[field]:null};
+      const {db,writes}=fakeDb([
+        {sql:"FROM test_subject",rows:[owner]},
+        {sql:ownedSql,rows:[marked,incomplete]},
+      ]);
+      const dropped:string[]=[];
+      const app=createOpsTestSubjectsRoutes({requireOperator:allowAs(),getSystemDb:async()=>db,
+        dropDatabase:async name=>{dropped.push(name);}});
+      const res=await app.request("/api/ops/test-subjects/s1",{method:"DELETE"});
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({workspacesSkipped:2,workspacesPurged:0,physicalDropAttempts:0,
+        skipReason:"workspace_marker_unverified",markerReview:{missingTestMarkerCount:1,unregisteredOwnerCount:0,unverifiableOriginCount:0}});
+      expect(dropped).toEqual([]);
+      expect(writes).toEqual([]);
+    }
   });
   test("受保护夹具默认 409，显式 force=true 才删除", async () => {
     const previous = env.TEST_KIT_PROTECTED_EMAILS;

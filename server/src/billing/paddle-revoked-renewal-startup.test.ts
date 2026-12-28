@@ -186,7 +186,7 @@ function bootDeps(overrides: StartServerDeps = {}): StartServerDeps {
     seedSystemAdmins: async () => {},
     seedPlatformOperators: async () => {},
     seedQuotaPlans: async () => {},
-    migrateAllWorkspaces: async () => ({ total: 0, migrated: [] }),
+    migrateAllWorkspaces: async () => ({ total: 0, migrated: [], held: [] }),
     createApp: () => ({ fetch: () => new Response("ready") }),
     serve: () => ({ stop: () => {} }),
     startReconcileLoop: () => ({ stop() {} }),

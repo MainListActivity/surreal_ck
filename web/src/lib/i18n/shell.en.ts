@@ -1,3 +1,4 @@
+import { browserSessionEn } from "./browser-session.en";
 import { supportEn } from "./support.en";
 import type { ShellMessages } from "./shell.zh";
 
@@ -54,6 +55,10 @@ export const shellEn = {
   embedTitle: "Sign in to Jiji",
   embedRedirect: "Opening sign-in",
   accountSwitch: "Switch account",
+  currentSignedInAccount: "Currently signed in as:",
+  currentSignedInAccountUnknown: "Could not identify the current account. Switch accounts or return to your workspaces.",
+  backToMyWorkspaces: "Back to my workspaces",
+  accountSwitchFailed: "Could not switch accounts. Please try again.",
   accountSwitchFrame: "Sign in to another Jiji account",
   privateWindow: "Sign in using a private window",
   privateWindowHint: "Open this link in a new private window to sign in to another account.",
@@ -61,6 +66,7 @@ export const shellEn = {
   loginPausedExplanation: "Several sign-in attempts failed, so automatic retries are paused. Select Try again to sign in once more, or switch accounts.",
   loginPausedSwitch: "Switch account",
   loginFailed: "Sign-in failed",
+  activationMismatch: "You signed in with a different account. Go back and sign in with the account you just activated.",
   loginError: "Could not sign in. Please try again.",
   loginAuthorizationExpired: "Authorization expired.",
   loginTemporarilyUnavailable: "Sign-in is temporarily unavailable. Try again in a moment or check service status.",
@@ -70,6 +76,8 @@ export const shellEn = {
   reloadPage: "Reload",
   retry: "Try again",
   signedOut: "You’re signed out",
+  otherTabSignedOut: browserSessionEn.otherTabSignedOut,
+  otherTabUnsaved: browserSessionEn.otherTabUnsaved,
   signInAgain: "Sign in again",
   otherAccount: "Use another account",
   redirecting: "Opening secure sign-in…",
@@ -83,6 +91,7 @@ export const shellEn = {
   enteringWorkspace: "Opening your workspace…",
   checkingSession: "Checking your sign-in status.",
   workspaceConnectionFailed: "Could not connect to your workspace.",
+  reconnectWorkspace: "Reconnect",
   workspaceRoleChanged: "You are now a member. Your previous connection was closed. Reload the workspace to continue.",
   workspaceForbidden: "You don’t have access to this workspace.",
   sessionExpired: "Your session has expired. Please sign in again.",

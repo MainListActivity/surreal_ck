@@ -3,6 +3,7 @@ import { DateTime, StringRecordId } from "surrealdb";
 import type { MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { HttpError } from "../http-error";
+import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import type { AppBindings } from "../hono-types";
 import { requirePlatformOperator } from "../ops/operator-auth";
 import { getRootDatabaseSession, removeRootWorkspaceDatabase, withPinnedRootDatabaseSession } from "../db/root-connection";
@@ -46,9 +47,13 @@ function rows(result: unknown): Record<string, unknown>[] {
 
 const WORKSPACE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/u;
 
+type RegistrationTransaction = Queryable & { commit(): Promise<void>; cancel(): Promise<void> };
+type RegistrationSession = Queryable & { beginTransaction?: () => Promise<RegistrationTransaction> };
+
+
 export function createOpsTestSubjectsRoutes(input: Readonly<{
   requireOperator?: () => MiddlewareHandler<AppBindings>;
-  getSystemDb?: () => Promise<Queryable>;
+  getSystemDb?: () => Promise<RegistrationSession>;
   dropDatabase?: (dbName: string) => Promise<void>;
   now?: () => Date;
   /** 代办开通 createWorkspace（app.ts 注入真实 creator；测试注入替身）。 */
@@ -131,74 +136,130 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
         throw new HttpError(400, "test-subject-expires-out-of-range", "expiresAt 必须在当前时间后 31 天内");
       }
 
-      const db = await getSystemDb();
-      // 只读预检：硬拒绝（正式运营主体、共享工作区 owner/admin）与需确认的后果
-      // （单成员工作区将排入到期删除、共享工作区成员索引到期删除、个人计费账户）。
-      const preflight = await computeTestSubjectPreflight(db, subject);
-      if (preflight.blockers.length > 0) {
-        const blocker = preflight.blockers[0]!;
-        return c.json({ error: `test-subject-conflict-${blocker.code}`, message: blocker.message, preflight }, 409);
-      }
-      if (preflight.requiresConfirmation && body.confirm !== preflight.confirmationPhrase) {
-        return c.json({
-          error: "test-subject-confirmation-required",
-          message: `登记会产生不可逆后果，需在 confirm 中原样填写「${preflight.confirmationPhrase}」`,
-          preflight,
-        }, 409);
-      }
-
-      await db.query(
-        `INSERT INTO test_subject { subject: $subject, email: $email, expires_at: $expiresAt, origin: $origin }
-         ON DUPLICATE KEY UPDATE
-           email = $email, expires_at = $expiresAt, origin = $origin, updated_at = time::now();`,
-        {
-          subject,
-          email: toSurrealNone(body.email ?? null),
-          expiresAt: new DateTime(new Date(expiresMs)),
-          origin: toSurrealNone(body.origin ?? null),
-        },
-      );
-
-      if (body.contentCapabilities !== undefined && body.contentCapabilities.length > 0) {
-        for (const capability of body.contentCapabilities) {
-          if (!CONTENT_CAPABILITIES.includes(capability)) {
-            throw new HttpError(400, "test-subject-capability-invalid", `不允许的能力 ${capability}`);
+      return withSystemDb(async (db) => {
+        if (!db.beginTransaction) throw new Error("test subject registration requires a transaction");
+        const tx = await db.beginTransaction();
+        let committed = false;
+        try {
+          // 同一固定会话的事务内重新计算完整预检；外部 GET 的预检结果不是写入授权事实。
+          const preflight = await computeTestSubjectPreflight(tx, subject);
+          if (preflight.blockers.length > 0) {
+            const blocker = preflight.blockers[0]!;
+            return c.json({ error: `test-subject-conflict-${blocker.code}`, message: blocker.message, preflight }, 409);
           }
-        }
-        await db.query(
-          `INSERT INTO platform_operator { subject: $subject, display_name: $displayName, status: "active", kind: "agent" }
-           ON DUPLICATE KEY UPDATE display_name = $displayName, updated_at = time::now();`,
-          { subject, displayName: `测试主体 ${subject.slice(0, 12)}` },
-        );
-        // SELECT VALUE id 直接把 record id 作为行返回（不是 {id} 对象）。
-        const operator = rows(await db.query(
-          `SELECT VALUE id FROM platform_operator WHERE subject = $subject LIMIT 1;`,
-          { subject },
-        ))[0];
-        for (const capability of body.contentCapabilities) {
-          await db.query(
-            `INSERT INTO platform_operator_capability { operator: $operator, capability: $capability, status: "active", granted_by_subject: "test-subject-api" }
-             ON DUPLICATE KEY UPDATE status = "active", updated_at = time::now();`,
-            { operator, capability },
+          if (preflight.requiresConfirmation && body.confirm !== preflight.confirmationPhrase) {
+            return c.json({
+              error: "test-subject-confirmation-required",
+              message: `登记会产生不可逆后果，需在 confirm 中原样填写「${preflight.confirmationPhrase}」`,
+              preflight,
+            }, 409);
+          }
+
+          const existing = await findTestSubject(tx, subject);
+          if (existing?.purge_in_progress || rows(await tx.query(
+            `SELECT id FROM test_subject WHERE subject = $subject
+             AND (purge_in_progress = true OR purge_attempt != NONE OR expiry_claim != NONE) LIMIT 1;`, { subject },
+          )).length > 0) {
+            return c.json({ error: "test-subject-purge-in-progress", message: "该主体正在清理，不能修改登记" }, 409);
+          }
+          if (existing?.origin != null && body.origin !== undefined && existing.origin !== body.origin) {
+            return c.json({ error: "test-subject-origin-conflict", message: "测试主体已属于其他登记来源" }, 409);
+          }
+          const origin = body.origin ?? existing?.origin ?? null;
+          const email = body.email ?? existing?.email ?? null;
+          const markWorkspaces: StringRecordId[] = [];
+          for (const workspace of preflight.workspaces) {
+            if (!workspace.wouldBeMarked) continue;
+            // 标记工作区必须确属当前测试主体：已有明确的来源不能被另一来源覆盖。
+            // 通过同一事务锁定工作区记录，也与成员准入事务的 workspace revision 写入互斥。
+            const wid = new StringRecordId(workspace.id);
+            const result = await tx.query(
+              `SELECT owner_subject, test_origin, test_expires_at FROM ONLY $wid FOR UPDATE;`, { wid },
+            );
+            const row = Array.isArray(result) ? result[0] as Record<string, unknown> | null : null;
+            if (!workspace.isOwner || !row || row.owner_subject !== subject
+              || (row.test_origin != null && row.test_origin !== origin)) {
+              return c.json({ error: "test-subject-workspace-origin-conflict", message: "工作区不属于当前主体或登记来源" }, 409);
+            }
+            if (!origin?.trim()) {
+              return c.json({ error: "test-subject-origin-required", message: "标记工作区须提供明确的测试来源" }, 409);
+            }
+            if (row.test_expires_at != null && row.test_origin == null) {
+              return c.json({ error: "test-subject-workspace-origin-conflict", message: "既有工作区标记缺少来源，须先人工核对" }, 409);
+            }
+            markWorkspaces.push(wid);
+          }
+
+          const expiresAt = new DateTime(new Date(expiresMs));
+          await tx.query(
+            `INSERT INTO test_subject { subject: $subject, email: $email, expires_at: $expiresAt, origin: $origin }
+             ON DUPLICATE KEY UPDATE
+               email = $email, expires_at = $expiresAt, origin = $origin, updated_at = time::now();`,
+            { subject, email: toSurrealNone(email), expiresAt, origin: toSurrealNone(origin) },
           );
+
+          const capabilities = [...new Set(body.contentCapabilities ?? [])];
+          if (capabilities.length > 0) {
+            const [operator] = rows(await tx.query(
+              `INSERT INTO platform_operator { subject: $subject, display_name: $displayName, status: "active", kind: "agent" }
+               ON DUPLICATE KEY UPDATE display_name = $displayName, updated_at = time::now()
+               RETURN AFTER;`,
+              { subject, displayName: `测试主体 ${subject.slice(0, 12)}` },
+            ));
+            if (!operator?.id || operator.kind !== "agent" || operator.status !== "active") {
+              throw new HttpError(409, "test-subject-operator-conflict", "测试主体运营身份无法核对为有效 agent");
+            }
+            for (const capability of capabilities) {
+              if (!CONTENT_CAPABILITIES.includes(capability)) {
+                throw new HttpError(400, "test-subject-capability-invalid", "不允许的运营能力");
+              }
+              const [grant] = rows(await tx.query(
+                `INSERT INTO platform_operator_capability { operator: $operator, capability: $capability, status: "active", granted_by_subject: "test-subject-api" }
+                 ON DUPLICATE KEY UPDATE status = "active", updated_at = time::now() RETURN AFTER;`,
+                { operator: operator.id, capability },
+              ));
+              if (!grant || String(grant.operator) !== String(operator.id) || grant.capability !== capability || grant.status !== "active") {
+                throw new Error("test subject capability grant result unavailable");
+              }
+            }
+          }
+
+          for (const wid of markWorkspaces) {
+            const [updated] = rows(await tx.query(
+              `UPDATE $wid SET test_expires_at = $expiresAt, test_origin = $origin
+                 WHERE owner_subject = $subject RETURN AFTER;`,
+              { wid, subject, expiresAt, origin: toSurrealNone(origin) },
+            ));
+            if (!updated || updated.test_origin !== origin || dateTimeTimestamp(updated.test_expires_at) !== expiresMs) {
+              throw new HttpError(409, "test-subject-workspace-mark-conflict", "工作区标记未能按本次登记提交");
+            }
+          }
+
+          // 回执取本事务的写后读回，不把并发的另一请求读回当作本次成功。
+          const stored = await findTestSubject(tx, subject);
+          if (!stored || stored.subject !== subject || dateTimeTimestamp(stored.expires_at) !== expiresMs
+            || (stored.origin ?? null) !== origin || (stored.email ?? null) !== email) {
+            throw new Error("test subject registration result unavailable");
+          }
+          const commitNow = now().getTime();
+          if (expiresMs <= commitNow || expiresMs > commitNow + MAX_TEST_TTL_MS) {
+            throw new HttpError(400, "test-subject-expires-out-of-range", "expiresAt 必须在当前时间后 31 天内");
+          }
+          await tx.commit();
+          committed = true;
+          return c.json({
+            subject: stored.subject, expiresAt: stored.expires_at, origin: stored.origin ?? null, email: stored.email ?? null,
+          });
+        } catch (error) {
+          // 明确数据库回滚冲突只提示重查；未知提交结果不盲目重复登记。
+          if (isAtomicConflict(error) || (error instanceof Error
+            && /^Database index `(?:test_subject_subject_unique|platform_operator_subject_unique|platform_operator_capability_unique)` already contains /u.test(error.message))) {
+            return c.json({ error: "test-subject-registration-conflict", message: "测试主体登记发生并发冲突，请重查后重试" }, 409);
+          }
+          throw error;
+        } finally {
+          if (!committed) await tx.cancel().catch(() => undefined);
         }
-      }
-
-      // 回填：唯一成员是该 subject 的既有 workspace 标记到期清理字段（与预检同一判定）。
-      for (const workspace of preflight.workspaces) {
-        if (!workspace.wouldBeMarked) continue;
-        await db.query(
-          `UPDATE $wid SET test_expires_at = $expiresAt, test_origin = $origin;`,
-          { wid: new StringRecordId(workspace.id), expiresAt: new DateTime(new Date(expiresMs)), origin: toSurrealNone(body.origin ?? null) },
-        );
-      }
-
-      const stored = await findTestSubject(db, subject);
-      return c.json({
-        subject: stored?.subject ?? subject,
-        expiresAt: stored?.expires_at ?? body.expiresAt,
-        origin: stored?.origin ?? null,
-        email: stored?.email ?? null,
       });
     })
     .get("/api/ops/test-subjects/lookup", requireOperator(), async (c) => {

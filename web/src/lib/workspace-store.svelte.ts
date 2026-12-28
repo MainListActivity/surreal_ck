@@ -3,11 +3,12 @@ import { clearBooks } from "./auth";
 import { referenceCache } from "./reference-cache.svelte";
 import { loginLoop } from "./login-loop";
 import { getToken, getUserClaims, refresh } from "./auth";
-import { configureSessionDrafts } from "./session-draft";
+import { configureSessionDrafts, resetSessionDraftNamespace } from "./session-draft";
+import { browserTabSession } from "./browser-tab-session";
 import { loadCurrentUser } from "./profile-data";
 import { configureRenewalCapture, invalidateRenewal } from "./auth";
 import { atomicRescopeRenewal, workspaceClaims } from "./renewal-rescope";
-import { connectSurreal, getSurreal } from "./surreal";
+import { closeSurreal, connectSurreal, getSurreal } from "./surreal";
 import { monitorMembership, type CurrentMembership, type MembershipChange } from "./workspace-membership";
 import { api } from "./api";
 import { monitorWorkspaceWriteState, type WorkspaceWriteStatus } from "./workspace-write-state";
@@ -94,6 +95,23 @@ const state = createWorkspaceState({
 let entryEpoch = 0;
 let entered = $state.raw<{ conn: ReturnType<typeof getSurreal>; dbName: string; slug?: string } | null>(null);
 
+browserTabSession?.subscribe(() => {
+  entryEpoch++;
+  entered = null;
+  void closeSurreal().catch(() => {});
+}, { beforeCleanup: true });
+
+browserTabSession?.subscribe(() => {
+  memberMonitor?.stop();
+  writeMonitor?.stop();
+  writeStatus = "checking";
+  membershipChange = null;
+  reconnectNotice.reset();
+  referenceCache.reset();
+  resetSessionDraftNamespace();
+  state.endSession();
+});
+
 /** Display the last authenticated workspace while its same proxy retries. Never an authorization/no-op check. */
 export function getEnteredWorkspace(): CurrentWorkspace | null {
   const ws = getCurrentWorkspace();
@@ -115,24 +133,28 @@ export function isEnteredWorkspace(target: {slug: string; dbName: string}, token
 }
 
 export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> {
+  if (browserTabSession?.check() || input.current && !input.current()) throw new DOMException("Workspace entry superseded", "AbortError");
   invalidateRenewal();
   reconnectNotice.reset();
   const epoch = ++entryEpoch;
   entered = null;
-  const assertCurrent = () => { if (epoch !== entryEpoch) throw new DOMException("Workspace entry superseded", "AbortError"); };
+  let completed = false;
+  const current = () => epoch === entryEpoch && (completed || !input.current || input.current());
+  const assertCurrent = () => { if (!current()) throw new DOMException("Workspace entry superseded", "AbortError"); };
   memberMonitor?.stop();
   writeMonitor?.stop();
   writeStatus = "checking";
   // 先用登录身份显示默认名，连接建立后再读取工作区昵称。
   const user = input.user ?? (await getUserClaims(input.rawToken)) ?? undefined;
   assertCurrent();
-  await state.enterWorkspace({ ...input, user });
+  await state.enterWorkspace({ ...input, user, current });
   assertCurrent();
   referenceCache.reset();
   const conn = getSurreal();
   // 此时登录票与数据库 scope 已验证。只读请求可与写入状态确认并发，页面仍须等 ready。
   input.onConnected?.(conn);
   writeMonitor = monitorWorkspaceWriteState(conn, (status) => {
+    if (!current()) return;
     writeStatus = status;
     reconnectNotice.update(reactive.connectionState, status);
   });
@@ -140,6 +162,7 @@ export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> 
   assertCurrent();
   if (getSurreal() !== conn || conn.status !== "connected") throw new Error("Workspace connection unavailable");
   entered = {conn, dbName: input.dbName, slug: input.slug};
+  completed = true;
   membershipChange = null;
   if (user?.subject && (input.role === "admin" || input.role === "participant")) {
     memberMonitor = monitorMembership(conn, user.subject, input.role, (reason) => {

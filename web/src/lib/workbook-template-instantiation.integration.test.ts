@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { StringRecordId, Surreal } from "surrealdb";
+import * as XLSX from "xlsx";
+import { DateTime, StringRecordId, Surreal } from "surrealdb";
 import { readFile } from "node:fs/promises";
 import { validateGridFieldValue } from "@surreal-ck/shared/field-schema";
 import {
@@ -9,6 +10,11 @@ import {
   saveDashboardPageWidgets,
 } from "./dashboard-data";
 import { runDashboardWidgetQuery } from "./dashboard-query";
+import { parseCsvImport } from "./csv-import";
+import { parseXlsxImport } from "./xlsx-import";
+import { buildSelect } from "./workbook-data";
+import { buildSheetCsv } from "./workbook-csv-export";
+import { CALENDAR_DATE_FORMAT, DEFAULT_DATE_FORMAT, CALENDAR_DATE_REVIEW } from "@surreal-ck/shared/date-format";
 import { createEditorStore } from "./editor-store";
 import { createMissingArchiveSheets } from "./meeting/roster-archive";
 import { searchReferenceCandidates } from "./reference-cache";
@@ -687,5 +693,186 @@ describe("OIP-05 模板默认仪表盘实例化", () => {
     `).collect();
     expect(workbookRows).toEqual([]);
     expect(dashboardRows).toEqual([]);
+  }, 15_000);
+});
+
+describe("日历日真实 fork", () => {
+  localSurrealTest("实际导入、日期边界筛选排序、按日周月年汇总及导出", async () => {
+    const { conn } = await setupDatabase();
+    const parsed = parseCsvImport([
+      "日期,时刻,金额",
+      "2026-03-08,2026-03-08T00:00:00Z,1",
+      "2026-03-09,2026-03-09T00:00:00Z,2",
+      "2026-11-01,2026-11-01T00:00:00Z,4",
+      "2026-12-31,2026-12-31T12:34:56Z,8",
+      "2027-01-01,2027-01-01T00:00:00Z,16",
+    ].join("\n"), "calendar.csv");
+    const result = await createWorkbooksStore({ getConn: () => conn }).importCsvWorkbook({
+      workbookName: "日期合成夹具", sheetLabel: "日历", fields: parsed.fields, rows: parsed.rows,
+    });
+    expect(result).toMatchObject({ importedCount: 5, skippedCount: 0 });
+    const editor = createEditorStore({ getConn: () => conn });
+    await editor.loadWorkbook(result!.workbook.id);
+    const sheet = editor.sheets[0]!;
+    expect(sheet.columns[0]!.dateFormat).toBe(CALENDAR_DATE_FORMAT);
+    expect(sheet.columns[1]!.dateFormat).toBe(DEFAULT_DATE_FORMAT);
+    expect(editor.rows.map((row) => String(row.values.field_1)).sort()).toEqual([
+      "2026-03-08T00:00:00.000Z", "2026-03-09T00:00:00.000Z", "2026-11-01T00:00:00.000Z",
+      "2026-12-31T00:00:00.000Z", "2027-01-01T00:00:00.000Z",
+    ]);
+    // Two historical nonzero values stay exact and belong only to the review group.
+    await conn.createRecord(sheet.tableName, {
+      field_1: new DateTime("2026-12-31T23:30:00Z"),
+      field_2: new DateTime("2026-12-31T23:30:00Z"),
+      field_3: 32,
+    });
+    await conn.createRecord(sheet.tableName, {
+      field_1: new DateTime("2026-12-31T00:00:00.000000001Z"),
+      field_2: new DateTime("2026-12-31T00:00:00.000000001Z"),
+      field_3: 64,
+    });
+    await conn.createRecord(sheet.tableName, { field_3: 128 });
+    const cases = [
+      ["eq", "2026-12-31", [8]],
+      ["neq", "2026-12-31", [1, 2, 4, 16]],
+      ["gt", "2026-12-31", [16]],
+      ["gte", "2026-12-31", [8, 16]],
+      ["lt", "2026-12-31", [1, 2, 4]],
+      ["lte", "2026-12-31", [1, 2, 4, 8]],
+      ["in", ["2026-03-08", "2026-12-31"], [1, 8]],
+      ["eq", CALENDAR_DATE_REVIEW, [64, 32]],
+      ["neq", CALENDAR_DATE_REVIEW, [1, 2, 4, 8, 16]],
+      ["in", ["2026-12-31", CALENDAR_DATE_REVIEW], [8, 64, 32]],
+      ["eq", "2026-12-31T23:30:00Z", []],
+      ["is_null", undefined, [128]],
+      ["is_not_null", undefined, [1, 2, 4, 8, 16, 64, 32]],
+    ] as const;
+    for (const [op, value, amounts] of cases) {
+      const built = buildSelect(sheet.tableName, {
+        filters: [{ key: "field_1", op, value }],
+        sorts: [{ key: "field_1", direction: "asc" }],
+      }, sheet.columns, { limit: 100, start: 0 });
+      const rows = await conn.query<Record<string, unknown>>(built.sql, built.bindings);
+      expect(rows.map((row) => row.field_3)).toEqual([...amounts]);
+    }
+    for (const [direction, expected] of [
+      ["asc", [1, 2, 4, 8, 16, 64, 32, 128]],
+      ["desc", [16, 8, 4, 2, 1, 32, 64, 128]],
+    ] as const) {
+      const built = buildSelect(sheet.tableName, { sorts: [{ key: "field_1", direction }] }, sheet.columns, { limit: 100, start: 0 });
+      const rows = await conn.query<Record<string, unknown>>(built.sql, built.bindings);
+      expect(rows.map((row) => row.field_3)).toEqual([...expected]);
+    }
+    const groupCases = [
+      ["day", [1, 2, 4, 8, 16, 96, 128]],
+      ["week", [1, 2, 4, 24, 96, 128]],
+      ["month", [3, 4, 8, 16, 96, 128]],
+      ["year", [15, 16, 96, 128]],
+    ] as const;
+    for (const [bucket, amounts] of groupCases) {
+      const grouped = await runDashboardWidgetQuery(conn, {
+        sourceTables: [sheet.tableName], baseTable: sheet.tableName,
+        metric: { op: "sum", field: "field_3" }, dimensions: [{ field: "field_1", bucket }],
+      }, sheet.columns);
+      expect(grouped.result).toMatchObject({ rows: amounts.map((y) => expect.objectContaining({ y })) });
+      expect(grouped.result).toMatchObject({ rows: expect.arrayContaining([{ x: "待核对", y: 96 }, { x: "未分组", y: 128 }]) });
+    }
+    const category = await runDashboardWidgetQuery(conn, {
+      sourceTables: [sheet.tableName], baseTable: sheet.tableName,
+      metric: { op: "sum", field: "field_3" }, dimensions: [{ field: "field_1" }],
+      filters: [{ field: "field_1", op: "eq", value: "2026-12-31" }],
+    }, sheet.columns);
+    expect(category.result).toMatchObject({ rows: [{ key: "2026-12-31", label: "2026-12-31", value: 8 }] });
+    const pending = await runDashboardWidgetQuery(conn, {
+      sourceTables: [sheet.tableName], baseTable: sheet.tableName,
+      metric: { op: "sum", field: "field_3" }, dimensions: [{ field: "field_1" }],
+      filters: [{ field: "field_1", op: "eq", value: CALENDAR_DATE_REVIEW }],
+    }, sheet.columns);
+    expect(pending.result).toMatchObject({ rows: [{ key: CALENDAR_DATE_REVIEW, label: "待核对", value: 96 }] });
+    await editor.reloadRows();
+    const csv = parseCsvImport(buildSheetCsv(editor.columns, editor.rows), "export.csv");
+    expect(csv.rows.map((row) => row[0]).sort()).toEqual([
+      "", "2026-03-08", "2026-03-09", "2026-11-01", "2026-12-31", "2027-01-01", "[待核对] 2026-12-31T00:00:00.000000001Z", "[待核对] 2026-12-31T23:30:00.000Z",
+    ]);
+    expect(String(editor.rows.find((row) => row.values.field_3 === 32)?.values.field_1))
+      .toBe("2026-12-31T23:30:00.000Z");
+    expect(String(editor.rows.find((row) => row.values.field_3 === 64)?.values.field_1))
+      .toBe("2026-12-31T00:00:00.000000001Z");
+    const excel = XLSX.utils.book_new();
+    const serial = (Date.UTC(2026, 11, 25) - Date.UTC(1904, 0, 1)) / 86400000;
+    const excelSheet = XLSX.utils.aoa_to_sheet([
+      ["Excel日期", "Excel时刻"], [serial, serial + (12 * 3600 + 34 * 60 + 56) / 86400],
+    ]);
+    excelSheet.A2!.z = "yyyy-mm-dd";
+    excelSheet.B2!.z = "yyyy-mm-dd hh:mm:ss";
+    excel.Workbook = { WBProps: { date1904: true } };
+    XLSX.utils.book_append_sheet(excel, excelSheet, "日历");
+    const xlsxResult = await createWorkbooksStore({ getConn: () => conn }).importXlsxWorkbook({
+      workbookName: "Excel 合成夹具", sheets: parseXlsxImport(XLSX.write(excel, { type: "array", bookType: "xlsx" }), "date.xlsx").sheets,
+    });
+    expect(xlsxResult?.sheets).toMatchObject([{ importedCount: 1, skippedCount: 0 }]);
+    await editor.loadWorkbook(xlsxResult!.workbook.id);
+    expect(editor.columns.map((column) => column.dateFormat)).toEqual([CALENDAR_DATE_FORMAT, DEFAULT_DATE_FORMAT]);
+    expect(String(editor.rows[0]?.values.field_1)).toBe("2026-12-25T00:00:00.000Z");
+    expect(new Date(String(editor.rows[0]?.values.field_2)).toISOString()).toBe(new Date(2026, 11, 25, 12, 34, 56).toISOString());
+    const excelCsv = parseCsvImport(buildSheetCsv(editor.columns, editor.rows), "excel-export.csv");
+    expect(excelCsv.rows).toEqual([["2026-12-25", "2026-12-25 12:34:56"]]);
+    editor.reset();
+  }, 15_000);
+});
+
+
+describe("日期显示格式预览真实 fork", () => {
+  localSurrealTest("取消、变更冲突、确认仅改列格式，历史纳秒与业务记录和字段定义不变", async () => {
+    const { conn, inspector } = await setupDatabase();
+    const store = createWorkbooksStore({ getConn: () => conn });
+    const workbook = await store.createFromTemplate({
+      id: "workbook_template:items", defaultName: "格式合成夹具",
+      sheets: [{ label: "日期", columns: [
+        { key: "due", label: "到期时刻", fieldType: "date", dateFormat: DEFAULT_DATE_FORMAT },
+        { key: "name", label: "名称", fieldType: "text" },
+      ]}],
+    });
+    expect(workbook).not.toBeNull();
+    const editor = createEditorStore({ getConn: () => conn });
+    await editor.loadWorkbook(workbook!.id);
+    const sheet = editor.sheets[0]!;
+    await conn.createRecord(sheet.tableName, { due: new DateTime("2026-03-08T00:00:00Z"), name: "规范" });
+    await conn.createRecord(sheet.tableName, { due: new DateTime("2026-12-24T16:00:00.000000001Z"), name: "待核对" });
+    await conn.createRecord(sheet.tableName, { name: "空值" });
+    const read = () => conn.query<Record<string, unknown>>("SELECT * FROM type::table($tb) ORDER BY id ASC", { tb: sheet.tableName });
+    const defs = () => inspector.query(`INFO FOR TABLE ${sheet.tableName}`).collect();
+    const initial = await read();
+    const initialDefs = await defs();
+    const preview = await editor.planCalendarFormat("due", CALENDAR_DATE_FORMAT);
+    if (!preview) throw new Error("calendar preview failed: " + editor.saveError);
+    expect(preview).toMatchObject({ total: 3, canonical: 1, review: 1, empty: 1 });
+    expect(preview?.rows).toEqual(expect.arrayContaining([expect.objectContaining({
+      original: "2026-12-24T16:00:00.000000001Z", display: "2026-12-24T16:00:00.000000001Z", review: true,
+    }), expect.objectContaining({ display: "2026-03-08", review: false })]));
+    editor.clearCalendarFormatPreview();
+    expect(await editor.confirmCalendarFormat(preview!.token)).toBe(false);
+    expect(await read()).toEqual(initial);
+    expect(await defs()).toEqual(initialDefs);
+    expect(editor.columns[0]?.dateFormat).toBe(DEFAULT_DATE_FORMAT);
+    const stale = await editor.planCalendarFormat("due", CALENDAR_DATE_FORMAT);
+    await conn.updateRecord(String(initial.find((row) => row.name === "空值")!.id), { due: new DateTime("2026-11-01T00:00:00Z") });
+    expect(await editor.confirmCalendarFormat(stale!.token)).toBe(false);
+    expect(editor.columns[0]?.dateFormat).toBe(DEFAULT_DATE_FORMAT);
+    const current = await read();
+    const ready = await editor.planCalendarFormat("due", CALENDAR_DATE_FORMAT);
+    expect(ready).toMatchObject({ total: 3, canonical: 2, review: 1, empty: 0 });
+    expect(await editor.updateFields(editor.columns.map((column) => column.key === "due"
+      ? { ...column, dateFormat: CALENDAR_DATE_FORMAT } : column))).toBe(false);
+    expect(await editor.confirmCalendarFormat(ready!.token)).toBe(true);
+    expect(editor.columns[0]?.dateFormat).toBe(CALENDAR_DATE_FORMAT);
+    expect(await read()).toEqual(current);
+    expect(await defs()).toEqual(initialDefs);
+    expect(await editor.confirmCalendarFormat(ready!.token)).toBe(false);
+    await editor.loadWorkbook(workbook!.id);
+    expect(editor.columns[0]?.dateFormat).toBe(CALENDAR_DATE_FORMAT);
+    expect(String(editor.rows.find((row) => row.values.name === "待核对")?.values.due))
+      .toBe("2026-12-24T16:00:00.000000001Z");
+    editor.reset();
   }, 15_000);
 });

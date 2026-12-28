@@ -80,7 +80,7 @@ function fakeSessions() {
               row.status = "committed";
               row.result = params.result;
             }
-            return [[]];
+            return [row ? [row] : []];
           }
           if (sql.includes("UPSERT employee_window")) {
             const employee = String(params.employee);

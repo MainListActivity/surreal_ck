@@ -8,7 +8,7 @@ import type { EmployeeRuntime } from "./employee-runtime";
  * 身份模型约束（不可违背）：
  * - user 记录的全部写入走**调用者 admin 会话**（authenticate(rawToken) 出来的
  *   admin JWT access）；root 只碰 _system workspace 索引和 employee_credential
- *   （该表 PERMISSIONS NONE，任何 access 都够不到）。
+ *   及其退休收据（两个表均 PERMISSIONS NONE，任何 access 都够不到）。
  * - 幂等：requestKey 决定员工身份（subject / record id / email 全部由
  *   sha256(db:key) 派生），超时重试或并发重放收敛到同一条记录。user 先建但
  *   virtual_profile.status 留空，凭证写成功后才置 active——半途失败留下的是
@@ -42,7 +42,8 @@ export type EmployeeLifecycleResult =
   | { kind: "not-employee" }
   | { kind: "role-not-found" }
   | { kind: "invalid-transition"; status: EmployeeView["status"] }
-  | { kind: "employee-id-invalid" };
+  | { kind: "employee-id-invalid" }
+  | { kind: "retirement-unverified" };
 
 export type EmployeeLifecycleDeps = {
   /** _system root 会话：slug → db_name 解析（root 唯一的读职责）。 */
@@ -85,6 +86,9 @@ type EmployeeRow = {
   status?: unknown;
   role_key?: unknown;
   kind?: unknown;
+  retirement_id?: unknown;
+  retirement_source?: unknown;
+  disabled_at?: unknown;
 };
 
 
@@ -104,12 +108,12 @@ function view(row: EmployeeRow): EmployeeView {
 }
 
 const EMPLOYEE_SELECT = `SELECT id, subject, display_name, kind,
-  virtual_profile.status AS status, virtual_profile.role_key AS role_key
+  virtual_profile.status AS status, virtual_profile.role_key AS role_key,
+  virtual_profile.retirement_id AS retirement_id, virtual_profile.retirement_source AS retirement_source, disabled_at
   FROM $employee LIMIT 1;`;
 
 export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
   const generateSecret = deps.generateSecret ?? (() => `${crypto.randomUUID()}${crypto.randomUUID()}`);
-  const now = deps.now ?? (() => new Date());
   const sessionTtlSeconds = deps.sessionTtlSeconds ?? DEFAULT_SESSION_TTL_SECONDS;
   const inflight = new Map<string, Promise<unknown>>();
 
@@ -128,7 +132,7 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
     return new StringRecordId(`user:${key}`);
   }
 
-  /** 读凭证（不补写）；retire 复用此读取 rotated_at 计算剩余有效窗口。 */
+  /** 正常开通路径读凭证；退休流程只读独立收据元数据。 */
   async function readCredential(
     database: string,
     employee: StringRecordId,
@@ -156,14 +160,24 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
     employee: StringRecordId,
     credentialKey: string,
   ): Promise<{ secret: string; rotatedAt: Date | null }> {
+    const root = await deps.rootSession(database);
+    const receipt = retirementReceiptId(employee);
+    const [finished] = await root.query<[{id?:unknown}[]]>("SELECT id FROM $receipt LIMIT 1;", {receipt});
+    if (finished?.length) throw new Error("employee-retired");
     const existing = await readCredential(database, employee);
     if (existing) return existing;
-    const root = await deps.rootSession(database);
+    // The receipt and the deterministic credential record are point-fenced on both sides
+    // of the first-open/retire race. No source-state or user writes use the root session.
     await root.query(
-      `INSERT INTO employee_credential {
-        id: $credential, employee: $employee, secret: $secret, created_at: time::now()
-      } ON DUPLICATE KEY UPDATE employee = $employee;`,
+      `BEGIN TRANSACTION;
+       LET $finished = SELECT * FROM ONLY $receipt FOR UPDATE;
+       IF $finished != NONE { THROW 'employee-retired'; };
+       INSERT INTO employee_credential {
+         id: $credential, employee: $employee, secret: $secret, created_at: time::now()
+       } ON DUPLICATE KEY UPDATE employee = $employee RETURN NONE;
+       COMMIT TRANSACTION;`,
       {
+        receipt,
         credential: new StringRecordId(`employee_credential:${credentialKey}`),
         employee,
         secret: generateSecret(),
@@ -182,6 +196,77 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
   /** credentialKey 与 provision 派生保持一致：ve_<hash> → cred_<hash>；其它 id 用原名。 */
   function credentialKeyFor(employeeKey: string): string {
     return employeeKey.startsWith("ve_") ? `cred_${employeeKey.slice(3)}` : `cred_${employeeKey}`;
+  }
+
+  type RetirementSource = "provisioning" | "active" | "paused";
+  type RetirementProof = { retirementId: string; source: RetirementSource };
+  type RetirementReceipt = { outcome: "rotated" | "absent"; verifiedAt: string };
+
+  function retirementReceiptId(employee: StringRecordId): StringRecordId {
+    return new StringRecordId(`employee_retirement_receipt:${String(employee).slice(5)}`);
+  }
+
+  function retirementProof(row: EmployeeRow): RetirementProof | null {
+    const source=row.retirement_source;
+    if(row.status!=="retired" || typeof row.retirement_id!=="string" || !row.retirement_id || !row.disabled_at ||
+      (source!=="provisioning" && source!=="active" && source!=="paused")) return null;
+    return {retirementId:row.retirement_id,source};
+  }
+
+  async function retirementReceipt(root: Queryable, employee: StringRecordId, proof: RetirementProof): Promise<RetirementReceipt | null> {
+    const [rows]=await root.query<[Record<string,unknown>[]]>(
+      "SELECT employee, retirement_id, source, outcome, verified_at FROM $receipt LIMIT 1;",
+      {receipt:retirementReceiptId(employee)});
+    if(!Array.isArray(rows) || rows.length>1) throw new Error("employee-retirement-receipt-unconfirmed");
+    if(!rows.length) return null;
+    const row=rows[0]!;
+    const verifiedAt=new Date(String(row.verified_at));
+    if(String(row.employee)!==String(employee) || row.retirement_id!==proof.retirementId || row.source!==proof.source ||
+        (row.outcome!=="rotated" && !(row.outcome==="absent" && proof.source==="provisioning")) || !Number.isFinite(verifiedAt.getTime()))
+      throw new Error("employee-retirement-receipt-unconfirmed");
+    return {outcome:row.outcome,verifiedAt:verifiedAt.toISOString()};
+  }
+
+  async function finishRetirement(database: string, employee: StringRecordId, proof: RetirementProof): Promise<RetirementReceipt | null> {
+    const root=await deps.rootSession(database);
+    const previous=await retirementReceipt(root,employee,proof);
+    if (previous?.outcome === "absent") {
+      // An absence receipt cannot attest to a credential created after retirement.
+      // Read metadata only. Never rotate or rewrite evidence on this replay.
+      const [existing] = await root.query<[{ id: unknown }[]]>(
+        "SELECT id FROM employee_credential WHERE employee = $employee LIMIT 1;", { employee });
+      return Array.isArray(existing) && existing.length === 0 ? previous : null;
+    }
+    if (previous) return previous;
+    const [credentials]=await root.query<[{id?:unknown}[]]>(
+      "SELECT id FROM employee_credential WHERE employee = $employee LIMIT 2;", {employee});
+    if(!Array.isArray(credentials) || credentials.length>1) throw new Error("employee-retirement-credential-unconfirmed");
+    const expected=credentials.length;
+    if(!expected && proof.source!=="provisioning") return null;
+    const receipt=retirementReceiptId(employee);
+    const credential=new StringRecordId(`employee_credential:${credentialKeyFor(String(employee).slice(5))}`);
+    // The transaction commits the rotation and its causal receipt together. A normal
+    // first-open insert uses the inverse point fence on the receipt; locking the known
+    // credential key even when absent prevents recording a stale zero-credential outcome.
+    await root.query(`BEGIN TRANSACTION;
+      LET $finished=SELECT * FROM ONLY $receipt FOR UPDATE;
+      IF $finished!=NONE { THROW 'employee-retirement-receipt-already-exists'; };
+      LET $credentialKey=SELECT VALUE id FROM ONLY $credential FOR UPDATE;
+      LET $current=SELECT id FROM employee_credential WHERE employee=$employee LIMIT 2;
+      IF array::len($current)!=$expected { THROW 'employee-retirement-credential-changed'; };
+      LET $at=time::now();
+      IF $expected=1 {
+        LET $changed=(UPDATE employee_credential SET secret=$replacement,rotated_at=$at WHERE employee=$employee RETURN id);
+        IF array::len($changed)!=1 { THROW 'employee-retirement-credential-changed'; };
+      };
+      CREATE $receipt CONTENT {employee:$employee,retirement_id:$retirementId,source:$source,
+        outcome:IF $expected=1 THEN 'rotated' ELSE 'absent' END,verified_at:$at} RETURN NONE;
+      COMMIT TRANSACTION;`, {receipt,credential,employee,...proof,expected,...(expected?{replacement:generateSecret()}:{})});
+    // A lost or failed response is never reported as success. A later request reads
+    // the actual receipt first; it does not repeat a committed rotation.
+    const completed=await retirementReceipt(root,employee,proof);
+    if(!completed) throw new Error("employee-retirement-receipt-unconfirmed");
+    return completed;
   }
 
   async function provision(input: {
@@ -253,7 +338,8 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
         if (!row) throw new Error("employee-create-failed");
       }
       if (row.kind !== "virtual") return { kind: "not-employee" };
-      const current = view(row);
+      let current = view(row);
+      if (current.status === "retired") return { kind: "ok", employee: current, created };
 
       const credential = await ensureCredential(database, employee, identity.credentialKey);
 
@@ -262,12 +348,20 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
         await admin.query(
           `UPDATE $employee SET
             virtual_profile.status = "active",
-            virtual_profile.last_active_at = time::now();`,
+            virtual_profile.last_active_at = time::now()
+            WHERE virtual_profile.status = NONE AND virtual_profile.retirement_id = NONE;`,
           { employee },
         );
-        current.status = "active";
+        const latest=await readEmployee(admin,employee);
+        if(!latest) return {kind:"employee-not-found"};
+        current=view(latest);
       }
 
+      if (current.status === "active") {
+        const latest=await readEmployee(admin,employee);
+        if(!latest) return {kind:"employee-not-found"};
+        current=view(latest);
+      }
       if (current.status === "active") {
         await deps.runtime.register({
           database,
@@ -324,7 +418,11 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
 
       if (action === "pause") {
         if (current.status === "active") {
-          await admin.query(`UPDATE $employee SET virtual_profile.status = "paused";`, { employee });
+          await admin.query(`UPDATE $employee SET virtual_profile.status = "paused"
+            WHERE virtual_profile.status = "active" AND virtual_profile.retirement_id = NONE;`, { employee });
+          const latest=await readEmployee(admin,employee);
+          if(!latest) return {kind:"employee-not-found"};
+          if(view(latest).status!=="paused") return {kind:"invalid-transition",status:view(latest).status};
         }
         await deps.runtime.close(database, employeeId, { deactivate: true });
         return { kind: "ok", employee: { ...current, status: "paused" }, created: false };
@@ -338,9 +436,13 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
             credentialKeyFor(employeeId.slice(5)),
           );
           await admin.query(
-            `UPDATE $employee SET virtual_profile.status = "active", virtual_profile.last_active_at = time::now();`,
+            `UPDATE $employee SET virtual_profile.status = "active", virtual_profile.last_active_at = time::now()
+              WHERE virtual_profile.status = "paused" AND virtual_profile.retirement_id = NONE;`,
             { employee },
           );
+          const latest=await readEmployee(admin,employee);
+          if(!latest) return {kind:"employee-not-found"};
+          if(view(latest).status!=="active") return {kind:"invalid-transition",status:view(latest).status};
           await deps.runtime.register({
             database,
             employeeId,
@@ -351,40 +453,28 @@ export function createEmployeeLifecycle(deps: EmployeeLifecycleDeps) {
         return { kind: "ok", employee: { ...current, status: "active" }, created: false };
       }
 
-      // retire：已退休幂等返回（附剩余 token 窗口 = rotated_at + TTL）。
-      if (current.status === "retired") {
-        await deps.runtime.close(database, employeeId, { forgetSecret: true });
-        const credential = await readCredential(database, employee);
-        const expireBy = credential?.rotatedAt
-          ? new Date(credential.rotatedAt.getTime() + sessionTtlSeconds * 1000)
-          : null;
-        return {
-          kind: "ok",
-          employee: current,
-          created: false,
-          ...(expireBy ? { credentialsExpireBy: expireBy.toISOString() } : {}),
-        };
+      // The first transition records the exact source and a non-secret causal id in
+      // the existing admin session. A concurrent or replayed request cannot replace it.
+      if(current.status!=="retired") {
+        await admin.query(`UPDATE $employee SET virtual_profile.status="retired",
+          virtual_profile.retirement_id=$retirementId,virtual_profile.retirement_source=$source,
+          disabled_at=disabled_at ?? time::now()
+          WHERE kind="virtual" AND virtual_profile.status=$expected AND virtual_profile.retirement_id=NONE;`,
+          {employee,retirementId:crypto.randomUUID(),source:current.status,...(current.status!=="provisioning"?{expected:current.status}:{})});
       }
-
-      // 状态落 retired + 旋转凭证：存量短 token 在 session TTL 内自然死亡，
-      // runtime 关连接并忘掉 secret，此后 SIGNIN 被 status 与 secret 双重拒绝。
-      await admin.query(
-        `UPDATE $employee SET virtual_profile.status = "retired", disabled_at = time::now();`,
-        { employee },
-      );
-      const root = await deps.rootSession(database);
-      await root.query(
-        `UPDATE employee_credential SET secret = $secret, rotated_at = time::now()
-          WHERE employee = $employee;`,
-        { employee, secret: generateSecret() },
-      );
-      await deps.runtime.close(database, employeeId, { forgetSecret: true });
-      return {
-        kind: "ok",
-        employee: { ...current, status: "retired" },
-        created: false,
-        credentialsExpireBy: new Date(now().getTime() + sessionTtlSeconds * 1000).toISOString(),
-      };
+      const retired=await readEmployee(admin,employee);
+      if(!retired) return {kind:"employee-not-found"};
+      if(view(retired).status!=="retired") return {kind:"invalid-transition",status:view(retired).status};
+      const proof=retirementProof(retired);
+      // Legacy retired rows carry no causal proof, even if a general rotated_at exists.
+      if(!proof) return {kind:"retirement-unverified"};
+      const receipt=await finishRetirement(database,employee,proof);
+      if(!receipt) return {kind:"retirement-unverified"};
+      // Closing local runtime state is safe to repeat across process restarts. It is
+      // still a required step before this request may report success.
+      await deps.runtime.close(database,employeeId,{forgetSecret:true});
+      return {kind:"ok",employee:view(retired),created:false,
+        ...(receipt.outcome==="rotated"?{credentialsExpireBy:new Date(new Date(receipt.verifiedAt).getTime()+sessionTtlSeconds*1000).toISOString()}:{})};
       } finally {
         await admin.close?.().catch(() => undefined);
       }

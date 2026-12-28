@@ -19,6 +19,7 @@
 {#if ended}
   <aside role="status" class="trial-notice ended">
     <strong>{copy.trialEnded}</strong>
+    {#if details}<span>{copy.trialDeadline(trial.endsAt)}</span>{/if}
     <span>{copy.trialImpact}</span>
     <span>{admin ? copy.trialAdmin : copy.trialMember}</span>
   </aside>
@@ -32,6 +33,10 @@
     {/if}
     {#if trial.reminder}<span role="status">{copy.trialReminder}</span>{/if}
     {#if details}<span>{trialText(trial.retention, language)}</span>{/if}
+  </aside>
+{:else if details && (trial.state === "provisioning" || trial.state === "converted")}
+  <aside aria-label={copy.trialAria} class="trial-notice">
+    <strong>{trial.state === "provisioning" ? copy.trialProvisioning : copy.trialConverted}</strong>
   </aside>
 {/if}
 

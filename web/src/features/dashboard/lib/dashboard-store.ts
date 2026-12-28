@@ -1,4 +1,4 @@
-import type { DashboardNormalizedResult } from "@surreal-ck/shared/dto";
+import type { DashboardNormalizedResult, GridColumnDef } from "@surreal-ck/shared/dto";
 import {
   createDashboardPage,
   deleteDashboardPage,
@@ -38,6 +38,7 @@ export type DashboardStoreSnapshot = DashboardStoreState;
 
 export type DashboardStoreDeps = {
   getConn: () => SurrealConn;
+  getColumnsForTable?: (workbookId: string, table: string) => readonly GridColumnDef[] | undefined;
   /** 镜像进 runes，使组件响应式更新。纯逻辑层不依赖它。 */
   onChange?: (snapshot: DashboardStoreSnapshot) => void;
 };
@@ -125,7 +126,8 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
     await Promise.all(widgets.map(async (widget) => {
       let data: DashboardWidgetData;
       try {
-        const preview = await runDashboardWidgetQuery(deps.getConn(), widget);
+        const columns = state.workbookId && deps.getColumnsForTable?.(state.workbookId, widget.spec.baseTable);
+        const preview = await runDashboardWidgetQuery(deps.getConn(), widget, columns || []);
         data = { status: "ok", result: preview.result, updatedAt: new Date().toISOString() };
       } catch (err) {
         data = { status: "error", message: err instanceof Error ? err.message : String(err) };

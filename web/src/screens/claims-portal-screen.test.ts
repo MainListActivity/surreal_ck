@@ -24,11 +24,13 @@ describe("外部债权人门户填报", () => {
   test("附件、补正和提交需要单独安全验证，草稿可直接保存", () => {
     const source = compact(screen);
     expect(source).toContain('<fieldset class="claim-fields" disabled={formLocked}>');
-    expect(source).toContain('disabled={formLocked} onclick={() => void saveDraft()}');
+    expect(source).toContain('disabled={formLocked || submissionUnconfirmed} onclick={() => void saveDraft()}');
     expect(source).toContain("const writeBlocked = $derived(sessionExpired || (challengeRequired && !writeToken));");
     expect(source).toContain("disabled={busy || supplementBusy || writeBlocked || attachmentsLocked || (reply && replyAttachments.length >= 20)}");
-    expect(source).toContain("disabled={formLocked || writeBlocked || (lateNoticeRequired && !lateSupplementAcknowledged)} onclick={() => void submitClaim()}");
+    expect(source).toContain("disabled={formLocked || submissionUnconfirmed || writeBlocked || (lateNoticeRequired && !lateSupplementAcknowledged)} onclick={() => void submitClaim()}");
     expect(source.match(/"x-turnstile-token": writeToken/g)).toHaveLength(3);
+    expect(source).toContain("if (!hasWriteReceipt(body?.submission, true)) { markSubmissionUnconfirmed(); return; }");
+    expect(source).toContain("if (!hasWriteReceipt(body?.submission, false)) { markSubmissionUnconfirmed(); return; }");
   });
 
   test("纯利息或违约金明细可留空本金，日期格式用实例说明", () => {

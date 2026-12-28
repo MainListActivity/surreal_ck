@@ -10,10 +10,11 @@ function workbookBytes(): ArrayBuffer {
     ["负责人姓名", "登记日期", "登记金额"],
     ...Array.from({ length: 24 }, (_, index) => [
       `负责人 ${index + 1}`,
-      index === 0 ? new Date(Date.UTC(2026, 6, 1)) : `2026-07-${String(index + 1).padStart(2, "0")}`,
+      index === 0 ? (Date.UTC(2026, 6, 1) - Date.UTC(1899, 11, 30)) / 86400000 : `2026-07-${String(index + 1).padStart(2, "0")}`,
       index + 1,
     ]),
   ], { cellDates: true });
+  claims.B2!.z = "yyyy-mm-dd";
   XLSX.utils.book_append_sheet(workbook, claims, "事项登记表");
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([]), "空白附表");
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
@@ -84,11 +85,13 @@ describe("XLSX 行保留与输入上限", () => {
 describe("CV-04 XLS 旧版 Excel 格式解析", () => {
   test("解析 .xls（BIFF8）文件：中文表头、Excel 日期、多 Sheet 与隐藏 Sheet，工作簿名去扩展名", () => {
     const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    const sheet = XLSX.utils.aoa_to_sheet([
       ["债权人名称", "申报日期", "申报金额"],
-      ["债权人 1", new Date(Date.UTC(2026, 6, 1)), 1000],
+      ["债权人 1", (Date.UTC(2026, 6, 1) - Date.UTC(1899, 11, 30)) / 86400000, 1000],
       ["债权人 2", "2026-07-15", "2,000"],
-    ], { cellDates: true }), "债权申报表");
+    ]);
+    sheet.B2!.z = "yyyy-mm-dd";
+    XLSX.utils.book_append_sheet(workbook, sheet, "债权申报表");
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
       ["名称", "名称"],
       ["甲", "乙"],
@@ -118,5 +121,42 @@ describe("CV-04 XLS 旧版 Excel 格式解析", () => {
       ["债权人 2", "2026-07-15", "2,000"],
     ]);
     expect(parsed.sheets[1]!.issue).toBe("存在重复表头：名称");
+  });
+});
+
+
+describe("Excel 原始日历序列解析", () => {
+  for (const date1904 of [false, true]) test(`日期系统 ${date1904 ? 1904 : 1900} 保留纯日、显式午夜、时分秒与混合列`, () => {
+    const workbook = XLSX.utils.book_new();
+    const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+    const serial = (Date.UTC(2026, 11, 25) - epoch) / 86400000;
+    const time = serial + (12 * 3600 + 34 * 60 + 56) / 86400;
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ["纯日", "明确午夜", "时间", "混合", "文本日期"],
+      [serial, serial, time, serial, "2026-12-25"],
+      [serial + 1, serial + 1, time + 1, time, "2026-12-26"],
+    ]);
+    for (const cell of ["A2", "A3", "D2"]) sheet[cell]!.z = "yyyy-mm-dd";
+    for (const cell of ["B2", "B3", "C2", "C3", "D3"]) sheet[cell]!.z = "yyyy-mm-dd hh:mm:ss";
+    workbook.Workbook = { WBProps: { date1904 } };
+    XLSX.utils.book_append_sheet(workbook, sheet, "日期合成");
+    const bytes = XLSX.write(workbook, { type: "array", bookType: "xlsx" });
+    const parsed = parseXlsxImport(bytes, "日期合成.xlsx").sheets[0]!;
+    expect(parsed.rows).toEqual([
+      ["2026-12-25", "2026-12-25T00:00:00", "2026-12-25T12:34:56", "2026-12-25", "2026-12-25"],
+      ["2026-12-26", "2026-12-26T00:00:00", "2026-12-26T12:34:56", "2026-12-25T12:34:56", "2026-12-26"],
+    ]);
+    expect(parsed.fields.map(({ dateFormat }) => dateFormat)).toEqual([
+      "YYYY-MM-DD", "YYYY-MM-DD HH:mm:ss", "YYYY-MM-DD HH:mm:ss",
+      "YYYY-MM-DD HH:mm:ss", "YYYY-MM-DD",
+    ]);
+    const converted = convertCsvImportRows(parsed.rows, parsed.fields);
+    expect(converted.skipped).toHaveLength(0);
+    expect((converted.records[0]!.field_1 as Date).toISOString()).toBe("2026-12-25T00:00:00.000Z");
+    expect((converted.records[0]!.field_5 as Date).toISOString()).toBe("2026-12-25T00:00:00.000Z");
+    // An Excel serial has no absolute time zone. Unqualified date-times retain the importing local wall clock.
+    const dateTime = converted.records[0]!.field_3 as Date;
+    expect([dateTime.getFullYear(), dateTime.getMonth() + 1, dateTime.getDate(), dateTime.getHours(), dateTime.getMinutes(), dateTime.getSeconds()])
+      .toEqual([2026, 12, 25, 12, 34, 56]);
   });
 });

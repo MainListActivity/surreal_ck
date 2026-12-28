@@ -28,7 +28,7 @@ export type WorkbookViewModeStorage = {
 
 /**
  * 卡片展示 = 工作簿类型(模板)派生而来。类型语义只有一份真相，在 `workbook_template`
- * 数据里；这里只做「模板 → 视觉」的解析，无模板回退到空白工作簿。
+ * 数据里；这里只做「模板 → 视觉」的解析，无模板显示自建工作簿（不假定没有数据）。
  *
  * 状态（草稿 / 进行中 / 已发布）是另一条正交轴，由后续需求实现——本类型刻意不含
  * statusLabel，避免再把类型和状态揉成一团。
@@ -136,7 +136,7 @@ export function formatWorkbookUpdatedAt(
 
 /**
  * 卡片展示从工作簿解析到的业务模板派生：模板的 icon / accent / label 直接驱动渲染，
- * 解析不到模板（templateRef 为空，或模板已被删）= 空白工作簿。
+ * 解析不到模板（templateRef 为空，或模板已被删）= 自建工作簿。
  * 不再用字符串硬猜，也不在这里造类型语义——类型只活在 workbook_template 数据里。
  */
 export function workbookCardPresentation(
@@ -146,7 +146,7 @@ export function workbookCardPresentation(
   if (!template) {
     return {
       previewKind: "blank",
-      templateLabel: messages.blank,
+      templateLabel: messages.customWorkbook,
       accent: PREVIEW_TONE.blank.accent,
       soft: PREVIEW_TONE.blank.soft,
     };

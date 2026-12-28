@@ -2,14 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { DateTime, Surreal } from "surrealdb";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import {
-  buildPortalInterestDraft,
-  hasCompleteClaimRateSegment,
+  hasCompleteClaimRateSegment as hasCompleteManagerSegment,
   listClaimSubmissions,
   listInterestCalculations,
-  parseRateSegmentsJson,
   recalculateSubmission,
   recalculateSubmissionItems,
 } from "./claims-interest";
+import { buildPortalInterestDraft, hasCompleteClaimRateSegment, parseRateSegmentsJson } from "./claims-portal-interest";
 
 test("仅本金或仅填写计息区间时不发送利率，忽略旧版空区间的默认分段", () => {
   expect(hasCompleteClaimRateSegment({ annual_rate: 0.06, start: null, end: null })).toBe(false);
@@ -37,6 +36,14 @@ test("主动填写年利率与有效日期后才生成计息分段", () => {
   ]) })).toMatchObject({
     ok: true, fields: { interest_start: "2026-01-01T00:00:00.000Z", interest_end: null },
   });
+});
+test("public JSON dates and manager SDK dates keep the same filing semantics", () => {
+  const valid={annual_rate:0, start:"2026-02-01", end:"2026-03-01"};
+  expect(hasCompleteClaimRateSegment(valid)).toBe(true);
+  expect(hasCompleteManagerSegment(valid)).toBe(true);
+  expect(hasCompleteClaimRateSegment({...valid,start:"2026-02-30"})).toBe(false);
+  expect(hasCompleteClaimRateSegment({...valid,end:null})).toBe(false);
+  expect(hasCompleteManagerSegment({...valid,start:new DateTime("2026-02-01T00:00:00Z"),end:new DateTime("2026-03-01T00:00:00Z")})).toBe(true);
 });
 import { createBrowserConn, type SurrealConn } from "./surreal";
 

@@ -1,3 +1,4 @@
+import { parseRecordIdentity } from "./record-id";
 import { notifyDatabase } from "./quota/rejection";
 import { isRollbackConflict, retryConflictedTransaction, retryUnit, rolledBackBatch } from "./quota/transaction-retry";
 import { WORKSPACE_MEMBER_RECHECK } from "@surreal-ck/shared/workspace-member-recheck";
@@ -39,6 +40,8 @@ export type StopLiveTable = () => void | Promise<unknown>;
 export type LiveTableOptions = {
   /** 仅成员变更信号：由 SDK 绑定当前主体，服务端只返回本人的记录标识。 */
   memberSubject?: string;
+  /** Current workbook lifecycle only; one record and two fields, not business data. */
+  workbookLifecycleId?: string;
   signal?: AbortSignal;
   onSubscribed?: (resumed: boolean) => void;
   onPaused?: () => void;
@@ -81,9 +84,11 @@ export type SurrealConn = SurrealWriter & {
   pinRenewal?(): { current(): boolean; finish(commit: boolean): void; authenticate(token: string, valid: () => boolean): Promise<void> };
   use(what?: { namespace?: string; database?: string }): Promise<unknown>;
   close(): Promise<true>;
+  /** Explicit session end, not a graceful workspace handoff. */
+  retireSession?(): Promise<true>;
   subscribe(event: string, listener: (...payload: unknown[]) => void): () => void;
-  /** 执行 SurrealQL，返回**首个**语句的结果集。参数化绑定防注入。 */
-  query<T = unknown>(sql: string, bindings?: Record<string, unknown>): Promise<T[]>;
+  /** 执行 SurrealQL，返回**首个**语句的结果集；可取消只读核对。 */
+  query<T = unknown>(sql: string, bindings?: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<T[]>;
   /** 执行原始 SurrealQL，返回每条语句的结果；仅供管理员 SQL 控制台使用。 */
   queryRaw(sql: string): Promise<unknown[]>;
   /** 订阅整张表的 LIVE 变更；返回取消订阅函数。 */
@@ -125,16 +130,18 @@ type LiveResult = PromiseLike<{
 
 type RawLive = {
   live(what: Table): LiveResult & {
-    fields(field: string): { where(filter: ReturnType<typeof eq>): LiveResult };
+    fields(...fields: string[]): LiveResult & { where(filter: ReturnType<typeof eq>): LiveResult };
   };
 };
 
-type RawDriver = RawLive & {
+type RawQuery = {
   query(sql: string, bindings?: Record<string, unknown>): {
     collect(): Promise<unknown[]>;
     responses?(): Promise<Array<{ success: true; result: unknown } | { success: false; error: Error }>>;
   };
-  withSignal?(signal: AbortSignal): RawLive;
+};
+type RawDriver = RawLive & RawQuery & {
+  withSignal?(signal: AbortSignal): RawLive & RawQuery;
   beginTransaction(): Promise<RawTransaction>;
 } & RawWriter;
 
@@ -292,12 +299,14 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
     setQueryLogScope(scope: SurrealQueryLogScope): void {
       logScope = { ...scope };
     },
-    async query<T = unknown>(sql: string, bindings?: Record<string, unknown>): Promise<T[]> {
+    async query<T = unknown>(sql: string, bindings?: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<T[]> {
       const unit = retryUnit(sql);
       let replayable = false;
       const execute = async () => {
         replayable = unit === "statement";
-        const query = rawQuery.call(raw, sql, bindings);
+        options?.signal?.throwIfAborted();
+        const scoped = options?.signal && raw.withSignal?.(options.signal);
+        const query = scoped ? scoped.query(sql, bindings) : rawQuery.call(raw, sql, bindings);
         // 显式多语句事务失败时，SDK collect() 只抛第一个错误；它可能只是
         // 回滚占位提示。保留引擎真正拒绝的语句错误，让权限/类型提示可读。
         if (/^\s*BEGIN\s+TRANSACTION\b/i.test(sql) && query.responses) {
@@ -333,16 +342,24 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
       options?: LiveTableOptions,
     ): Promise<StopLiveTable> {
       const subject = options?.memberSubject;
+      const workbook = options?.workbookLifecycleId;
+      const workbookRecord = workbook === undefined ? null : parseRecordIdentity(workbook);
+      if (workbook !== undefined && (table !== "workbook" || subject !== undefined || workbookRecord?.table.name !== "workbook")) {
+        throw new Error("invalid-workbook-lifecycle-watch");
+      }
       if ((subject !== undefined && (!subject.trim() || (table !== "user" && table !== WORKSPACE_MEMBER_RECHECK))) ||
           (table === WORKSPACE_MEMBER_RECHECK && !subject)) throw new Error("invalid-member-watch");
       const signalOnly = table === WORKSPACE_MEMBER_RECHECK;
       const label = signalOnly ? "LIVE SELECT revision FROM workspace_member_recheck WHERE id = $record"
+        : workbook ? "LIVE SELECT id, lifecycle FROM $record"
         : subject ? "LIVE SELECT id FROM user WHERE subject = $subject" : "LIVE SELECT * FROM type::table($table)";
       return await queryLogger(label, { table }, async () => {
         const scoped = options?.signal && raw.withSignal?.(options.signal);
         const target = new Table(table);
         const pending = scoped ? scoped.live(target) : rawLive.call(raw, target);
-        const subscription = await (signalOnly && subject
+        const subscription = await (workbook
+          ? pending.fields("id", "lifecycle").where(eq("id", workbookRecord!))
+          : signalOnly && subject
           ? pending.fields("revision").where(eq("id", new RecordId(WORKSPACE_MEMBER_RECHECK, subject)))
           : subject ? pending.fields("id").where(eq("subject", subject)) : pending);
         const unsubscribe = subscription.subscribe((message) => {
@@ -465,10 +482,14 @@ export function createSurrealClient(options: SurrealClientOptions = {}): Surreal
   let generation = 0;
   let closing = Promise.resolve();
 
-  function retire(): Promise<void> {
+  function retire(immediate = false): Promise<void> {
     const previous = opening ?? db;
     opening = db = null;
-    if (previous) closing = closeSurrealBounded(previous);
+    if (previous) {
+      closing = closeSurrealBounded({
+        close: () => immediate && previous.retireSession ? previous.retireSession() : previous.close(),
+      });
+    }
     return closing;
   }
 
@@ -514,7 +535,7 @@ export function createSurrealClient(options: SurrealClientOptions = {}): Surreal
     },
     async closeSurreal() {
       generation++;
-      await retire();
+      await retire(true);
     },
   };
 }
@@ -527,4 +548,9 @@ export function connectSurreal(input: SurrealConnectInput): Promise<SurrealConn>
 
 export function getSurreal(): SurrealConn {
   return defaultClient.getSurreal();
+}
+
+/** Retire both an established connection and any connection still opening. */
+export function closeSurreal(): Promise<void> {
+  return defaultClient.closeSurreal();
 }

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { apiUnavailable } from "../lib/api-outage";
   import { claimsPortalShellCatalog } from "../lib/i18n/shell";
-  import JijiSupportWidget from "../components/JijiSupportWidget.svelte";
+
   import QuotaToast from "../components/quota/QuotaToast.svelte";
   import ClaimsPortalScreen from "./ClaimsPortalScreen.svelte";
 
@@ -13,7 +13,12 @@
 {/if}
 <QuotaToast />
 <ClaimsPortalScreen {slug} {token} {initialIdentity} />
-<JijiSupportWidget mobileFooter catalog={claimsPortalShellCatalog} />
+<!-- 反馈组件独立加载，避免其动画和样式阻塞申报接管。 -->
+{#await import("../components/JijiSupportWidget.svelte") then widget}
+  <widget.default mobileFooter catalog={claimsPortalShellCatalog} />
+{:catch}
+  <!-- 反馈分包不可用时仍允许填写申报。 -->
+{/await}
 
 <style>
   p {

@@ -58,6 +58,7 @@ fn rfc7636_vector_and_unpredictable_attempts() {
     assert_eq!(first.verifier.len(), 43);
     let url = Url::parse(first.authorization_url()).unwrap();
     let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(params["prompt"], "login");
     assert_eq!(params["scope"], "openid");
     assert_eq!(params["code_challenge_method"], "S256");
     assert!(!params.contains_key("client_secret"));

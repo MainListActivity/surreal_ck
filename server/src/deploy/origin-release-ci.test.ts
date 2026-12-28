@@ -232,9 +232,10 @@ describe("origin-release-ci.sh 收敛", () => {
   test("install 失败仅输出允许的计数，不回显主机原文", async () => {
     const summary = "origin install: summary stage=importing_started elapsed_ms=600000 pending=fixture@1.2.3 last_retry=host=registry.example.test package=fixture attempt=2 code=ETIMEDOUT";
     const timing = "drift-preflight: scanned databases=2 tables=3 drifted=1 auto-repairable=0 human=1 errors=0";
+    const startup = "startup-failure: reason=process-exited exit=1 last-completed-step=system-schema";
     const h = makeHarness({
       status: ["state=failed phase=install note=dependency install timed out after 600s; no service change"],
-      logOut: `earlier log line\n${"install progress\n".repeat(70)}${summary}\n${timing} private-fixture\n${timing}\n`,
+      logOut: `earlier log line\n${"install progress\n".repeat(70)}${summary}\n${timing} private-fixture\n${timing}\n${startup} private-fixture\n${startup}\n`,
     });
     const r = await runCi(h, validArgs(h));
     expect(r.code).toBe(1);
@@ -242,6 +243,7 @@ describe("origin-release-ci.sh 收敛", () => {
     expect(r.out).not.toContain("private-fixture");
     expect(r.out).not.toContain("note=");
     expect(r.out).toContain(timing);
+    expect(r.out).toContain(startup);
     expect(r.out).toContain("ended in state 'failed'");
     expect(r.out).not.toContain("earlier log line");
     expect(count(h, "--launch")).toBe(0);

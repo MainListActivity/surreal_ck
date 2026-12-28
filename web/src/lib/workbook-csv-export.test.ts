@@ -44,6 +44,15 @@ describe("buildSheetCsv — 工作簿 CSV 导出", () => {
     );
   });
 
+  test("名册 CSV 保留新旧主体原始编码，不随显示语言合并或翻译", () => {
+    const col: GridColumnDef = { key: "subject_type", label: "主体类型", fieldType: "single_select", options: ["enterprise", "person", "individual"] };
+    const rows = ["enterprise", "person", "individual"].map((value, index): GridRow => ({
+      id: `creditor_roster:fixture${index}`, values: { subject_type: value },
+    }));
+    expect(buildSheetCsv([col], rows)).toBe("\uFEFF主体类型\r\nenterprise\r\nperson\r\nindividual\r\n");
+    expect(rows.map(row => row.values.subject_type)).toEqual(["enterprise", "person", "individual"]);
+  });
+
   test("日期字段按字段 dateFormat 格式化，与表格展示一致", () => {
     const csv = buildSheetCsv(columns, [
       { id: "ent_a:1", values: { name: "甲", amount: "1", due: "2026-03-05T00:00:00Z" } },

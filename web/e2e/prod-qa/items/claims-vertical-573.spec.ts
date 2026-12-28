@@ -7,16 +7,15 @@ import { expect, test } from "@playwright/test";
 import type { Surreal } from "surrealdb";
 import {
   extractWorkbookIdFromUrl,
-  extractWorkspaceSlugFromUrl,
   formatRecordId,
-  isProtectedMonitorWorkspace,
   resolveExactCreatedWorkbookId,
 } from "../helpers/claims-import";
+import { trashCreated } from "../helpers/trash-created";
 import { qaEnv } from "../helpers/env";
 import { QaCleanup, loginRole, roleCredentials, roleEnvNames } from "../helpers/roles";
-import { skipUnlessWrite } from "../helpers/session";
-import { gotoConfiguredWorkspace } from "../helpers/workspace";
-import { deleteWorkbookExact, openAuthenticatedWorkspaceDb } from "../helpers/workspace-db";
+import { skipUnlessSelected, skipUnlessWrite } from "../helpers/session";
+import { enterWritableWorkspace } from "../helpers/workspace";
+import { openAuthenticatedWorkspaceDb } from "../helpers/workspace-db";
 
 test("claims-token: 债权人门户有效 token 只读核验", async ({ browser }) => {
   const token = process.env.QA_CREDITOR_TOKEN;
@@ -52,11 +51,6 @@ test("claims-token: 债权人门户有效 token 只读核验", async ({ browser 
 test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser }) => {
   skipUnlessWrite();
   test.setTimeout(300_000);
-  const configuredSlug = qaEnv().workspaceSlug;
-  if (isProtectedMonitorWorkspace(configuredSlug)) {
-    test.skip(true, `当前配置工作区为受保护巡检工作区 ${configuredSlug}，跳过写入类用例`);
-    return;
-  }
   const creds = roleCredentials("primary");
   if (!creds) {
     test.skip(true, `缺少 ${roleEnvNames("primary")}`);
@@ -78,17 +72,9 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
   let cleanupResults: Awaited<ReturnType<QaCleanup["runAll"]>> = [];
 
   try {
-    await gotoConfiguredWorkspace(page);
-    await page.waitForURL(/\/w\/[^/?#]+/, { timeout: 30_000 }).catch(() => undefined);
-    await page.waitForTimeout(3_000);
+    await enterWritableWorkspace(page);
 
-    const activeSlug = extractWorkspaceSlugFromUrl(page.url());
-    if (isProtectedMonitorWorkspace(activeSlug)) {
-      test.skip(true, `当前页面所在工作区为受保护巡检工作区 ${activeSlug}，跳过写入类用例`);
-      return;
-    }
-
-    const targetSlug = activeSlug || configuredSlug;
+    const targetSlug = qaEnv().workspaceSlug;
     // 上传前进入目标工作区并等待目标库票据，按 connect -> authenticate -> use 建连，记录快照并提前登记精确清理。
     const opened = await openAuthenticatedWorkspaceDb(page, {
       baseUrl: qaEnv().baseUrl,
@@ -101,7 +87,7 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
     existingWorkbookIds = new Set(
       (existingRows ?? []).map((row) => formatRecordId(row.id)).filter(Boolean),
     );
-    cleanup.register("精确删除本次创建的 QA 工作簿", async () => {
+    cleanup.register("本次工作簿移入回收站并核对", async () => {
       const cleanupDb = db ?? (await openAuthenticatedWorkspaceDb(page, {
         baseUrl: qaEnv().baseUrl,
         targetSlug: targetSlug || undefined,
@@ -121,15 +107,12 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
         exactNameCandidateIds,
       });
       if (!targetWorkbookId) return;
-      await deleteWorkbookExact(cleanupDb, targetWorkbookId);
+      await trashCreated(page, cleanupDb, targetWorkbookId, runWorkbookName);
     });
 
-    // 找到导入入口：工作区内「导入」按钮
-    const importBtn = page.locator("button:has-text('导入'), button:has-text('Import'), [data-testid*='import']").first();
-    if ((await importBtn.count()) === 0) {
-      test.skip(true, "未找到导入入口——选择器需校准或套餐不含导入");
-      return;
-    }
+    // 案件办理也有“导入”按钮。只使用首页工作簿导入入口触发的文件选择器。
+    const importBtn = page.getByRole("button", { name: /^(导入文件|Import file)/i });
+    await expect(importBtn).toBeEnabled({ timeout: 30_000 });
 
     // 构造中文表头多 sheet xlsx（用仓库现有 xlsx 依赖在内存中生成）
     const XLSX = await import("xlsx");
@@ -143,20 +126,14 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
     XLSX.utils.book_append_sheet(wb, sheet2, "备注");
     const buf: Uint8Array = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
 
-    await importBtn.click();
-    await page.waitForTimeout(1_500);
-    const fileInput = page.locator("input[type='file']").first();
-    if ((await fileInput.count()) === 0) {
-      test.skip(true, "导入对话框未出现 file input——选择器需校准");
-      return;
-    }
-    await fileInput.setInputFiles({
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), importBtn.click()]);
+    await chooser.setFiles({
       name: `${runWorkbookName}.xlsx`,
       mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       buffer: Buffer.from(buf),
     });
 
-    const dialog = page.locator('[role="dialog"]').first();
+    const dialog = page.getByRole("dialog").filter({ has: page.locator("#xlsx-import-title") });
     await expect(dialog).toBeVisible({ timeout: 30_000 });
     await expect(dialog).toContainText(/债权人名称|申报金额/, { timeout: 30_000 });
 
@@ -171,34 +148,51 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
       .first();
     await expect(confirmBtn).toBeVisible({ timeout: 15_000 });
     await expect(confirmBtn).toBeEnabled({ timeout: 15_000 });
-    await confirmBtn.click();
+    // 从确认导入到名册数据可见共用一个预算，不能逐步重置超时。
+    const started = performance.now();
+    const remaining = () => {
+      const ms = 30_000 - (performance.now() - started);
+      if (ms <= 0) throw new Error("573 导入到页面可用超过 30 秒");
+      return Math.ceil(ms);
+    };
+    let ready = false;
+    try {
+      await confirmBtn.click({ timeout: remaining() });
 
-    await expect(dialog.locator("#xlsx-import-title")).toContainText(/Excel 导入完成|Excel import complete/i, {
-      timeout: 60_000,
-    });
+      await expect(dialog.locator("#xlsx-import-title")).toContainText(/Excel 导入完成|Excel import complete/i, {
+        timeout: remaining(),
+      });
 
-    const openWorkbookBtn = dialog
-      .locator("footer button")
-      .filter({ hasText: /进入工作簿|Open workbook/i })
-      .first();
-    await expect(openWorkbookBtn).toBeVisible({ timeout: 15_000 });
-    await openWorkbookBtn.click();
+      const openWorkbookBtn = dialog
+        .locator("footer button")
+        .filter({ hasText: /进入工作簿|Open workbook/i })
+        .first();
+      await expect(openWorkbookBtn).toBeVisible({ timeout: remaining() });
+      await openWorkbookBtn.click({ timeout: remaining() });
 
-    await page.waitForURL(/\/w\/[^/?#]+\/wb\/[^/?#]+/, { timeout: 30_000 });
-    createdWorkbookId = extractWorkbookIdFromUrl(page.url());
-    expect(createdWorkbookId, "进入工作簿后 URL 应包含有效 workbook ID").not.toBeNull();
+      await page.waitForURL(/\/w\/[^/?#]+\/wb\/[^/?#]+/, { timeout: remaining() });
+      createdWorkbookId = extractWorkbookIdFromUrl(page.url());
+      expect(createdWorkbookId, "进入工作簿后 URL 应包含有效 workbook ID").not.toBeNull();
 
-    // 若侧边栏处于折叠态则先展开，再切到「债权人名册」sheet 读回数据行。
-    const collapsedTrigger = page.locator("aside.workbook-nav.collapsed button.collapsed-trigger").first();
-    if ((await collapsedTrigger.count()) > 0 && (await collapsedTrigger.isVisible())) {
-      await collapsedTrigger.click();
+      // 若侧边栏处于折叠态则先展开，再切到「债权人名册」sheet 读回数据行。
+      const collapsedTrigger = page.locator("aside.workbook-nav.collapsed button.collapsed-trigger").first();
+      if (await collapsedTrigger.isVisible()) {
+        await collapsedTrigger.click({ timeout: remaining() });
+      }
+      const rosterTab = page.locator("aside.workbook-nav .nav-item").filter({ hasText: "债权人名册" }).first();
+      await expect(rosterTab).toBeVisible({ timeout: remaining() });
+      await rosterTab.click({ timeout: remaining() });
+      await expect(rosterTab).toHaveClass(/\bactive\b/, { timeout: remaining() });
+
+      await expect(page.locator("body")).toContainText("测试债权人甲", { timeout: remaining() });
+      remaining();
+      ready = true;
+    } finally {
+      const elapsedMs = Math.round(performance.now() - started);
+      const result = `573 import_to_ready elapsed_ms=${elapsedMs} ready=${ready} limit_ms=30000`;
+      console.log(result);
+      test.info().annotations.push({ type: "note", description: result });
     }
-    const rosterTab = page.locator("aside.workbook-nav .nav-item").filter({ hasText: "债权人名册" }).first();
-    await expect(rosterTab).toBeVisible({ timeout: 20_000 });
-    await rosterTab.click();
-    await expect(rosterTab).toHaveClass(/\bactive\b/, { timeout: 15_000 });
-
-    await expect(page.locator("body")).toContainText("测试债权人甲", { timeout: 20_000 });
   } catch (error) {
     testError = error;
     throw error;
@@ -217,13 +211,9 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
 });
 
 test("claims-hints: 行分析领域提示（模板与非模板对比）", async ({ browser }) => {
+  skipUnlessSelected("claims-hints");
   skipUnlessWrite();
   test.setTimeout(240_000);
-  const configuredSlug = qaEnv().workspaceSlug;
-  if (isProtectedMonitorWorkspace(configuredSlug)) {
-    test.skip(true, `当前配置工作区为受保护巡检工作区 ${configuredSlug}，跳过写入类用例`);
-    return;
-  }
   const session = await loginRole(browser, "primary");
   if (!session) {
     test.skip(true, `缺少 ${roleEnvNames("primary")}`);
@@ -231,15 +221,7 @@ test("claims-hints: 行分析领域提示（模板与非模板对比）", async 
   }
   const page = session.page;
   try {
-    await gotoConfiguredWorkspace(page);
-    await page.waitForURL(/\/w\/[^/?#]+/, { timeout: 30_000 }).catch(() => undefined);
-    await page.waitForTimeout(3_000);
-
-    const activeSlug = extractWorkspaceSlugFromUrl(page.url());
-    if (isProtectedMonitorWorkspace(activeSlug)) {
-      test.skip(true, `当前页面所在工作区为受保护巡检工作区 ${activeSlug}，跳过写入类用例`);
-      return;
-    }
+    await enterWritableWorkspace(page);
 
     // 行分析是 AI 能力：找到行分析入口（行右键菜单或工具栏）
     const workbookEntry = page.locator('[data-testid*="workbook"], .workbook-card, .doc-card').first();

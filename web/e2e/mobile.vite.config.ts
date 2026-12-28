@@ -7,7 +7,17 @@ const fixtures: Plugin = {
   load(id) {
     if (id !== "\0mobile-db") return null;
     return `export * from "/src/lib/surreal.ts";
-      export function getSurreal() { return { async query() { return []; }, async liveTable() { return () => {}; } }; }`;
+      export function getSurreal() { return {
+        async query(sql, bindings = {}) {
+          // This isolated mobile fixture opens its single existing workbook.
+          if (sql === "SELECT id, lifecycle FROM $wb LIMIT 1" && String(bindings.wb) === "workbook:test") {
+            return [{ id: bindings.wb, lifecycle: "active" }];
+          }
+          return [];
+        },
+        async liveTable() { return () => {}; },
+        subscribe() { return () => {}; },
+      }; }`;
   },
   resolveId(source, importer) {
     if (source.endsWith("/surreal")) return "\0mobile-db";

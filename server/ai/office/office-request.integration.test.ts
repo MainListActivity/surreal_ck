@@ -34,13 +34,49 @@ import { createOfficeRequest } from "./office-domain";
  */
 
 const opened: Surreal[] = [];
-const fixtureCleanup: Array<() => void> = [];
+const fixtures: Array<ReturnType<typeof Bun.spawn>> = [];
 const reconcilers: { stop(): Promise<void> }[] = [];
+const stacks = new Set<Stack>();
+const pendingWakes: Promise<PromiseSettledResult<OfficeRequestWakeResult>[]>[] = [];
+
+async function stopStack(stack: Stack, options?: { deadlineMs?: number }): Promise<void> {
+  try {
+    await stack.triggerRuntime.stop(options);
+  } finally {
+    try {
+      await stack.employeeRuntime.stop();
+    } finally {
+      stacks.delete(stack);
+    }
+  }
+}
 
 afterEach(async () => {
-  await Promise.all(reconcilers.splice(0).map((reconciler) => reconciler.stop()));
-  await Promise.allSettled(opened.splice(0).map((db) => db.close()));
-  for (const cleanup of fixtureCleanup.splice(0)) cleanup();
+  const failures: unknown[] = [];
+  const recordFailures = (results: PromiseSettledResult<unknown>[]) => {
+    for (const result of results) {
+      if (result.status === "rejected") failures.push(result.reason);
+    }
+  };
+  try {
+    // 即使业务断言先抛错，也先停投递源，再按创建的逆序结束 runtime。
+    // 留给真实取消结算的宽限不变，不能等到库或连接已经被清理。
+    recordFailures(await Promise.allSettled(reconcilers.splice(0).map((reconciler) => reconciler.stop())));
+    for (const stack of [...stacks].reverse()) {
+      recordFailures(await Promise.allSettled([stopStack(stack, { deadlineMs: 0 })]));
+    }
+    // 中断回归中的旧 wake 也必须结束其调用者会话，不能游离到下一个用例。
+    recordFailures((await Promise.all(pendingWakes.splice(0))).flat());
+  } finally {
+    // 先停止 SDK 重连；并行退出本用例独占的内存库，避免关库依赖所有 WS 收到关闭帧。
+    const sockets = Promise.allSettled(opened.splice(0).map((db) => db.close()));
+    await Promise.all(fixtures.splice(0).map(async (proc) => {
+      proc.kill();
+      await proc.exited;
+    }));
+    await sockets;
+  }
+  if (failures.length > 0) throw new AggregateError(failures, "VO03 fixture shutdown failed");
 });
 
 type Fixture = {
@@ -101,10 +137,11 @@ async function setupFixture(database: string): Promise<Fixture> {
         kind: "human", is_admin: false
       };
     `).collect();
-    fixtureCleanup.push(() => { proc.kill(); });
+    fixtures.push(proc);
     return { url, namespace, database, issuer, privateKey: keys.privateKey, root };
   } catch (cause) {
     proc.kill();
+    await proc.exited;
     throw cause;
   }
 }
@@ -210,7 +247,11 @@ type QueryInterruption = {
   reached: boolean;
 };
 
-function buildStack(fixture: Fixture, interruption?: QueryInterruption): Stack {
+function buildStack(
+  fixture: Fixture,
+  interruption?: QueryInterruption,
+  driver: Parameters<typeof createEmployeeTriggerRuntime>[0]["driver"] = createMastraEmployeeDriver,
+): Stack {
   const employeeRuntime = createEmployeeRuntime({
     surrealUrl: fixture.url,
     namespace: fixture.namespace,
@@ -250,12 +291,12 @@ function buildStack(fixture: Fixture, interruption?: QueryInterruption): Stack {
       },
       close: (database, employeeId) => employeeRuntime.close(database, employeeId),
     } : employeeRuntime,
-    driver: createMastraEmployeeDriver,
-    sleep: () => Promise.resolve(),
+    driver,
+    // 真库夹具使用真实时钟；sleep 同时控制真实取消结算的宽限，不只是重试退避。
   });
   registerProjectManagerHandlers(triggerRuntime);
   triggerRuntime.start();
-  return {
+  const stack: Stack = {
     employeeRuntime,
     triggerRuntime,
     bootstrap: (input) =>
@@ -278,6 +319,8 @@ function buildStack(fixture: Fixture, interruption?: QueryInterruption): Stack {
         input,
       ),
   };
+  stacks.add(stack);
+  return stack;
 }
 
 async function rows<T>(fixture: Fixture, sql: string, params?: Record<string, unknown>): Promise<T[]> {
@@ -321,6 +364,65 @@ async function memberResolve(
   );
   return (result ?? []).length;
 }
+
+test("VO03 普通夹具关停等待在途取消结算", async () => {
+  const fixture = await setupFixture("ws_vo03_shutdown");
+  const bootstrap = buildStack(fixture);
+  const admin = await jwtSession(fixture, { sub: "owner-sub", ac: "admin" });
+  await admin.query(`CREATE office_meta:office CONTENT {
+    goal: "测试关停", primary_contact: user:member, state: "onboarding", import_state: "skipped"
+  };`).collect();
+  expect((await bootstrap.bootstrap({ slug: "acme", callerToken: "owner-sub:admin" })).kind).toBe("ok");
+  const pmId = officeManagerEmployeeId(fixture.database);
+  await waitFor(async () => {
+    const [task] = await rows<{ status: string }>(fixture, "SELECT status FROM office_task:pm_initial");
+    return task?.status === "done" ? true : null;
+  });
+  await stopStack(bootstrap);
+
+  const bodyRelease = Promise.withResolvers<void>();
+  const cancellation = Promise.withResolvers<void>();
+  let started = false;
+  let cancellationSettledAt: number | undefined;
+  const stack = buildStack(fixture, undefined, () => ({
+    loadRunState: async () => null,
+    async start() {
+      started = true;
+      await bodyRelease.promise;
+      return { status: "failed", error: "fixture-shutdown" };
+    },
+    restart: async () => { throw new Error("unexpected restart"); },
+    resume: async () => { throw new Error("unexpected resume"); },
+    async abort() {
+      // 普通任务的取消确认有短暂延迟；真实宽限远大于此延迟。
+      await Bun.sleep(120);
+      cancellationSettledAt = performance.now();
+      bodyRelease.resolve();
+      cancellation.resolve();
+    },
+  }));
+  stack.triggerRuntime.registerHandler("fixture-shutdown", async () => ({ ok: true }));
+  const delivery = stack.triggerRuntime.enqueue({
+    database: fixture.database, employeeId: pmId,
+    reason: "fixture-shutdown", idempotencyKey: "fixture-shutdown-once",
+  });
+
+  try {
+    await waitFor(async () => started ? true : null);
+    await stopStack(stack, { deadlineMs: 0 });
+    const stopReturnedAt = performance.now();
+    await cancellation.promise;
+    expect((await delivery).outcome).toBe("failed");
+    expect(stack.triggerRuntime.metrics().shutdown.abandonedAborts).toBe(0);
+    expect(cancellationSettledAt).toBeDefined();
+    expect(cancellationSettledAt!).toBeLessThanOrEqual(stopReturnedAt);
+    expect(stack.employeeRuntime.activeSessions()).toBe(0);
+  } finally {
+    bodyRelease.resolve();
+    if (stacks.has(stack)) await stopStack(stack, { deadlineMs: 0 });
+    await delivery;
+  }
+}, 60_000);
 
 describe("VO03 人类请求一次性解决闭环（真实 SurrealDB）", () => {
   test("ask_human → 收件箱 → 答复唤醒恰好一次 → 任务续跑 done；重试/重放/reconcile 收敛", async () => {
@@ -455,8 +557,7 @@ describe("VO03 人类请求一次性解决闭环（真实 SurrealDB）", () => {
       await stack.employeeRuntime.close(fixture.database, pmId);
     }
 
-    await stack.triggerRuntime.stop();
-    await stack.employeeRuntime.stop();
+    await stopStack(stack);
   }, 120_000);
 
   test("越权与补投：非收件人读不到/写不进；唤醒丢失由 reconcile 补投；拒绝与取消都是终态", async () => {
@@ -602,8 +703,9 @@ describe("VO03 人类请求一次性解决闭环（真实 SurrealDB）", () => {
     });
     expect(notRequest.kind).toBe("not-request");
 
-    await stack.triggerRuntime.stop();
-    await stack.employeeRuntime.stop();
+    await reconciler.stop();
+    reconcilers.splice(reconcilers.indexOf(reconciler), 1);
+    await stopStack(stack);
   }, 120_000);
 });
 
@@ -653,7 +755,10 @@ describe("VO03 续跑中断恢复（真实 fork + Mastra + effect 账本）", ()
       const notificationId = String(request!.id);
       const member = await jwtSession(fixture, { sub: "member-sub", ac: "participant" });
       expect(await memberResolve(member, notificationId, { action: "answered", text: "口径A" })).toBe(1);
-      void stack.wake({ slug: "acme", callerToken: "member-sub:participant", notificationId });
+      const interruptedWake = Promise.allSettled([
+        stack.wake({ slug: "acme", callerToken: "member-sub:participant", notificationId }),
+      ]);
+      pendingWakes.push(interruptedWake);
       await waitFor(async () => interruption.reached ? true : null);
       const [before] = await rows<{ status: string }>(fixture, "SELECT status FROM office_task:recover");
       expect(before!.status).toBe(boundary === "finish-written" ? "done" : "in_progress");
@@ -662,12 +767,10 @@ describe("VO03 续跑中断恢复（真实 fork + Mastra + effect 账本）", ()
         UPDATE employee_trigger SET lease_expires_at = time::now() - 1s WHERE status = "running";
         UPDATE employee_window SET lease_expires_at = time::now() - 1s;
       `).collect();
-      const recovery = createEmployeeTriggerRuntime({
-        sessions: stack.employeeRuntime, driver: createMastraEmployeeDriver,
-        sleep: () => Promise.resolve(),
-      });
-      registerProjectManagerHandlers(recovery);
-      recovery.start();
+      // 新进程不复用旧进程的连接池。否则恢复流程释放同一员工连接时，
+      // 旧窗口的取消操作仍可能使用这条连接。
+      const restarted = buildStack(fixture);
+      const recovery = restarted.triggerRuntime;
       try {
         const summary = await recovery.reconcile({ database: fixture.database, employeeId: pmId });
         expect(summary).toMatchObject({ reclaimed: 1, completed: 1 });
@@ -694,10 +797,13 @@ describe("VO03 续跑中断恢复（真实 fork + Mastra + effect 账本）", ()
         })).outcome).toBe("coalesced");
         expect(await rows(fixture, 'SELECT id FROM office_report WHERE task = office_task:recover')).toHaveLength(1);
       } finally {
-        await recovery.stop();
-        // 旧进程的 promise 被刻意悬停，不能 await 排空；关闭实际员工会话。
-        void stack.triggerRuntime.stop();
-        await stack.employeeRuntime.stop();
+        try {
+          await stopStack(restarted);
+        } finally {
+          // 旧窗口刻意悬停，立即进入中止阶段，等它完成收尾后再释放会话。
+          await stopStack(stack, { deadlineMs: 0 });
+          await interruptedWake;
+        }
       }
     }, 60_000);
   }
@@ -751,8 +857,7 @@ test("VO03 续跑关联守卫：其他请求、其他 assignee 和取消终态�
       task: new StringRecordId(taskId),
     })).toHaveLength(0);
   }
-  await stack.triggerRuntime.stop();
-  await stack.employeeRuntime.stop();
+  await stopStack(stack);
 }, 60_000);
 
 
@@ -881,7 +986,6 @@ describe("VO03 断线重连（真实 WS 中断与 SDK 自动恢复）", () => {
     expect(riskRow?.resolution).toBe("已处理");
     expect(riskRow?.resolved_at ?? null).not.toBeNull();
 
-    await stack.triggerRuntime.stop();
-    await stack.employeeRuntime.stop();
+    await stopStack(stack);
   }, 120_000);
 });

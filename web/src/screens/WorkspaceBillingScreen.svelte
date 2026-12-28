@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
+  import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
   import { api } from "../lib/api";
   import { getWorkspaceWriteStatus } from "../lib/workspace-store.svelte";
   import { billingCatalog } from "../lib/i18n/billing";
@@ -18,6 +19,7 @@
     type CheckoutPaymentReview, type CheckoutReturnCandidate,
   } from "../lib/billing-checkout-return";
   import SandboxBillingChange from "./SandboxBillingChange.svelte";
+  import QuotaOverview from "../components/quota/QuotaOverview.svelte";
   import WorkspaceBillingDetails from "./WorkspaceBillingDetails.svelte";
 
   let { slug, workspaceName, canManage, claimEntry }: {
@@ -36,6 +38,7 @@
   let transcription = $state<TranscriptionUsage | null>(null);
   let aiCredits = $state<number | null>(null);
   let entitlementBase = $state<string | null>(null);
+  let currentPlan = $state<CustomerProductEntitlementView["baseSource"] | null>(null);
   let directCheckout = $state<"available" | "legacy-pending" | "disabled">("disabled");
 
   let returnCandidate: CheckoutReturnCandidate | null = null;
@@ -150,12 +153,14 @@
       if (!response.ok) throw new Error("entitlement-unavailable");
       const { ai, baseSource } = await response.json();
       if (!fresh()) return;
+      currentPlan = baseSource;
       aiCredits = ai.ledger === "ok" ? ai.consumableAllowance : null;
       entitlementBase = typeof baseSource?.kind === "string" ? baseSource.kind : null;
     } catch {
       if (!fresh()) return;
       aiCredits = null;
       entitlementBase = null;
+      currentPlan = null;
     }
   }
 
@@ -223,6 +228,7 @@
   {transcription}
   {aiCredits}
   {entitlementBase}
+  {currentPlan}
   {directCheckout}
   paymentPhase={canManage ? paymentPhase : "none"}
   paymentOrder={checkoutOrder?.orderId ?? ""}
@@ -230,6 +236,9 @@
   onretry={() => void (checkoutOrder ? refreshPaymentActivation() : reload())}
   onportal={openPortal}
 >
+  {#snippet resourceUsage()}
+    {#key slug}<QuotaOverview {slug} embedded billingTrial={trial} />{/key}
+  {/snippet}
   {#snippet changeEntry()}
     {#if billingState.kind === "ready" && billingState.billing.subscription}
       <SandboxBillingChange {slug} copy={$billingCatalog.messages}

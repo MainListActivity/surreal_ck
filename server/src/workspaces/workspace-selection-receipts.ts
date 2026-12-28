@@ -84,9 +84,8 @@ function identity(user: SessionUser, path: SelectionRoute, target: SelectionRece
     || typeof exp !== "number" || !Number.isSafeInteger(exp) || exp <= Math.floor(Date.now() / 1000) || exp > 8_640_000_000_000) return null;
   const sourceDigest = createHash("sha256").update(user.rawToken).digest("base64url");
   const isAdmin = user.raw.ac === "admin";
-  const viewer = viewerPolicyEnabled(target.workspaceSlug);
   const claims = user.raw.ns === namespace && isWorkspaceScopeTarget(user.raw.db) && (isAdmin || user.raw.ac === "participant")
-    && Array.isArray(user.raw.RL) && user.raw.RL.length === 1 && (user.raw.RL[0] === (isAdmin ? "Owner" : "Editor") || (viewer && isAdmin && user.raw.RL[0] === "Viewer"));
+    && Array.isArray(user.raw.RL) && user.raw.RL.length === 1 && (user.raw.RL[0] === (isAdmin ? "Owner" : "Editor") || (isAdmin && user.raw.RL[0] === "Viewer"));
   return {
     subject: user.subject, emailVerified: user.raw.email_verified === true, email: user.email ?? "",
     originalExp: new Date(exp * 1000).toISOString(), requestId: target.requestId,
@@ -103,7 +102,7 @@ function identity(user: SessionUser, path: SelectionRoute, target: SelectionRece
 // workspace/entitlements, and exact local role. Deliberately no legacy row/role repair.
 const gate = `
   LET $now = time::now();
-  LET $ws = SELECT id, status, db_name, slug, name, member_admission_revision,
+  LET $ws = SELECT id, status, db_name, slug, name, member_admission_revision, upgrade_hold,
     desired_entitlement, applied_entitlement, desired_quota_projection, applied_quota_projection FROM ONLY $workspace;
   LET $runtime = SELECT ledger_state, usage_trusted, last_native_audit_at, service_mode FROM workspace_quota_runtime
     WHERE workspace = $workspace LIMIT 2;
@@ -121,7 +120,7 @@ const gate = `
     WHERE workspace = $workspace AND db_name = $dbName AND disabled_at = NONE
     AND (subject = $subject OR ($mayBind AND subject = NONE AND $emailVerified AND email = $email)) LIMIT 2;
   LET $index = $indexes[0];
-  LET $viewerPolicy = $viewerEnabled AND $index.role = "admin";
+  LET $viewerPolicy = ($viewerEnabled OR $ws.upgrade_hold != NONE) AND $index.role = "admin";
   ${workspaceViewerDecisionSql("$workspace", "$ws", "$runtime", "$now", "$viewerPolicy")}
   LET $databaseRole = IF $viewerPolicy { $viewerRole } ELSE IF $index.role = "admin" { "Owner" } ELSE { "Editor" };
   LET $roleAllowed = IF $viewerPolicy { $databaseRole != NONE } ELSE { $healthy AND $readyToWrite };

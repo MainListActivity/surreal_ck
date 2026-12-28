@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { ballotExclusion, describeVoterStanding, resolveRowCaseClaim, type RosterVotingSource } from "@surreal-ck/shared/roster-meeting-voting";
-import { frozenVoterStanding, type FrozenVotingBasis } from "@surreal-ck/shared/roster-meeting-tally";
+import { frozenVoterStanding, type ArchivedTallyBasis, type FrozenVotingBasis } from "@surreal-ck/shared/roster-meeting-tally";
 import { POLL_MATTER_TYPES, type PollMatterType } from "@surreal-ck/shared/roster-polls";
 import { DateTime, jsonify, QueryError, RecordId, StringRecordId } from "surrealdb";
 import { z } from "zod";
@@ -42,7 +42,7 @@ export type Ballot = {
   id: RecordId; poll: RecordId; subject: RecordId; name: string; choice: string; note?: string;
   at: DateTime; weight: unknown; revision: number;
 };
-type VotingMeeting = { id: RecordId; vote_weight_key?: string; status?: string; archived_at?: unknown };
+type VotingMeeting = { id: RecordId; vote_weight_key?: string; status?: string; archived_at?: unknown; corrected_at?: unknown };
 type AttendanceMeeting = VotingMeeting & { ends_at?: unknown; ended_at?: unknown };
 type JoinedEvent = { subject: RecordId; at: DateTime };
 type Identity = { id: RecordId; roster_row: RecordId; lease_generation: number };
@@ -168,11 +168,14 @@ export async function participantPolls(db: RosterQuery, meeting: VotingMeeting, 
   }));
   const byPoll = new Map(ballots.map((ballot) => [String(ballot.poll), ballot]));
   const archived = await readArchivedBallotCounts(db, meeting, subject, ballots);
+  const corrected = toIsoDateTimeString(meeting.corrected_at);
   return polls.map((poll) => {
     const ballot = byPoll.get(String(poll.id));
     return {
       ...publicPoll(poll),
       ballot: ballot && { ...publicBallot(ballot), archivedCounted: archived.get(String(ballot.id)) },
+      // 只告知已更正和时间，更正人与原因只供管理员查看。
+      ...(corrected ? { correctedAt: corrected } : {}),
     };
   });
 }
@@ -273,21 +276,25 @@ export async function readVoterStanding(db: RosterQuery, meeting: VotingMeeting,
   });
 }
 
-export async function receipt(db: RosterQuery, meeting: VotingMeeting, subject: RecordId, id: string, frozen: readonly FrozenVotingBasis[] = []) {
+export async function receipt(db: RosterQuery, meeting: VotingMeeting, subject: RecordId, id: string,
+  frozen: readonly FrozenVotingBasis[] = [], archivedBasis?: ArchivedTallyBasis) {
   const poll = await requirePoll(db, meeting, id);
   const ballot = await latestBallot(db, poll.id, subject);
   const label = ballot && poll.options.find(({ key }) => key === ballot.choice)?.label;
   if (!ballot || !label) throw notFound();
-  const basis = frozen.filter(({ pollIds }) => pollIds.includes(String(poll.id))).at(-1);
+  const basis = frozen.filter(({ pollIds }) => pollIds.includes(String(poll.id))).at(-1) ?? archivedBasis;
   const frozenStanding = basis && frozenVoterStanding(basis, String(subject));
+  // 更正时移出的人员不能退回当前名册的口径。
+  const fixedOnly = !!meeting.corrected_at;
   const [voterStanding, archived] = await Promise.all([
-    frozenStanding ?? readVoterStanding(db, meeting, subject),
+    frozenStanding ?? (fixedOnly ? undefined : readVoterStanding(db, meeting, subject)),
     readArchivedBallotCounts(db, meeting, subject, [ballot]),
   ]);
   return { title: poll.title, version: poll.version, deadline: toIsoDateTimeString(poll.deadline), name: ballot.name,
     ...publicBallot(ballot), label, revision: ballot.revision, voterStanding,
     closed: meeting.status === "closed",
     archivedCounted: archived.get(String(ballot.id)),
+    correctedAt: toIsoDateTimeString(meeting.corrected_at),
     exclusion: meeting.status !== "closed" && voterStanding ? ballotExclusion(voterStanding, poll.matter_type) : undefined } as const;
 }
 

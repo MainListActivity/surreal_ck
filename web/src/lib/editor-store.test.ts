@@ -101,10 +101,10 @@ function setup(opts: {
       rec.updates.push({ id, patch });
       return { id, ...patch };
     }) as SurrealConn["updateRecord"],
-    createRecord: (async (table: string, data: Record<string, unknown>) => {
+    createRecord: (async (table: string, data: Record<string, unknown>, key?: string) => {
       rec.creates.push({ table, data });
       createSeq += 1;
-      return { id: `${table}:new${createSeq}`, ...data };
+      return { id: `${table}:${key ?? "new"+createSeq}`, ...data };
     }) as SurrealConn["createRecord"],
     deleteRecord: (async (id: string) => {
       rec.deletes.push(id);
@@ -420,7 +420,7 @@ describe("draft 晋升 — saveFromSource 把填齐的 draft 写库换真实 id"
 
     expect(rec.creates).toHaveLength(1);
     expect(rec.creates[0].data).toMatchObject({ name: "新行", amount: 9 });
-    expect(store.rows.map((r) => r.id)).toEqual(["ent_items:new1"]);
+    expect(store.rows.map((r) => r.id)).toEqual([expect.stringMatching(/^ent_items:new_[a-f0-9]{32}$/u)]);
     expect(store.pendingDraftCount).toBe(0);
   });
 
@@ -486,19 +486,19 @@ describe("粘贴溢出补行 — insertBlankRows 返回 id + 回填后 diff 认�
       paused = true;
       try { return await run(); } finally { paused = false; }
     };
-    conn.createRecord = (async (table, data) => {
+    conn.createRecord = (async (table, data, key) => {
       expect(paused).toBe(true);
-      if (data.amount === 5) throw new Error("synthetic write refused");
-      return create(table, data);
+      if (data.amount === 5) throw Object.assign(new Error("synthetic write refused"), { kind: "Thrown" });
+      return create(table, data, key);
     }) as SurrealConn["createRecord"];
     const inputs = ids.map((id, i) => ({ _id: id, name: `合成 ${i}`, amount: i }));
     expect(await store.saveFromSource(inputs)).toBe(false);
     expect(pauses).toBe(1);
     expect(rec.creates).toHaveLength(19);
     expect(store.pendingDraftCount).toBe(1);
-    expect(store.saveError).toContain("先刷新核对结果");
+    expect(store.saveError).toContain("数据库拒绝");
     expect(store.saveError).not.toContain("synthetic write refused");
-    expect(store.saveIssue).toEqual({ code: "unknown" });
+    expect(store.saveIssue).toEqual({ code: "rejected", savedRows: 19 });
     expect(paused).toBe(false);
   });
 
@@ -950,3 +950,33 @@ for (const mode of ["patch", "update", "create"] as const) {
     });
   });
 }
+
+
+test("a retired workbook ignores a late ordinary edit result after restoration", async () => {
+  const { store, conn, setRows } = setup({ rows: [{ id: "ent_items:a", name: "Before" }] });
+  await store.loadWorkbook("workbook:wb1");
+  const originalQuery = conn.query;
+  let started!: () => void;
+  let finish!: () => void;
+  const dispatched = new Promise<void>(resolve => { started = resolve; });
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  conn.query = (async (sql: string, bindings?: Record<string, unknown>) => {
+    if (/^UPDATE ONLY \$record SET/i.test(sql)) {
+      started();
+      await pending;
+      return [{ id: "ent_items:a", name: "Late result" }];
+    }
+    return originalQuery(sql, bindings);
+  }) as SurrealConn["query"];
+  const oldEdit = store.saveRows([{ id: "ent_items:a", values: { name: "Late result" } }]);
+  await dispatched;
+  store.reset(true);
+  setRows([{ id: "ent_items:a", name: "Restored state" }]);
+  await store.loadWorkbook("workbook:wb1");
+  expect(store.rows[0]?.values.name).toBe("Restored state");
+  finish();
+  expect(await oldEdit).toBe(false);
+  expect(store.rows[0]?.values.name).toBe("Restored state");
+  expect(store.saveError).toBeNull();
+  expect(store.saving).toBe(false);
+});

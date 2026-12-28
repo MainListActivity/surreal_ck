@@ -34,7 +34,7 @@ install -m 0644 scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-back
 install -m 0644 scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-backup.timer /etc/systemd/system/
 # 保留仓内默认单元；只在批准采用 D51 的主机覆盖挂载检查。
 install -d -m 0755 /etc/systemd/system/surreal-ck-meeting-evidence-backup.service.d
-printf '%s\n' '[Service]' 'ExecStartPre=' 'ExecStartPre=/usr/bin/test -d /var/lib/surreal-ck-meeting-evidence-custody' > /etc/systemd/system/surreal-ck-meeting-evidence-backup.service.d/10-d51-no-custody-mount.conf
+install -m 0644 scripts/deploy/meeting-evidence/surreal-ck-meeting-evidence-backup.service.d/10-d51-no-custody-mount.conf /etc/systemd/system/surreal-ck-meeting-evidence-backup.service.d/
 systemctl daemon-reload
 systemctl show -p DropInPaths -p ExecStartPre surreal-ck-meeting-evidence-backup.service
 systemctl show -p OnFailure surreal-ck-meeting-evidence-backup.service
@@ -71,6 +71,14 @@ PYTHON
 ```
 
 `sealed` 是本次已封存数量，`unsealed_skipped` 不是已备份。本地受限目录中的 `*.tar.receipt.json` 保存 scope 的加密根，远端 tar 不含独立根文件；远端归档和回执仍可能含范围标识，均非可公开资料。本地 custody 的 `deletion-fences/` 保存**已观察到**的删除栅栏，`*.reserved` 永久保留以防复用对象名，两者都不能当临时文件回收。每日备份不是实时删除日志。失败或源卷变化时保留失败状态，不把没有有效回执的残留对象当成恢复点。
+
+### 不认识的文件与「不完整」
+
+- 归档后另存的更正记录随原包备份，删除后与原包内容一样不再恢复。
+- 存证目录出现工具不认识的文件或目录时，已认识的内容照常备份、上传和回读。不认识的内容不复制，回执写 `complete: false`、`unrecognized`（数量）和最多 50 个 `unrecognized_objects`（路径，仅在受限回执中），进程以退出码 **3** 结束，由 OnFailure 告警。告警中 `ExecMainStatus=3` 表示「已有可恢复的归档，但不完整」，其他非零值表示本轮没有产生新回执。
+- 巡检把 `complete: false` 的回执报为存证备份失败，直到下一份完整回执产生。没有该字段的旧回执按原规则判断。
+- 处理：由 root 只读查看回执中的路径，确认来源后升级备份工具。不删除、改名或移动存证目录中的文件来消除告警。
+- 已认识的文件权限不对、是链接或内容损坏时，整轮仍然中止。
 
 ### 首次实际 R2 回执（root 填，仓库和替身测试不能代填）
 

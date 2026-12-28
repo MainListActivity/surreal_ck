@@ -78,7 +78,7 @@ describe("describeActivity — verb → 中文文案", () => {
   });
 
   test("record.* 文案带数量", () => {
-    expect(describeActivity("record.write", undefined, 12)).toBe("添加了 12 条记录");
+    expect(describeActivity("record.write", undefined, 12)).toBe("写入了 12 条记录");
     expect(describeActivity("record.delete", undefined, 3)).toBe("删除了 3 条记录");
   });
 
@@ -97,8 +97,9 @@ test("聚合动态在语言切换后更新现有条目的动作文案", () => {
   try {
     selectLocale("en");
     expect(item.action).toBe("Created table “Fixture”");
-    expect(describeActivity("record.write", undefined, 1)).toBe("Added 1 record");
-    expect(describeActivity("record.write", undefined, 1234)).toBe("Added 1,234 records");
+    expect(describeActivity("record.write", undefined, 1)).toBe("Wrote 1 record");
+    expect(describeActivity("record.write", "企业账面", 2)).toBe("Wrote 2 records in “企业账面”");
+    expect(describeActivity("record.write", undefined, 1234)).toBe("Wrote 1,234 records");
     expect(describeActivity("constructor", undefined, 1)).toBe("Performed an action");
     selectLocale("zh");
     expect(item.action).toBe("新建了数据表「Fixture」");
@@ -129,7 +130,7 @@ describe("aggregateActivity — 窗口聚合", () => {
     const items = aggregateActivity(rows);
     expect(items).toHaveLength(1);
     expect(items[0].count).toBe(3);
-    expect(items[0].action).toBe("添加了 3 条记录");
+    expect(items[0].action).toBe("写入了 3 条记录");
     expect(items[0].actorId).toBe("user:u1");
   });
 
@@ -180,4 +181,29 @@ describe("aggregateActivity — 窗口聚合", () => {
     const items = aggregateActivity([row({ actor: "user:u1", target: "ent_abc_main:r1" })]);
     expect(Object.keys(items[0]).sort()).toEqual(["action", "actorId", "count", "id", "timestamp", "verb"]);
   });
+});
+
+test("新旧活动动词并存时独立计数且双语展示准确，不把旧写入猜成新增", () => {
+  const rows = ["record.update", "record.create", "record.write", "record.delete", "workbook.trash", "workbook.restore", "workbook.delete_permanent"].map((verb, index) => ({
+    id: `activity_event:fixture_${index}`, verb, actor: "user:fixture",
+    target: "ent_fixture:row", created_at: new Date(Date.UTC(2026, 0, 1, 0, 0, 20-index)).toISOString(),
+  }));
+  try {
+    const items = aggregateActivity(rows);
+    expect(items.map(item => [item.verb, item.count])).toEqual(rows.map(row => [row.verb, 1]));
+    selectLocale("zh");
+    expect(items[0]?.action).toContain("修改");
+    expect(items[1]?.action).toContain("添加");
+    expect(items[2]?.action).toContain("写入");
+    expect(items[4]?.action).toContain("回收站");
+    expect(items[5]?.action).toContain("恢复");
+    expect(items[6]?.action).toContain("永久删除");
+    selectLocale("en");
+    expect(items[0]?.action).toContain("Updated");
+    expect(items[1]?.action).toContain("Added");
+    expect(items[2]?.action).toContain("Wrote");
+    expect(items[4]?.action).toContain("trash");
+    expect(items[5]?.action).toContain("Restored");
+    expect(items[6]?.action).toContain("Permanently deleted");
+  } finally { selectLocale("zh"); }
 });

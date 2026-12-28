@@ -1,3 +1,6 @@
+import { isWorkbookWriteArchived, isWriteOutcomeUnconfirmed } from "@surreal-ck/shared/workbook-entity-lifecycle";
+import { writeIssueText, type WriteIssue } from "./write-issue";
+import { currentLocale } from "./i18n/locale";
 import { ImportWriteUnconfirmed, isImportWriteUnconfirmed } from "./import-write-ack";
 import { editorRuntime } from "./i18n/editor-runtime";
 import type { ParsedXlsxImport, ParsedXlsxSheet } from "./xlsx-import";
@@ -16,6 +19,7 @@ export type XlsxSheetImportResult = {
   importedCount: number;
   skippedCount: number;
   error: string | null;
+  writeIssue?: WriteIssue;
   rejected?: Array<{ rowNumber: number; field: string; reason: string; sourceCells?: string[] }>;
 };
 
@@ -25,6 +29,7 @@ export type XlsxImportSummary = {
   successfulSheetCount: number;
   failedSheetCount: number;
   ignoredSheetCount: number;
+  outcomeUnknownSheetCount?: number;
 };
 
 export type XlsxImportControllerSnapshot = {
@@ -54,6 +59,7 @@ type ExistingSheetResult = {
   importedCount: number;
   skippedCount: number;
   outcomeUnknownCount?: number;
+  writeIssue?: WriteIssue;
   rejected?: Array<{ rowNumber: number; field: string; reason: string; sourceCells?: string[] }>;
 };
 
@@ -116,6 +122,7 @@ export function createXlsxImportController(input: {
       }
     };
     const resultByName = new Map<string, XlsxSheetImportResult>();
+    let halt = false;
     const newSheets = input.parsed.sheets.filter((sheet) => actions.get(sheet.name)?.kind === "new-sheet");
 
     if (input.batchService) {
@@ -174,7 +181,8 @@ export function createXlsxImportController(input: {
       } catch (cause) {
         const error = safeError(cause);
         let recovered: Awaited<ReturnType<ImportBatchService["load"]>> = null;
-        let verificationUnavailable = cause instanceof ImportWriteUnconfirmed;
+        let verificationUnavailable = cause instanceof ImportWriteUnconfirmed || isWriteOutcomeUnconfirmed(cause) || isImportWriteUnconfirmed(cause);
+        const archived = isWorkbookWriteArchived(cause);
         if (input.batchService && batchId) {
           try {
             recovered = await input.batchService.load(batchId);
@@ -184,7 +192,7 @@ export function createXlsxImportController(input: {
         }
         const recoveredRows = recovered?.rows.filter((row) =>
           newSheets.some((sheet) => sheet.name === row.sheetName)) ?? [];
-        const fullyReceipted = recovered !== null && newSheets.every((sheet) =>
+        const fullyReceipted = recovered !== null && !recoveredRows.some(row => row.status === "outcome_unknown") && newSheets.every((sheet) =>
           recoveredRows.filter((row) => row.sheetName === sheet.name).length === sheet.rows.length);
         if (fullyReceipted && recovered) workbookId = recovered.workbookId;
 
@@ -214,9 +222,12 @@ export function createXlsxImportController(input: {
           }
 
           const outcomeUnknown = verificationUnavailable || recoveredRows.length > 0;
-          resultByName.set(sheet.name, outcomeUnknown
-            ? outcomeUnknownSheet(sheet, error)
-            : failedSheet(sheet, error));
+          if (outcomeUnknown || archived) halt = true;
+          const writeIssue: WriteIssue | undefined = outcomeUnknown ? { code: "unconfirmed" } : archived ? { code: "workbook-archived" } : undefined;
+          resultByName.set(sheet.name, {
+            ...(outcomeUnknown ? outcomeUnknownSheet(sheet, error) : failedSheet(sheet, error)),
+            ...(writeIssue ? { writeIssue } : {}),
+          });
           await persistSheetResult(sheet.name, {
             status: outcomeUnknown ? "outcome_unknown" : "failed",
             importedCount: 0,
@@ -246,6 +257,13 @@ export function createXlsxImportController(input: {
     for (const sheet of mappedSheets) {
       const action = actions.get(sheet.name);
       if (action?.kind !== "map-existing") continue;
+      if (halt) {
+        const writeIssue: WriteIssue = { code: "not-submitted" };
+        const error = writeIssueText(writeIssue, currentLocale.current);
+        resultByName.set(sheet.name, { ...failedSheet(sheet, error), writeIssue });
+        await persistSheetResult(sheet.name, { status: "failed", importedCount: 0, rejectedCount: sheet.rows.length, error, targetSheetId: action.targetSheetId });
+        continue;
+      }
       try {
         const imported = await input.importExistingSheet({
           sheet,
@@ -253,13 +271,15 @@ export function createXlsxImportController(input: {
           ...(batchId ? { batch: { id: batchId, sheetName: sheet.name } } : {}),
         });
         firstImportedTargetId ??= action.targetSheetId;
-        const outcomeUnknown = (imported.outcomeUnknownCount ?? 0) > 0;
-        const error = outcomeUnknown ? editorRuntime().pendingBatch : null;
-        resultByName.set(sheet.name, error !== null
-          ? { ...outcomeUnknownSheet(sheet, error), importedCount: imported.importedCount, skippedCount: imported.skippedCount }
-          : success(sheet.name, imported));
+        const outcomeUnknown = (imported.outcomeUnknownCount ?? 0) > 0 || imported.writeIssue?.code === "unconfirmed";
+        const archived = imported.writeIssue?.code === "workbook-archived";
+        if (outcomeUnknown || archived) halt = true;
+        const error = outcomeUnknown ? editorRuntime().pendingBatch : archived ? writeIssueText(imported.writeIssue!, currentLocale.current) : null;
+        resultByName.set(sheet.name, outcomeUnknown
+          ? { ...outcomeUnknownSheet(sheet, error!), ...imported, status: "outcome-unknown" }
+          : archived ? { ...success(sheet.name, imported), status: "failed", error } : success(sheet.name, imported));
         await persistSheetResult(sheet.name, {
-          status: outcomeUnknown ? "outcome_unknown" : "completed",
+          status: outcomeUnknown ? "outcome_unknown" : archived ? "failed" : "completed",
           importedCount: imported.importedCount,
           rejectedCount: imported.skippedCount,
           error,
@@ -267,8 +287,11 @@ export function createXlsxImportController(input: {
         });
       } catch (cause) {
         const error = safeError(cause);
-        const unknown = cause instanceof ImportWriteUnconfirmed || isImportWriteUnconfirmed(cause);
-        resultByName.set(sheet.name, unknown ? outcomeUnknownSheet(sheet, error) : failedSheet(sheet, error));
+        const unknown = cause instanceof ImportWriteUnconfirmed || isImportWriteUnconfirmed(cause) || isWriteOutcomeUnconfirmed(cause);
+        const archived = isWorkbookWriteArchived(cause);
+        if (unknown || archived) halt = true;
+        const writeIssue: WriteIssue | undefined = unknown ? { code: "unconfirmed" } : archived ? { code: "workbook-archived" } : undefined;
+        resultByName.set(sheet.name, { ...(unknown ? outcomeUnknownSheet(sheet, error) : failedSheet(sheet, error)), ...(writeIssue ? { writeIssue } : {}) });
         await persistSheetResult(sheet.name, {
           status: unknown ? "outcome_unknown" : "failed",
           importedCount: 0,
@@ -327,7 +350,9 @@ export function createXlsxImportController(input: {
         }));
       return {
         sheetName: sheet.sheetName,
-        status: sheet.status === "completed"
+        status: recovered.rows.some(row => row.sheetName === sheet.sheetName && row.status === "outcome_unknown")
+          ? "outcome-unknown"
+          : sheet.status === "completed"
           ? "success"
           : sheet.status === "ignored"
             ? "ignored"
@@ -410,6 +435,8 @@ function outcomeUnknownSheet(sheet: ParsedXlsxSheet, error: string): XlsxSheetIm
 }
 
 function safeError(cause: unknown): string {
+  if (isWorkbookWriteArchived(cause)) return writeIssueText({ code: "workbook-archived" }, currentLocale.current);
+  if (isWriteOutcomeUnconfirmed(cause) || isImportWriteUnconfirmed(cause)) return writeIssueText({ code: "unconfirmed" }, currentLocale.current);
   const message = cause instanceof Error ? cause.message : String(cause);
   return message.split(/\r?\n/u, 1)[0]?.trim() || editorRuntime().retryImport;
 }
@@ -420,7 +447,8 @@ function summarize(results: XlsxSheetImportResult[]): XlsxImportSummary {
     summary.skippedCount += result.skippedCount;
     if (result.status === "success") summary.successfulSheetCount += 1;
     else if (result.status === "failed") summary.failedSheetCount += 1;
-    else summary.ignoredSheetCount += 1;
+    else if (result.status === "ignored") summary.ignoredSheetCount += 1;
+    else summary.outcomeUnknownSheetCount = (summary.outcomeUnknownSheetCount ?? 0) + 1;
     return summary;
   }, {
     importedCount: 0,

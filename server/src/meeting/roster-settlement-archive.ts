@@ -69,6 +69,9 @@ export const settlementArchiveSql = `
       IF $current != NONE AND $current.meeting_id != $meeting_id { THROW 'settlement-conflict:archive-binding-10'; };
     };
     IF $body.mode != 'write' { THROW 'settlement-conflict:archive-mode'; };
+    LET $tally_id = type::record('roster_meeting_tally', record::id($meeting.id));
+    LET $kept = SELECT digest FROM ONLY $tally_id;
+    IF $kept != NONE AND ($body.tally = NONE OR $kept.digest != $body.tally.digest) { THROW 'settlement-conflict:archive-tally'; };
     FOR $entry IN $entries {
       LET $id = <record>$entry.id;
       LET $row = <object>$entry.values;
@@ -99,6 +102,13 @@ export const settlementArchiveSql = `
         attendee_name: $row.attendee_name, identity_hint: $row.identity_hint,
         option_label: $row.option_label, weight: $row.weight,
         voted_at: $row.voted_at, is_final: $row.is_final
+      };
+    };
+    IF $kept = NONE AND $body.tally != NONE {
+      CREATE $tally_id SET meeting = $meeting.id, digest = $body.tally.digest RETURN NONE;
+      FOR $part IN <array<object>>$body.tally.parts {
+        CREATE type::record('roster_meeting_tally_part', [record::id($meeting.id), $part.position])
+          SET meeting = $meeting.id, position = $part.position, content = $part.content RETURN NONE;
       };
     };
     UPDATE $meeting.id SET archived_at = time::now(), roster_snapshot = roster_snapshot ?? $body.subjects;

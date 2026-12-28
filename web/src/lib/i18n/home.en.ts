@@ -19,10 +19,11 @@ export const homeEn = {
   caseTitle: "Case handling",
   openCase: "Open case workspace →",
   caseSummary: (submitted, meetings) =>
-    `${submitted} ${plural(submitted, "creditor has", "creditors have")} submitted claims · ${meetings} formal ${plural(meetings, "meeting", "meetings")} open`,
+    `${submitted} ${plural(submitted, "creditor has", "creditors have")} submitted claims · ${meetings} formal ${plural(meetings, "meeting", "meetings")} not closed`,
   caseLoading: "Loading case progress…",
   creating: "Creating…",
   blank: "Blank workbook",
+  customWorkbook: "Custom workbook",
   blankHint: "Build tables from scratch",
   needsAdmin: "Admin permission required",
   fromTemplate: "Create from template",

@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { withBeijingZone } from "../../lib/beijing-time-display";
   import { meetingCatalog, rosterIdentityHintText, rosterSettlementIssueText } from "../../lib/i18n/meeting";
   import { shellCatalog } from "../../lib/i18n/shell";
   import type { RosterMeetingCommand } from "@surreal-ck/shared";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+  import { rosterDisplayStatus } from "../../lib/meeting/roster-display";
   import { onDestroy, onMount } from "svelte";
   import { ArchiveSaveError, archiveSaveMessage, requireCompleteTar, saveArchive } from "../../lib/save-business-archive";
   import { getSurreal, isWorkspaceConnectionWriteLocked } from "../../lib/surreal";
@@ -32,6 +34,7 @@
   type Sheet = RosterWorkbookSheet & { template_sheet_key?: string; presets?: Preset[] };
   let sheets = $state<Sheet[]>([]);
   let meetings = $state<RosterMeeting[]>([]);
+  let displayNow = $state(Date.now());
   let meetingId = $state("");
   let meeting = $derived(meetings.find(({ id }) => id === meetingId));
   let passes = $state<RosterPass[]>([]);
@@ -374,7 +377,8 @@
       getIntervalMs: () => liveStream && !liveStream.online && meeting?.status === "open" ? meeting.room_id ? 4_000 : 6_000 : null,
     });
     void loadInitial();
-    return () => { disposed = true; stopLiveSync(); livePoller?.destroy(); };
+    const displayClock = setInterval(() => { displayNow = Date.now(); }, 1_000);
+    return () => { clearInterval(displayClock); disposed = true; stopLiveSync(); livePoller?.destroy(); };
   });
 </script>
 
@@ -470,11 +474,12 @@
   {#if meetings.length}
     <nav class="meeting-list" aria-label={copy.createdMeetings}>
       {#each meetings as item (item.id)}
+        {@const displayStatus = rosterDisplayStatus(item, displayNow)}
         <button type="button" class="meeting-item" aria-current={item.id === meetingId ? "true" : undefined}
           disabled={busy} onclick={() => { if (item.id !== meetingId) void run(() => select(item)); }}>
           <span class="meeting-title">{item.title}</span>
           <span class="meeting-meta">
-            <span class="status-chip" class:open={item.status === "open"}>{item.settlement_pending ? copy.sealing : item.status === "open" ? copy.open : copy.ended}</span>
+            <span class="status-chip" class:open={displayStatus === "open" || displayStatus === "earlyRoom"}>{copy[displayStatus]}</span>
             <span>{copy.scheduledTime}{" "}<time datetime={item.scheduled_at}>{formatBeijingTime(item.scheduled_at)}</time></span>
           </span>
         </button>
@@ -484,6 +489,9 @@
   {/if}
   {#if meeting}
     {@const current = meeting}
+    {#if rosterDisplayStatus(current, displayNow) === "scheduled" || rosterDisplayStatus(current, displayNow) === "earlyRoom"}
+      <p class="hint">{copy.earlyEntryHint}</p>
+    {/if}
     <p class="hint">
       {copy.mode}<span class="hint-badge">{admissionSummary(current)}</span> · <span class="hint-badge">{checkModeSummary(current)}</span>
     </p>
@@ -501,7 +509,7 @@
         <button disabled={busy} onclick={() => void run(async () => {
           if (!window.confirm(copy.confirmEnd)) return;
           try { if (!isWorkspaceConnectionWriteLocked(getSurreal())) await recordsRef?.persistVotingSettings(); }
-          catch { /* 闭会后由归档流程重试计票设置写入。 */ }
+          catch { if (!window.confirm(copy.confirmEndUnsavedSettings)) return; }
           const result = await api.end(current.id);
           if (disposed || meetingId !== current.id) return;
           if (result === "processing") {
@@ -617,7 +625,7 @@
                 <span class="hint-badge">{item.kind === "question" ? copy.question : copy.statement}</span>
                 <strong>{item.attendee_name}</strong>
                 {#if item.identity_hint}<span class="identity-badge">{item.identity_hint}</span>{/if}
-                <time class="hint" datetime={item.created_at}>{formatBeijingTime(item.created_at)}</time>
+                <time class="hint" datetime={item.created_at}>{withBeijingZone(formatBeijingTime(item.created_at))}</time>
               </div>
               <p class="statement-content">{item.content}</p>
             </li>

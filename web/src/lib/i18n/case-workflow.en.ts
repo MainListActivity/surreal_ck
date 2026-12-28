@@ -28,6 +28,6 @@ export const caseWorkflowEn = {
   announced: (n: number, deadline: string | null | undefined) => `${number.format(n)} ${n === 1 ? "notice" : "notices"} · Deadline: ${deadline ?? "TBD"}`,
   submitted: (n: number, needsInfo: number) => `${number.format(n)} submitted${needsInfo > 0 ? ` · ${number.format(needsInfo)} need more information` : ""}`,
   reviewCounts: (pending: number, published: number) => `${number.format(pending)} pending · ${number.format(published)} published`,
-  openMeetings: (n: number) => `${number.format(n)} open`,
+  openMeetings: (n: number) => `${number.format(n)} not closed`,
   heldMeetings: (n: number) => `${number.format(n)} held`,
 } satisfies CaseWorkflowMessages;

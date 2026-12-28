@@ -19,7 +19,13 @@ import { markWorkerLoopNotStarted } from "../quota/worker-liveness";
 import { HttpError } from "../http-error";
 import { WORKSPACE_READ_ONLY } from "../workspaces/workspace-write-access";
 import { generateToken, hashToken, safeTextEqual, signPayload, verifySignature } from "../secure-token";
-import { archiveMeeting, formatIdentityHint, matchesArchiveSheet, verifyArchiveSheets, type archiveConfigSchema, type ExpectedSubject } from "./roster-archive";
+import { archivableTallyNotices, buildArchivedMeetingTally, frozenVoterStanding, readTallyNotice, type ArchivedTallyBasis, type TallyNotice } from "@surreal-ck/shared/roster-meeting-tally";
+import { isFinallyArchived, readArchivedTally, readLiveTally, type FixedTally } from "./roster-archived-tally";
+import {
+  correctionView, planCorrection, previewChanged, readCorrectable, readCorrections, saveCorrectionEvidence, staleCorrection,
+  type CorrectionPreviewInput, type CorrectionSubmitInput,
+} from "./roster-correction";
+import { archiveMeeting, formatIdentityHint, matchesArchiveSheet, verifyArchiveSheets, type archiveConfigSchema, type CorrectionWrite, type ExpectedSubject } from "./roster-archive";
 import { BALLOT_SNAPSHOT_INTERVAL_MS, BALLOT_SNAPSHOT_LOOP, RosterBallotMonitor } from "./roster-ballot-monitor";
 import { RosterSettlementStore, settlementDate, type SettlementBindings, type SettlementReceipt } from "./roster-settlement";
 import { deliverCompanyOpsAlert, type OpsAlert } from "../ops-alert/ops-alert";
@@ -31,7 +37,7 @@ import type { EvidenceJob, EvidenceJobs } from "./evidence-jobs";
 import type { EvidenceArtifact, EvidenceEvent } from "./evidence-ledger";
 import { callRosterGateway, getRosterMeetingSession, readRosterMeetingQuota, rosterRowsApi, type RosterQuery } from "./roster-gateway";
 import { RosterMeetingEvents } from "./roster-stream";
-import { castVote, participantPolls, publishPoll, readVoterStanding, receipt, recordDigest, voteAgendaSchema, voteResults, voteResultsWithAttendance, type Ballot } from "./roster-votes";
+import { castVote, participantPolls, pollsForMeeting, publishPoll, readVoterStanding, receipt, recordDigest, voteAgendaSchema, voteResults, voteResultsWithAttendance, type Ballot } from "./roster-votes";
 import { rosterRoomLocked, SFU_ROOM_TTL_MS, type PrivateMeetingSfu, type RoomRecording, type RosterSfuEvent, type SfuActor } from "./sfu";
 
 type AdoptedRoom = ReturnType<PrivateMeetingSfu["adoptedManagedRooms"]>[number];
@@ -131,7 +137,7 @@ type Meeting = {
   concurrency: z.infer<typeof concurrencySchema>; status: "open" | "closed"; scheduled_at: unknown; ends_at?: unknown; room_id?: string;
   vote_weight_key?: string; vote_agenda?: z.infer<typeof voteAgendaSchema>; voting_settings?: unknown;
   roster_snapshot?: ExpectedSubject[]; attendance_sheet?: RecordId; vote_sheet?: RecordId; ballot_sheet?: RecordId;
-  archived_at?: unknown; ended_at?: unknown; settlement_pending?: boolean;
+  archived_at?: unknown; ended_at?: unknown; settlement_pending?: boolean; corrected_at?: unknown;
 };
 type StatementRow = {
   id: RecordId; meeting: RecordId; pass: RecordId; attendee_name: string; identity_hint: string;
@@ -250,6 +256,7 @@ function meetingView(row: Meeting) {
     ends_at: toIsoDateTimeString(row.ends_at), sheet_id: String(row.roster_sheet), display_field: row.display_field,
     check_field: row.check_field, check_mode: row.check_mode, check_label: row.check_label,
     admission: row.admission, concurrency: row.concurrency, status: row.status, room_id: row.room_id,
+    ...(row.corrected_at ? { corrected_at: toIsoDateTimeString(row.corrected_at) } : {}),
   };
 }
 
@@ -350,6 +357,7 @@ export class RosterSettlementSweepError extends Error {
 }
 
 export class RosterMeetingService {
+  private readonly archivedBases = new Map<string, FixedTally>();
   private readonly assertWorkspaceWritable: NonNullable<Deps["assertWorkspaceWritable"]>;
   readonly events = new RosterMeetingEvents();
   private readonly getSession: NonNullable<Deps["getSession"]>;
@@ -907,7 +915,7 @@ export class RosterMeetingService {
         await this.audit(db, "rejected_concurrent", pass.id, subject);
         throw new HttpError(409, "meeting-roster-concurrent", "此参会凭证已有活动会话");
       }
-      const voterStanding = await readVoterStanding(db, meeting, pass.roster_row);
+      const voterStanding = await this.voterStanding(database, db, meeting, pass.roster_row);
       const exp = Math.min(now + SESSION_TTL, dateTimeTimestamp(pass.expires_at), dateTimeTimestamp(meeting.ends_at) || Infinity);
       let state: "waiting" | "admitted" = meeting.admission === "waiting" ? "waiting" : "admitted";
       const session = generateToken();
@@ -1025,7 +1033,7 @@ export class RosterMeetingService {
 
   private async readSession({ db, database, state, meeting, pass, name, identityHint, canReadReceipt, expiresAt }: SessionContext, includePolls: boolean) {
     const standingVisible = state === "waiting" || state === "admitted" || (meeting.status === "closed" && canReadReceipt);
-    const voterStanding = standingVisible ? await readVoterStanding(db, meeting, pass.roster_row) : undefined;
+    const voterStanding = standingVisible ? await this.voterStanding(database, db, meeting, pass.roster_row) : undefined;
     return {
       state, meetingId: String(meeting.id), title: meeting.title, name, identityHint, check_label: meeting.check_label,
       ended: meeting.status === "closed" ? true : undefined,
@@ -1132,7 +1140,8 @@ export class RosterMeetingService {
       if (!canReadReceipt) throw rosterDenied();
       // 计票依据暂不可读时仍可取得回执，按当前口径说明。
       const frozen = await this.settlement?.ballots.frozen(database, String(meeting.id)).catch(() => []);
-      return receipt(db, meeting, pass.roster_row, poll, frozen);
+      const archived = await this.archivedBasis(database, db, meeting).catch(() => undefined);
+      return receipt(db, meeting, pass.roster_row, poll, archived?.frozen ?? (meeting.corrected_at ? [] : frozen), archived?.basis);
     });
   }
 
@@ -1235,11 +1244,60 @@ export class RosterMeetingService {
     });
   }
 
-  /** 有人在到期后投过票的会议，返回固定的计票依据；其他会议返回空列表。 */
+  /** 固定的计票依据：到期前快照，以及归档采用的人员、权重和规则。更正过的会议返回最新版本。 */
   async votingBasis(database: string, meetingId: string) {
     this.assertEnabled();
-    const meeting = await this.requireMeeting(await this.getSession(database), meetingId);
-    return { frozen: await this.settlement?.ballots.frozen(database, String(meeting.id)) ?? [] };
+    const db = await this.getSession(database);
+    const meeting = await this.requireMeeting(db, meetingId);
+    const archived = await this.archivedBasis(database, db, meeting);
+    return { frozen: archived?.frozen ?? await this.settlement?.ballots.frozen(database, String(meeting.id)) ?? [], archived: archived?.basis };
+  }
+
+  /** 每次归档或更正都会更新归档时间，据此区分缓存的版本。旧归档没有依据。 */
+  private async archivedBasis(database: string, db: Query, meeting: Meeting): Promise<FixedTally | undefined> {
+    if (!isFinallyArchived(meeting)) return undefined;
+    const key = JSON.stringify([database, String(meeting.id), dateTimeTimestamp(meeting.archived_at)]);
+    const cached = this.archivedBases.get(key);
+    if (cached) return cached;
+    const found = await readArchivedTally(db, meeting, await this.settlement?.ballots.frozen(database, String(meeting.id)) ?? []);
+    if (!found || "legacy" in found) return undefined;
+    this.archivedBases.set(key, found);
+    if (this.archivedBases.size > 8) this.archivedBases.delete(this.archivedBases.keys().next().value!);
+    return found;
+  }
+
+  /** 已归档会议的本人表决权口径沿用首次归档的依据。依据不可读时不展示，避免给出另一个口径。 */
+  private async voterStanding(database: string, db: Query, meeting: Meeting, subject: RecordId) {
+    if (!isFinallyArchived(meeting)) return readVoterStanding(db, meeting, subject);
+    let basis: ArchivedTallyBasis | undefined;
+    try { basis = (await this.archivedBasis(database, db, meeting))?.basis; }
+    catch { return undefined; }
+    return basis ? frozenVoterStanding(basis, String(subject)) : readVoterStanding(db, meeting, subject);
+  }
+
+  /** 存证包中的差异说明。计票依据不可用时如实标注，不阻止封存。 */
+  private async evidenceTallyNotices(db: Query, database: string, meeting: Meeting): Promise<EvidenceJson> {
+    try {
+      const frozen = await this.settlement?.ballots.frozen(database, String(meeting.id)) ?? [];
+      const saved = await readArchivedTally(db, meeting, frozen);
+      if (saved && "legacy" in saved) {
+        return saved.legacy.flatMap(({ poll_id, legal_result }) => {
+          let notice: TallyNotice | undefined;
+          try { notice = legal_result ? readTallyNotice(JSON.parse(legal_result)) : undefined; } catch { /* 历史自由文本。 */ }
+          return notice && poll_id ? [{ poll: poll_id, ...notice }] : [];
+        }) as EvidenceJson;
+      }
+      const cutoff = Math.min(dateTimeTimestamp(meeting.ended_at) || this.now(), dateTimeTimestamp(meeting.ends_at) || Infinity);
+      const polls = await voteResultsWithAttendance(db, meeting, saved?.original.basis.cutoff ?? cutoff);
+      if (!polls.length) return [];
+      // 存证包固定为首次归档的结果，之后的更正另存。
+      const tally = saved ? buildArchivedMeetingTally(saved.original.basis, frozen, polls) : await readLiveTally(db, meeting, frozen, polls);
+      return [...archivableTallyNotices(tally.notices)].map(([poll, notice]) => ({ poll, ...notice })) as EvidenceJson;
+    } catch (error) {
+      // 依赖故障交给封存任务重试；名册超限、依据被改动等业务拒绝不会自行恢复。
+      if (!(error instanceof HttpError) || error.status >= 500) throw error;
+      return { unavailable: error.code };
+    }
   }
 
   liveState(actor: Actor, meetingId: string) {
@@ -1314,7 +1372,7 @@ export class RosterMeetingService {
       ...(meeting.ballot_sheet ? { ballotSheet: String(meeting.ballot_sheet) } : {}),
       weightField: meeting.vote_weight_key,
       votingSettings: rosterVotingSettingsSchema.safeParse(meeting.voting_settings).data,
-      ...(meeting.archived_at ? { archived: true } : {}),
+      ...(isFinallyArchived(meeting) ? { archived: true } : {}),
       defaults: { agenda: meeting.vote_agenda ?? [], weightField: meeting.vote_weight_key },
     };
   }
@@ -1419,7 +1477,19 @@ export class RosterMeetingService {
     return subjects.map((subject) => ({ subject: String(subject.id), name: fieldText(subject.name) }));
   }
 
+  /** 并发归档只保留先提交的计票依据，后到的一方改用它重新生成。 */
   private async writeArchive(db: Query, database: string, meeting: Meeting, settlementWrite?: (body: Record<string, unknown>) => Promise<void>, retentionLimit?: number) {
+    for (let attempt = 1; ; attempt++) {
+      try { return await this.writeArchiveOnce(db, database, meeting, settlementWrite, retentionLimit); }
+      catch (error) {
+        if (attempt === 3 || !(error instanceof HttpError) || error.code !== "meeting-archive-conflict") throw error;
+        meeting = await this.requireMeeting(db, String(meeting.id));
+      }
+    }
+  }
+
+  private async writeArchiveOnce(db: Query, database: string, meeting: Meeting, settlementWrite?: (body: Record<string, unknown>) => Promise<void>, retentionLimit?: number,
+    corrected?: { tally: Pick<FixedTally, "basis" | "frozen" | "version">; write: CorrectionWrite }) {
     if (!meeting.attendance_sheet || !meeting.vote_sheet) {
       throw new HttpError(409, "meeting-archive-not-bound", "请先绑定签到和表决工作表");
     }
@@ -1434,13 +1504,122 @@ export class RosterMeetingService {
     const ballot = meeting.ballot_sheet ? sheets.get(String(meeting.ballot_sheet)) : undefined;
     if (!roster || !attendance || !vote || (meeting.ballot_sheet && !ballot)) throw missing();
     verifyArchiveSheets(roster, attendance, vote, undefined, ballot);
+    const frozen = await this.settlement?.ballots.frozen(database, String(meeting.id)) ?? [];
+    const archived = await readArchivedTally(db, meeting, frozen);
+    const sheetsWritten = { attendanceSheet: String(attendance.id), voteSheet: String(vote.id), ...(ballot ? { ballotSheet: String(ballot.id) } : {}) };
+    if (archived && "legacy" in archived) {
+      // 旧归档没有保存计票依据，只能原样保留。统计行缺失时不能用当前数据补算。
+      const kept = new Set(archived.legacy.map(({ poll_id, option }) => JSON.stringify([poll_id, option])));
+      const complete = (await pollsForMeeting(db, meeting)).every((poll) => poll.options.every(({ key }) => kept.has(JSON.stringify([String(poll.id), key]))));
+      if (!complete) throw new HttpError(409, "meeting-archive-incomplete", "首次归档的表决统计不完整，不能用当前数据补算，请从备份恢复归档表后重试");
+      // 收尾仍需登记归档完成，但不改动已有的行。
+      await settlementWrite?.({ meeting: meeting.id, mode: "write", entries: [], subjects: meeting.roster_snapshot ?? [],
+        attendance: { id: attendance.id, table: attendance.table_name }, vote: { id: vote.id, table: vote.table_name },
+        ...(ballot ? { ballot: { id: ballot.id, table: ballot.table_name } } : {}) });
+      return sheetsWritten;
+    }
     const subjects = meeting.roster_snapshot ?? await this.snapshotRoster(db, meeting);
     const checkValues = ballot && meeting.check_field
       ? await this.checkValuesBySubject(db, meeting, subjects.map(({ subject }) => record(roster.table_name, subject)))
       : undefined;
-    const cutoff = Math.min(this.now(), dateTimeTimestamp(meeting.ended_at) || Infinity, dateTimeTimestamp(meeting.ends_at) || Infinity, retentionLimit ?? Infinity);
+    const cutoff = archived?.basis.cutoff ?? Math.min(this.now(), dateTimeTimestamp(meeting.ended_at) || Infinity, dateTimeTimestamp(meeting.ends_at) || Infinity, retentionLimit ?? Infinity);
+    if (corrected && archived?.digest !== corrected.write.base_digest) throw staleCorrection();
     return archiveMeeting(db, meeting, { attendance, vote, ballot }, subjects, cutoff, await this.readQuota(database), checkValues, settlementWrite,
-      await this.settlement?.ballots.frozen(database, String(meeting.id)));
+      frozen, archived && corrected ? { ...archived, ...corrected.tally } : archived, corrected?.write);
+  }
+
+  private async planResultCorrection(db: Query, database: string, meeting: Meeting, input: CorrectionPreviewInput) {
+    const settling = await this.settlement?.lookup(database, String(meeting.id));
+    if (settling?.closed_at && !settling.completed_at) {
+      throw new HttpError(409, "meeting-correction-settling", "会议正在保存归档和存证，请稍后再更正");
+    }
+    const current = await readCorrectable(db, meeting, await this.settlement?.ballots.frozen(database, String(meeting.id)) ?? [], input.baseVersion);
+    const polls = await voteResultsWithAttendance(db, meeting, current.basis.cutoff);
+    const at = new Date(this.now());
+    return { current, at, ...planCorrection(current, polls, input.changes, at.toISOString()) };
+  }
+
+  /** 只计算更正前后的结果，不写入。 */
+  previewCorrection(actor: Actor, meetingId: string, input: CorrectionPreviewInput) {
+    this.assertEnabled();
+    return this.withWorkspace(actor.workspace, async () => {
+      await this.assertWorkspaceWritable(actor.workspace);
+      const db = await this.getSession(actor.workspace);
+      const { outcome: { changes: _changes, ...outcome }, digest } = await this.planResultCorrection(db, actor.workspace, await this.requireMeeting(db, meetingId), input);
+      return { ...outcome, baseVersion: input.baseVersion, digest };
+    });
+  }
+
+  /** 每次更正写入一个新版本，并在同一事务内按新版本改写归档表。 */
+  async correctResult(actor: Actor, meetingId: string, input: CorrectionSubmitInput) {
+    this.assertEnabled();
+    const saved = await this.withWorkspace(actor.workspace, async () => {
+      const db = await this.getSession(actor.workspace);
+      for (let attempt = 1; ; attempt++) {
+        await this.assertWorkspaceWritable(actor.workspace);
+        const meeting = await this.requireMeeting(db, meetingId);
+        const { current, at, version, next, outcome, digest } = await this.planResultCorrection(db, actor.workspace, meeting, input);
+        if (digest !== input.digest) throw previewChanged();
+        // 先排队再写入，保证生效的更正一定会另存；未写成的任务到期后自行结束。
+        if (attempt === 1 && this.evidence && meeting.room_id) {
+          await this.evidenceJobs?.enqueue({ kind: "correction", workspace: actor.workspace, meeting: String(meeting.id),
+            room: `${version}:${digest}`, actor: actor.subject, at: at.toISOString() });
+        }
+        try {
+          await this.writeArchiveOnce(db, actor.workspace, meeting, undefined, undefined, {
+            tally: { ...next, version: current.version },
+            write: { version, base_digest: current.digest, digest, reason: input.reason, outcome: JSON.stringify(outcome),
+              corrected_by: actor.subject, corrected_by_name: actor.name, corrected_at: new DateTime(at) },
+          });
+          return { version, correctedAt: at.toISOString(), meeting: String(meeting.id) };
+        } catch (error) {
+          // 并发更正或重新归档：重读后版本已变则提示刷新，否则重试。
+          if (attempt === 3 || !(error instanceof HttpError) || error.code !== "meeting-archive-conflict") throw error;
+        }
+      }
+    });
+    this.events.publish(actor.workspace, saved.meeting, "all");
+    this.wakeEvidence();
+    return { version: saved.version, correctedAt: saved.correctedAt };
+  }
+
+  /** 全部更正版本。首次归档的结果即第 2 版的「更正前」。 */
+  async corrections(database: string, meetingId: string) {
+    this.assertEnabled();
+    const db = await this.getSession(database);
+    const meeting = await this.requireMeeting(db, meetingId);
+    const { evidence } = this;
+    const saved = await readCorrections(db, meeting.id);
+    if (!evidence || !meeting.room_id || !saved.length) return saved.map(correctionView);
+    const deletion = await evidence.deletionState(database, String(meeting.id)).catch(() => undefined);
+    return Promise.all(saved.map(async (row) => {
+      if (deletion) return { ...correctionView(row), evidence: { recorded: false, deletion } };
+      // 存证域暂不可读时仍可查看版本，记录状态显示为未确认。
+      const record = await evidence.readCorrection(database, String(meeting.id), row.version).catch(() => null);
+      return { ...correctionView(row), evidence: record ? { recorded: true, root: record.originalPackage.root } : { recorded: false } };
+    }));
+  }
+
+  async correctionEvidence(database: string, meetingId: string, version: number) {
+    this.assertEnabled();
+    const db = await this.getSession(database);
+    const meeting = await this.requireMeeting(db, meetingId);
+    const record = await this.evidence?.correction(database, String(meeting.id), version);
+    if (!record) throw new HttpError(404, "meeting-correction-record-missing", "该版本的更正记录尚未保存");
+    return record;
+  }
+
+  private async finalizeCorrection({ workspace, meeting, room, at }: EvidenceJob) {
+    const { evidence } = this;
+    if (!evidence) throw unavailable();
+    const db = await this.getSession(workspace);
+    const saved = await readCorrections(db, (await this.requireMeeting(db, meeting)).id);
+    const [version = "", digest] = room.split(":");
+    if (!saved.some((row) => row.digest === digest)) {
+      if (saved.some((row) => row.version >= Number(version)) || this.now() - Date.parse(at) > 10 * 60_000) return;
+      throw conflict();
+    }
+    await saveCorrectionEvidence(evidence, workspace, meeting, saved);
   }
 
   archive(actor: Actor, meetingId: string) {
@@ -1477,7 +1656,11 @@ export class RosterMeetingService {
         .map(({ subject, name, at }) => [subject, name, at].map(cell).join(",")).join("\r\n") + "\r\n"));
       artifacts.set("attendance.json", evidenceJson([...attendance.values()]));
       artifacts.set("timeline.json", evidenceJson(events.filter(({ kind }) => kind !== "ballot")));
-      artifacts.set("votes.json", evidenceJson({ results: converted, ballots: events.filter(({ kind }) => kind === "ballot") }));
+      artifacts.set("votes.json", evidenceJson({ results: converted, ballots: events.filter(({ kind }) => kind === "ballot")}));
+      const pendingNotices = await evidence.pendingArtifact(workspace, meetingId, "tally-notices.json");
+      if (pendingNotices !== null) {
+        artifacts.set("tally-notices.json", pendingNotices ?? evidenceJson({ tallyNotices: await this.evidenceTallyNotices(db, workspace, meeting) }));
+      }
       artifacts.set("summary.pdf", await renderEvidenceSummary(meetingId, meeting.title, endedAt, events));
       return evidence.seal(workspace, meetingId, endedAt, { title: meeting.title, attendance: [...attendance.values()] }, artifacts, project);
     });
@@ -1504,6 +1687,7 @@ export class RosterMeetingService {
   }
 
   async finalizeEvidence(job: EvidenceJob) {
+    if (job.kind === "correction") return this.finalizeCorrection(job);
     const receipt = await this.settlement?.lookup(job.workspace, job.meeting);
     if (!receipt?.closed_at) return this.finalizeEvidenceJob(job);
     if (receipt.completed_at) return;
@@ -1524,7 +1708,15 @@ export class RosterMeetingService {
     } finally { clearInterval(refresh); }
   }
 
-  private async finalizeEvidenceJob({ workspace, meeting: meetingId, room, actor, at }: EvidenceJob,
+  private async finalizeEvidenceJob(job: EvidenceJob, settlement?: { receipt: SettlementReceipt; lease: string }) {
+    await this.sealMeetingEvidence(job, settlement);
+    // 封存前已提交的更正在原包完成后补存。
+    const db = await this.getSession(job.workspace);
+    const meeting = await this.requireMeeting(db, job.meeting);
+    if (meeting.corrected_at) await saveCorrectionEvidence(this.evidence!, job.workspace, job.meeting, await readCorrections(db, meeting.id));
+  }
+
+  private async sealMeetingEvidence({ workspace, meeting: meetingId, room, actor, at }: EvidenceJob,
     settlement?: { receipt: SettlementReceipt; lease: string }) {
     if (!settlement) await this.assertWorkspaceWritable(workspace);
     const project = settlement && ((projection: EvidenceProjectionInput) => this.settlement!.publishEvidence(settlement.receipt, settlement.lease, projection));
@@ -1548,7 +1740,7 @@ export class RosterMeetingService {
       const closed = await this.requireMeeting(db, meetingId);
       if (closed.status !== "closed" || !closed.ended_at) throw conflict();
       const mustArchive = settlement ? settlement.receipt.bindings?.attendance && settlement.receipt.bindings?.vote && !settlement.receipt.archived_at
-        : !closed.archived_at && closed.attendance_sheet && closed.vote_sheet;
+        : !isFinallyArchived(closed) && closed.attendance_sheet && closed.vote_sheet;
       if (mustArchive) await this.writeArchive(db, workspace, closed,
         settlement && (body => this.settlement!.archive(settlement.receipt, settlement.lease, body)),
         settlement?.receipt.grace_cutoff ? dateTimeTimestamp(settlement.receipt.grace_cutoff) + 24 * 3600_000 : undefined);

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { convertCsvImportRows, parseCsvImport } from "./csv-import";
+import { convertCsvImportRows, csvImportDateFormat, parseCsvImport } from "./csv-import";
 
 describe("parseCsvImport — UTF-8 CSV 解析与字段推断", () => {
   test("解析 BOM、中文表头、引号与至少前 20 行预览", () => {
@@ -74,5 +74,21 @@ describe("convertCsvImportRows — 用户确认后的类型转换", () => {
       { rowNumber: 3, reason: "字段“金额”不是有效金额/小数" },
       { rowNumber: 4, reason: "空白记录" },
     ]);
+  });
+});
+
+describe("日历日与日期时间导入", () => {
+  test("纯日期和明确时刻各自推断，即使时刻恰在午夜也不降为日期", () => {
+    const parsed = parseCsvImport("日历日,时刻,混合\n2026-12-31,2026-12-31T00:00:00Z,2026-12-31\n2027-01-01,2027-01-01T12:34:56+08:00,2027-01-01T12:34:56Z", "date.csv");
+    expect(parsed.fields.map(({ fieldType, dateFormat }) => [fieldType, dateFormat])).toEqual([
+      ["date", "YYYY-MM-DD"], ["date", "YYYY-MM-DD HH:mm:ss"], ["date", "YYYY-MM-DD HH:mm:ss"],
+    ]);
+    const converted = convertCsvImportRows(parsed.rows, parsed.fields);
+    expect(converted.skipped).toEqual([]);
+    expect(converted.records).toEqual([
+      { field_1: new Date("2026-12-31T00:00:00Z"), field_2: new Date("2026-12-31T00:00:00Z"), field_3: new Date("2026-12-31T00:00:00Z") },
+      { field_1: new Date("2027-01-01T00:00:00Z"), field_2: new Date("2027-01-01T04:34:56Z"), field_3: new Date("2027-01-01T12:34:56Z") },
+    ]);
+    expect(csvImportDateFormat(parsed.fields[1]!, parsed.rows)).toBe("YYYY-MM-DD HH:mm:ss");
   });
 });

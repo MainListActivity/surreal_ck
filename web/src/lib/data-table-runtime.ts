@@ -1,3 +1,5 @@
+import { isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
+import { DateTime } from "surrealdb";
 import { editorRuntime } from "./i18n/editor-runtime";
 import { nativeNotice, notifyQuota } from "./quota/rejection";
 import {
@@ -16,6 +18,7 @@ import type {
   ViewParams,
 } from "@surreal-ck/shared/dto";
 import { mapNullsToSurrealNone } from "@surreal-ck/shared/surreal-values";
+import { tracksRecordHistory } from "@surreal-ck/shared/workbook-system-specs";
 import {
   extractNativeQuotaError,
   mapQuotaFailure,
@@ -27,19 +30,21 @@ import {
   prepareRecordFields,
   wrapRecordField,
 } from "./workbook-data";
-import { recordValueToString, toRecordId } from "./record-id";
+import { parseRecordIdentity, recordIdentityEquals, recordValueToString, toRecordId } from "./record-id";
 import { quotaExceededMessage } from "./quota/presentation";
-import { BULK_WRITE_MIN_ROWS, isWorkspaceConnectionWriteLocked, withBulkWrites, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
+import { BULK_WRITE_MIN_ROWS, cancelPendingWriteRetries, isWorkspaceConnectionWriteLocked, withBulkWrites, type LiveMessage, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
 import { isImportWriteUnconfirmed } from "./import-write-ack";
 import { createWriteReadbackBatch } from "./workspace-write-readback";
-import { issueFromRuntime, issueFromWriteCause, writeIssueText, type WriteIssue } from "./write-issue";
+import { issueFromRuntime, issueFromWriteCause, missingFieldRejection, writeIssueText, type WriteIssue } from "./write-issue";
 import { currentLocale } from "./i18n/locale";
 import {
   normalizeTemplateImportRows,
   type TemplateImportMapping,
   type TemplateImportRejectedRow,
 } from "./template-sheet-import";
+import { calendarFormatPreviewRows, calendarFormatValuesKey, isCalendarFormatChange, onlyCalendarFormatChanged, type CalendarFormatPreview } from "./date-format-preview";
 import { importFingerprint } from "./import-batch";
+import { createLegacyCreditorPresence, readLegacyCreditorWitness, type LegacyCreditorPresence } from "./legacy-creditor-presence";
 
 const PAGE = { limit: 500, start: 0 } as const;
 const SYSTEM_FIELDS = new Set(["id", "workspace", "created_by", "created_at", "updated_at"]);
@@ -129,6 +134,7 @@ export type OpenDataTableRuntimeInput = {
   query: ViewParams;
   onChange?: (snapshot: DataTableRuntimeSnapshot) => void;
   quotaViewer?: QuotaFailureViewer;
+  pendingCreateIds?: Map<string, string>;
 };
 
 export type ImportCsvRowsInput = {
@@ -220,23 +226,55 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   let refreshPromise: Promise<void> | null = null;
   let liveRevision = 0;
   let closePromise: Promise<void> | null = null;
+  let retired = false;
+  function assertNotRetired() { if (retired) throw new RuntimeRetiredError(); }
   let schemaTail: Promise<unknown> = Promise.resolve();
   const recordTails = new Map<string, Promise<unknown>>();
+  // 严格结构表可能没有附带写入的字段；被数据库明确拒绝后，本次打开期间不再附带该字段。
+  const omittedFields = new Set<string>();
+  const historySource = (source: string): Record<string, unknown> =>
+    tracksRecordHistory(meta.tableName) && !omittedFields.has("change_source") ? { change_source: source } : {};
+  let calendarFormatPlan: {
+    preview: CalendarFormatPreview;
+    valuesKey: string;
+    schemaKey: string;
+  } | null = null;
   const removalPlans = new Map<string, FieldRemovalPlan & { schemaFingerprint: string }>();
   const repairPlans = new Map<string, RecordFieldRepairPlan>();
   const unconfirmedImports = new Set<string>();
   const writeReadback = new AbortController();
+  // 查询与实时网格共享同一当前成员连接；只检查本活动名册，不扫描已加载/筛选窗口。
+  const legacyPresence = meta.tableName === "creditor_roster" ? createLegacyCreditorPresence(async () => {
+    const rows = await conn.query<{ id: unknown }>(
+      "SELECT id FROM type::table($tb) WHERE subject_type = $legacy LIMIT 1",
+      { tb: meta.tableName, legacy: "individual" },
+    );
+    return readLegacyCreditorWitness(rows);
+  }) : null;
+
+  function watchLegacyCreditorPresence(listener: (value: LegacyCreditorPresence) => void): () => void {
+    if (!legacyPresence || !columns.some((column) => column.key === "subject_type")) {
+      listener(false);
+      return () => {};
+    }
+    return legacyPresence.watch(listener);
+  }
 
   const checkWrite = createWriteReadbackBatch(conn, writeReadback.signal, async (ids) => {
     // Target primary record IDs directly: do not scan the table or perform N queries.
     const rows = await conn.query<Record<string, unknown>>(
-      "SELECT * FROM $records", { records: ids.map(toRecordId) },
+      "SELECT * FROM $records", { records: ids.map(id => parseRecordIdentity(id) ?? toRecordId(id)) },
     );
-    return new Map(rows.map((row) => [String(row.id), row]));
+    const verified = new Map<string, Record<string, unknown>>();
+    for (const id of ids) {
+      const matching = rows.filter(row => recordIdentityEquals(row.id, id));
+      if (matching.length === 1) verified.set(id, matching[0]!);
+    }
+    return verified;
   });
 
   async function readSubmittedRow(id: string, cause: unknown) {
-    if (!id.startsWith(meta.tableName + ":") || !isImportWriteUnconfirmed(cause)) return null;
+    if (parseRecordIdentity(id)?.table.name !== meta.tableName || !(isImportWriteUnconfirmed(cause) || isWriteOutcomeUnconfirmed(cause))) return null;
     return checkWrite(id);
   }
 
@@ -244,8 +282,13 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     return rows >= BULK_WRITE_MIN_ROWS ? withBulkWrites(conn, run) : run();
   }
 
-  function classifyRuntimeError(cause: unknown): DataTableRuntimeError {
+  function classifyRuntimeError(cause: unknown, submitted = false): DataTableRuntimeError {
     const result = classifyError(cause, quotaViewer);
+    if (submitted && !result.quotaFailure &&
+      (result.writeIssue?.code === "unknown" || result.writeIssue?.code === "network" ||
+       (!result.writeIssue && result.code === "unexpected" && isWriteOutcomeUnconfirmed(cause)))) {
+      return runtimeError("outcome-unknown", writeIssueText({ code: "unconfirmed" }, currentLocale.current), false);
+    }
     // 只有运行时知道参与者正在操作的表，可补充经裁剪后的资源名。
     if (result.quotaFailure && (quotaViewer.kind === "participant" || result.quotaFailure.code === "quota_conflict")) {
       notifyQuota(nativeNotice(result.quotaFailure));
@@ -356,6 +399,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     if (!column) return { ok: false, error: runtimeError("conflict", editorRuntime().schemaChanged, false) };
     try {
       const outcome = await conn.transaction(async (tx) => {
+        assertNotRetired();
         const existing = await tx.query<Record<string, unknown>>(
           "SELECT id FROM data_check_finding_event WHERE idempotency_key = $key LIMIT 1",
           { key: input.idempotencyKey },
@@ -377,19 +421,24 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         if (importFingerprint({ value: current.values[plan.fieldKey] ?? null }) !== plan.beforeFingerprint) {
           throw new RuntimeConflictError(editorRuntime().concurrentChange);
         }
+        assertNotRetired();
         const updatedRaw = await tx.updateRecord<Record<string, unknown>>(plan.recordId, {
           [plan.fieldKey]: wrapRecordField(plan.after, column),
+          ...historySource("sheet"),
         });
+        assertNotRetired();
         await tx.updateRecord(input.findingId, {
           status: "pending_review",
           resolution_reason: undefined,
           resolved_at: undefined,
         });
+        assertNotRetired();
         await tx.createRecord("data_check_finding_event", {
           finding: toRecordId(input.findingId), kind: "repair_confirmed",
           idempotency_key: input.idempotencyKey, field: plan.fieldKey,
           before_value: plan.before, after_value: plan.after,
         });
+        assertNotRetired();
         return { raw: { ...raw, ...updatedRaw, [plan.fieldKey]: plan.after }, alreadyConfirmed: false };
       }, { retryConflicts: true });
       if (!outcome.raw) return { ok: false, error: runtimeError("not-found", editorRuntime().correctionUnreadable, false) };
@@ -428,6 +477,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
 
   function onLive(message: LiveMessage): void {
     if (status === "closing" || status === "closed") return;
+    legacyPresence?.committedRow(String(message.value.id), message.value.subject_type, message.action === "DELETE");
     if (bufferingLive || status === "refreshing") {
       liveBuffer.push(message);
       return;
@@ -450,7 +500,8 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     }, REFRESH_DEBOUNCE_MS);
   }
 
-  async function refresh(): Promise<void> {
+  async function refresh(recheckLegacy = true): Promise<void> {
+    if (recheckLegacy) legacyPresence?.invalidate();
     if (refreshPromise) await refreshPromise;
     await refreshWindow(false);
   }
@@ -511,6 +562,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   }
 
   function integrateReturnedRecord(record: GridRow, previous?: GridRow, publish = emit): void {
+    legacyPresence?.committedRow(String(record.id), record.values.subject_type);
     const dependencies = filterDependencyKeys(query);
     const safe = previous
       && records.some((item) => item.id === previous.id)
@@ -528,7 +580,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const current = schemaTail
       .catch(() => undefined)
       .then(() => previous.catch(() => undefined))
-      .then(operation);
+      .then(() => { assertNotRetired(); return operation(); });
     // The caller owns the actual error. The ordering-only tail must settle
     // without a second rejected promise (otherwise a handled quota refusal
     // becomes an unhandled rejection carrying the raw database error).
@@ -543,7 +595,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const current = schemaTail
       .catch(() => undefined)
       .then(() => Promise.allSettled([...recordTails.values()]))
-      .then(operation);
+      .then(() => { assertNotRetired(); return operation(); });
     schemaTail = current.catch(() => undefined);
     return current;
   }
@@ -552,9 +604,10 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     recordId: RecordIdString;
     changed: Record<string, unknown>;
     baseValues: Record<string, unknown>;
+    source: string;
   }): { sql: string; bindings: Record<string, unknown> } {
     const prepared = mapNullsToSurrealNone(prepareRecordPatch(input.changed, columns));
-    const bindings: Record<string, unknown> = { record: toRecordId(input.recordId) };
+    const bindings: Record<string, unknown> = { record: parseRecordIdentity(input.recordId) ?? toRecordId(input.recordId) };
     const assignments: string[] = [];
     const columnByKey = new Map(columns.map((column) => [column.key, column]));
     Object.entries(prepared).forEach(([key, value], index) => {
@@ -567,8 +620,14 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       }
     });
     // 冲突提示需要可读归因。updated_by_name 是写入时的展示名副本，避免成员后来改名/移除后无法读出当时提示。
-    assignments.push("updated_by = fn::current_user()");
-    assignments.push("updated_by_name = fn::current_user().display_name");
+    if (!omittedFields.has("updated_by")) {
+      assignments.push("updated_by = fn::current_user()");
+      assignments.push("updated_by_name = fn::current_user().display_name");
+    }
+    for (const value of Object.values(historySource(input.source))) {
+      bindings.source = value;
+      assignments.push("change_source = $source");
+    }
 
     const guards: string[] = [];
     Object.keys(input.changed).forEach((key, index) => {
@@ -586,6 +645,28 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       sql: `UPDATE ONLY $record SET ${assignments.join(", ")}${where} RETURN AFTER`,
       bindings,
     };
+  }
+
+  /** 附带字段不能挡住用户的更改：表里没有该字段时整条更新都未写入，去掉它重发是安全的。 */
+  async function submitRecordUpdate(input: {
+    recordId: RecordIdString;
+    changed: Record<string, unknown>;
+    baseValues: Record<string, unknown>;
+    source: string;
+  }): Promise<unknown> {
+    for (;;) {
+      assertNotRetired();
+      const statement = buildRecordUpdateStatement(input);
+      try {
+        return await conn.query<Record<string, unknown>>(statement.sql, statement.bindings);
+      } catch (cause) {
+        const field = missingFieldRejection(cause)?.replace("updated_by_name", "updated_by");
+        const attached = field === "updated_by" || field === "change_source";
+        // 用户自己要改的列不存在时如实报错；同一附带字段最多去掉一次。
+        if (!attached || !statement.sql.includes(`${field} = `) || field in input.changed) throw cause;
+        omittedFields.add(field);
+      }
+    }
   }
 
   async function conflictAfterGuardMiss(input: {
@@ -625,6 +706,44 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     };
   }
 
+  // RETURN AFTER must establish the persisted row and the values actually
+  // accepted. Never combine a partial receipt with the user's proposed values
+  // to manufacture evidence of a save.
+  function confirmsUpdate(row: GridRow, id: RecordIdString, changed: Record<string, unknown>): boolean {
+    if (!recordIdentityEquals(row.id, id)) return false;
+    return Object.entries(changed).every(([key, expected]) => {
+      const actual = row.values[key];
+      if (expected == null || actual == null) return expected == null && actual == null;
+      const column = columns.find(candidate => candidate.key === key);
+      if (column?.fieldType === "date") {
+        try {
+          const asExactDate = (value: unknown): DateTime | undefined => value instanceof DateTime ? value
+            : value instanceof Date ? new DateTime(value)
+            : typeof value === "string" ? new DateTime(value) : undefined;
+          const left = asExactDate(actual);
+          const right = asExactDate(expected);
+          if (!left || !right) return false;
+          const [leftSeconds, leftNanos] = left.toCompact();
+          const [rightSeconds, rightNanos] = right.toCompact();
+          return leftSeconds === rightSeconds && leftNanos === rightNanos;
+        } catch { return false; }
+      }
+      if (column?.fieldType === "reference") {
+        const value = coerceGridFieldValue(actual, column);
+        if (Array.isArray(value) || Array.isArray(expected)) {
+          return Array.isArray(value) && Array.isArray(expected) && value.length === expected.length &&
+            value.every((item, index) => recordIdentityEquals(item, expected[index]));
+        }
+        return recordIdentityEquals(value, expected);
+      }
+      return sameValue(coerceGridFieldValue(actual, column), expected);
+    });
+  }
+
+  function unconfirmedUpdate(): RuntimeResult<GridRow> {
+    return { ok: false, error: runtimeError("outcome-unknown", writeIssueText({ code: "unconfirmed" }, currentLocale.current), false) };
+  }
+
   async function updateRecords(
     patches: RecordUpdatePatch[],
   ): Promise<RuntimeResult<GridRow[]>> {
@@ -638,8 +757,12 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       else if (!ensureOpen()) emit();
     };
     try {
-      const results = await bulk(patches.length, () => Promise.all(patches.map((patch) => runRecordMutation(patch.id, async () => {
-        const previous = records.find((record) => record.id === patch.id);
+      const results = await bulk(patches.length, () => Promise.all(patches.map((patch) => runRecordMutation(parseRecordIdentity(patch.id)?.toString() ?? patch.id, async () => {
+        // The ordinary grid key finds a candidate cheaply; the SDK's typed
+        // identity (not display text) is what actually confirms the record.
+        const candidate = records.find((record) => record.id === patch.id);
+        const previous = candidate && recordIdentityEquals(candidate.id, patch.id)
+          ? candidate : records.find((record) => recordIdentityEquals(record.id, patch.id));
         if (!previous) {
           return { ok: false, error: runtimeError("not-found", editorRuntime().missingRecord(patch.id), false) } as RuntimeResult<GridRow>;
         }
@@ -677,12 +800,9 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
               ...runtimeError("unavailable", writeIssueText(issue, currentLocale.current), true), writeIssue: issue,
             } } as RuntimeResult<GridRow>;
           }
-          const statement = buildRecordUpdateStatement({
-            recordId: patch.id,
-            changed,
-            baseValues,
+          const result = await submitRecordUpdate({
+            recordId: patch.id, changed, baseValues, source: patches.length > 1 ? "bulk" : "sheet",
           });
-          const result = (await conn.query<Record<string, unknown>>(statement.sql, statement.bindings)) as unknown;
           const raw = Array.isArray(result)
             ? result[0]
             : result && typeof result === "object"
@@ -691,8 +811,17 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           if (!raw) {
             return await conflictAfterGuardMiss({ recordId: patch.id, changed, baseValues });
           }
-          const mergedRaw = { id: patch.id, ...previous.values, ...changed, ...raw };
-          const updated = recordToGrid(mergedRaw, columns);
+          const updated = recordToGrid(raw, columns);
+          if (!confirmsUpdate(updated, patch.id, changed)) {
+            // An incomplete or different receipt triggers only a bounded read
+            // of the original row, never a replay of the attempted write.
+            const checked = await checkWrite(patch.id);
+            if (!checked?.value) return unconfirmedUpdate();
+            const observed = recordToGrid(checked.value, columns);
+            if (!confirmsUpdate(observed, patch.id, changed)) return unconfirmedUpdate();
+            integrateReturnedRecord(observed, previous, publishChange);
+            return { ok: true, value: observed, reconciled: true } as RuntimeResult<GridRow>;
+          }
           integrateReturnedRecord(updated, previous, publishChange);
           return { ok: true, value: updated } as RuntimeResult<GridRow>;
         } catch (cause) {
@@ -700,16 +829,25 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           if (checked?.value) {
             const observed = recordToGrid(checked.value, columns);
             // Confirm the visible value, not authorship of the original COMMIT.
-            if (Object.keys(changed).every(key => sameValue(observed.values[key] ?? null, changed[key] ?? null))) {
+            if (confirmsUpdate(observed, patch.id, changed)) {
               integrateReturnedRecord(observed, previous, publishChange);
               return { ok: true, value: observed, reconciled: true } as RuntimeResult<GridRow>;
             }
           }
-          return { ok: false, error: classifyRuntimeError(cause) } as RuntimeResult<GridRow>;
+          return { ok: false, error: classifyRuntimeError(cause, true) } as RuntimeResult<GridRow>;
         }
       }))));
-      const failure = results.find((result) => !result.ok);
-      if (failure && !failure.ok) return failure;
+      const failure = results.find((result) => !result.ok && result.error.code === "outcome-unknown")
+        ?? results.find((result) => !result.ok);
+      if (failure && !failure.ok) {
+        const savedRows = results.filter((result) => result.ok).length;
+        if (!savedRows) return failure;
+        const issue = { ...issueFromRuntime(failure.error), savedRows };
+        return { ok: false, error: {
+          ...failure.error, writeIssue: issue, message: failure.error.conflict || failure.error.fieldErrors
+            ? failure.error.message : writeIssueText(issue, currentLocale.current),
+        } };
+      }
       return {
         ok: true, value: results.flatMap((result) => result.ok ? [result.value] : []),
         ...(results.some((result) => result.ok && result.reconciled) ? { reconciled: true } : {}),
@@ -723,33 +861,65 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     }
   }
 
-  async function promoteDraft(values: Record<string, unknown>): Promise<DraftPromotionResult> {
+  // Only the current table runtime retains an unresolved create identity;
+  // the user's local draft remains in its existing draft bucket.
+  const pendingCreates = input.pendingCreateIds ?? new Map<string, string>();
+
+  async function promoteDraft(values: Record<string, unknown>, draftId = "form-create"): Promise<DraftPromotionResult> {
     const closed = ensureOpen();
     if (closed && !closed.ok) return { status: "failed", error: closed.error };
     const coerced = coerceValues(values, columns);
     const fieldErrors = validateValues(coerced, columns);
     if (Object.keys(fieldErrors).length) return { status: "incomplete", fieldErrors };
-    const recordKey = `new_${crypto.randomUUID().replaceAll("-", "")}`;
-    return runRecordMutation(`create:${recordKey}`, async () => {
+    const requested = Object.fromEntries(columns
+      .filter(column => column.fieldType !== "formula" && column.key in values)
+      .map(column => [column.key, coerced[column.key]]));
+    const unknown = (): DraftPromotionResult => ({
+      status: "failed",
+      error: runtimeError("outcome-unknown", writeIssueText({ code: "unconfirmed" }, currentLocale.current), false),
+    });
+    return runRecordMutation<DraftPromotionResult>(`create:${draftId}`, async () => {
+      const pending = pendingCreates.get(draftId);
+      const verify = async (id: string): Promise<DraftPromotionResult> => {
+        const checked = await checkWrite(id);
+        if (!checked?.value) return unknown();
+        const observed = recordToGrid(checked.value, columns);
+        if (!confirmsUpdate(observed, id as RecordIdString, requested)) return unknown();
+        pendingCreates.delete(draftId);
+        integrateReturnedRecord(observed);
+        return { status: "promoted", record: observed, reconciled: true };
+      };
+      // Subsequent edits of the same unresolved draft only check the original
+      // identity. They cannot create another business row.
+      if (pending) return verify(pending);
+      if (conn.status !== "connected" || isWorkspaceConnectionWriteLocked(conn)) {
+        const issue: WriteIssue = { code: conn.status === "connected" ? "maintenance" : "preflight-connection" };
+        return { status: "failed", error: { ...runtimeError("unavailable", writeIssueText(issue, currentLocale.current), true), writeIssue: issue } };
+      }
+      const recordKey = `new_${crypto.randomUUID().replaceAll("-", "")}`;
+      const id = `${meta.tableName}:${recordKey}`;
       try {
         const raw = await conn.createRecord<Record<string, unknown>>(
           meta.tableName,
-          prepareRecordFields(coerced, columns),
+          { ...prepareRecordFields(coerced, columns), ...historySource("sheet") },
           recordKey,
         );
-        const created = recordToGrid(raw, columns);
-        integrateReturnedRecord(created);
-        return { status: "promoted", record: created } as DraftPromotionResult;
-      } catch (cause) {
-        const checked = await readSubmittedRow(`${meta.tableName}:${recordKey}`, cause);
-        if (checked?.value) {
-          const created = recordToGrid(checked.value, columns);
+        if (raw && confirmsUpdate(recordToGrid(raw, columns), id as RecordIdString, requested)) {
+          const created = recordToGrid(raw, columns);
           integrateReturnedRecord(created);
-          return { status: "promoted", record: created, reconciled: true } as DraftPromotionResult;
+          return { status: "promoted", record: created };
         }
-        return { status: "failed", error: classifyRuntimeError(cause) } as DraftPromotionResult;
+        pendingCreates.set(draftId, id);
+        return await verify(id);
+      } catch (cause) {
+        const failure = classifyRuntimeError(cause, true);
+        if (failure.code === "outcome-unknown" || isImportWriteUnconfirmed(cause)) {
+          pendingCreates.set(draftId, id);
+          return verify(id);
+        }
+        return { status: "failed", error: failure };
       }
-    });
+    }).catch(cause => ({ status: "failed", error: classifyRuntimeError(cause) }));
   }
 
   function importCsvRows(input: ImportCsvRowsInput): Promise<ImportCsvRowsResult> {
@@ -793,7 +963,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       rows: input.rows,
       rowNumbers: input.rowNumbers,
       mappings: input.mappings,
-      targets: columns.filter((column) => column.fieldType !== "formula").map((column) => ({ column })),
+      targets: columns.filter((column) => column.fieldType !== "formula").map((column) => ({ column, tableName: meta.tableName })),
       referenceMatches,
     });
     const rejected = [...normalized.rejected];
@@ -801,9 +971,11 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     let replayedCount = 0;
     let outcomeUnknownCount = 0;
     let writeIssue: WriteIssue | undefined;
+    let haltIssue: WriteIssue | undefined;
 
     if (input.batch) {
       for (const failure of normalized.rejected) {
+        if (retired) break;
         await persistImportReceipt(conn, input.batch, failure.rowNumber, {
           status: "rejected",
           field: failure.field,
@@ -819,6 +991,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       const deadline = Date.now() + 135_000;
       let recovered = false;
       while (true) {
+        assertNotRetired();
         try {
           const receipt = await loadImportReceipt(conn, batch, rowNumber);
           if (recovered) {
@@ -842,36 +1015,67 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     }
 
     for (const record of normalized.records) {
+      if (retired) {
+        rejected.push({ rowNumber: record.rowNumber, field: editorRuntime().wholeRecord, reason: editorRuntime().tableClosed, sourceCells: record.sourceCells });
+        continue;
+      }
       const original = input.batch && JSON.stringify([input.batch.id, input.batch.sheetName, record.rowNumber]);
       if (input.batch) {
-        const receipt = await readReceipt(input.batch, record.rowNumber);
-        if (receipt?.status === "success") {
+        let receipt: Awaited<ReturnType<typeof readReceipt>>;
+        try {
+          receipt = await readReceipt(input.batch, record.rowNumber);
+        } catch {
+          // The row may belong to an earlier attempt. Without its receipt we
+          // cannot safely decide to write, nor discard confirmed earlier rows.
+          outcomeUnknownCount += 1;
+          writeIssue = { code: "unconfirmed" };
+          haltIssue = { code: "not-submitted" };
+          rejected.push({ rowNumber: record.rowNumber, field: editorRuntime().wholeRecord,
+            reason: writeIssueText(writeIssue, currentLocale.current), sourceCells: record.sourceCells, writeIssue });
+          continue;
+        }
+        if (retired) {
+          rejected.push({ rowNumber: record.rowNumber, field: editorRuntime().wholeRecord, reason: editorRuntime().tableClosed, sourceCells: record.sourceCells });
+          continue;
+        }
+        if (receipt?.status === "success" && parseRecordIdentity(receipt.target_record)?.table.name === meta.tableName) {
           if (original) unconfirmedImports.delete(original);
           importedCount += 1;
           replayedCount += 1;
           continue;
         }
-        if (receipt?.status === "outcome_unknown" || (original && unconfirmedImports.has(original))) {
+        if (receipt?.status === "outcome_unknown" || receipt?.status === "success" || (original && unconfirmedImports.has(original))) {
           outcomeUnknownCount += 1;
-          writeIssue ??= { code: "unconfirmed" };
+          writeIssue = { code: "unconfirmed" };
+          haltIssue = { code: "not-submitted" };
           rejected.push({
             rowNumber: record.rowNumber,
             field: editorRuntime().wholeRecord,
             reason: editorRuntime().pendingBatch,
             sourceCells: record.sourceCells,
+            writeIssue,
           });
           continue;
         }
+      }
+      if (haltIssue) {
+        const reason = writeIssueText(haltIssue, currentLocale.current);
+        rejected.push({ rowNumber: record.rowNumber, field: editorRuntime().wholeRecord, reason, sourceCells: record.sourceCells, writeIssue: haltIssue });
+        if (input.batch && !retired) await persistImportReceipt(conn, input.batch, record.rowNumber, {
+          status: "rejected", field: editorRuntime().wholeRecord, reason, sourceCells: record.sourceCells,
+        }).catch(() => undefined);
+        continue;
       }
       try {
         const raw = await runRecordMutation(`import:${record.rowNumber}:${crypto.randomUUID()}`, async () => {
           if (!input.batch) {
             return conn.createRecord<Record<string, unknown>>(
               meta.tableName,
-              prepareRecordFields(record.values, columns),
+              { ...prepareRecordFields(record.values, columns), ...historySource("import") },
             );
           }
           return conn.transaction(async (tx) => {
+            assertNotRetired();
             const targetRecord = toRecordId(
               `${meta.tableName}:${stableImportRecordKey(input.batch!.id, input.batch!.sheetName, record.rowNumber)}`,
             );
@@ -879,41 +1083,50 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
               "CREATE $targetRecord CONTENT $data RETURN AFTER",
               {
                 targetRecord,
-                data: prepareRecordFields(record.values, columns),
+                data: {
+                  ...prepareRecordFields(record.values, columns),
+                  ...historySource(`import:${input.batch!.id.replace(/^import_batch:/u, "").replace(/[^A-Za-z0-9_-]/gu, "").slice(0, 64)}`),
+                },
               },
             );
             const row = created[0];
-            if (!row) throw new Error(editorRuntime().missingImportResult);
+            if (created.length !== 1 || !row || !recordIdentityEquals(row.id, targetRecord)) throw new Error(WORKBOOK_WRITE_UNCONFIRMED);
+            assertNotRetired();
             await persistImportReceipt(tx, input.batch!, record.rowNumber, {
               status: "success",
               targetRecord,
               targetUpdatedAt: row.updated_at,
             });
+            assertNotRetired();
             return row;
           }, { retryConflicts: true });
         });
+        if (parseRecordIdentity(raw?.id)?.table.name !== meta.tableName) throw new Error(WORKBOOK_WRITE_UNCONFIRMED);
         integrateReturnedRecord(recordToGrid(raw, columns));
         importedCount += 1;
       } catch (cause) {
         if (input.batch) {
           const verified = await readReceipt(input.batch, record.rowNumber).catch(() => null);
-          if (verified?.status === "success") {
+          if (verified?.status === "success" && parseRecordIdentity(verified.target_record)?.table.name === meta.tableName) {
             importedCount += 1;
             replayedCount += 1;
             continue;
           }
         }
-        const runtimeFailure = classifyRuntimeError(cause);
-        writeIssue ??= issueFromRuntime(runtimeFailure);
-        if (input.batch && runtimeFailure.code === "outcome-unknown") {
+        const runtimeFailure = classifyRuntimeError(cause, true);
+        const currentIssue = issueFromRuntime(runtimeFailure);
+        writeIssue ??= currentIssue;
+        if (runtimeFailure.code === "outcome-unknown") {
+          writeIssue = currentIssue;
+          haltIssue = { code: "not-submitted" };
           if (original) unconfirmedImports.add(original);
           outcomeUnknownCount += 1;
-          await persistImportReceipt(conn, input.batch, record.rowNumber, {
+          if (!retired && input.batch) await persistImportReceipt(conn, input.batch, record.rowNumber, {
             status: "outcome_unknown",
             reason: runtimeFailure.message,
             sourceCells: record.sourceCells,
           }).catch(() => undefined);
-        } else if (input.batch) {
+        } else if (!retired && input.batch) {
           await persistImportReceipt(conn, input.batch, record.rowNumber, {
             status: "rejected",
             field: editorRuntime().wholeRecord,
@@ -921,18 +1134,24 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
             sourceCells: record.sourceCells,
           }).catch(() => undefined);
         }
+        if (currentIssue.code === "workbook-archived") {
+          writeIssue = currentIssue;
+          haltIssue = { code: "not-submitted" };
+        }
         rejected.push({
           rowNumber: record.rowNumber,
           field: editorRuntime().wholeRecord,
           reason: runtimeFailure.message,
           sourceCells: record.sourceCells,
+          writeIssue: currentIssue,
         });
       }
     }
     // Keep actionable database failures ahead of local row-validation issues.
     return {
       importedCount, rejected,
-      ...(input.batch ? { replayedCount, outcomeUnknownCount } : {}),
+      ...(input.batch ? { replayedCount } : {}),
+      ...(input.batch || outcomeUnknownCount ? { outcomeUnknownCount } : {}),
       ...(writeIssue ? { writeIssue } : {}),
     };
   }
@@ -941,21 +1160,29 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const closed = ensureOpen();
     if (closed) return closed;
     try {
-      await bulk(ids.length, () => Promise.all(ids.map((id) => runRecordMutation(String(id), async () => {
+      const results = await bulk(ids.length, () => Promise.all(ids.map((id) => runRecordMutation(String(id), async (): Promise<RuntimeResult<void>> => {
         try {
           await conn.deleteRecord(String(id));
         } catch (cause) {
           const checked = await readSubmittedRow(String(id), cause);
           if (checked && !checked.value) {
             // With row-level permissions, absence is visibility, not a deletion receipt.
-            throw new InvisibleAfterInterruptedDelete();
+            return { ok: false, error: classifyRuntimeError(new InvisibleAfterInterruptedDelete(), true) };
           }
-          throw cause;
+          return { ok: false, error: classifyRuntimeError(cause, true) };
         }
-        records = records.filter((record) => record.id !== String(id));
+        records = records.filter((record) => !recordIdentityEquals(record.id, id));
+        legacyPresence?.committedRow(String(id), undefined, true);
+        return { ok: true, value: undefined };
       }))));
       emit();
       scheduleRefresh();
+      const failed = results.find(result => !result.ok && result.error.code === "outcome-unknown") ?? results.find(result => !result.ok);
+      if (failed && !failed.ok) {
+        const count = results.filter(result => result.ok).length;
+        const issue = { ...issueFromRuntime(failed.error), ...(count ? { savedRows: count } : {}) };
+        return { ok: false, error: { ...failed.error, writeIssue: issue, message: writeIssueText(issue, currentLocale.current) } };
+      }
       return { ok: true, value: undefined };
     } catch (cause) {
       return { ok: false, error: classifyRuntimeError(cause) };
@@ -968,7 +1195,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   ): Promise<RuntimeResult<GridColumnDef[]>> {
     const closed = ensureOpen();
     if (closed) return closed as RuntimeResult<GridColumnDef[]>;
-    return runSchemaMutation(async () => {
+    return runSchemaMutation<RuntimeResult<GridColumnDef[]>>(async () => {
       if (!nextColumns.length) {
         return { ok: false, error: runtimeError("validation", editorRuntime().lastField, false) };
       }
@@ -984,6 +1211,12 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           return { ok: false, error: runtimeError("validation", editorRuntime().duplicateField(column.key), false) };
         }
         seen.add(column.key);
+      }
+      if (normalized.some((next) => {
+        const previous = columns.find((column) => column.key === next.key);
+        return previous && isCalendarFormatChange(previous, next);
+      })) {
+        return { ok: false, error: runtimeError("validation", editorRuntime().calendarFormatChanged, false) };
       }
       const oldKeys = new Set(columns.map((column) => column.key));
       const added = normalized.filter((column) => !oldKeys.has(column.key));
@@ -1011,6 +1244,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
       }
       try {
         const apply = () => conn.transaction(async (tx) => {
+          assertNotRetired();
           const allRows = await tx.query<Record<string, unknown>>(`SELECT * FROM ${meta.tableName}`);
           const changedRemoval = removed.find((column) =>
             allRows.filter((row) => row[column.key] !== undefined && row[column.key] !== null).length
@@ -1032,17 +1266,22 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
           }
 
           for (const schema of schemas) {
+            assertNotRetired();
             await tx.query(
               `DEFINE FIELD OVERWRITE ${schema.fieldName} ON TABLE ${meta.tableName} ${schema.definition}`,
             );
           }
           for (const column of removed) {
+            assertNotRetired();
             if (column.fieldType !== "formula") await tx.query(`UPDATE ${meta.tableName} UNSET ${column.key}`);
+            assertNotRetired();
             await tx.query(`REMOVE FIELD IF EXISTS ${column.key} ON TABLE ${meta.tableName}`);
           }
+          assertNotRetired();
           await tx.updateRecord(meta.id, {
             column_defs: normalized.map(gridColumnToStoredDef),
           });
+          assertNotRetired();
         }, { retryConflicts: true });
         // UPDATE UNSET 涉及整个物理表，不能按预览中非空单元格数估算通知数量。
         await (removed.some((column) => column.fieldType !== "formula") ? withBulkWrites(conn, apply) : apply());
@@ -1061,11 +1300,99 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
         }
         return { ok: false, error: classifyRuntimeError(cause) };
       }
-    });
+    }).catch(cause => ({ ok: false, error: classifyRuntimeError(cause) }));
   }
 
   function updateFields(nextColumns: GridColumnDef[]): Promise<RuntimeResult<GridColumnDef[]>> {
     return performFieldUpdate(nextColumns, new Map());
+  }
+
+  function clearCalendarFormatPreview() {
+    calendarFormatPlan = null;
+  }
+
+  async function planCalendarFormat(fieldKey: string, format: string): Promise<RuntimeResult<CalendarFormatPreview>> {
+    calendarFormatPlan = null;
+    const closed = ensureOpen();
+    if (closed) return closed as RuntimeResult<CalendarFormatPreview>;
+    const column = columns.find((candidate) => candidate.key === fieldKey);
+    if (!column || !SAFE_IDENTIFIER.test(fieldKey)) {
+      return { ok: false, error: runtimeError("not-found", editorRuntime().missingField(fieldKey), false) };
+    }
+    try {
+      const updated = normalizeGridColumnDef({ ...column, dateFormat: format });
+      if (!onlyCalendarFormatChanged(column, updated) || !updated.dateFormat) {
+        return { ok: false, error: runtimeError("validation", editorRuntime().calendarFormatOnly, false) };
+      }
+      const rows = await conn.query<Record<string, unknown>>(
+        `SELECT id, ${fieldKey} FROM type::table($tb) ORDER BY id ASC`, { tb: meta.tableName });
+      const schema = await conn.query<StoredDataTable>(
+        "SELECT column_defs, table_name FROM sheet WHERE id = $dataTable AND workbook = $workbook",
+        { dataTable: toRecordId(meta.id), workbook: toRecordId(input.workbookId) });
+      const stored = schema[0]?.column_defs;
+      if (!stored || schema[0]?.table_name !== meta.tableName
+          || JSON.stringify(stored.map(storedColumnToDTO)) !== JSON.stringify(columns)) {
+        return { ok: false, error: runtimeError("conflict", editorRuntime().calendarFormatChanged, false) };
+      }
+      const preview: CalendarFormatPreview = {
+        token: crypto.randomUUID(), fieldKey, fieldLabel: column.label, dateFormat: updated.dateFormat,
+        ...calendarFormatPreviewRows(rows, fieldKey, updated.dateFormat),
+      };
+      calendarFormatPlan = { preview, valuesKey: calendarFormatValuesKey(rows, fieldKey), schemaKey: JSON.stringify(stored) };
+      return { ok: true, value: preview };
+    } catch (cause) {
+      return { ok: false, error: classifyRuntimeError(cause) };
+    }
+  }
+
+  async function confirmCalendarFormat(token: string): Promise<RuntimeResult<GridColumnDef[]>> {
+    const plan = calendarFormatPlan;
+    calendarFormatPlan = null; // One explicit confirmation per preview, even on failure.
+    const closed = ensureOpen();
+    if (closed) return closed as RuntimeResult<GridColumnDef[]>;
+    if (!plan || plan.preview.token !== token) {
+      return { ok: false, error: runtimeError("conflict", editorRuntime().calendarFormatChanged, false) };
+    }
+    return runSchemaMutation<RuntimeResult<GridColumnDef[]>>(async () => {
+      const { fieldKey, dateFormat } = plan.preview;
+      const column = columns.find((candidate) => candidate.key === fieldKey);
+      if (!column || !isCalendarFormatChange(column, { ...column, dateFormat })) {
+        return { ok: false, error: runtimeError("conflict", editorRuntime().calendarFormatChanged, false) };
+      }
+      try {
+        let next: GridColumnDef[] = [];
+        await conn.transaction(async (tx) => {
+          assertNotRetired();
+          const schema = await tx.query<StoredDataTable>(
+            "SELECT column_defs, table_name FROM sheet WHERE id = $dataTable AND workbook = $workbook",
+            { dataTable: toRecordId(meta.id), workbook: toRecordId(input.workbookId) });
+          const stored = schema[0]?.column_defs;
+          if (!stored || schema[0]?.table_name !== meta.tableName || JSON.stringify(stored) !== plan.schemaKey) {
+            throw new RuntimeConflictError(editorRuntime().calendarFormatChanged);
+          }
+          const rows = await tx.query<Record<string, unknown>>(
+            `SELECT id, ${fieldKey} FROM type::table($tb) ORDER BY id ASC`, { tb: meta.tableName });
+          if (calendarFormatValuesKey(rows, fieldKey) !== plan.valuesKey) {
+            throw new RuntimeConflictError(editorRuntime().calendarFormatChanged);
+          }
+          // Format metadata only: no DEFINE/UPDATE of business records and no value conversion.
+          const updated = stored.map((field) => field.key === fieldKey ? { ...field, date_format: dateFormat } : field);
+          assertNotRetired();
+          await tx.updateRecord(meta.id, { column_defs: updated });
+          assertNotRetired();
+          next = updated.map(storedColumnToDTO);
+        }, { retryConflicts: true });
+        columns = next;
+        emit();
+        scheduleRefresh();
+        return { ok: true, value: columns.map(cloneColumn) };
+      } catch (cause) {
+        if (cause instanceof RuntimeConflictError) {
+          return { ok: false, error: runtimeError("conflict", cause.message, false) };
+        }
+        return { ok: false, error: classifyRuntimeError(cause) };
+      }
+    }).catch(cause => ({ ok: false, error: classifyRuntimeError(cause) }));
   }
 
   async function planFieldRemoval(fieldKey: string): Promise<RuntimeResult<FieldRemovalPlan>> {
@@ -1135,15 +1462,21 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     const closed = ensureOpen();
     if (closed) return closed;
     query = cloneView(next);
-    await refresh();
+    // 改筛选/排序只改变窗口，不改变已有的全表历史值证据。
+    await refresh(false);
     return error ? { ok: false, error } : { ok: true, value: undefined };
   }
 
-  async function close(): Promise<void> {
+  async function close(options?: { retirePending: true }): Promise<void> {
+    if (options?.retirePending && !retired) {
+      retired = true;
+      cancelPendingWriteRetries(conn);
+    }
     if (closePromise) return closePromise;
     closePromise = (async () => {
       if (status === "closed") return;
       status = "closing";
+      legacyPresence?.close();
       writeReadback.abort();
       emit();
       if (refreshTimer) clearTimeout(refreshTimer);
@@ -1160,6 +1493,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   // 先建立 LIVE 并缓冲，再查询快照，消除 load→subscribe 变更窗口。
   unsubscribeLive = await conn.liveTable(meta.tableName, onLive, {
     onPaused() {
+      legacyPresence?.pause();
       liveRevision++;
       liveBuffer = [];
       if (refreshTimer) clearTimeout(refreshTimer);
@@ -1167,6 +1501,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     },
     onSubscribed(resumed) {
       if (!resumed) return;
+      legacyPresence?.resume();
       const revision = liveRevision;
       void Promise.resolve(refreshPromise).then(() => {
         if (revision === liveRevision) scheduleRefresh();
@@ -1191,10 +1526,14 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
     promoteDraft,
     importCsvRows,
     scanAllRecords,
+    watchLegacyCreditorPresence,
     planRecordFieldRepair,
     confirmRecordFieldRepair,
     deleteRecords,
     updateFields,
+    planCalendarFormat,
+    confirmCalendarFormat,
+    clearCalendarFormatPreview,
     planFieldRemoval,
     confirmFieldRemoval,
     close,
@@ -1237,7 +1576,7 @@ async function persistImportReceipt(
   // 网络失败后补记「未知」不能覆盖一个已经提交的成功回执；
   // 未知也不能降级成可重试失败，只有真实成功事务可以收口。
   const keep = '(status = "success" OR (status = "outcome_unknown" AND $status != "success"))';
-  await writer.query(
+  const persisted = await writer.query<StoredImportBatchRow>(
     `INSERT INTO import_batch_row {
       batch: $batch,
       sheet_name: $sheetName,
@@ -1269,6 +1608,11 @@ async function persistImportReceipt(
       sourceCells: receipt.sourceCells ?? null,
     }),
   );
+  if (receipt.status === "success" &&
+    (!Array.isArray(persisted) || persisted.length !== 1 || persisted[0]?.status !== "success" ||
+      !recordIdentityEquals(persisted[0]?.target_record, receipt.targetRecord))) {
+    throw new Error(WORKBOOK_WRITE_UNCONFIRMED);
+  }
 }
 
 export function stableImportRecordKey(batchId: string, sheetName: string, rowNumber: number): string {
@@ -1552,6 +1896,7 @@ function classifyError(
   cause: unknown,
   quotaViewer: QuotaFailureViewer,
 ): DataTableRuntimeError {
+  if (cause instanceof RuntimeRetiredError) return runtimeError("closed", editorRuntime().tableClosed, false);
   if (extractNativeQuotaError(cause)) {
     const failure = mapQuotaFailure(cause, quotaViewer);
     const code =
@@ -1581,7 +1926,7 @@ function classifyError(
   // The display reason comes from a fixed catalog, never the database's message/ref.
   const code =
     issue.code === "write-denied" || issue.code === "session" ? "permission-denied" :
-    issue.code === "schema" ? "validation" :
+    issue.code === "schema" || issue.code === "field-missing" ? "validation" :
     issue.code === "stale" ? "conflict" :
     issue.code === "missing" ? "not-found" :
     issue.code === "network" || issue.code === "preflight-connection" || issue.code === "maintenance" ? "unavailable" :
@@ -1593,5 +1938,6 @@ function classifyError(
   };
 }
 
+class RuntimeRetiredError extends Error {}
 class RuntimeConflictError extends Error {}
 class InvisibleAfterInterruptedDelete extends Error {}

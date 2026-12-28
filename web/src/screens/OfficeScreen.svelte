@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { WORKBOOK_WRITE_ARCHIVED, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
+  import { writeIssueText } from "../lib/write-issue";
   import {
     officeActivityTitle, officeCatalog, officeError, officeGeneratedText, officeMemberName,
     officeNotificationBody, officeNotificationTitle, officeResolution, officeTaskResult, officeTime,
@@ -302,12 +304,12 @@
                           <div><dt>{copy.hierarchy}</dt><dd>{copy.taskDepth(task.depth, task.parentId)}</dd></div>
                           <div><dt>{copy.due}</dt><dd>{formatTime(task.dueAt)}</dd></div>
                           {#if task.status === "failed" && task.errorMessage}
-                            <div><dt>{copy.taskError}</dt><dd class="task-error" data-testid="office-task-error">{task.errorMessage}</dd></div>
+                            <div><dt>{copy.taskError}</dt><dd class="task-error" data-testid="office-task-error">{task.errorMessage === WORKBOOK_WRITE_ARCHIVED ? writeIssueText({ code: "workbook-archived" }, $officeCatalog.language) : task.errorMessage === WORKBOOK_WRITE_UNCONFIRMED ? writeIssueText({ code: "unconfirmed" }, $officeCatalog.language) : task.errorMessage}</dd></div>
                           {:else if task.resultSummary}
                             <div><dt>{copy.result}</dt><dd>{officeTaskResult(task, copy)}</dd></div>
                           {/if}
                         </dl>
-                        {#if task.status === "failed" && isAdmin}
+                        {#if task.status === "failed" && isAdmin && task.errorMessage !== WORKBOOK_WRITE_UNCONFIRMED}
                           <button
                             type="button"
                             class="secondary-btn"

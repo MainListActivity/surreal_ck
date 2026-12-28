@@ -192,7 +192,7 @@ async function open(browser: Browser, side: Side, { authenticated = false, inval
       if (typeof raw === "string") return;
       const rpc = codec.decode(new Uint8Array(raw)) as { id: string; method: string; params?: readonly unknown[] };
       const parameters = String(rpc.params?.[0] ?? "");
-      const rows = /workspace_write_state/iu.test(parameters) ? [{ hosted: false }]
+      const rows = /workspace_write_state/iu.test(parameters) ? [{ key: "current", hosted: false }]
         : /workspace_member/iu.test(parameters) ? [{ role: "admin", active: true, subject: "fixture-subject" }] : [];
       const result = rpc.method === "version" ? "surrealdb-4.0.1"
         : rpc.method === "live" || rpc.method === "attach" ? new Uuid("00000000-0000-4000-8000-000000000010")

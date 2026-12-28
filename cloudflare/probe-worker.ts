@@ -96,9 +96,10 @@ export interface IncidentSection {
   deliveryAttempts?: Record<string, number>;
 }
 
+type ScanSection = IncidentSection & { lastRunAt: string | null; lookup?: IncidentSection };
 export interface SecurityScanWatchdogState {
   lastRunAt: string | null;
-  repos: Record<string, IncidentSection & { lastRunAt: string | null }>;
+  repos: Record<string, ScanSection>;
 }
 
 export interface ProbeState {
@@ -225,6 +226,9 @@ function sanitizeState(raw: unknown): ProbeState {
         const rawSection = repos[slug] as Record<string, unknown> | undefined;
         if (!rawSection || typeof rawSection !== "object") continue;
         state.securityScan.repos[slug] = { ...sanitizeIncidentSection(rawSection), lastRunAt: null };
+        if (rawSection.lookup && typeof rawSection.lookup === "object") {
+          state.securityScan.repos[slug]!.lookup = sanitizeIncidentSection(rawSection.lookup as Record<string, unknown>);
+        }
         if (typeof rawSection.lastRunAt === "string" && rawSection.lastRunAt) {
           state.securityScan.repos[slug]!.lastRunAt = rawSection.lastRunAt;
         }
@@ -636,6 +640,7 @@ export async function checkSecurityScanFreshness(repo: string, now = new Date(),
     if (!response.ok) throw new Error(`GitHub API HTTP ${response.status}`);
     const payload = await response.json() as { workflow_runs?: Array<{ updated_at?: string; created_at?: string }> };
     const run = payload.workflow_runs?.[0];
+    if (!Array.isArray(payload.workflow_runs)) throw new Error("security-scan response invalid");
     if (!run) throw new Error("no successful security-scan run");
     const finishedAt = Date.parse(run.updated_at ?? run.created_at ?? "");
     if (!Number.isFinite(finishedAt)) throw new Error("security-scan timestamp invalid");
@@ -773,6 +778,21 @@ export function applySectionOutcome(target: IncidentSection, results: CheckResul
       alerts.push(target.pendingRecoveryAlert);
       target.incidentStartedAt = null;
     }
+  }
+  return alerts;
+}
+
+// GitHub 不可达、限流或响应缺字段不代表扫描已过期，也不能据此宣布恢复。
+export function applyScanObservation(section: ScanSection, result: CheckResult, now: Date, slug: string): AlertBody[] {
+  const stale = result.error === "security-scan success stale" || result.error === "no successful security-scan run";
+  const observed = result.ok || stale;
+  const lookup = section.lookup ??= initialIncidentSection();
+  const alerts = applySectionOutcome(lookup, [observed ? { name: result.name, ok: true, latencyMs: result.latencyMs } : result],
+    now, `security-scan-lookup:${slug}`, `无法核实安全扫描状态：${slug}`, `安全扫描状态查询已恢复：${slug}`);
+  if (observed) {
+    section.lastRunAt = now.toISOString();
+    alerts.push(...applySectionOutcome(section, [result], now, `security-scan-freshness:${slug}`,
+      `security-scan 36小时无成功：${slug}`, `security-scan 新鲜度已恢复：${slug}`));
   }
   return alerts;
 }
@@ -1278,14 +1298,7 @@ async function runProbe(env: Env, scheduledAt: Date): Promise<void> {
         ?? (state.securityScan.repos[slug] = { ...initialIncidentSection(), lastRunAt: null });
       const result = round[index];
       if (!result) continue;
-      alerts.push(...applySectionOutcome(
-        sectionState,
-        [result],
-        now,
-        `security-scan-freshness:${slug}`,
-        `security-scan 36小时无成功：${slug}`,
-        `security-scan 新鲜度已恢复：${slug}`,
-      ));
+      alerts.push(...applyScanObservation(sectionState, result, now, slug));
     }
     state.securityScan.lastRunAt = now.toISOString();
   }
@@ -1298,6 +1311,7 @@ async function runProbe(env: Env, scheduledAt: Date): Promise<void> {
   ];
   for (const sectionState of Object.values(state.securityScan.repos)) {
     alertsSent.push(...await deliverPending(env, sectionState, state.deliveries));
+    if (sectionState.lookup) alertsSent.push(...await deliverPending(env, sectionState.lookup, state.deliveries));
   }
   const loginAlertsSent = await deliverPending(env, state.loginEntry, state.deliveries);
   alertsSent.push(...loginAlertsSent);

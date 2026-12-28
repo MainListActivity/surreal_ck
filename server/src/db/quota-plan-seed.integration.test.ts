@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { jsonify, Surreal } from "surrealdb";
-import { seedQuotaPlans, type QuotaPlanSeedClient } from "./quota-plan-seed";
+import { ensureSystemSchema } from "./system-schema";
+import { withStartupMigrationLease } from "./startup-migration-lease";
+import { createWorkspaceCreator } from "../workspaces/create-workspace";
+import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
+import { env } from "../env";
+import { assertQuotaPlansReady, seedQuotaPlans, type QuotaPlanSeedClient } from "./quota-plan-seed";
 import {
   MAX_V2_LIMITS,
   MAX_V3_LIMITS,
@@ -147,3 +152,180 @@ describe("seedQuotaPlans — Max v2/v3/v4 修订（公司 fork 真机）", () =>
     }
   }, 30_000);
 });
+
+const seedClient = (db: Surreal): QuotaPlanSeedClient => ({ query: (sql, params) => db.query(sql, params).collect() });
+async function withCatalogFixture(run: (fixture: {
+  namespace: string; root: Surreal; writer: Surreal; reader: Surreal; get: (database: string) => Promise<Surreal>;
+}) => Promise<void>) {
+  const namespace = `catalog_fixture_${crypto.randomUUID().replaceAll("-", "")}`;
+  const clients: Surreal[] = [];
+  const sessions = new Map<string, Surreal>();
+  async function connect(database: string) {
+    const db = new Surreal(); clients.push(db);
+    await db.connect(SURREAL_URL, { authentication: AUTH, namespace, database });
+    return db;
+  }
+  const root = await connect("_system");
+  try {
+    await ensureSystemSchema(root, { namespace });
+    const writer = await connect("_system"), reader = await connect("_system");
+    await run({ namespace, root, writer, reader, async get(database) {
+      let db = sessions.get(database);
+      if (!db) { db = await connect(database); sessions.set(database, db); }
+      return db;
+    } });
+  } finally {
+    await Promise.allSettled(clients.filter(db => db !== root).map(db => db.close()));
+    try { await root.query(`REMOVE NAMESPACE IF EXISTS ${namespace};`).collect(); } finally { await root.close(); }
+  }
+}
+async function readCatalog(db: Surreal) {
+  const catalog = await db.query<[Array<Record<string, unknown>>, Array<Record<string, unknown>>]>(
+    "SELECT * FROM quota_plan ORDER BY plan_key; SELECT * FROM quota_plan_revision ORDER BY id;",
+  ).collect();
+  return jsonify(catalog) as [Array<Record<string, unknown>>, Array<Record<string, unknown>>];
+}
+async function readActiveMax(db: Surreal) {
+  const [row] = await db.query<[{ active_revision: unknown }]>("SELECT active_revision FROM ONLY quota_plan:max;").collect();
+  const [revision] = await db.query<[{ id: unknown; rules: Array<{ resource: string; selector: { value: string }; limit: { value?: number } }> }]>(
+    "SELECT id,rules FROM ONLY $revision;", { revision: row.active_revision },
+  ).collect();
+  return { revision: String(revision.id), limits: ["table", "field", "record"].map(resource =>
+    revision.rules.find(rule => rule.resource === resource && rule.selector.value === "^ent_")?.limit.value) };
+}
+function rejectPointerValue(sql: string) {
+  const changed = sql.replace("active_revision = $active;", "active_revision = 17;");
+  expect(changed).not.toBe(sql);
+  return changed;
+}
+
+localSurrealTest("套餐目录初始化事务与等待就绪核对一致", async () => withCatalogFixture(async ({ namespace, root, writer, reader }) => {
+  const entered = Promise.withResolvers<void>(), waiting = Promise.withResolvers<void>();
+  let rejection = "", attempted = 0, readyChecks = 0, waitingSeeds = 0;
+  const rejectionClient: QuotaPlanSeedClient = { async query(sql, params) {
+    attempted++; entered.resolve(); await waiting.promise;
+    try { return await writer.query(rejectPointerValue(sql), params).collect(); }
+    catch (error) { rejection = String(error); throw error; }
+  } };
+  const owner = withStartupMigrationLease(seedClient(writer), async () => {
+    await seedQuotaPlans({ namespace, getDbSession: async () => rejectionClient });
+  }, async () => { throw new Error("fixture owner unexpectedly waited"); });
+  await entered.promise;
+  const waiter = withStartupMigrationLease({ async query(sql, params) {
+    try { return await reader.query(sql, params).collect(); }
+    catch (error) {
+      if (sql.includes("CREATE ONLY _system_startup_lease:current")) waiting.resolve();
+      throw error;
+    }
+  } }, async () => { waitingSeeds++; }, async () => {
+    readyChecks++;
+    await ensureSystemSchema(reader, { namespace, readinessOnly: true });
+    await assertQuotaPlansReady({ namespace, getDbSession: async () => seedClient(reader) });
+  });
+  const outcomes = await Promise.allSettled([owner, waiter]);
+  expect(attempted).toBeGreaterThanOrEqual(1);
+  expect(rejection).toContain("active_revision");
+  expect(outcomes.map(result => result.status)).toEqual(["rejected", "rejected"]);
+  expect(readyChecks).toBe(1); expect(waitingSeeds).toBe(0);
+  expect(await readCatalog(root)).toEqual([[], []]);
+  await expect(assertQuotaPlansReady({ namespace, getDbSession: async () => seedClient(reader) })).rejects.toThrow("quota plan catalog");
+  await seedQuotaPlans({ namespace, getDbSession: async () => seedClient(writer) });
+  const completed = await readCatalog(root);
+  expect(completed[0]).toHaveLength(5); expect(completed[1]).toHaveLength(11);
+  await expect(assertQuotaPlansReady({ namespace, getDbSession: async () => seedClient(reader) })).resolves.toBeUndefined();
+  await seedQuotaPlans({ namespace, getDbSession: async () => seedClient(writer) });
+  expect(await readCatalog(root)).toEqual(completed);
+}), 120_000);
+
+localSurrealTest("套餐目录更新期间普通开通与显式修订保持一致", async () => withCatalogFixture(async ({ namespace, root, writer, reader, get }) => {
+  const options = { namespace, getDbSession: async () => seedClient(writer) };
+  await seedQuotaPlans(options);
+  const original = await readCatalog(root);
+  expect(original[0]).toHaveLength(5); expect(original[1]).toHaveLength(11);
+  const expected = { revision: "quota_plan_revision:max_v4", limits: [20, 24, 5000] };
+  expect(await readActiveMax(reader)).toEqual(expected);
+  const entered = Promise.withResolvers<void>();
+  let finished = false;
+  const reseed = seedQuotaPlans({ namespace, getDbSession: async () => ({ async query(sql, params) {
+    const execution = writer.query(sql.replace(/COMMIT TRANSACTION;\s*$/, "SLEEP 250ms;\nCOMMIT TRANSACTION;"), params).collect();
+    entered.resolve(); return execution;
+  } }) }).finally(() => { finished = true; });
+  await entered.promise;
+  const visible = await readActiveMax(reader);
+  console.info("[quota-catalog-read]", JSON.stringify({ beforeCompletion: !finished, revision: visible.revision }));
+  expect(visible).toEqual(expected);
+  let scopeCalls = 0;
+  const creator = createWorkspaceCreator({ namespace, getDbSession: get,
+    loadTemplateScripts: () => loadTemplateScripts({ oidcJwksUrl: "http://127.0.0.1:9/jwks" }), loadTemplatePackScripts: async () => [],
+    idpTokenScopeAdapter: { async updateUserScope() { scopeCalls++; throw new Error("fixture cannot call external scope"); } },
+  });
+  const input = (slug: string) => ({ subject: `synthetic-${slug}`, email: `${slug}@example.invalid`, name: slug, slug,
+    operationId: `fixture:${slug}`, resourceSource: { planKey: "max", sourceKind: "manual" as const } });
+  const ordinary = await creator.createWorkspace(input("catalog-current"));
+  expect(ordinary).toMatchObject({ kind: "created", accessToken: null });
+  await reseed;
+  const explicit = input("catalog-explicit");
+  const prior = await creator.createWorkspace({ ...explicit, resourceSource: { ...explicit.resourceSource, revisionId: "quota_plan_revision:max_v1" } });
+  expect(prior).toMatchObject({ kind: "created", accessToken: null });
+  expect(scopeCalls).toBe(0);
+  const bindings = async () => {
+    const [rows] = await reader.query<[unknown[]]>(`SELECT workspace.slug AS slug, plan_revision, status FROM quota_subscription_item
+      WHERE workspace.slug IN ["catalog-current", "catalog-explicit"] ORDER BY slug;`).collect();
+    return jsonify(rows);
+  };
+  const expectedBindings = [
+    { slug: "catalog-current", plan_revision: "quota_plan_revision:max_v4", status: "active" },
+    { slug: "catalog-explicit", plan_revision: "quota_plan_revision:max_v1", status: "active" },
+  ];
+  expect(await bindings()).toEqual(expectedBindings);
+  // A historical catalog pointer can be restored without rewriting an existing
+  // immutable revision or a workspace's explicitly selected resource source.
+  await root.query("UPDATE quota_plan:max SET active_revision = quota_plan_revision:max_v3;").collect();
+  const previous = await readCatalog(root);
+  await expect(assertQuotaPlansReady({ namespace, getDbSession: async () => seedClient(reader) })).rejects.toThrow("quota plan catalog pointer is not ready");
+  await expect(seedQuotaPlans({ namespace, getDbSession: async () => ({ query: (sql, params) => writer.query(rejectPointerValue(sql), params).collect() }) })).rejects.toThrow();
+  expect(await readCatalog(root)).toEqual(previous);
+  await seedQuotaPlans(options);
+  expect(await readActiveMax(reader)).toEqual(expected);
+  const final = await readCatalog(root);
+  expect(final[1]).toEqual(original[1]);
+  expect(await bindings()).toEqual(expectedBindings);
+  await expect(assertQuotaPlansReady({ namespace, getDbSession: async () => seedClient(reader) })).resolves.toBeUndefined();
+}), 180_000);
+
+localSurrealTest("独立套餐目录初始化与重复执行一致", async () => withCatalogFixture(async ({ namespace, root, writer, reader }) => {
+  const both = Promise.withResolvers<void>();
+  const reached = new Set<string>();
+  const errors: string[] = [];
+  const initial = (db: Surreal, name: string) => seedQuotaPlans({ namespace, getDbSession: async () => ({ async query(sql, params) {
+    if (!reached.has(name)) { reached.add(name); if (reached.size === 2) both.resolve(); await both.promise; }
+    try { return await db.query(sql.replace(/COMMIT TRANSACTION;\s*$/, "SLEEP 100ms;\nCOMMIT TRANSACTION;"), params).collect(); }
+    catch (error) { errors.push(String(error)); throw error; }
+  } }) });
+  const result = await Promise.allSettled([initial(writer, "first"), initial(reader, "second")]);
+  console.info("[quota-catalog-concurrency]", JSON.stringify({ outcomes: result.map(outcome => outcome.status), errors }));
+  expect(reached.size).toBe(2);
+  expect(result.map(outcome => outcome.status)).toEqual(["fulfilled", "fulfilled"]);
+  const completed = await readCatalog(root);
+  expect(completed[0]).toHaveLength(5); expect(completed[1]).toHaveLength(11);
+  for (let round = 0; round < 3; round++) await Promise.all([writer, reader].map(db => seedQuotaPlans({ namespace, getDbSession: async () => seedClient(db) })));
+  expect(await readCatalog(root)).toEqual(completed);
+  await expect(assertQuotaPlansReady({ namespace, getDbSession: async () => seedClient(reader) })).resolves.toBeUndefined();
+}), 120_000);
+
+localSurrealTest("自部署套餐目录单修订可重复初始化", async () => withCatalogFixture(async ({ namespace, root, writer, reader }) => {
+  const mode = env.DEPLOYMENT_MODE;
+  try {
+    env.DEPLOYMENT_MODE = "self-host";
+    const options = { namespace, getDbSession: async () => seedClient(writer) };
+    await expect(assertQuotaPlansReady({ namespace, getDbSession: async () => seedClient(reader) })).rejects.toThrow();
+    await expect(seedQuotaPlans(options)).resolves.toEqual({ planKeys: ["self_host"] });
+    const completed = await readCatalog(root);
+    expect(completed[0]).toHaveLength(1); expect(completed[1]).toHaveLength(1);
+    expect(completed[0][0]).toMatchObject({ plan_key: "self_host", active_revision: "quota_plan_revision:self_host_v1", status: "active" });
+    expect(completed[1][0]).toMatchObject({ id: "quota_plan_revision:self_host_v1", revision: 1, template_kind: "commercial" });
+    await expect(assertQuotaPlansReady({ namespace, getDbSession: async () => seedClient(reader) })).resolves.toBeUndefined();
+    await seedQuotaPlans(options);
+    expect(await readCatalog(root)).toEqual(completed);
+  } finally { env.DEPLOYMENT_MODE = mode; }
+}), 120_000);

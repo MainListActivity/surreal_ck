@@ -43,6 +43,9 @@ test("fixed source classes include DDL permission, record permission, schema, co
     [new Error("Couldn't coerce value for field secret"), "data", "schema"],
     [new ServerError({ kind: "Query", details: { kind: "TransactionConflict" }, message: "PRIVATE_TABLE:secret" }), "data", "stale"],
     [new CallTerminatedError(), "data", "network"],
+    [new Error("Found field 'secret', but no such field exists for table 'PRIVATE_TABLE'"), "data", "field-missing"],
+    [new Error("Error while processing event guard: An error occurred: PRIVATE_TABLE:secret"), "data", "rejected"],
+    [new ServerError({ kind: "Internal", message: "PRIVATE_TABLE:secret commit outcome" }), "data", "unknown"],
     [new Error("workspace-read-only"), "data", "maintenance"],
     [new Error("bulk-live-not-quiet"), "data", "preflight-connection"],
     [new Error("PRIVATE_TABLE:secret unrelated failure"), "data", "unknown"],
@@ -53,6 +56,19 @@ test("fixed source classes include DDL permission, record permission, schema, co
     expect(writeIssueText(issue, "zh")).not.toMatch(/PRIVATE_TABLE|secret|Error/);
     expect(writeIssueText(issue, "en")).not.toMatch(/PRIVATE_TABLE|secret|Error/);
   }
+});
+
+test("明确拒绝写「没有保存」，结果不明才写「未能确认」；部分成功给出行数", () => {
+  for (const code of ["schema", "write-denied", "stale", "missing", "maintenance", "quota-limit", "field-missing", "rejected"] as const) {
+    expect(writeIssueText({ code }, "zh")).toStartWith("没有保存：");
+    expect(writeIssueText({ code }, "en")).toStartWith("Not saved: ");
+  }
+  for (const code of ["unknown", "unconfirmed", "network"] as const) {
+    expect(writeIssueText({ code }, "zh")).not.toContain("没有保存");
+    expect(writeIssueText({ code }, "en")).not.toContain("Not saved");
+  }
+  expect(writeIssueText({ code: "schema", savedRows: 2 }, "zh")).toStartWith("已保存 2 行，其余未完成。没有保存：");
+  expect(writeIssueText({ code: "schema", savedRows: 1 }, "en")).toStartWith("1 row was saved, but not the whole batch. Not saved: ");
 });
 
 test("a #945 conditional conflict exposes no member, record ID or value in the topbar", () => {

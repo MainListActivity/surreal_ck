@@ -1,3 +1,4 @@
+import { isWriteOutcomeUnconfirmed } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { createWorkbookList, recordToWorkbook } from "./workbook-list";
 export { filterWorkbooksByQuery } from "./workbook-list";
 import { editorRuntime } from "./i18n/editor-runtime";
@@ -31,11 +32,12 @@ import { assertWorkspaceConnectionWritable, BULK_WRITE_MIN_ROWS, withBulkWrites,
 import { describeWriteError, isWritePermissionError } from "./workbook-data";
 import { issueFromCapacity, issueFromWriteCause, writeIssueText, type WriteIssue } from "./write-issue";
 import { quotaExceededMessage } from "./quota/presentation";
-import { toRecordId } from "./record-id";
+import { recordIdentityEquals, toRecordId } from "./record-id";
 import { checkImportCommit, ImportWriteUnconfirmed, isImportWriteUnconfirmed, type CsvCommitStore, type CsvCommitMarker } from "./import-write-ack";
 import { compileDashboardWidgetQuery } from "./dashboard-query";
 import {
   convertCsvImportRows,
+  csvImportDateFormat,
   type CsvImportField,
   type CsvImportFieldType,
 } from "./csv-import";
@@ -673,7 +675,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
       if (deps.getConn() !== original || original.status !== "connected") return null;
       const [row] = await original.query<Record<string, unknown>>("SELECT * FROM $wb", { wb: toRecordId(id) });
       // 原工作簿与所有导入记录同一事务提交；原 ID 存在即可证实这一轮提交。
-      if (!row?.id || deps.getConn() !== original) return null;
+      if (!row?.id || !recordIdentityEquals(row.id, id) || deps.getConn() !== original) return null;
       state.importError = null;
       state.writeIssue = null;
       return rememberWorkbook(recordToWorkbook(row));
@@ -723,7 +725,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
           submitted = true;
           await attempt.query(sql, bindings);
         } catch (err) {
-          if (errorScope !== "importError" || !submitted || !isImportWriteUnconfirmed(err)) throw err;
+          if (errorScope !== "importError" || !submitted || !(isImportWriteUnconfirmed(err) || isWriteOutcomeUnconfirmed(err))) throw err;
           // 回包丢失时保留 LIVE 暂停，直到原事务被核实或只读核对超时。
           // 否则重连先订阅，迟来的 COMMIT 仍可能把这个标签页冲掉。
           const check = importCheck(attempt, workbookId);
@@ -843,7 +845,10 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
       const workbook = await create(workbookName, {
         sheets: [{
           label: input.sheetLabel.trim() || workbookName,
-          columns: fields.map((field) => ({ key: field.key, label: field.label, fieldType: field.fieldType })),
+          columns: fields.map((field) => ({
+            key: field.key, label: field.label, fieldType: field.fieldType,
+            dateFormat: csvImportDateFormat(field, input.rows),
+          })),
           sampleRecords: converted.records.map((values, index) => ({ key: `csv-row-${index + 1}`, values })),
         }],
       }, "importError", (check) => {
@@ -938,6 +943,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
             key: field.key,
             label: field.label,
             fieldType: field.fieldType,
+            dateFormat: csvImportDateFormat(field, sheet.rows),
           })),
           sampleRecords: accepted.map((row) => ({ key: `xlsx-row-${row.rowNumber}`, values: row.record })),
         } satisfies TemplateSheetForCreate,
@@ -1053,7 +1059,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
           AND (lifecycle_revision = $revision OR (lifecycle_revision = NONE AND $revision = 0))
         RETURN AFTER`, { id: toRecordId(id), operationId, fingerprint, revision });
       if (!updated) return false;
-      state.workbooks = state.workbooks.filter((workbook) => workbook.id !== id);
+      state.workbooks = state.workbooks.filter((workbook) => !recordIdentityEquals(workbook.id, id));
       emit();
       return true;
     } catch (err) {
@@ -1084,8 +1090,8 @@ export function createWorkbooksStore(deps: WorkbooksDeps, list = createWorkbookL
         RETURN AFTER`, { id: toRecordId(id), operationId, fingerprint, revision });
       if (!updated) return false;
       const workbook = recordToWorkbook(updated);
-      state.trashWorkbooks = state.trashWorkbooks.filter((item) => item.id !== id);
-      state.workbooks = [workbook, ...state.workbooks.filter((item) => item.id !== id)];
+      state.trashWorkbooks = state.trashWorkbooks.filter((item) => !recordIdentityEquals(item.id, id));
+      state.workbooks = [workbook, ...state.workbooks.filter((item) => !recordIdentityEquals(item.id, id))];
       emit();
       return true;
     } catch (err) {

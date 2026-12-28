@@ -1,5 +1,6 @@
 <script lang="ts">
   import { cellsReady } from "../../../lib/startup-rum";
+  import { isCreditorSubjectType, professionalOptionLabel } from "../../../lib/professional-field-label";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { mount, onDestroy, onMount, unmount } from "svelte";
   import type { ColumnRegular, RevoGridCustomEvent } from "@revolist/svelte-datagrid";
@@ -18,17 +19,19 @@
   import { runEditorMutation } from "../lib/editor-structure.svelte";
   import { isBlankFieldValue } from "../lib/field-display";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
-  import { formatDateValue } from "@surreal-ck/shared/date-format";
+  import { calendarDateGroupKey, CALENDAR_DATE_REVIEW, CALENDAR_DATE_EMPTY, formatDateValue, isCalendarDateFormat } from "@surreal-ck/shared/date-format";
+  import { createCreditorSubjectEditor } from "../lib/creditor-subject-editor";
+  import { CalendarDateEditor } from "../lib/calendar-date-editor";
   import { formatGridNumber } from "../lib/number-display";
   import { createGridDraftCapture, gridDraftConflict, parseGridCellDraft, type GridActiveEditFreeze, type GridCellDraftPayload } from "../lib/grid-session-draft";
   import { currentDraftNamespace, loadDrafts, removeDraft, type DraftEntry } from "../../../lib/session-draft";
 
   const copy = $derived($editorCatalog.messages);
+  const tableName = $derived(editorStore.sheets.find((sheet) => sheet.id === editorStore.activeSheetId)?.tableName);
 
   // ── 范围裁定 ──────────────────────────────────────────────────
   //  - 引用单元格（07e）：ReferenceCell 徽章展示目标记录展示值 + RecordPicker 内联编辑器。
-  //  - 日期单元格：只读展示（formatDateValue），内联 DatePicker 编辑器留后续簇（不在 07e 范围）。
-  // 这些占位都不阻断主路：行仍可读、文本/数字/勾选单元格仍可编辑直连 UPDATE。
+  //  - 纯日期单元格：统一日历日展示，沿用 TextEditor 的输入及保存链。
 
   /** RevoGrid 引用单元格编辑器：在单元格内挂载 RecordPicker 组件并自动展开。 */
   function createReferenceEditor(column: GridColumnDef) {
@@ -234,17 +237,23 @@
           out.push({ ...row, _rowNumber: rowNumber });
         }
       } else {
+        const groupColumn = tableView.getColumn(groupKey);
+        const groupIsCalendarDate = groupColumn?.fieldType === "date" && isCalendarDateFormat(groupColumn.dateFormat);
+        const dateKeyOf = (row: GridSourceRow) => calendarDateGroupKey(row[groupKey]);
+        const sortKeyOf = (row: GridSourceRow) => groupIsCalendarDate ? dateKeyOf(row) : String(row[groupKey] ?? "");
         const sorted = rows.slice().sort((a, b) => {
-          const av = String(a[groupKey] ?? "");
-          const bv = String(b[groupKey] ?? "");
-          return av.localeCompare(bv);
+          const x = sortKeyOf(a), y = sortKeyOf(b);
+          return groupIsCalendarDate ? (x < y ? -1 : x > y ? 1 : 0) : x.localeCompare(y);
         });
 
         let lastGroup: string | undefined;
         for (const row of sorted) {
-          const g = String(row[groupKey] ?? copy.ungrouped);
+          const g = groupIsCalendarDate ? dateKeyOf(row) : String(row[groupKey] ?? copy.ungrouped);
           if (g !== lastGroup) {
-            out.push({ _id: `__group:${g}`, _isGroup: true, _rowNumber: null, [groupKey]: `▸ ${g}` });
+            const label = groupIsCalendarDate
+              ? g === CALENDAR_DATE_REVIEW ? copy.calendarDateReview
+                : g === CALENDAR_DATE_EMPTY ? copy.ungrouped : formatDateValue(g, groupColumn?.dateFormat) : professionalOptionLabel(tableName, groupKey, g, $editorCatalog.language);
+            out.push({ _id: `__group:${g}`, _isGroup: true, _rowNumber: null, [groupKey]: `▸ ${label}` });
             lastGroup = g;
           }
           rowNumber += 1;
@@ -307,6 +316,8 @@
       ...tableView.visibleColumns.map((col) => {
         const meta = getFieldTypeMeta(col.fieldType, copy);
         const iconPaths = getFieldTypeIconPaths(col.fieldType);
+        const optionTable = tableName;
+        const optionLocale = $editorCatalog.language;
         const base: ColumnRegular = {
           prop: col.key,
           name: col.label,
@@ -349,7 +360,7 @@
               // 选项按定义顺序取一组固定色调，同一选项在各行颜色一致，便于扫读状态。
               const index = col.options?.indexOf(raw) ?? -1;
               const tone = index < 0 ? "none" : String(index % 5);
-              return h("span", { class: { "grid-option-pill": true, [`tone-${tone}`]: true } }, raw);
+              return h("span", { class: { "grid-option-pill": true, [`tone-${tone}`]: true } }, professionalOptionLabel(optionTable, col.key, raw, optionLocale));
             }
             if (col.fieldType === "number" || col.fieldType === "decimal" || col.fieldType === "formula") {
               return h("span", { class: { "grid-number-cell": true } }, formatGridNumber(raw));
@@ -357,9 +368,14 @@
             return String(raw);
           };
         }
+        if (col.fieldType === "single_select" && isCreditorSubjectType(optionTable, col.key)) base.editor = createCreditorSubjectEditor(optionLocale, col.label);
         if (col.fieldType === "date") {
-          // 只读展示；内联 DatePicker 编辑器 → 07e。
-          base.cellTemplate = (h, props: CellTemplateProp) => formatDateValue(props.model?.[col.key], col.dateFormat);
+          base.cellTemplate = (h, props: CellTemplateProp) => {
+            const text = props.model?._isGroup ? String(props.model[col.key] ?? "")
+              : formatDateValue(props.model?.[col.key], col.dateFormat, copy.calendarDateReview);
+            return h("span", { title: text }, text);
+          };
+          if (isCalendarDateFormat(col.dateFormat)) base.editor = CalendarDateEditor;
         }
         if (col.fieldType === "reference") {
           base.cellTemplate = (h, props: CellTemplateProp) => {
