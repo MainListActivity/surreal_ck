@@ -1,0 +1,29 @@
+name: Synthetic workspace read check
+on:
+  push:
+    branches: [qa/jiji-gui-1227]
+    paths: ['.github/workflows/jiji-session-check.yml','scripts/native-client/qa-workspace-check.cjs']
+permissions:
+  contents: read
+jobs:
+  workspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment: jiji-gui-1227
+    if: github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          corepack enable
+          mkdir "$RUNNER_TEMP/test"
+          echo '{"private":true}' > "$RUNNER_TEMP/test/package.json"
+          pnpm --dir "$RUNNER_TEMP/test" add --ignore-scripts playwright@1.56.0
+      - env:
+          QA_B: ${{ secrets.JIJI_QA_B }}
+        run: |
+          set -a
+          source native-client/config/enterprise-public.env
+          set +a
+          NODE_PATH="$RUNNER_TEMP/test/node_modules" node scripts/native-client/qa-workspace-check.cjs
