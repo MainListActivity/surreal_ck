@@ -17,14 +17,6 @@ jobs:
     outputs:
       nonce: ${{ steps.nonce.outputs.id }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - run: python3 -m venv /tmp/browser && /tmp/browser/bin/pip install -q playwright==1.56.0
-      - name: Select existing synthetic invitation on web
-        env:
-          QA_B: ${{ secrets.JIJI_QA_B }}
-        run: /tmp/browser/bin/python scripts/native-client/qa-bind.py
       - id: nonce
         run: python3 -c 'import secrets; print("id="+"".join(secrets.choice("23456789") for _ in range(8)))' >> "$GITHUB_OUTPUT"
   linux:
@@ -53,6 +45,20 @@ jobs:
           sudo apt-get install -y -qq xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Synchronize runners after dependency installation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in {1..5}; do
+            ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|select(.name|startswith("linux ("))|.steps[]|select(.name=="Prepare disposable desktops" and .conclusion=="success")]|length')
+            if [[ "$ready" == "2" ]]; then
+              start=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|select(.name|startswith("linux ("))|.steps[]|select(.name=="Prepare disposable desktops")|.completed_at|fromdateiso8601]|max')
+              sleep "$((start+330-$(date +%s)))"
+              exit 0
+            fi
+            sleep 310
+          done
+          exit 1
       - name: Run paired synthetic desktops
         env:
           ROUND: ${{ needs.round.outputs.nonce }}
@@ -65,7 +71,7 @@ jobs:
           sha256sum packages/Jiji-linux-x64.tar.gz
           (cd packages && sha256sum -c SHA256SUMS.txt)
           sudo mkdir /sys/fs/cgroup/jiji-test
-          if [[ "$ROLE" == a ]]; then sleep 25; fi
+          if [[ "$ROLE" == a ]]; then sleep 12; fi
           export JIJI_FIXTURE_FILE="$RUNNER_TEMP/peer.json"
           trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
           printf '%s' "$QA_B" > "$JIJI_FIXTURE_FILE"
