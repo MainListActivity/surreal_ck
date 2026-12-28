@@ -243,6 +243,11 @@ def scenario(exe, account, profile):
             authenticate(pw, profile, account)
         stage = "workspace"
         print("Loopback delivered", flush=True)
+        if os.environ.get("LOGIN_PROBE") == "1":
+            screen = wait("选择工作区", 60)
+            require(screen.find("退出登录") or screen.find("身份已验证"), "signed-in state")
+            screen.save("02-signed-in")
+            return
         deadline = time.monotonic() + 80
         target = "吉吉客户端合成测试a"
         while time.monotonic() < deadline:
@@ -339,7 +344,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as temp:
             exe = install(args.source, Path(temp), args.sha256)
             scenario(exe, {"email": account["email"], "password": account["pass"]}, profile)
-        stage = "pending-peer-and-visual-review"
+        stage = "signed-in-only" if os.environ.get("LOGIN_PROBE") == "1" else "pending-peer-and-visual-review"
     except Exception as exc:
         import traceback
         print("Stopped at", stage, type(exc).__name__, [f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename == __file__], file=sys.stderr)

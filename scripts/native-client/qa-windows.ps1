@@ -10,7 +10,7 @@ try {
   Remove-Item Env:QA_A
   Start-Process $edge -ArgumentList @("--user-data-dir=$env:JIJI_TEST_PROFILE", "--no-first-run", "--no-default-browser-check", "--disable-sync", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "about:blank")
   Start-Sleep -Seconds 6
-  python scripts/native-client/desktop-acceptance.py --source packages --role a --nonce $env:ROUND --sha256 2f82fe7c007b7f31d2e8d6ba4a71299f0f57ac0a295b7c568b03e728c00867c5 --evidence evidence/a
+  python scripts/native-client/desktop-acceptance.py --source packages --role a --nonce $env:ROUND --sha256 7d8a916c9be14855115cda2922b7fd8e65140861bffcdda9852414d066ab5a42 --evidence evidence/a
   if ($LASTEXITCODE -ne 0) { throw 'Windows acceptance incomplete' }
 } finally {
   Remove-Item -Force -ErrorAction SilentlyContinue $env:JIJI_FIXTURE_FILE
