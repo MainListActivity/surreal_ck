@@ -1,0 +1,27 @@
+name: Jiji delivery checks
+on:
+  push:
+    branches: [qa/jiji-gui-1227]
+    paths: ['.github/workflows/jiji-protocol.yml']
+permissions:
+  contents: read
+jobs:
+  protocol:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: f582a3d4969239b34f10c3fdc64b8d5c242c077b
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - run: cargo test --locked --manifest-path native-signaling/Cargo.toml --lib
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+          grep '^SURREAL_CK_' native-client/config/enterprise-public.env >> "$GITHUB_ENV"
+      - run: cargo test --locked --manifest-path native-client/Cargo.toml --lib --features desktop,github-manual-updates,experimental-enterprise-meeting,experimental-enterprise-files reliable::tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          RUST_MIN_STACK: '268435456'
