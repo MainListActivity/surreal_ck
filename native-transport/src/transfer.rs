@@ -19,17 +19,17 @@ use tokio::sync::{mpsc, watch, Mutex};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "transfer_destination.rs"]
 mod destination;
-// 候选桌面后端仅在本crate单元测试中接入真实传输层，绝不进入生产library。
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[path = "transfer_destination_macos.rs"]
 mod destination;
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(target_os = "windows")]
 #[path = "transfer_destination_windows.rs"]
 mod destination;
 #[cfg(not(any(
     target_os = "linux",
     target_os = "android",
-    all(test, any(target_os = "macos", target_os = "windows"))
+    target_os = "macos",
+    target_os = "windows"
 )))]
 mod destination {
     use std::{fs::File, path::PathBuf};
@@ -44,10 +44,15 @@ mod destination {
     }
 }
 
-/// 平台是否实现安全接收。具体目标文件系统仍需在accept时支持匿名临时文件。
+/// 平台是否实现安全接收。接收时仍要求目标文件系统支持安全暂存和无覆盖发布。
 /// 不影响发送；未适配平台不得退回可由本地目录写入者替换的命名.part路径。
 pub fn receive_supported() -> bool {
-    cfg!(any(target_os = "linux", target_os = "android"))
+    cfg!(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "windows"
+    ))
 }
 
 const MAGIC: &[u8; 4] = b"CKF1";

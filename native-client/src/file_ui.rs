@@ -279,7 +279,7 @@ impl Files {
             .set(disconnected_status(self.has_completed.get_untracked()).into());
     }
     pub(crate) fn can_export(self) -> bool {
-        cfg!(target_os = "android") && self.scope.is_none() && self.last_received.get().is_some()
+        cfg!(target_os = "android") && self.permitted() && self.last_received.get().is_some()
     }
     pub fn event(self, event: Event) {
         match event {
@@ -369,6 +369,7 @@ impl Files {
             .border_color(move || theme().border)
             .rounded(move || theme().radius)
             .child(text("文件传输").text_size(px(16.0)))
+            .child(text("每个文件最多 1 GiB，涉及 Android 时最多 256 MiB。断线后请重新发送。"))
             .child(when(
                 || crate::file_dialogs::available() && !crate::file_dialogs::can_receive(),
                 || text(crate::file_dialogs::RECEIVE_UNAVAILABLE),
@@ -587,20 +588,20 @@ impl Files {
                 },
             ))
             .child(when(
-                move || cfg!(target_os = "android") && self.scope.is_some() && self.last_received.get().is_some(),
-                || text("文件已保存到应用私有区。导出即将推出。"),
-            ))
-            .child(when(
                 move || self.can_export(),
                 move || {
                     ui::action(
                         "导出已接收文件",
                         move || self.choosing.get(),
                         move || {
-                            if let Some(path) = self.last_received.get_untracked() {
+                            if self.permitted() && let Some(path) = self.last_received.get_untracked() {
                                 self.choosing.set(true);
-                                spawn(async move {
-                                    match crate::file_dialogs::export(path).await {
+                                let scope = self.scope();
+                                self.dialog(async move {
+                                    if !current(&scope) { return; }
+                                    let result = crate::file_dialogs::export(path).await;
+                                    if !current(&scope) { return; }
+                                    match result {
                                         Ok(true) => self
                                             .status
                                             .set("已导出到你选择的位置，应用内副本仍保留。".into()),
