@@ -2,6 +2,7 @@ name: Jiji paired desktop acceptance
 on:
   push:
     branches: [qa/jiji-gui-1227]
+    paths: ['.github/workflows/jiji-gui.yml']
 permissions:
   actions: read
   contents: read

@@ -61,17 +61,34 @@ class Screen:
         self.image = gui.screenshot()
         self.scale = gui.size().width / self.image.width
         buf = io.BytesIO()
-        self.image.save(buf, format="PNG")
-        result = subprocess.run(["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "11", "tsv"],
+        self.image.convert("RGB").resize((self.image.width*2, self.image.height*2)).save(buf, format="PNG")
+        self.scale /= 2
+        result = subprocess.run(["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "11", "-c", "tessedit_create_tsv=1"],
                                 input=buf.getvalue(), capture_output=True, check=True, timeout=20)
         self.lines = {}
-        for row in csv.DictReader(io.StringIO(result.stdout.decode()), delimiter="\t", quoting=csv.QUOTE_NONE):
+        require(b"level\tpage_num" in result.stdout, "missing OCR table")
+        for row in csv.DictReader(io.StringIO(result.stdout.decode("utf-8-sig")), delimiter="\t", quoting=csv.QUOTE_NONE):
             if row["level"] != "5" or not row["text"]:
                 continue
             key = tuple(row[k] for k in ("block_num", "par_num", "line_num"))
             self.lines.setdefault(key, []).append(row)
 
     def matches(self, label):
+        if label == LOGIN and PLATFORM == "macos":
+            # Unique primary button in the signed-out card, limited to the expected size.
+            sample = self.image.convert("RGB")
+            r, g, b = sample.split()
+            from PIL import ImageChops
+            mask = ImageChops.multiply(r.point(lambda v: 255 if v > 245 else 0),
+                                       g.point(lambda v: 255 if 200 < v < 232 else 0))
+            mask = ImageChops.multiply(mask, b.point(lambda v: 255 if v < 105 else 0))
+            area = mask.crop((0, 0, sample.width, int(sample.height * .76))).getbbox()
+            if area:
+                x,y,right,bottom = area
+                scale = gui.size().width / sample.width
+                if 110 < (right-x)*scale < 150 and 26 < (bottom-y)*scale < 40:
+                    yield round((x+right)*scale/2), round((y+bottom)*scale/2)
+                    return
         for words in self.lines.values():
             chars = [(char, word) for word in words for char in compact(word["text"])]
             line = "".join(char for char, _ in chars)
