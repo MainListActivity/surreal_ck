@@ -4,10 +4,10 @@ pub mod meeting;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock_meeting;
 mod protocol;
-mod session;
 mod resume;
-pub use resume::ResumeKey;
+mod session;
 pub use protocol::{AuthenticatedAnswer, AuthenticatedOffer, Error, InvitationSummary, Result};
+pub use resume::ResumeKey;
 pub use session::Signaling;
 
 /// 无数据库强制规则及用户 fork 实测证据时保持关闭；不能用 mock 结果开启。
