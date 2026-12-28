@@ -56,6 +56,31 @@ def compact(s):
     return re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", s.lower())
 
 
+def login_button(image):
+    thumb = image.convert('RGB')
+    thumb.thumbnail((800, 800))
+    w,h=thumb.size
+    pix=thumb.load()
+    boxes=[]
+    for y in range(int(h*.17),int(h*.76)):
+        xs=[]
+        for x in range(w//5, w*3//4):
+            r,g,b=pix[x,y]
+            if r>238 and 185<g<238 and b<115:
+                xs.append(x)
+        if len(xs)<w*.022:
+            continue
+        if not boxes or boxes[-1][-1][0]+2 < y:
+            boxes.append([])
+        boxes[-1].append((y,min(xs),max(xs)))
+    for box in boxes:
+        x1=min(row[1] for row in box)
+        x2=max(row[2] for row in box)
+        y1,y2=box[0][0],box[-1][0]
+        if 3.25<(x2-x1)/max(1,y2-y1)<4.65 and w*.055<x2-x1<w*.2:
+            yield ((x1+x2)/2/w,(y1+y2)/2/h)
+
+
 class Screen:
     def __init__(self):
         self.image = gui.screenshot()
@@ -81,21 +106,12 @@ class Screen:
         return lines
 
     def matches(self, label):
-        if label == LOGIN and PLATFORM == "macos":
-            # Unique primary button in the signed-out card, limited to the expected size.
-            sample = self.image.convert("RGB")
-            r, g, b = sample.split()
-            from PIL import ImageChops
-            mask = ImageChops.multiply(r.point(lambda v: 255 if v > 245 else 0),
-                                       g.point(lambda v: 255 if 200 < v < 232 else 0))
-            mask = ImageChops.multiply(mask, b.point(lambda v: 255 if v < 105 else 0))
-            area = mask.crop((0, 0, sample.width, int(sample.height * .76))).getbbox()
-            if area:
-                x,y,right,bottom = area
-                scale = gui.size().width / sample.width
-                if 110 < (right-x)*scale < 150 and 26 < (bottom-y)*scale < 40:
-                    yield round((x+right)*scale/2), round((y+bottom)*scale/2)
-                    return
+        if label == LOGIN:
+            targets = list(login_button(self.image))
+            if len(targets) == 1:
+                x, y = targets[0]
+                yield round(x * gui.size().width), round(y * gui.size().height)
+                return
         for table in (getattr(self, "block", {}), self.lines):
             hits = list(self.find_in(table, label))
             if hits:
