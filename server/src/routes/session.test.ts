@@ -115,6 +115,31 @@ describe("session workspace list", () => {
     expect(await response.json()).toEqual({ canCreate: true, workspaces: [] });
   });
 
+  test("未验证邮箱不能通过直接指定邀请方 slug 或数据库名获得成员身份", async () => {
+    for (const verified of [false, undefined, "true"]) {
+      const scope = createWorkspaceScopeStub({ canCreate: false, workspaces: [] });
+      const calls: Array<Parameters<WorkspaceScopeModule["switchWorkspace"]>[0]> = [];
+      scope.switchWorkspace = async (identity) => {
+        calls.push(identity);
+        return { kind: "forbidden" };
+      };
+      const requireUser: MiddlewareHandler<AppBindings> = async (c, next) => {
+        c.set("user", { ...testUser, raw: { email_verified: verified } });
+        await next();
+      };
+      const app = createApp({ workspaceScope: scope, requireUser: () => requireUser });
+      for (const target of [{ workspaceSlug: "team" }, { dbName: "ws_team" }]) {
+        const response = await app.request("/api/session/switch-workspace", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(target),
+        });
+        expect(response.status).toBe(403);
+      }
+      expect(calls.map(input => input.emailVerified)).toEqual([false, false]);
+    }
+  });
+
   test("旧名单入口只传递经核验的邮箱，subject 始终可用", async () => {
     for (const verified of [false, undefined, "true", true]) {
       const scope = createWorkspaceScopeStub({ canCreate: false, workspaces: [] });
