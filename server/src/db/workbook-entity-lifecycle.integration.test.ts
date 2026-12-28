@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
-import { RecordId, Surreal } from "surrealdb";
+import { AuthenticationError, ConnectionUnavailableError, NotAllowedError, QueryError, RecordId, ServerError, Surreal, isRetryableConflict } from "surrealdb";
 import { loadTemplateScripts, type WorkspaceTemplateScript } from "@surreal-ck/shared/workspace-template";
 import { ENTITY_TABLE_MEMBER_PERMISSIONS, buildEntityTableMemberPermissions } from "@surreal-ck/shared/entity-table-permissions";
 import { decideOfficeDdl, type DdlConnection, type DdlTransactionWriter } from "@surreal-ck/shared/office-ddl-execution";
 import { officeDdlFingerprint, type OfficeDdlChange } from "@surreal-ck/shared/office-ddl";
 import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
-import { isAtomicConflict } from "./atomic-conflict-retry";
 import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
 
 const localTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
 const tiKv = process.env.RUN_LOCAL_WORKBOOK_ENTITY_TIKV === "1";
+const sessionTiming = new WeakMap<Surreal, { issuedMs: number; expiresMs: number }>();
 
 // Only generated local fixture identity material and new, disposable namespaces.
 // The external mode is the repository's local TiKV harness, never a live workspace.
@@ -49,12 +49,14 @@ async function fixture() {
       await query(materialized);
       if (script.version >= 2) await query("UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };", { version: script.version });
     };
-    const member = async (sub: string, ac: "admin" | "participant") => {
+    const member = async (sub: string, ac: "admin" | "participant", lifetimeSeconds = 1800) => {
       const session = new Surreal(); clients.push(session);
       await session.connect(url, { reconnect: false });
+      const issued = Math.floor(Date.now() / 1000);
       const token = await new SignJWT({ ns: scope.namespace, db: scope.database, ac, RL: [ac === "admin" ? "Owner" : "Editor"], email: `${sub}@example.test` })
-        .setSubject(sub).setIssuer(issuer).setIssuedAt().setExpirationTime("30m").setProtectedHeader({ alg: "ES256", kid: "fixture" }).sign(keys.privateKey);
+        .setSubject(sub).setIssuer(issuer).setIssuedAt(issued).setExpirationTime(issued + lifetimeSeconds).setProtectedHeader({ alg: "ES256", kid: "fixture" }).sign(keys.privateKey);
       await session.authenticate(token);
+      sessionTiming.set(session, { issuedMs: issued * 1000, expiresMs: (issued + lifetimeSeconds) * 1000 });
       return session;
     };
     return { query, scripts, apply, member, close };
@@ -237,18 +239,77 @@ const localCostTest = test.skipIf(!tiKv || process.env.RUN_LOCAL_WORKBOOK_ENTITY
 const costTables = ["ent_perf_legacy", "ent_perf_modern"] as const;
 type CostTable = typeof costTables[number];
 type CostMode = "single" | "batch";
-type Observations = { ms: number[]; failures: number; conflicts: number; rows: number };
-const observations = (): Observations => ({ ms: [], failures: 0, conflicts: 0, rows: 0 });
+type FailureCategory = "conflict" | "token-expired" | "session-expired" | "auth" | "not-allowed" | "timeout" | "cancelled" | "not-executed" | "connection" | "wrong-row-count" | "server-other" | "unknown";
+type Observations = { ms: number[]; failures: number; conflicts: number; rows: number; categories: Partial<Record<FailureCategory, number>> };
+const observations = (): Observations => ({ ms: [], failures: 0, conflicts: 0, rows: 0, categories: {} });
+
+// Report only fixed, non-sensitive categories, never the server's raw
+// exception text, data, identifiers, or authentication material.
+function failureCategory(error: unknown): FailureCategory {
+  const seen = new Set<Error>();
+  let fallback: FailureCategory = "unknown";
+  while (error instanceof Error && !seen.has(error)) {
+    seen.add(error);
+    if (error instanceof NotAllowedError) {
+      if (error.details?.kind === "Auth") {
+        if (error.details.details.kind === "TokenExpired") return "token-expired";
+        if (error.details.details.kind === "SessionExpired") return "session-expired";
+        fallback = "auth";
+      } else fallback = "not-allowed";
+    } else if (isRetryableConflict(error)) return "conflict";
+    else if (error instanceof QueryError) {
+      if (error.isTimedOut) return "timeout";
+      if (error.isCancelled) return "cancelled";
+      if (error.isNotExecuted) fallback = "not-executed";
+      else if (fallback === "unknown") fallback = "server-other";
+    } else if (error instanceof ConnectionUnavailableError) return "connection";
+    else if (error instanceof AuthenticationError) fallback = "auth";
+    else if (error instanceof ServerError && fallback === "unknown") fallback = error.kind === "Connection" ? "connection" : "server-other";
+    error = error.cause;
+  }
+  return fallback;
+}
+function failed(out: Observations, category: FailureCategory) {
+  out.failures++;
+  out.categories[category] = (out.categories[category] ?? 0) + 1;
+  if (category === "conflict") out.conflicts++;
+}
+function concurrencyValid(before: Observations, after: Observations, needed: number): boolean {
+  // A completely failed or otherwise invalid comparison never establishes
+  // a valid baseline. Only definite conflicts may be compared as such.
+  return before.ms.length > 0 && after.ms.length > 0
+    && before.ms.length + before.failures === needed && after.ms.length + after.failures === needed
+    && before.failures === before.conflicts && after.failures === after.conflicts;
+}
+function concurrencyPassed(before: Observations, after: Observations, needed: number): boolean {
+  return concurrencyValid(before, after, needed) && after.conflicts <= before.conflicts && after.failures <= before.failures;
+}
+test("ordinary concurrency comparison requires a valid baseline", () => {
+  const yes = observations(), allFailed = observations(), invalid = observations(), oneConflict = observations();
+  yes.ms.push(1, 2);
+  failed(allFailed, "conflict"); failed(allFailed, "conflict");
+  failed(invalid, "session-expired"); invalid.ms.push(1);
+  failed(oneConflict, "conflict"); oneConflict.ms.push(1);
+  expect(concurrencyPassed(allFailed, yes, 2)).toBe(false);
+  expect(concurrencyPassed(yes, allFailed, 2)).toBe(false);
+  expect(concurrencyPassed(invalid, yes, 2)).toBe(false);
+  expect(concurrencyPassed(oneConflict, yes, 2)).toBe(true);
+  expect(concurrencyPassed(yes, oneConflict, 2)).toBe(false);
+  expect(concurrencyPassed(yes, yes, 2)).toBe(true);
+});
 function percentile(values: number[], fraction: number): number {
   if (!values.length) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   if (fraction === 0.5 && sorted.length % 2 === 0) return (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2;
   return sorted[Math.ceil(sorted.length * fraction) - 1];
 }
-const summarize = (s: Observations) => ({ samples: s.ms.length, failures: s.failures, conflicts: s.conflicts, rows: s.rows,
+const summarize = (s: Observations) => ({ samples: s.ms.length, failures: s.failures, conflicts: s.conflicts, rows: s.rows, categories: s.categories,
   p50: Number(percentile(s.ms, 0.5).toFixed(3)), p95: Number(percentile(s.ms, 0.95).toFixed(3)) });
 function mergeSamples(target: Observations, source: Observations) {
   target.ms.push(...source.ms); target.failures += source.failures; target.conflicts += source.conflicts; target.rows += source.rows;
+  for (const [category, count] of Object.entries(source.categories) as [FailureCategory, number][]) {
+    target.categories[category] = (target.categories[category] ?? 0) + count;
+  }
 }
 const rowsPerCostTable = 128;
 const seedRows = (table: string, count: number) => Array.from({ length: count }, (_, i) => `CREATE ${table}:row_${i} SET value = 0;`).join("\n");
@@ -261,15 +322,15 @@ function costProgress(stage: string, start: number, detail: Record<string, unkno
   }));
 }
 
-async function seedPerfFixture(candidate: boolean) {
+async function seedPerfFixture(candidate: boolean, arm: "left" | "right") {
   const phaseStart = performance.now();
-  const arm = candidate ? "119" : "118";
-  costProgress("setup-start", phaseStart, { arm });
+  const version = candidate ? 119 : 118;
+  costProgress("setup-start", phaseStart, { arm, version });
   const f = await fixture();
-  costProgress("setup-connection", phaseStart, { arm });
+  costProgress("setup-connection", phaseStart, { arm, version });
   try {
     for (const script of f.scripts.filter(s => s.version < 106)) await f.apply(script);
-    costProgress("setup-migrations-pre106", phaseStart, { arm });
+    costProgress("setup-migrations-pre106", phaseStart, { arm, version });
     await f.query(`CREATE user:owner CONTENT { subject: 'perf-owner', email: 'perf-owner@example.test', kind: 'human', is_admin: true };
       ${Array.from({ length: 4 }, (_, i) => `CREATE user:editor_${i} CONTENT { subject: 'perf-editor-${i}', email: 'perf-editor-${i}@example.test', kind: 'human', is_admin: false };`).join("\n")}
       CREATE workbook:perf_legacy SET name = 'Existing cost workbook';
@@ -277,15 +338,15 @@ async function seedPerfFixture(candidate: boolean) {
       ${previousActivity("ent_perf_legacy")}
       CREATE sheet:perf_legacy SET workbook = workbook:perf_legacy, table_name = 'ent_perf_legacy', label = 'Existing cost table';
       BEGIN TRANSACTION; ${seedRows("ent_perf_legacy", rowsPerCostTable)} COMMIT TRANSACTION;`);
-    costProgress("setup-legacy-data", phaseStart, { arm });
+    costProgress("setup-legacy-data", phaseStart, { arm, version });
     for (const script of f.scripts.filter(s => s.version >= 106 && s.version <= 118)) await f.apply(script);
-    costProgress("setup-through118", phaseStart, { arm });
+    costProgress("setup-through118", phaseStart, { arm, version });
     await f.query(`CREATE workbook:perf_modern SET name = 'Current cost workbook';
       DEFINE TABLE ent_perf_modern SCHEMALESS ${buildEntityTableMemberPermissions("ent_perf_modern")};
       ${previousActivity("ent_perf_modern")}
       CREATE sheet:perf_modern SET workbook = workbook:perf_modern, table_name = 'ent_perf_modern', label = 'Current cost table';
       BEGIN TRANSACTION; ${seedRows("ent_perf_modern", rowsPerCostTable)} COMMIT TRANSACTION;`);
-    costProgress("setup-modern-data", phaseStart, { arm });
+    costProgress("setup-modern-data", phaseStart, { arm, version });
     // Exercise metadata lookup in a realistically populated catalog, not only
     // an empty or single-sheet workspace. The data is intentionally all inert.
     for (let w = 0; w < 18; w++) {
@@ -298,18 +359,16 @@ async function seedPerfFixture(candidate: boolean) {
           ${seedRows(table, 5)}`;
       });
       await f.query(`BEGIN TRANSACTION; CREATE workbook:${workbook} SET name = 'Catalog workbook'; ${data.join("\n")} COMMIT TRANSACTION;`);
-      if ((w + 1) % 3 === 0) costProgress("setup-catalog", phaseStart, { arm, catalogWorkbooks: w + 1 });
+      if ((w + 1) % 3 === 0) costProgress("setup-catalog", phaseStart, { arm, version, catalogWorkbooks: w + 1 });
     }
     if (candidate) await f.apply(f.scripts.find(s => s.version === 119)!);
-    costProgress("setup-schema-ready", phaseStart, { arm });
+    costProgress("setup-schema-ready", phaseStart, { arm, version });
     const [size] = await f.query("RETURN { workbooks: count(SELECT id FROM workbook), sheets: count(SELECT id FROM sheet), rows: count(SELECT id FROM ent_perf_legacy) + count(SELECT id FROM ent_perf_modern) };");
     expect(size).toEqual({ workbooks: 20, sheets: 200, rows: rowsPerCostTable * 2 });
-    const owner = await f.member("perf-owner", "admin");
-    const editors = await Promise.all(Array.from({ length: 4 }, (_, i) => f.member(`perf-editor-${i}`, "participant")));
     const [initialActivity] = await f.query("RETURN count(SELECT id FROM activity_event);");
     expect(typeof initialActivity).toBe("number");
-    costProgress("setup-ready", phaseStart, { arm, workbooks: 20, sheets: 200, seededRows: 1246 });
-    return { ...f, owner, editors, initialActivity: Number(initialActivity), written: 0 };
+    costProgress("setup-ready", phaseStart, { arm, version, workbooks: 20, sheets: 200, seededRows: 1246 });
+    return { ...f, initialActivity: Number(initialActivity), written: 0 };
   } catch (error) { await f.close(); throw error; }
 }
 
@@ -324,29 +383,97 @@ async function measureWrite(f: PerfFixture, session: Surreal, table: CostTable, 
       : await session.query(`BEGIN TRANSACTION; UPDATE ${table} SET value = $value WHERE id INSIDE $records RETURN AFTER; COMMIT TRANSACTION;`, { records, value }).collect();
     const elapsed = performance.now() - begin;
     const returned = result.filter(Array.isArray).reduce((sum, rows) => sum + rows.length, 0);
-    if (returned !== ids.length) { out.failures++; return; }
+    if (returned !== ids.length) { failed(out, "wrong-row-count"); return; }
     out.ms.push(elapsed);
     out.rows += returned;
     f.written += returned;
   } catch (error) {
-    out.failures++;
     // No retries; preserve definite conflicts and all other failed/unknown results
     // in the measured denominator rather than excluding them from the report.
-    if (isAtomicConflict(error)) out.conflicts++;
+    failed(out, failureCategory(error));
   }
 }
 
+type PairedSessions = readonly [Surreal[], Surreal[]];
+async function openPairedSessions(versions: readonly [PerfFixture, PerfFixture]): Promise<PairedSessions> {
+  return await Promise.all(versions.map(async f => Promise.all([
+    f.member("perf-owner", "admin"),
+    ...Array.from({ length: 4 }, (_, i) => f.member(`perf-editor-${i}`, "participant")),
+  ]))) as [Surreal[], Surreal[]];
+}
+async function closePairedSessions(sessions: PairedSessions | undefined) {
+  if (sessions) await Promise.all(sessions.flat().map(session => session.close()));
+}
+function sessionAges(sessions: PairedSessions) {
+  const now = Date.now();
+  const times = sessions.flat().map(session => sessionTiming.get(session)!);
+  const ages = times.map(t => now - t.issuedMs);
+  return { minAgeMs: Math.min(...ages), maxAgeMs: Math.max(...ages),
+    issueSkewMs: Math.max(...ages) - Math.min(...ages), minRemainingMs: Math.min(...times.map(t => t.expiresMs - now)) };
+}
+// An ordinary read-only local session of the original 30 minute lifetime
+// provides expiry evidence without reusing or changing measured sessions.
+async function observeSession(session: Surreal) {
+  const timing = sessionTiming.get(session)!;
+  let category: FailureCategory | "ok";
+  try {
+    const result = await session.query("SELECT VALUE value FROM ent_perf_modern:row_0;").collect();
+    category = Array.isArray(result[0]) && result[0].length === 1 ? "ok" : "wrong-row-count";
+  } catch (error) { category = failureCategory(error); }
+  return { category, observedAgeMs: Date.now() - timing.issuedMs, remainingMs: timing.expiresMs - Date.now() };
+}
+function balancedOrder(round: number, offset: number) {
+  const cell = (round + offset) % 4;
+  return { order: cell % 2 ? [1, 0] as const : [0, 1] as const,
+    modes: cell >= 2 ? ["batch", "single"] as const : ["single", "batch"] as const };
+}
+test("ordinary paired write experiment balances both orders independently", () => {
+  for (const offset of [0, 1, 2, 3]) {
+    const cells = Array.from({ length: 8 }, (_, round) => balancedOrder(round, offset));
+    for (const first of [0, 1]) for (const mode of ["single", "batch"]) {
+      expect(cells.filter(cell => cell.order[0] === first && cell.modes[0] === mode)).toHaveLength(2);
+    }
+  }
+});
+
+// Same-version calibration is fixed before measurement. A subsequent
+// comparison plan must be recorded from calibration evidence first.
+const calibrationRounds = 8;
+const comparisonRounds: number | undefined = undefined;
+
 localCostTest("119 paired ordinary TiKV write cost and concurrent editors", async () => {
   const experimentStart = performance.now();
-  costProgress("experiment-start", experimentStart);
-  const baseline = await seedPerfFixture(false);
+  const mode = process.env.LOCAL_WORKBOOK_ENTITY_COST_MODE;
+  if (mode !== "calibration" && mode !== "comparison") throw new Error("explicit cost experiment mode required");
+  const calibration = mode === "calibration";
+  const rounds = calibration ? calibrationRounds : comparisonRounds;
+  if (!rounds || rounds < 8 || rounds % 4 !== 0) throw new Error("calibrated comparison plan required");
+  costProgress("experiment-start", experimentStart, { mode, rounds });
+  const baseline = await seedPerfFixture(false, "left");
   let candidate: PerfFixture | undefined;
+  let sessions: PairedSessions | undefined;
   try {
-    candidate = await seedPerfFixture(true);
+    candidate = await seedPerfFixture(!calibration, "right");
     const versions = [baseline, candidate] as const;
     expect(candidate.initialActivity).toBe(baseline.initialActivity);
     costProgress("both-arms-ready", experimentStart);
-    const rounds = 6, singles = 80, batches = 10, batchSize = 20;
+    const expiryWitnesses = calibration ? await Promise.all(versions.map(f => f.member("perf-editor-0", "participant"))) : [];
+    if (calibration) {
+      const before = await Promise.all(expiryWitnesses.map(observeSession));
+      costProgress("ordinary-session-witness-start", experimentStart, { before });
+      expect(before.every(result => result.category === "ok")).toBe(true);
+    }
+    const singles = 80, batches = 10, batchSize = 20;
+    let groupOrdinal = 0;
+    const refresh = async () => {
+      await closePairedSessions(sessions);
+      sessions = await openPairedSessions(versions);
+      const ages = sessionAges(sessions);
+      costProgress("paired-sessions-ready", experimentStart, ages);
+      expect(ages.issueSkewMs).toBeLessThanOrEqual(10_000);
+      expect(ages.minRemainingMs).toBeGreaterThan(1_700_000);
+      return sessions;
+    };
     const reports: Array<Record<string, unknown>> = [];
     const concurrencyReports: Array<Record<string, unknown>> = [];
     const costs: Array<{ p50IncreasePct: number; limit: number; failures: number; enough: boolean }> = [];
@@ -354,22 +481,23 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
     for (const table of costTables) {
       const tableClass = table === "ent_perf_legacy" ? "prior-106-guard" : "newer-table";
       for (const actor of ["owner", "member"] as const) {
+        const pairedSessions = await refresh();
         const actorStart = performance.now();
         costProgress("warmup-start", experimentStart, { tableClass, actor });
-        const session = (f: PerfFixture) => actor === "owner" ? f.owner : f.editors[0];
+        const activeSession = (arm: number) => pairedSessions[arm][actor === "owner" ? 0 : 1];
+        const offset = groupOrdinal++;
         // Untimed warmup in both arms, identical normal writes.
-        for (const f of versions) {
-          const warm = observations();
-          for (let i = 0; i < 10; i++) await measureWrite(f, session(f), table, [i], i + 1, warm);
-          for (let i = 0; i < 3; i++) await measureWrite(f, session(f), table, Array.from({ length: batchSize }, (_, n) => (i * batchSize + n) % rowsPerCostTable), 100 + i, warm);
+        for (const arm of [0, 1]) {
+          const f = versions[arm], warm = observations();
+          for (let i = 0; i < 10; i++) await measureWrite(f, activeSession(arm), table, [i], i + 1, warm);
+          for (let i = 0; i < 3; i++) await measureWrite(f, activeSession(arm), table, Array.from({ length: batchSize }, (_, n) => (i * batchSize + n) % rowsPerCostTable), 100 + i, warm);
           expect(warm.failures).toBe(0);
         }
         costProgress("warmup-complete", actorStart, { tableClass, actor });
         const whole = { single: [observations(), observations()], batch: [observations(), observations()] };
         const perRound: Record<CostMode, Array<unknown>> = { single: [], batch: [] };
         for (let round = 0; round < rounds; round++) {
-          const order = round % 2 ? [1, 0] as const : [0, 1] as const;
-          const modes: readonly CostMode[] = round % 2 ? ["batch", "single"] : ["single", "batch"];
+          const { order, modes } = balancedOrder(round, offset);
           for (const mode of modes) {
             const roundStart = performance.now();
             costProgress("paired-round-start", experimentStart, { tableClass, actor, mode, round: round + 1 });
@@ -380,11 +508,12 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
               for (let i = 0; i < count; i++) {
                 const ids = mode === "single" ? [(round * singles + i) % rowsPerCostTable]
                   : Array.from({ length: batchSize }, (_, n) => ((round * batches + i) * batchSize + n) % rowsPerCostTable);
-                await measureWrite(f, session(f), table, ids, 1000 * (round + 1) + i + (mode === "batch" ? 500 : 0), samples[arm]);
+                await measureWrite(f, activeSession(arm), table, ids, 1000 * (round + 1) + i + (mode === "batch" ? 500 : 0), samples[arm]);
               }
               mergeSamples(whole[mode][arm], samples[arm]);
             }
-            const paired = { round: round + 1, order, baseline: summarize(samples[0]), candidate: summarize(samples[1]) };
+            const paired = { round: round + 1, order, workloadFirst: modes[0], baseline: summarize(samples[0]), candidate: summarize(samples[1]),
+              samplesMs: samples.map(arm => arm.ms) };
             perRound[mode].push(paired);
             costProgress("paired-round-complete", roundStart, { tableClass, actor, mode, ...paired });
           }
@@ -403,10 +532,11 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
           // All six rounds are combined from their original observations, not
           // averaged round medians. Preserve the exact decision at this stage.
           costProgress("cost-complete", actorStart, { ...report, enough, failures,
-            passed: failures === 0 && enough && p50IncreasePct <= limit });
+            passed: failures === 0 && enough && (calibration || p50IncreasePct <= limit) });
         }
-        costProgress("actor-complete", actorStart, { tableClass, actor });
+        costProgress("actor-complete", actorStart, { tableClass, actor, ...sessionAges(pairedSessions) });
       }
+      const concurrentSessions = await refresh();
       const concurrent = [observations(), observations()];
       const roundResults = [];
       for (let round = 0; round < 4; round++) {
@@ -417,7 +547,7 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
         for (const arm of order) {
           const f = versions[arm];
           const lanes = Array.from({ length: 4 }, () => observations());
-          await Promise.all(f.editors.map(async (editor, lane) => {
+          await Promise.all(concurrentSessions[arm].slice(1).map(async (editor, lane) => {
             for (let i = 0; i < 40; i++) {
               // Four normal editors of the same workbook, disjoint row lanes.
               await measureWrite(f, editor, table, [lane * 32 + i % 32], 10000 + round * 100 + i, lanes[lane]);
@@ -436,13 +566,17 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
         baseline: summarize(before), candidate: summarize(after), rounds: roundResults };
       concurrencyReports.push(concurrencyReport);
       costProgress("concurrency-complete", experimentStart, { ...concurrencyReport,
-        passed: before.ms.length + before.failures === 640 && after.ms.length + after.failures === 640
-          && after.conflicts <= before.conflicts && after.failures <= before.failures });
+        ...sessionAges(concurrentSessions), valid: concurrencyValid(before, after, 640),
+        passed: calibration ? concurrencyValid(before, after, 640) : concurrencyPassed(before, after, 640) });
+    }
+    if (calibration) {
+      const after = await Promise.all(expiryWitnesses.map(observeSession));
+      costProgress("ordinary-session-witness-end", experimentStart, { after });
     }
     // Print the full measured result before asserting gates, preserving red
     // evidence if any workload exceeds either threshold or has extra failures.
     console.log("WORKBOOK_LIFECYCLE_COST", JSON.stringify({ workbooks: 20, sheets: 200, seededRows: 1246,
-      engine: "local TiKV", counts: { rounds, singles, batches, batchSize }, costs: reports, concurrency: concurrencyReports }));
+      engine: "local TiKV", mode, counts: { rounds, singles, batches, batchSize }, costs: reports, concurrency: concurrencyReports }));
     costProgress("readback-start", experimentStart);
     for (const f of versions) {
       const [finalActivity] = await f.query("RETURN count(SELECT id FROM activity_event);");
@@ -452,18 +586,20 @@ localCostTest("119 paired ordinary TiKV write cost and concurrent editors", asyn
     for (const cost of costs) {
       expect(cost.failures).toBe(0);
       expect(cost.enough).toBe(true);
-      expect(cost.p50IncreasePct).toBeLessThanOrEqual(cost.limit);
+      if (!calibration) expect(cost.p50IncreasePct).toBeLessThanOrEqual(cost.limit);
     }
     for (const { baseline: before, candidate: after } of concurrencyChecks) {
       expect(before.ms.length + before.failures).toBe(640);
       expect(after.ms.length + after.failures).toBe(640);
-      expect(after.conflicts).toBeLessThanOrEqual(before.conflicts);
-      expect(after.failures).toBeLessThanOrEqual(before.failures);
+      expect(calibration ? concurrencyValid(before, after, 640) : concurrencyPassed(before, after, 640)).toBe(true);
     }
   } finally {
     const cleanupStart = performance.now();
     costProgress("cleanup-start", experimentStart);
-    await candidate?.close(); await baseline.close();
+    try { await closePairedSessions(sessions); }
+    finally {
+      try { await candidate?.close(); } finally { await baseline.close(); }
+    }
     costProgress("cleanup-complete", cleanupStart);
   }
 // Opt-in only: full catalog initialization and all alternating samples
