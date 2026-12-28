@@ -505,6 +505,19 @@ def scenario(exe, account, profile):
                 authenticate(pw, profile, account)
         stage = "workspace"
         print("Checking native session after browser login", flush=True)
+        if os.getenv("INVITE_ONLY")=="yes":
+            require(account["email"]=="qa-jiji-real-1228i-b@qa.maplayer.top","wrong fixture")
+            target="吉吉客户端合成测试a"
+            screen=wait("选择工作区",80)
+            screen.save("02-first-login")
+            require(screen.find(target) and screen.find("待接受邀请"),"invitation missing")
+            screen.click("接受邀请并进入",target)
+            print("Explicit native invitation action for workspace A",flush=True)
+            screen=wait("连接团队会话",90)
+            check_workspace(screen)
+            screen.save("03-accepted")
+            print("Verified member in invited workspace A",flush=True)
+            return
         if os.environ.get("LOGIN_PROBE") == "1":
             screen = wait("选择工作区", 60)
             require(screen.find("退出登录") or screen.find("身份已验证") or screen.find("进入此工作区"), "signed-in state")
@@ -679,7 +692,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as temp:
             exe = install(args.source, Path(temp), args.sha256)
             scenario(exe, {"email": account["email"], "password": account["pass"]}, profile)
-        stage = "signed-in-only" if os.environ.get("LOGIN_PROBE") == "1" else "verified-reconnect"
+        stage = "signed-in-only" if os.environ.get("LOGIN_PROBE") == "1" else ("invitation-accepted" if os.getenv("INVITE_ONLY")=="yes" else "verified-reconnect")
     except Exception as exc:
         import traceback
         print("Stopped at", stage, type(exc).__name__, [f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename == __file__], file=sys.stderr)
