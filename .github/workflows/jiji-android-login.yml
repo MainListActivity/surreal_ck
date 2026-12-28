@@ -1,4 +1,4 @@
-name: Android browser sign-in
+name: Android Chrome native callback
 on:
   push:
     branches: [qa/jiji-gui-1227]

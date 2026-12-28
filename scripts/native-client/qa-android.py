@@ -25,11 +25,16 @@ def snap(name):
 stage="chrome"
 try:
     assert "package:" in sh("pm","path","com.android.chrome")
-    sh("am","start","-W","-a","android.intent.action.VIEW","-d","about:blank","-p","com.android.chrome")
+    stage="chrome-start"
+    sh("am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p","com.android.chrome")
+    stage="chrome-setup"
     for _ in range(7):
         time.sleep(3)
-        sh("uiautomator","dump","/sdcard/first.xml")
-        root=ElementTree.fromstring(sh("cat","/sdcard/first.xml"))
+        result=sh("uiautomator","dump","/data/local/tmp/first.xml")
+        if "dumped" not in result:
+            print("No stable first-run window",flush=True)
+            continue
+        root=ElementTree.fromstring(sh("cat","/data/local/tmp/first.xml"))
         ids=[n.get("resource-id","").split("/")[-1] for n in root.iter("node")]
         print("Chrome first run",ids[:12],flush=True)
         if "url_bar" in ids and "terms_accept" not in ids: break
