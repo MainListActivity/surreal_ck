@@ -2781,6 +2781,7 @@ mod enterprise_chat {
                                 },
                             )
                             .estimated_item_size(px(67.0))
+                            .follow_end(px(80.0))
                             .h(px(245.0)),
                         )
                         .child(ui::composer(
