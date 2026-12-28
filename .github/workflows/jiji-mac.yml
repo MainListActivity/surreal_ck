@@ -1,4 +1,4 @@
-name: Mac active browser login
+name: Mac native session after Safari login
 on:
   push:
     branches: [qa/jiji-gui-1227]

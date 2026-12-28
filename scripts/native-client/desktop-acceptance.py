@@ -335,6 +335,10 @@ def mac_authenticate(account):
                 gui.press("enter")
             print("Submitted login",len(buttons),flush=True)
             stage="mac-loopback"
+            # Safari can show a password prompt instead of the loopback document.
+            # Require the app itself to show its signed-in state.
+            time.sleep(10)
+            return
     raise RuntimeError("Mac sign-in not confirmed")
 
 
@@ -491,11 +495,15 @@ def scenario(exe, account, profile):
             windows_authenticate(account)
         elif PLATFORM=="macos":
             mac_authenticate(account)
+            subprocess.run(["open",str(exe.parents[2])],check=True)
+            time.sleep(3)
+            from AppKit import NSWorkspace
+            require(NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier()==proc.pid,"client focus")
         else:
             with sync_playwright() as pw:
                 authenticate(pw, profile, account)
         stage = "workspace"
-        print("Loopback delivered", flush=True)
+        print("Checking native session after browser login", flush=True)
         if os.environ.get("LOGIN_PROBE") == "1":
             screen = wait("选择工作区", 60)
             require(screen.find("退出登录") or screen.find("身份已验证") or screen.find("进入此工作区"), "signed-in state")
