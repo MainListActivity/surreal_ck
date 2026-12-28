@@ -1947,6 +1947,17 @@ test.describe("workspace release continuity witnesses", () => {
     releases = await buildRuntimeReleases("http://127.0.0.1:18817", "workspace");
   });
   test.afterAll(() => releases?.cleanup());
+  test.afterEach(async ({ page }, info) => {
+    if (info.status !== info.expectedStatus && !page.isClosed()) {
+      // Only the isolated synthetic application viewport, not the browser URL
+      // or identity-provider inputs. Preserve real evidence for early assertions.
+      try {
+        await info.attach("release-witness-failure", { body: await page.screenshot({ timeout: 5000,
+          mask: [page.locator(".auth-panel input, input[type=password], input[type=url]")],
+        }), contentType: "image/png" });
+      } catch { /* The original assertion still decides the test. */ }
+    }
+  });
 
   async function visible(locator: import("@playwright/test").Locator, timeout = 3000) {
     try { await locator.waitFor({ state: "visible", timeout }); return true; }
@@ -2157,10 +2168,28 @@ test.describe("workspace release continuity witnesses", () => {
           if (refilled) {
             await activeInput(page).press("Enter");
             const last = page.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="2"]:not(.disabled)');
-            await last.dblclick();
-            await activeInput(page).fill(final);
-            await activeInput(page).press("Enter");
-            await expect.poll(() => fixture.createRequests, { timeout: 10000 }).toBe(1);
+            // Each edit must actually be committed to the visible row before
+            // operating on the following field; capture where any loss occurs.
+            try {
+              await expect(second).toContainText(note);
+              console.log("runtime-release-grid-step " + JSON.stringify({ lang, step: "restored-note-committed", name: await first.innerText(), note: await second.innerText(), creates: fixture.createRequests }));
+              await last.dblclick();
+              await expect(activeInput(page)).toBeVisible();
+              await activeInput(page).fill(final);
+              await expect(activeInput(page)).toHaveValue(final);
+              await activeInput(page).press("Enter");
+              await expect.poll(() => fixture.createRequests, { timeout: 10000 }).toBe(1);
+            } catch (error) {
+              console.log("runtime-release-grid-step " + JSON.stringify({ lang, step: "submit-incomplete",
+                visibleName: await visible(first, 500) ? await first.innerText() : null,
+                visibleNote: await visible(second, 500) ? await second.innerText() : null,
+                visibleFinal: await visible(last, 500) ? await last.innerText() : null,
+                sync: await texts(page.locator(".doc-topbar .sync")),
+                recovery: await texts(page.locator(".draft-restore-item")),
+                creates: fixture.createRequests, rows: fixture.modelRows.length, writes: fixture.editRequests,
+              }));
+              throw error;
+            }
             completed = fixture.modelRows.length === 2 && fixture.modelRows.some(row => row.name === name && "note" in row && row.note === note && "final" in row && row.final === final);
             if (completed) {
               await expect(page.locator(".doc-topbar .draft-hint")).toHaveCount(0);
@@ -2322,8 +2351,28 @@ test.describe("workspace release continuity witnesses", () => {
         // Same ordinary synthetic identity signs in again through the already
         // installed normal fixture. Clearing is proved before this sign-in.
         await second.bringToFront();
+        // The normal callback fixture originally captured an earlier sign-in's
+        // response. Issue a fresh ordinary fixture session for the same subject,
+        // as the existing explicit sign-in regression does. Do not modify any
+        // browser session state or identity control to make this work.
+        await prepareSessionTab(second, "http://127.0.0.1:18817");
+        const loginResponses: Array<{ step: string; status: number }> = [];
+        second.on("response", response => {
+          const path = new URL(response.url()).pathname;
+          const step = path === "/idp/authorize" ? "authorize" : path === "/api/auth/token" ? "token" : path === "/api/session/startup-workspace" ? "startup" : null;
+          if (step) loginResponses.push({ step, status: response.status() });
+        });
         await second.getByRole("button", { name: lang === "en" ? "Sign in again" : "重新登录", exact: true }).click();
-        await expect(second.locator(".workspace-shell")).toBeVisible({ timeout: 15000 });
+        try { await expect(second.locator(".workspace-shell")).toBeVisible({ timeout: 15000 }); }
+        catch (error) {
+          const authHeading = await texts(second.locator(".auth-panel h1"));
+          console.log("runtime-release-relogin-step " + JSON.stringify({ lang, action, before, clearedBeforeLogin,
+            responses: loginResponses, authHeading, writes: fixture.createRequests }));
+          await test.info().attach("same-account-relogin-" + lang, { body: await second.screenshot({ timeout: 5000,
+            mask: [second.locator(".auth-panel input, input[type=password], input[type=url]")],
+          }), contentType: "image/png" });
+          throw error;
+        }
         await second.locator(".workbook-card .card-main").filter({ hasText: "Fixture lifecycle workbook" }).click();
         await expect(ordinaryCell(second)).toBeVisible();
         await expect(second.locator(".doc-topbar .draft-hint")).toHaveCount(0);
@@ -2345,14 +2394,26 @@ test.describe("workspace release continuity witnesses", () => {
         await activeInput(page).press("Enter");
         await expect(cell).toContainText(value);
         expect(fixture.createRequests).toBe(0);
-        expect(release.assetRequests.some(request => /DataCheckDialog-/u.test(request.file))).toBe(false);
+        // Two actual Vite builds can reuse unchanged content-hashed files.
+        // Choose the real field-editor chunk that is demonstrably absent from
+        // the replacement release, not a reused DataCheckDialog build output.
+        const expiredFieldChunk = release.oldOnlyAssets.find(file => /^FieldsModal-.*\.js$/u.test(file));
+        expect(expiredFieldChunk, "real old-only field editor chunk").toBeTruthy();
+        expect(release.assetRequests.some(request => request.file === expiredFieldChunk)).toBe(false);
         const initialDocuments = release.documents.length;
         release.publish({ keepOldAssets: false });
-        // Click the real lazy-loaded editor action while the unfinished new
-        // row remains visible; do not inject a marker or preload failure.
-        await page.getByRole("button", { name: lang === "zh" ? "数据体检" : "Data check", exact: true }).click();
+        // The ordinary add-column entry only opens a dialog; no structure is
+        // changed. Its real, not-yet-fetched chunk must now return a 404.
+        await page.locator("revo-grid .grid-add-field-header").click();
         const fallback = lang === "zh" ? "页面资源加载失败，请刷新重试" : "Page resources failed to load. Refresh to retry.";
-        await expect.poll(() => release.assetFailures.some(f => f.phase === "expired" && f.oldOnly), { timeout: 10000 }).toBe(true);
+        try { await expect.poll(() => release.assetFailures.some(f => f.phase === "expired" && f.oldOnly && f.file === expiredFieldChunk), { timeout: 10000 }).toBe(true); }
+        catch (error) {
+          console.log("runtime-release-expiry-step " + JSON.stringify({ lang, expiredFieldChunk,
+            requestsAfterPublication: release.assetRequests.filter(request => request.phase === "expired"),
+            assetFailures: release.assetFailures, visibleLoading: await texts(page.locator(".load-state")),
+          }));
+          throw error;
+        }
         const notice = page.locator(".runtime-update");
         await expect(notice).toContainText(fallback);
         const afterDetection = { value: await visible(cell) ? await cell.innerText() : null, docs: release.documents.length - initialDocuments, sha: await currentSha(page), actual404: release.assetFailures.filter(f => f.phase === "expired" && f.oldOnly).length };

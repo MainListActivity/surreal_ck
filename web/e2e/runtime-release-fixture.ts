@@ -124,6 +124,7 @@ export async function buildRuntimeReleases(origin: string, kind: "workspace" | "
           publish(options: { keepOldAssets?: boolean } = {}) { active = options.keepOldAssets === false ? next : retained; },
           setOffline(value: boolean) { offline = value; },
           runtimeReads, documents, assetFailures, assetRequests,
+          oldOnlyAssets: readdirSync(oldAssets).filter(name => !existsSync(join(nextAssets, name))),
         };
       },
       cleanup() { rmSync(scratch, { recursive: true, force: true }); },
