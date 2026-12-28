@@ -542,11 +542,42 @@ pub fn Collaboration() -> impl IntoElement {
             move || !connected.get() || sending.get() || draft.get().trim().is_empty(),
             move || send_message(),
         )));
-    // 会议首页：企业会议构建接入真实 actor；其余构建保持禁用入口与说明，不显示假舞台。
+    let meeting_link =
+        move || first_screen::meeting_url(&identity.get(), option_env!("SURREAL_CK_API_BASE_URL"));
+    let failed_link = signal(None::<String>);
+    let web_entry = view()
+        .gap_2()
+        .child(ui::secondary(
+            "在浏览器打开工作区会议",
+            move || meeting_link().is_none(),
+            move || {
+                let Some(url) = meeting_link() else {
+                    return;
+                };
+                failed_link.set(None);
+                spawn(async move {
+                    if !open_url(url.clone()).await {
+                        failed_link.set(Some(url));
+                    }
+                });
+            },
+        ))
+        .child(ui::notice(move || {
+            if failed_link
+                .get()
+                .is_some_and(|failed| Some(failed) == meeting_link())
+            {
+                "无法打开浏览器，请检查默认浏览器后重试。".to_owned()
+            } else {
+                "网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。"
+                    .to_owned()
+            }
+        }));
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_page = view()
         .gap_4()
         .style_when(move || page.get() != Page::Meeting, |style| style.hidden())
+        .child(web_entry)
         .child(ui::meeting::meeting_page_in_shell(
             meeting_bridge.state(),
             meeting_bridge.sender(),
@@ -568,36 +599,14 @@ pub fn Collaboration() -> impl IntoElement {
     let meeting_page = view()
         .gap_4()
         .style_when(move || page.get() != Page::Meeting, |style| style.hidden())
-        .child(ui::page_header("会议", || {
-            "从会话里一键发起，或用会议号加入。".to_owned()
-        }))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap_3()
-                .child(
-                    ui::entry_card(Icon::Video, true, first_screen::MEETING_START, || {
-                        "先检查麦克风和摄像头，再邀请会话成员。".to_owned()
-                    })
-                    .child(ui::action("开始", || true, || {})),
-                )
-                .child(
-                    ui::entry_card(Icon::Link, false, first_screen::MEETING_JOIN, || {
-                        "输入同事发来的会议号。".to_owned()
-                    })
-                    .child(ui::secondary("加入", || true, || {})),
-                ),
-        )
-        .child(ui::notice(move || {
-            first_screen::meeting_unavailable(&identity.get()).to_owned()
-        }))
-        .child(ui::section_label("进行中"))
-        .child(ui::card().child(ui::empty_state(
-            Icon::Video,
-            || first_screen::NO_LIVE_MEETINGS.to_owned(),
-            || first_screen::NO_LIVE_MEETINGS_HINT.to_owned(),
-        )));
+        .child(ui::page_header("会议", || "使用网页版会议".to_owned()))
+        .child(web_entry)
+        .child(when(
+            move || meeting_link().is_none(),
+            move || {
+                ui::notice(move || first_screen::meeting_unavailable(&identity.get()).to_owned())
+            },
+        ));
     // 设置：关于、更新与开发者诊断入口；诊断降到最后，不与普通设置同等显眼。
     let settings_page = view()
         .gap_4()
