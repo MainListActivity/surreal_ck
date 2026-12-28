@@ -67,7 +67,7 @@ esac
 
 test("edge deploy workflow owns the diagnostic output on success and failure", () => {
   const workflow = readFileSync(new URL("../../.github/workflows/deploy-production.yml", import.meta.url), "utf8");
-  const block = workflow.match(/      - name: Deploy Hono edge proxy\n([\s\S]*?)\n      - name: Deploy application/);
+  const block = workflow.match(/      - name: Deploy Hono edge proxy\n([\s\S]*?)\n      - name:/);
   assert.ok(block);
   const body = block[1].split("        run: |\n")[1]?.split("\n").map(line => line.slice(10)).join("\n");
   assert.ok(body);
