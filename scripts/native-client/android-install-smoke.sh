@@ -61,7 +61,7 @@ cleanup() {
     timeout --kill-after=2s 10 "$adb" -s "$serial" logcat -d -t 1000 > "$evidence/final-logcat.txt" 2>&1
     timeout --kill-after=2s 10 "$adb" -s "$serial" logcat -d -b crash > "$evidence/final-crash.txt" 2>&1
     if [[ ! -f "$evidence/window.txt" ]]; then
-      timeout --kill-after=2s 10 "$adb" -s "$serial" shell dumpsys window windows > "$evidence/window.txt" 2>&1
+      timeout --kill-after=2s 10 "$adb" -s "$serial" shell dumpsys window > "$evidence/window.txt" 2>&1
       printf '%s\n' "$?" > "$evidence/window.txt.status"
     fi
     if [[ ! -f "$evidence/screenshot.png" ]]; then
@@ -174,7 +174,7 @@ if grep -q 'Status: ok' "$evidence/launch.txt"; then
 fi
 capture crash.txt 15 "$adb" -s "$serial" logcat -d -b crash
 capture activity.txt 20 "$adb" -s "$serial" shell dumpsys activity activities
-capture window.txt 20 "$adb" -s "$serial" shell dumpsys window windows
+capture window.txt 20 "$adb" -s "$serial" shell dumpsys window
 capture logcat.txt 15 "$adb" -s "$serial" logcat -d -t 2000
 # exec-out output is binary; keep stderr separate from PNG bytes.
 screen_status=0

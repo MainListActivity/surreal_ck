@@ -18,13 +18,20 @@ resolve() {
   adb shell cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$1" | tr -d '\r'
 }
 component='^top\.maplayer\.collaboration/(top\.maplayer\.collaboration)?\.auth\.AuthCallbackActivity$'
-resolve "$url" | grep -Eq "$component"
+adb shell pm get-app-links --user cur "$pkg"
+adb shell cmd package query-activities --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url"
+resolved=$(resolve "$url")
+printf 'Default handler: %s\n' "$resolved"
+
 for other in "$url/extra" "top.maplayer.collaboration:/auth/callback"; do
   resolved=$(resolve "$other")
+  printf 'Negative control: %s\n' "$resolved"
   if grep -Eq "$component" <<< "$resolved"; then exit 1; fi
 done
 launch=$(adb shell am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$url?state=unmatched")
 printf "%s\n" "$launch"
+adb shell dumpsys activity activities | grep -F 'AuthCallbackActivity' || true
+adb logcat -d -s ActivityTaskManager:I | grep -F 'AuthCallbackActivity' || true
 grep -q '^Status: ok' <<< "$launch"
 grep -Eq '^Activity: top\.maplayer\.collaboration/(top\.maplayer\.collaboration)?\.auth\.AuthCallbackActivity' <<< "$launch"
 echo "Verified routing only. Real IdP login remains pending."
