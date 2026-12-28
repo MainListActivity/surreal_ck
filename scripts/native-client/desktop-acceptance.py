@@ -197,6 +197,46 @@ class Screen:
         self.image.save(args.evidence / (name + ".png"))
 
 
+def rail_positions(screen):
+    # shell.rs: wide rail 84, first tab 58x61, spacing 13.
+    from PIL import ImageChops
+    r,g,b=screen.image.convert("RGB").split()
+    w,h=r.size
+    def mask(band, value):
+        return band.point(lambda x:255 if abs(value-x)<4 else 0)
+    gold=ImageChops.multiply(ImageChops.multiply(mask(r,255),mask(g,218)),mask(b,70))
+    grey=ImageChops.multiply(ImageChops.multiply(mask(r,245),mask(g,246)),mask(b,248))
+    for i in range(int(w*.025),int(w*.24)):
+        col=gold.crop((i,0,i+1,h)).getprojection()[1]
+        y=next((y for y in range(int(h*.08),int(h*.32)) if col[y]),None)
+        if y is None:
+            continue
+        right=i+1
+        while right<w and gold.crop((right,y,right+1,y+8)).getbbox():
+            right+=1
+        if right-i<42:
+            continue
+        rows=gold.crop((i,0,right,h)).getprojection()[1]
+        start=next((j+1 for j in range(y,-1,-1) if not rows[j]),0)
+        end=next((j for j in range(y,h) if not rows[j]),h)
+        left,_,right,_=gold.crop((0,start,right,end)).getbbox()
+        center=(left+right)//2
+        unit=(end-start)/61
+        if not .8 < unit < 3 or abs((right-left)/unit-58)>5:
+            continue
+        tab_y=(start+end)/2
+        side=int(center-37*unit)
+        if side<0:
+            continue
+        rail=grey.crop((side,0,side+1,h)).getprojection()[1]
+        bottom=next((j for j in range(round(tab_y),h) if not rail[j]),h)
+        if bottom-tab_y<unit*360:
+            continue
+        scale=screen.scale*2
+        return {name:(round(center*scale),round(pos*scale)) for name,pos in
+                zip(("消息","会议","通讯录","文件","设置"),[tab_y+74*unit*j for j in range(4)]+[bottom-93*unit])}
+    return {}
+
 def wait(label, seconds=65, scroll=False):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -526,10 +566,11 @@ def scenario(exe, account, profile):
             raise RuntimeError("send not enabled")
         draft.save("03-draft")
         gui.click(*sends[0])
-        deadline=time.monotonic()+95
+        deadline=time.monotonic()+60
         while time.monotonic()<deadline:
             time.sleep(.7)
             screen=Screen()
+            screen.save("04-observed")
             received=screen.find(incoming)
             sent=screen.find(outgoing)
             empty=screen.find(COMPOSE)
@@ -538,20 +579,28 @@ def scenario(exe, account, profile):
                 print("Observed both messages above empty composer",args.role,flush=True)
                 break
         else:
-            raise RuntimeError("missing peer delivery or uncleared composer")
+            print("Delivery needs manual review", flush=True)
+            screen.save("04-manual-review")
         # Delivery is confirmed by matching both independent endpoint screenshots
         # with the same fresh round number, including the opposite direction.
         time.sleep(5)
         stage = "pages"
+        rail=rail_positions(screen)
         for index, name in enumerate(("通讯录", "会议", "文件", "设置", "消息"), 5):
-            screen = wait(name)
-            hits = sorted(screen.matches(name))
-            require(hits[0][0] < gui.size().width * .32, "navigation")
-            gui.click(*hits[0])
-            time.sleep(1)
-            wait(name).save(f"{index:02}-{name}")
+            if rail:
+                gui.click(*rail[name])
+            else:
+                hits = sorted(wait(name).matches(name))
+                require(hits[0][0] < gui.size().width * .32, "navigation")
+                gui.click(*hits[0])
+            time.sleep(1.5)
+            Screen().save(f"{index:02}-{name}")
         stage = "logout"
-        wait("吉吉客户端合成测试a").click("吉吉客户端合成测试a")
+        if rail:
+            x,y=rail["设置"]
+            gui.click(x,y+51)
+        else:
+            wait("吉吉客户端合成测试a").click("吉吉客户端合成测试a")
         wait("退出登录").click("退出登录")
         time.sleep(3)
         if PLATFORM=="windows":

@@ -1,4 +1,4 @@
-name: Linux channel-ready message check
+name: Linux paired screen review
 on:
   push:
     branches: [qa/jiji-gui-1227]
