@@ -308,6 +308,7 @@ localTest("independent origins wait for one cold migration and preserve same-por
     listening: output.includes("[server] listening"),
     systemMigrated: output.includes("[system-schema] applied migration"),
     diagnostic: /Startup migration waiting failed \([a-z-]+\)/u.exec(output)?.[0],
+    lastBootStep: [...output.matchAll(/step: "([a-z-]+)"/gu)].at(-1)?.[1],
   });
   function startOrigin(port: number, pause = false) {
     const env = { ...process.env, PORT: String(port), SURREAL_NS: ns,
@@ -334,15 +335,15 @@ localTest("independent origins wait for one cold migration and preserve same-por
       });
       installShutdown(running.shutdown);
     `], { cwd: fileURLToPath(new URL("../", import.meta.url)), env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    let output = "";
-    async function consume(stream: ReadableStream<Uint8Array>) {
+    const captured = { stdout: "", stderr: "" };
+    async function consume(stream: ReadableStream<Uint8Array>, key: "stdout" | "stderr") {
       const decoder = new TextDecoder();
-      for await (const bytes of stream) output += decoder.decode(bytes, { stream: true });
-      output += decoder.decode();
+      for await (const bytes of stream) captured[key] += decoder.decode(bytes, { stream: true });
+      captured[key] += decoder.decode();
     }
-    const drained = Promise.all([consume(child.stdout), consume(child.stderr)]);
+    const drained = Promise.all([consume(child.stdout, "stdout"), consume(child.stderr, "stderr")]);
     let stopped = false;
-    const handle = { child, port, output: () => output, async stop() {
+    const handle = { child, port, output: () => captured.stdout + "\n" + captured.stderr, async stop() {
       if (stopped) return;
       stopped = true;
       if (child.exitCode === null) child.kill("SIGTERM");
@@ -354,6 +355,9 @@ localTest("independent origins wait for one cold migration and preserve same-por
       } finally { clearTimeout(timer); }
       await child.exited;
       await drained;
+      // A local opt-in receipt is confined to this disposable synthetic test;
+      // no child output containing configuration values goes to public CI logs.
+      if (progressFile) await writeFile(`${progressFile}.child-${child.pid}.log`, captured.stdout + "\n" + captured.stderr, { mode: 0o600 });
     } };
     children.push(handle);
     return handle;
@@ -394,6 +398,18 @@ localTest("independent origins wait for one cold migration and preserve same-por
     await root.use({ namespace: ns, database: "_system" });
     const A = startOrigin(ports[0]!);
     const B = startOrigin(ports[1]!);
+    const observeUntil = performance.now() + 60_000;
+    let waiting: typeof A | undefined;
+    while (performance.now() < observeUntil && !waiting) {
+      checkAlive(A); checkAlive(B);
+      waiting = [A, B].find(origin => safeSummary(origin.output()).waited);
+      if (!waiting) await Bun.sleep(100);
+    }
+    expect(waiting).toBeDefined();
+    // The existing earlier database-unreachable path may already have bound a
+    // listener. Neither path may report readiness while migration is pending.
+    const early = await getHealth(waiting!.port).catch(() => undefined);
+    if (early) { expect(early.status).toBe(503); expect((await early.json()).status).toBe("starting"); }
     await Promise.all([healthyOrigin(A, 225_000), healthyOrigin(B, 225_000)]);
     const summaries = [A, B].map(origin => safeSummary(origin.output()));
     expect(summaries.filter(s => s.systemMigrated)).toHaveLength(1);

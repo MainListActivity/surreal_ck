@@ -95,7 +95,7 @@ test("owner path remains the same and never observes its own checkpoints", async
   expect(observed).toBe(0);
 });
 
-test("reader uses persisted checkpoints, ignores held/removed/provisioning databases, and closes its own session", async () => {
+test("reader uses persisted checkpoints including held workspaces, ignores removed/provisioning databases, and closes its own session", async () => {
   const systemVersion = (await readdir(new URL("../../../shared/sql/system/", import.meta.url)))
     .filter(file => /^\d{3}-.+\.surql$/u.test(file)).length;
   const uses: string[] = [];
@@ -109,14 +109,14 @@ test("reader uses persisted checkpoints, ignores held/removed/provisioning datab
       if (sql === "INFO FOR NS;") return [{ databases: { _system: "", platform_content: "", ws_ready: "", ws_held: "", ws_provision: "" } }];
       if (sql.includes("FROM workspace;")) return [[{ db_name: "ws_ready" }, { db_name: "ws_held", upgrade_hold: {} }, { db_name: "ws_missing" }, { db_name: "ws_provision", status: "provisioning" }]];
       if (sql.includes("platform_content_schema_version")) return [[13]];
-      if (sql.includes("schema_version:current")) return [[118]];
+      if (sql.includes("schema_version:current")) return [[uses.at(-1) === "ws_held" ? 115 : 118]];
       throw new Error("unknown query");
     },
     async closeSession() {},
   }), "synthetic", "platform_content", async session => { await session.closeSession(); closed++; });
   const result = await read(new AbortController().signal);
-  expect([...result]).toEqual([["system", systemVersion], ["content", 13], ["workspace:ws_ready", 118]]);
-  expect(uses).toEqual(["_system", "platform_content", "ws_ready"]);
+  expect([...result]).toEqual([["system", systemVersion], ["content", 13], ["workspace:ws_ready", 118], ["workspace:ws_held", 115]]);
+  expect(uses).toEqual(["_system", "platform_content", "ws_ready", "ws_held"]);
   expect(queries.every(sql => sql.startsWith("SELECT") || sql.startsWith("INFO"))).toBeTrue();
   expect(closed).toBe(1);
 });

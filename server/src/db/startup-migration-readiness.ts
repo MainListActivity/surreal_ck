@@ -209,7 +209,7 @@ export function startupMigrationProgressReader(
       if (!catalog || typeof catalog !== "object") throw new Error("Invalid migration database catalog");
       const databases = Reflect.get(catalog, "databases");
       if (!databases || typeof databases !== "object" || Array.isArray(databases)) throw new Error("Invalid migration database catalog");
-      const workspaces = rows(await db.query("SELECT db_name, status, hosted_purge_started_at, test_origin, upgrade_hold FROM workspace;"));
+      const workspaces = rows(await db.query("SELECT db_name, status, hosted_purge_started_at, test_origin FROM workspace;"));
       progress.set("content", 0);
       if (Object.hasOwn(databases, contentDatabase)) {
         await use(contentDatabase);
@@ -217,8 +217,10 @@ export function startupMigrationProgressReader(
       }
       for (const row of workspaces) {
         if (!row || typeof row !== "object") throw new Error("Invalid migration workspace inventory");
-        const { db_name: name, status, hosted_purge_started_at: purging, test_origin: origin, upgrade_hold: hold } = row as Record<string, unknown>;
-        if (!name || status === "provisioning" || status === "provisioning_error" || purging != null || origin === "test-teardown" || hold != null) continue;
+        const { db_name: name, status, hosted_purge_started_at: purging, test_origin: origin } = row as Record<string, unknown>;
+        // Normal startup migration may also advance an existing held workspace.
+        // Observe its real committed version, without changing hold or readiness rules.
+        if (!name || status === "provisioning" || status === "provisioning_error" || purging != null || origin === "test-teardown") continue;
         if (typeof name !== "string" || !/^ws_[a-z0-9_]+$/u.test(name)) throw new Error("Invalid migration workspace database");
         if (!Object.hasOwn(databases, name)) continue;
         await use(name);

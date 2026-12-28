@@ -520,6 +520,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   } catch (cause) {
     stopServerQuietly();
     if (cause instanceof StartupMigrationReadinessError) {
+      console.error("[server] startup migration waiting failed", { reason: cause.reason, message: cause.message });
       // The observer owns no migration lease. On failure close only this origin's
       // startup sessions; do not clear another instance's lease or serve traffic.
       await Promise.allSettled([
