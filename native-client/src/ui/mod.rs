@@ -21,6 +21,14 @@ pub fn action(
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    reactive_action(move || label, disabled, press)
+}
+
+pub fn reactive_action(
+    label: impl Fn() -> &'static str + 'static,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
     let disabled = Rc::new(disabled);
     let gate = disabled.clone();
     button()
@@ -42,7 +50,7 @@ pub fn action(
         // 墨黑字在暗色中性底上又看不见，所以文字颜色随禁用状态切换。
         .disabled_style(|s| s.bg(theme().muted))
         .child(
-            text(label)
+            text(move || label().to_owned())
                 .text_size(px(14.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || {

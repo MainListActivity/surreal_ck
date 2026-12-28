@@ -1000,8 +1000,8 @@ pub(crate) fn enterprise_identity(
                     move || state.get().phase == Phase::Login || state.get().signed_in,
                     move || {
                         let logout = logout.clone();
-                        ui::action(
-                            if state.get_untracked().signed_in {
+                        ui::reactive_action(
+                            move || if state.get().signed_in {
                                 "退出登录"
                             } else {
                                 "取消登录"

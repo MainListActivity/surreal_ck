@@ -2,7 +2,7 @@ name: Jiji workspace candidates
 on:
   push:
     branches: [feat/jiji-real-1227]
-    paths: ['.github/workflows/jiji-workspace.yml']
+    paths: ['.github/workflows/jiji-workspace.yml', 'native-client/src/identity_ui.rs']
   workflow_dispatch:
 permissions:
   contents: read
