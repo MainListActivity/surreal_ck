@@ -676,6 +676,66 @@ describe("OIDC SPA auth client", () => {
     expect(calls).toEqual(["local", "idp"]);
   });
 
+  for (const action of ["logout", "switchAccount"] as const) {
+    test(`explicit ${action} retires the initiating transport before asynchronous account cleanup`, async () => {
+      const storage = memoryStorage({ "oidc.access_token": "fixture-session", "oidc.exp": "1893456000" });
+      const shared = memoryStorage();
+      const tab = createBrowserTabSession({ shared: () => shared, tab: () => storage, revision: () => "fixture-revision" });
+      const calls: string[] = [];
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      tab.subscribe(() => {
+        calls.push("transport");
+        expect(storage.getItem("oidc.access_token")).toBeNull();
+      }, { beforeCleanup: true });
+      tab.subscribe(() => { calls.push("remote-only"); });
+      const auth = createAuthClient({
+        storage, tabSession: tab,
+        navigate: (url) => { calls.push(url); },
+        userManager: {
+          async getUser() {
+            calls.push("getUser");
+            entered.resolve();
+            await release.promise;
+            return null;
+          },
+          async removeUser() {
+            calls.push("removeUser");
+          },
+          async signoutRedirect() { calls.push("idp-signout"); },
+        },
+      });
+
+      const ending = auth[action]();
+      try {
+        await entered.promise;
+        expect(calls).toEqual(["transport", "getUser"]);
+        expect(auth.getToken()).toBeNull();
+        expect(tab.check()).toBe(false);
+        expect(shared.getItem("ck.session.revision.v1")).toBe("retired:fixture-revision");
+      } finally {
+        release.resolve();
+        await ending;
+      }
+      expect(calls).toEqual(["transport", "getUser", "removeUser", "idp-signout"]);
+    });
+  }
+
+  test("explicit account change completes the standard sign-out flow before another sign-in", async () => {
+    const storage = memoryStorage({ "oidc.access_token": "fixture-session", "oidc.exp": "1893456000" });
+    const events: string[] = [];
+    const client = createAuthClient({ storage, navigate: () => { events.push("navigation"); },
+      userManager: {
+        async removeUser() { expect(storage.getItem("oidc.access_token")).toBeNull(); events.push("local-end"); },
+        async signoutRedirect() { events.push("provider-end"); },
+        async signinRedirect() { events.push("sign-in"); },
+      },
+    });
+    await client.switchAccount();
+    expect(client.getSession()).toBeNull();
+    expect(events).toEqual(["local-end", "provider-end"]);
+  });
+
   test("JJI-021 ma_hono 缺少 end_session_endpoint 时留在已退出的登录页", async () => {
     const storage = memoryStorage({ "oidc.access_token": "access-token", "oidc.exp": "1893456000" });
     const navigations: string[] = [];
@@ -694,68 +754,72 @@ describe("OIDC SPA auth client", () => {
     expect(navigations).toEqual(["/auth/login?signedOut=1"]);
   });
 
-  test("JJI-021 切换账号清除旧身份，进入独立登录入口并回到新账号的默认工作区", async () => {
-    const storage = memoryStorage({ "oidc.access_token": "access-token", "oidc.exp": "1893456000" });
-    const settings = createOidcUserManagerSettings({
-      env: {
-        issuer: "https://o.example.test/t/ck",
-        clientId: "web-client",
-        redirectUri: "https://app.example.test/auth/callback",
-        audience: "https://auth.example.test",
+  test("account change uses a fresh top-level sign-in and the default workspace after sign-out", async () => {
+    const storage = memoryStorage({ "oidc.access_token": "fixture-session", "oidc.exp": "1893456000" });
+    const shared = memoryStorage();
+    const tab = createBrowserTabSession({ shared: () => shared, tab: () => storage, revision: () => crypto.randomUUID() });
+    const events: string[] = [];
+    let state: unknown;
+    const renewed = fakeJwt({ sub: "new-fixture", exp: 1893456000, name: "Renewed fixture" });
+    const auth = createAuthClient({ storage, tabSession: tab,
+      renewalEnabled: async () => true,
+      silentRenew: async subject => {
+        expect(subject).toBe("new-fixture");
+        return { kind: "renewed", accessToken: renewed, expiresIn: 3600, idToken: null };
       },
-      origin: "https://app.example.test",
-      storage,
-    });
-    if (!settings) throw new Error("missing fixture settings");
-    const oidcClient = new OidcClient(settings);
-    const calls: string[] = [];
-    const auth = createAuthClient({
-      storage,
-      currentPath: () => "/w/old-workspace/settings",
-      navigate: (url) => calls.push(url),
-      oidcClient,
+      renewalCapture: (_token, subject) => {
+        expect(subject).toBe("new-fixture");
+        return { current: () => true, rescope: async () => ({ kind: "ok", accessToken: renewed, expiresIn: 3600 }) };
+      },
+      currentPath: () => "/w/example/settings", navigate: url => events.push(url),
       userManager: {
-        async removeUser() {
-          calls.push("removeUser");
-        },
+        async removeUser() { events.push("local-end"); },
+        async signoutRedirect() { events.push("provider-end"); },
+        async signinRedirect(args) { expect(args?.prompt).toBe("login"); expect(args?.state).toEqual({ returnTo: "/" }); state = args?.state; events.push("sign-in"); },
+        async signinRedirectCallback() { return { state, access_token: fakeJwt({ sub: "new-fixture" }), expires_at: 1893456000 }; },
       },
     });
-
     await auth.switchAccount();
     expect(auth.getSession()).toBeNull();
-    expect(calls).toEqual(["removeUser", "/auth/login?switchAccount=1"]);
-
-    const authorize = new URL(await auth.createAccountSwitchUrl());
-    expect(authorize.origin + authorize.pathname).toBe("https://o.example.test/t/ck/authorize");
-    expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(authorize.searchParams.get("prompt")).toBe("login");
-    expect(authorize.searchParams.get("ui_locales")).toBe("zh-CN");
-    const callback = new URL("https://app.example.test/auth/callback");
-    callback.searchParams.set("state", authorize.searchParams.get("state") ?? "");
-    const { state } = await oidcClient.readSigninResponseState(callback.href);
-    expect(state.data).toEqual({ returnTo: "/" });
+    expect(events).toEqual(["local-end", "provider-end"]);
+    expect(tab.requiresExplicitLogin()).toBe(true);
+    await auth.login("/", { explicitAfterRemoteEnd: true });
+    expect(events).toEqual(["local-end", "provider-end", "sign-in"]);
+    expect(await auth.handleCallback("https://app.example.test/auth/callback?code=fixture&state=fixture")).toEqual({ ok: true, returnTo: "/" });
+    expect(parseUserFromToken(auth.getToken())?.subject).toBe("new-fixture");
+    expect(tab.requiresExplicitLogin()).toBe(false);
+    expect(await auth.refresh({ force: true })).toBe(renewed);
+    expect(parseUserFromToken(auth.getToken())?.subject).toBe("new-fixture");
+    const reloaded = createBrowserTabSession({ shared: () => shared, tab: () => storage, revision: () => crypto.randomUUID() });
+    expect(reloaded.check()).toBe(false);
+    expect(reloaded.requiresExplicitLogin()).toBe(false);
   });
 
-  test("生成账号切换授权请求时保留当前标签的应用令牌", async () => {
-    const expiresAt = "1893456000";
-    const storage = memoryStorage({ "oidc.access_token": ACCESS_WITH_SUB, "oidc.exp": expiresAt });
-    const settings = createOidcUserManagerSettings({
-      env: {
-        issuer: "https://o.example.test/t/ck",
-        clientId: "web-client",
-        redirectUri: "https://app.example.test/auth/callback",
-        audience: "https://auth.example.test",
-      },
-      origin: "https://app.example.test",
-      storage,
+  test("an incomplete explicit change requires a deliberate sign-in on newly opened or reloaded pages", async () => {
+    const shared = memoryStorage();
+    const previous = memoryStorage();
+    const previousTab = createBrowserTabSession({ shared: () => shared, tab: () => previous, revision: () => crypto.randomUUID() });
+    const previousAuth = createAuthClient({ storage: previous, tabSession: previousTab,
+      navigate: () => {}, userManager: { async signoutRedirect() {} },
     });
-    if (!settings) throw new Error("missing fixture settings");
-    const auth = createAuthClient({ storage, oidcClient: new OidcClient(settings) });
-
-    const authorize = new URL(await auth.createAccountSwitchUrl());
-    expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(auth.getToken()).toBe(ACCESS_WITH_SUB);
-    expect(storage.getItem("oidc.exp")).toBe(expiresAt);
+    await previousAuth.switchAccount();
+    const newStorage = memoryStorage();
+    const createNewTab = () => createBrowserTabSession({ shared: () => shared, tab: () => newStorage, revision: () => crypto.randomUUID() });
+    let redirects = 0;
+    const createNewAuth = (tabSession: ReturnType<typeof createNewTab>) => createAuthClient({ storage: newStorage, tabSession,
+      userManager: { async signinRedirect(args) { expect(args?.prompt).toBe("login"); redirects++; } },
+    });
+    const newTab = createNewTab();
+    expect(newTab.requiresExplicitLogin()).toBe(true);
+    await expect(createNewAuth(newTab).login("/")).rejects.toThrow("explicit_signin_required");
+    expect(redirects).toBe(0);
+    // Returning to the application without finishing the interactive login
+    // still requires a deliberate action, including a full document reload.
+    const reload = createNewAuth(createNewTab());
+    await expect(reload.login("/")).rejects.toThrow("explicit_signin_required");
+    expect(redirects).toBe(0);
+    await reload.login("/", { explicitAfterRemoteEnd: true });
+    expect(redirects).toBe(1);
   });
 
   test("JJI-021 切换账号时已在途的静默刷新不会恢复旧令牌", async () => {
@@ -1060,7 +1124,9 @@ test("a retired sign-in callback is discarded, including when a new local login 
   release.resolve();
   expect(await pending).toEqual({ ok: false, error: "session_ended_elsewhere" });
   expect(client.getToken()).toBe(fresh);
-  expect(shared.length).toBe(1);
+  expect(shared.length).toBe(2);
+  expect(shared.getItem("ck.session.revision.v1")).toBe("retired:receiver");
+  expect(shared.getItem("ck.session.confirmed-login.v1")).toBe("retired:receiver");
 });
 
 

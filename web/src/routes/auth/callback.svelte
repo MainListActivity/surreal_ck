@@ -215,7 +215,7 @@
   }
 
   onMount(() => {
-    // 切换账号的 PKCE 状态保存在外层登录页，由外层兑换授权码。
+    // 仅兼容更新前已打开的登录窗口；新登录统一使用顶层回调。
     if (started || handledBySwitchAccountPage()) return;
     started = true;
     void completeLogin().catch(() => {

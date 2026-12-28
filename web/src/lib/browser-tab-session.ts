@@ -1,9 +1,12 @@
 /** Browser-local session retirement. Shared storage contains only a random
  * revision, never a user identifier, ticket, workspace or business content. */
 const revisionKey = "ck.session.revision.v1";
+const confirmedLoginKey = "ck.session.confirmed-login.v1";
+const retiredPrefix = "retired:";
 const boundKey = "ck.session.bound.v1";
 const loginKey = "ck.session.login.v1";
 const noticeKey = "ck.session.remote-end.v1";
+const localEndKey = "ck.session.local-end.v1";
 const initialRevision = "initial";
 const accessKey = "oidc.access_token";
 export const tabSessionKeys = [accessKey, "oidc.exp", "oidc.id_token", "oidc.claims", "workspace.books.v1"] as const;
@@ -32,8 +35,19 @@ export function createBrowserTabSession(env: TabEnvironment) {
     const value = read(env.shared, revisionKey);
     return value === null ? initialRevision : value;
   }
+  function locallyEnded(): boolean { return read(env.tab, localEndKey) === "1"; }
+  function pendingSharedLogin(): boolean {
+    const current = revision();
+    return current?.startsWith(retiredPrefix) === true && read(env.shared, confirmedLoginKey) !== current;
+  }
+  function requiresExplicitLogin(): boolean { return locallyEnded() || pendingSharedLogin(); }
   function hasSession(): boolean { return Boolean(read(env.tab, accessKey)); }
   function pendingLogin(): string | null | undefined { return read(env.tab, loginKey); }
+  function runCleanup(hooks: Iterable<() => void>): void {
+    for (const handler of [...hooks]) {
+      try { handler(); } catch { /* One cleanup must not prevent the others. */ }
+    }
+  }
   function retireRemote(): true {
     if (remoteEnded) return true;
     remoteEnded = true;
@@ -43,9 +57,7 @@ export function createBrowserTabSession(env: TabEnvironment) {
     remove(env.tab, boundKey);
     // The local transport is retired before draft preservation, view unmount
     // and other cleanup hooks. These hooks still run once, synchronously.
-    for (const handler of [...beforeCleanup, ...handlers]) {
-      try { handler(); } catch { /* One cleanup must not prevent the others. */ }
-    }
+    runCleanup([...beforeCleanup, ...handlers]);
     return true;
   }
   function check(): boolean {
@@ -60,6 +72,8 @@ export function createBrowserTabSession(env: TabEnvironment) {
   return {
     check,
     hasSession,
+    requiresExplicitLogin,
+    locallyEnded,
     subscribe(handler: () => void, options?: { beforeCleanup: true }): () => void {
       const group = options?.beforeCleanup ? beforeCleanup : handlers;
       group.add(handler);
@@ -67,18 +81,27 @@ export function createBrowserTabSession(env: TabEnvironment) {
       return () => group.delete(handler);
     },
     endHere(): void {
-      // The initiating tab never consumes its own notification. The caller
-      // has already retired its local access before advancing the revision.
+      // The caller has already cleared local authentication. Retire this
+      // tab's transport too, before broadcasting or awaiting account cleanup.
+      // Ordinary remote-only listeners must not show the other-tab notice here.
       remove(env.tab, loginKey);
       remove(env.tab, boundKey);
       remove(env.tab, noticeKey);
+      write(env.tab, localEndKey, "1");
       remoteEnded = false;
-      try { write(env.shared, revisionKey, env.revision()); } catch { /* local logout must still complete */ }
+      runCleanup(beforeCleanup);
+      try { write(env.shared, revisionKey, retiredPrefix + env.revision()); } catch { /* local logout must still complete */ }
     },
     beginLogin(explicitAfterRemoteEnd = false): boolean {
-      if (check() && !explicitAfterRemoteEnd) return false;
+      if ((check() || requiresExplicitLogin()) && !explicitAfterRemoteEnd) return false;
       remoteEnded = false;
       remove(env.tab, noticeKey);
+      // During an explicit account change, only the latest deliberate
+      // sign-in may finish. Ordinary logins/refreshes do not advance revisions.
+      if (pendingSharedLogin()) {
+        remove(env.tab, loginKey);
+        if (!write(env.shared, revisionKey, retiredPrefix + env.revision())) return false;
+      }
       return write(env.tab, loginKey, revision() ?? initialRevision);
     },
     captureCallback(): string | null {
@@ -102,8 +125,12 @@ export function createBrowserTabSession(env: TabEnvironment) {
     },
     finishLogin(expected: string): boolean {
       if (!this.callbackCurrent(expected)) return false;
+      // Completion is keyed to the exact revision, not a mutable flag.
+      // A late completion cannot open a newer retirement for auto sign-in.
+      if (expected.startsWith(retiredPrefix)) write(env.shared, confirmedLoginKey, expected);
       remove(env.tab, loginKey);
       remove(env.tab, noticeKey);
+      remove(env.tab, localEndKey);
       return true;
     },
   };

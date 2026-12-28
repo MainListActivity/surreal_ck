@@ -12,6 +12,7 @@ type Row = Record<string, unknown>;
 type FakeDb = {
   users: Map<string, Row>;
   credentials: Map<string, Row>;
+  receipts: Map<string,Row>;
   roles: Map<string, Row>;
   queries: string[];
   failCredentialWrites: number;
@@ -36,6 +37,7 @@ function fakeSession(db: FakeDb) {
         return [[{
           id: row.id, subject: row.subject, display_name: row.display_name, kind: row.kind,
           status: profile.status ?? null, role_key: profile.role_key ?? null,
+          retirement_id:profile.retirement_id,retirement_source:profile.retirement_source,disabled_at:row.disabled_at,
         }]];
       }
       if (sql.startsWith("CREATE user:")) {
@@ -55,9 +57,18 @@ function fakeSession(db: FakeDb) {
         const row = db.users.get(employee);
         if (!row) return [[]];
         const profile = { ...((row.virtual_profile ?? {}) as Row) };
-        if (sql.includes('"paused"')) profile.status = "paused";
-        if (sql.includes('"active"')) { profile.status = "active"; profile.last_active_at = new Date(); }
-        if (sql.includes('"retired"')) { profile.status = "retired"; row.disabled_at = new Date(); }
+        const target=sql.match(/SET\s+virtual_profile.status\s*=\s*"(active|paused|retired)"/)?.[1];
+        if(target==='retired') {
+          if(profile.retirement_id || (profile.status??undefined)!==params.expected) return [[]];
+          profile.status='retired';profile.retirement_id=params.retirementId;profile.retirement_source=params.source;
+          row.disabled_at??=new Date('2026-09-30T00:00:00Z');
+        }else if(target==='active') {
+          const expected=sql.includes('WHERE virtual_profile.status = "paused"')?'paused':null;
+          if(profile.retirement_id || (profile.status??null)!==expected) return [[]];
+          profile.status='active';profile.last_active_at=new Date();
+        }else if(target==='paused') {
+          if(profile.retirement_id || profile.status!=='active') return [[]];profile.status='paused';
+        }
         row.virtual_profile = profile;
         return [[row]];
       }
@@ -65,11 +76,15 @@ function fakeSession(db: FakeDb) {
         const found = [...db.roles.values()].filter((r) => r.key === params.key);
         return [found.map((r) => ({ id: r.id }))];
       }
+      if (sql.startsWith("SELECT") && sql.includes("FROM $receipt")) {
+        const row=db.receipts.get(recordIdString(params.receipt));return [row?[row]:[]];
+      }
       if (sql.includes("FROM employee_credential") && sql.startsWith("SELECT")) {
         const found = [...db.credentials.values()].filter((r) => recordIdString(r.employee) === employee);
         return [found];
       }
-      if (sql.startsWith("INSERT INTO employee_credential")) {
+      if (sql.includes("INSERT INTO employee_credential")) {
+        if(db.receipts.has(recordIdString(params.receipt))) throw new Error("employee-retired");
         if (db.failCredentialWrites > 0) {
           db.failCredentialWrites -= 1;
           throw new Error("credential write exploded");
@@ -89,9 +104,14 @@ function fakeSession(db: FakeDb) {
         // ON DUPLICATE KEY UPDATE employee = $employee：命中唯一索引时 no-op，保留原 secret。
         return [[]];
       }
-      if (sql.startsWith("UPDATE employee_credential")) {
-        const found = [...db.credentials.values()].find((r) => recordIdString(r.employee) === employee);
-        if (found) { found.secret = params.secret; found.rotated_at = new Date(); }
+      if (sql.includes("CREATE $receipt CONTENT")) {
+        const key=recordIdString(params.receipt);
+        if(db.receipts.has(key)) throw new Error("duplicate receipt");
+        const found=[...db.credentials.values()].filter(r=>recordIdString(r.employee)===employee);
+        if(found.length!==params.expected) throw new Error("stage changed");
+        const at=new Date("2026-09-30T00:00:00Z");
+        if(found.length){found[0]!.secret=params.replacement;found[0]!.rotated_at=at;}
+        db.receipts.set(key,{employee:params.employee,retirement_id:params.retirementId,source:params.source,outcome:found.length?"rotated":"absent",verified_at:at});
         return [[]];
       }
       throw new Error(`unhandled sql: ${sql.slice(0, 80)}`);
@@ -118,6 +138,7 @@ function fixture(options: { failCredentialWrites?: number } = {}) {
   const db: FakeDb = {
     users: new Map(),
     credentials: new Map(),
+    receipts:new Map(),
     roles: new Map([["project-manager", { id: "office_role:pm", key: "project-manager" }]]),
     queries: [],
     failCredentialWrites: options.failCredentialWrites ?? 0,

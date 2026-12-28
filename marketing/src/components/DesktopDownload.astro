@@ -1,74 +1,50 @@
 ---
 import { ArrowUpRight, Download, Globe, MonitorDown } from "@lucide/astro";
-import { desktopRelease } from "../data/desktop";
+import { assetUrl, desktopRelease, downloads } from "../data/desktop";
 import { chromeCopy } from "../i18n/chrome";
 import type { Locale } from "../i18n/locales";
 
 interface Props {
   locale: Locale;
   webUrl: string;
-  /** 精简版：只说明网页版可直接在浏览器使用，并保留桌面客户端发布页入口。 */
   compact?: boolean;
 }
 
 const { locale, webUrl, compact = false } = Astro.props;
-const compactCopy = {
-  zh: {
-    title: "浏览器直接使用，无需安装",
-    intro: `吉吉网页版可直接在浏览器中打开使用，无需安装桌面客户端。桌面客户端目前仅为测试版（${desktopRelease.version}），安装包未经 Apple 公证，下载后请对照发布页的 ${desktopRelease.checksumFile} 校验。`,
-    release: "查看桌面客户端发布页",
-  },
-  en: {
-    title: "Use it in your browser, no installation needed",
-    intro: `The Jiji web app runs directly in your browser, with no desktop client to install. The desktop client is currently a pre-release (${desktopRelease.version}); its installer is not notarized by Apple, so verify it against the ${desktopRelease.checksumFile} file on the release page.`,
-    release: "View desktop client releases",
-  },
-} as const;
-const c = compactCopy[locale];
 const t = chromeCopy[locale].download;
 ---
-
-{compact ? (
-  <section id="download" class="desktop-download compact" aria-labelledby="download-title">
-    <div class="container download-compact">
-      <div>
-        <p class="eyebrow">{t.eyebrow}</p>
-        <h2 id="download-title">{c.title}</h2>
-        <p>{c.intro}</p>
-      </div>
-      <div class="download-actions">
-        <a class="button button-primary" data-login-trigger href={webUrl}><Globe size={15} /> {t.webButton}</a>
-        <a class="download-history" href={desktopRelease.releasesUrl} target="_blank" rel="noopener noreferrer">
-          {c.release} <ArrowUpRight size={13} />
-        </a>
-      </div>
-    </div>
-  </section>
-) : (
-<section id="download" class="desktop-download" aria-labelledby="download-title">
+<section id="download" class:list={["desktop-download", {compact}]} aria-labelledby="download-title">
   <div class="container download-inner">
     <div class="download-intro">
       <p class="eyebrow">{t.eyebrow}</p>
-      <h2 id="download-title">{t.titlePrefix} {desktopRelease.version} {t.channel}</h2>
+      <h2 id="download-title">{t.titlePrefix}</h2>
       <p>{t.intro}</p>
       <div class="download-actions">
-        <a class="button button-primary" href={desktopRelease.releaseUrl} target="_blank" rel="noopener noreferrer">
-          <Download size={15} /> {t.downloadButton}
+        <a class="button button-primary" data-client-download hidden>
+          <Download size={15} /> {t.downloadButton} <span></span>
         </a>
         <a class="button button-secondary" data-login-trigger href={webUrl}><Globe size={15} /> {t.webButton}</a>
       </div>
-      <a class="download-history" href={desktopRelease.releasesUrl} target="_blank" rel="noopener noreferrer">
+      <a class="download-history" href={desktopRelease.releaseUrl} target="_blank" rel="noopener noreferrer">
         {t.history} <ArrowUpRight size={13} />
       </a>
+      <a class="download-history" href={desktopRelease.checksumUrl}>SHA256SUMS.txt</a>
     </div>
     <div class="download-detail">
       <ul class="platform-list" aria-label={t.platformsLabel}>
-        {t.platforms.map((platform) => (
-          <li class:list={[{ available: Boolean(platform.asset) }]}>
-            <MonitorDown size={17} />
-            <span><strong>{platform.name}</strong><small>{platform.detail}</small></span>
-            <em>{platform.status}</em>
-            {platform.asset && <code>{platform.asset}</code>}
+        {downloads.map((item) => (
+          <li>
+            {assetUrl(item) ? <a href={assetUrl(item)} data-platform={item.id} data-name={item.name}>
+              <MonitorDown size={17} />
+              <span><strong>{item.name}</strong><small>{item.detail}</small></span>
+              <Download size={16} />
+            </a> : (
+              <div class="pending">
+                <MonitorDown size={17} />
+                <strong>{item.name}</strong>
+                <small>{locale === "zh" ? "即将推出" : "Coming soon"}</small>
+              </div>
+            )}
           </li>
         ))}
       </ul>
@@ -80,7 +56,19 @@ const t = chromeCopy[locale].download;
     </div>
   </div>
 </section>
-)}
+<script>
+  import { detectDownload } from "../data/desktop";
+  const platform = detectDownload(navigator.userAgent, navigator.maxTouchPoints, navigator.platform);
+  const link = document.querySelector<HTMLAnchorElement>(`#download [data-platform="${platform}"]`);
+  const primary = document.querySelector<HTMLAnchorElement>("[data-client-download]");
+  const label = primary?.querySelector("span");
+  if (primary && label && link?.dataset.name) {
+    primary.href = link.href;
+    label.textContent = link.dataset.name;
+    primary.hidden = false;
+    link.classList.add("recommended");
+  }
+</script>
 
 <style>
   .desktop-download {
@@ -141,7 +129,11 @@ const t = chromeCopy[locale].download;
     list-style: none;
   }
 
-  .platform-list li {
+  [data-client-download][hidden] { display: none; }
+  .download-history + .download-history { margin-inline-start: 16px; }
+  .platform-list .pending,
+  .platform-list a {
+    text-decoration: none;
     display: grid;
     grid-template-columns: 22px 1fr auto;
     align-items: center;
@@ -153,7 +145,7 @@ const t = chromeCopy[locale].download;
     color: var(--text-3);
   }
 
-  .platform-list li.available {
+  .platform-list a:is(.recommended, :hover, :focus-visible) {
     border-color: rgba(47, 122, 76, .35);
     background: var(--primary-light);
     color: var(--primary);
@@ -167,18 +159,6 @@ const t = chromeCopy[locale].download;
 
   .platform-list strong { font-size: 13px; }
   .platform-list small { color: var(--text-2); font-size: 11px; }
-
-  .platform-list em {
-    font-size: 11px;
-    font-style: normal;
-    font-weight: 700;
-  }
-
-  .platform-list code {
-    grid-column: 2 / -1;
-    color: var(--text-2);
-    font-size: 11px;
-  }
 
   .download-notes {
     display: grid;
@@ -202,43 +182,6 @@ const t = chromeCopy[locale].download;
 
   .desktop-download.compact {
     padding: 64px 0;
-  }
-
-  .download-compact {
-    display: grid;
-    grid-template-columns: 1.4fr .6fr;
-    gap: 40px;
-    align-items: center;
-  }
-
-  .download-compact h2 {
-    margin: 14px 0 0;
-    font-family: var(--font-serif);
-    font-size: clamp(24px, 2.6vw, 32px);
-    font-weight: 600;
-    line-height: 1.25;
-  }
-
-  .download-compact p:not(.eyebrow) {
-    margin: 14px 0 0;
-    color: var(--text-2);
-    font-size: 13px;
-    line-height: 1.85;
-  }
-
-  .download-compact .download-actions {
-    margin-top: 0;
-    align-items: center;
-    justify-content: flex-end;
-  }
-
-  .download-compact .download-history {
-    margin-top: 0;
-  }
-
-  @media (max-width: 920px) {
-    .download-compact { grid-template-columns: 1fr; gap: 24px; }
-    .download-compact .download-actions { justify-content: flex-start; }
   }
 
   @media (max-width: 920px) {

@@ -1,3 +1,4 @@
+import { probeClaimsEntry } from "../helpers/claims-entry";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { loginWithPassword, collectConsoleErrors } from "../helpers/auth";
 
@@ -482,6 +483,12 @@ test("claims portal full acceptance", async ({ browser }, testInfo) => {
         checks.push({ name: "身份核验必填星号", result: "不符", reason: `打开临时申报链接后未显示身份核验表单：${alertText}` });
         await captureViewportShots(portalPage, screenshots);
       }
+
+      // 作废前用无登录、无缓存的独立上下文复测。异常仍由外层 finally 作废测试链接。
+      for (let sample = 1; sample <= 3; sample++) {
+        await probeClaimsEntry(browser, mintedPortalPath, "active");
+      }
+      checks.push({ name: "弱网申报入口与中文切换（未提交）", result: "通过" });
 
       // 作废临时测试链接并核对失效提示
       if (mintedRow) {

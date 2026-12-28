@@ -304,7 +304,8 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       }
     }
     db = new Surreal();
-    await db.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" } });
+    // 本机共享夹具持续执行 RPC。隔离实验中额外心跳与查询并行时出现 1002，保留真实断连失败。
+    await db.connect(`${endpoint}/rpc`, { pingInterval: 0, authentication: { username: "root", password: "root" } });
     await db.use({ namespace: NAMESPACE, database: "_system" });
     await ensurePlatformContentSchema(db, { namespace: NAMESPACE });
     await db.use({ namespace: NAMESPACE, database: "_system" });

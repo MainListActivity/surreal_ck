@@ -395,7 +395,10 @@ test("静态首屏早于慢分包与链接核验，接管保留两项输入、�
     if (new URL(request.url()).pathname.startsWith(portal.apiPath) && request.method() !== "GET") prematureWrites++;
   });
   try {
-    await page.goto(portal.portalPath, { waitUntil: "commit" });
+    const documentResponse = await page.goto(portal.portalPath, { waitUntil: "commit" });
+    // 动态 import 会在首帧后插入 modulepreload，只有原始 HTML 能反映静态首包。
+    expect(documentResponse).not.toBeNull();
+    expect(await documentResponse!.text()).not.toMatch(/<link\b[^>]*href="[^"]*(?:claims-startup|database-sdk|support-widget|JijiAssistant)-/iu);
     const early = page.locator("#claim-start");
     await expect(early.getByRole("heading", { name: "债权申报" })).toBeVisible();
     await early.getByLabel("姓名 / 名称").fill(portal.name);
