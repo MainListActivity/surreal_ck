@@ -1,4 +1,4 @@
-name: Mac Safari keyboard sign-in
+name: Mac active browser login
 on:
   push:
     branches: [qa/jiji-gui-1227]

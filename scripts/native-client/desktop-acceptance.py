@@ -206,7 +206,7 @@ def wait(label, seconds=65, scroll=False):
 def mac_authenticate(account):
     global stage
     import ApplicationServices as ax
-    from AppKit import NSWorkspace
+    from AppKit import NSRunningApplication
     def get(obj,name):
         status, value = ax.AXUIElementCopyAttributeValue(obj, name, None)
         return value if status == 0 else None
@@ -220,6 +220,14 @@ def mac_authenticate(account):
     def trusted(doc):
         loc = url(doc)
         return (loc.scheme,loc.netloc,loc.path)==('https','auth.maplayer.top','/login/ck')
+    def current():
+        active=get(ax.AXUIElementCreateSystemWide(),"AXFocusedApplication")
+        if active is None:
+            return None
+        status,pid=ax.AXUIElementGetPid(active,None)
+        return NSRunningApplication.runningApplicationWithProcessIdentifier_(pid) if not status else None
+    subprocess.run(["open","-g","-a","Safari","about:blank"],check=True)
+    time.sleep(3)
     stage = "mac-system-browser"
     print("AX supported", bool(ax.AXIsProcessTrusted()), flush=True)
     wait(LOGIN).click(LOGIN)
@@ -227,9 +235,14 @@ def mac_authenticate(account):
     deadline=time.monotonic()+80
     while time.monotonic()<deadline:
         time.sleep(2)
-        front=NSWorkspace.sharedWorkspace().frontmostApplication()
+        front=current()
+        if not front:
+            continue
         bundle=front.bundleIdentifier()
-        if bundle not in ('com.apple.Safari','com.google.Chrome','com.microsoft.edgemac'):
+        if bundle not in seen:
+            print("Foreground app",str(bundle),flush=True)
+            seen.add(bundle)
+        if bundle not in ('com.apple.Safari' ,'com.google.Chrome','com.microsoft.edgemac'):
             continue
         app=ax.AXUIElementCreateApplication(front.processIdentifier())
         window=get(app,'AXFocusedWindow')
@@ -258,7 +271,7 @@ def mac_authenticate(account):
                 shifted=dict(zip("!@#$%_+","12345-="))
                 for char in account[key]:
                     require(trusted(doc) and get(field,'AXFocused') and
-                            NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier()==front.processIdentifier(),"browser focus")
+                            current().processIdentifier()==front.processIdentifier(),"browser focus")
                     if char.isupper() or char in shifted:
                         gui.hotkey("shift",shifted.get(char,char.lower()),interval=.02)
                     else:
@@ -494,11 +507,16 @@ def scenario(exe, account, profile):
         screen.save("03-compose")
         screen.click(COMPOSE)
         gui.write(outgoing, interval=.07)
-        time.sleep(.7)
-        draft = Screen()
+        deadline=time.monotonic()+90
+        while time.monotonic()<deadline:
+            time.sleep(1)
+            draft=Screen()
+            sends=[hit for hit in draft.action_buttons(send=True) if 0<hit[1]-screen.find(COMPOSE)[1]<150]
+            if len(sends)==1:
+                break
+        else:
+            raise RuntimeError("send not enabled")
         draft.save("03-draft")
-        sends = [hit for hit in draft.action_buttons(send=True) if 0 < hit[1]-screen.find(COMPOSE)[1] < 150]
-        require(len(sends)==1, "no unique send control")
         gui.click(*sends[0])
         deadline=time.monotonic()+95
         while time.monotonic()<deadline:
