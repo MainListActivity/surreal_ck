@@ -6,6 +6,7 @@ import { loadTemplateScripts, type WorkspaceTemplateScript } from "@surreal-ck/s
 import { ENTITY_TABLE_MEMBER_PERMISSIONS, buildEntityTableMemberPermissions } from "@surreal-ck/shared/entity-table-permissions";
 import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
 import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
+import { isAtomicConflict, retryAtomicConflict } from "./atomic-conflict-retry";
 import { isGeneratedWorkbookRecordActivity } from "../../../shared/src/workbook-record-activity";
 const localTest = test.skipIf(process.env.RUN_LOCAL_WORKBOOK_RECEIPT_EXTENDED !== "1");
 const sessionIssues = new WeakMap<Surreal, number>();
@@ -147,7 +148,21 @@ async function seed(f: Fixture) {
         CREATE sheet:perf_catalog_${w}_${i} SET workbook = workbook:${workbook}, table_name = '${table}', label = 'Catalog';
         ${seedRows(table, 5)}`;
     });
-    await f.query(`BEGIN TRANSACTION; CREATE workbook:${workbook} SET name = 'Catalog workbook'; ${data.join("\n")} COMMIT TRANSACTION;`);
+    const statement = `BEGIN TRANSACTION; CREATE workbook:${workbook} SET name = 'Catalog workbook'; ${data.join("\n")} COMMIT TRANSACTION;`;
+    // Catalog fixture setup only, one explicit transaction per workbook.
+    // Use the existing definite-rollback conflict contract; all subsequent
+    // ordinary write/receipt verification operations are never repeated.
+    let attempt = 0;
+    await retryAtomicConflict(async () => {
+      attempt++;
+      try { await f.query(statement); }
+      catch (error) {
+        record({ stage: "seed-transaction-rejected", catalogIndex: w, attempt,
+          knownRollback: isAtomicConflict(error), category: category(error) }, true);
+        throw error;
+      }
+    }, undefined, 4);
+    if (attempt > 1) record({ stage: "seed-transaction-recovered", catalogIndex: w, attempts: attempt }, true);
     if ((w + 1) % 3 === 0) record({ stage: "seed-catalog", workbooks: w + 3 }, true);
   }
   const [size] = await f.query("RETURN { workbooks: count(SELECT id FROM workbook), sheets: count(SELECT id FROM sheet), rows: count(SELECT id FROM ent_perf_legacy) + count(SELECT id FROM ent_perf_modern) };");
