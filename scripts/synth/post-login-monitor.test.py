@@ -234,5 +234,36 @@ class ProdQaWatchTests(unittest.TestCase):
         self.assertEqual(state["prodQaAlerted"], "unknown")
 
 
+class PortalExpiry(unittest.TestCase):
+    def run_probe(self, days, renewed=30, confirmed=30):
+        now = mon.dt.datetime.now(mon.dt.timezone.utc)
+        def result(d):
+            if d is None:
+                return None, "not-protected"
+            return (now + mon.dt.timedelta(days=d)).isoformat(), None
+        with mock.patch.dict(os.environ, {"QA_PORTAL_EMAIL": "qa-portal-test@qa.maplayer.top"}), \
+             mock.patch.object(mon, "probe_account_expiry", side_effect=[result(days), result(confirmed)]) as probe, \
+             mock.patch.object(mon, "renew_account_expiry", return_value=result(renewed)) as renew:
+            return mon.portal_expiry(), probe.call_count, renew.call_count
+
+    def test_failure_notifies_company(self):
+        with mock.patch.object(sys, "argv", ["monitor", "--portal-expiry"]), \
+             mock.patch.object(mon, "portal_expiry", return_value=1), \
+             mock.patch.object(mon, "send_alert") as send:
+            self.assertEqual(mon.main(), 1)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0]["key"], "prod-qa:portal-expiry")
+
+    def test_renew_then_independent_read(self):
+        self.assertEqual(self.run_probe(1), (0, 2, 1))
+        self.assertEqual(self.run_probe(10), (0, 1, 0))
+
+    def test_stop_on_unknown_unprotected_or_stale(self):
+        self.assertEqual(self.run_probe(None), (1, 1, 0))
+        self.assertEqual(self.run_probe(1, None), (1, 1, 1))
+        self.assertEqual(self.run_probe(1, 30, 1), (1, 2, 1))
+        self.assertEqual(self.run_probe(1, 30, None), (1, 2, 1))
+
+
 if __name__ == "__main__":
     unittest.main()
