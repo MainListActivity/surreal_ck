@@ -30,6 +30,8 @@ pub mod model;
 mod motion;
 mod network_config;
 mod network_ui;
+#[cfg(feature = "experimental-enterprise-signaling")]
+mod reliable;
 #[cfg(all(
     any(target_os = "linux", target_os = "android"),
     feature = "experimental-native-roster-sfu"

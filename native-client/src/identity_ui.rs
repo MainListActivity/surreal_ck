@@ -837,6 +837,8 @@ pub(crate) fn enterprise_identity(
                             state.update(|state| {
                                 state.status = format!("企业文件界面未建立：{error}")
                             });
+                        } else {
+                            files.opened(id, generation);
                         }
                     } else {
                         handle.request_stop();
@@ -878,6 +880,7 @@ pub(crate) fn enterprise_identity(
                         && lease.is_active()
                     {
                         media.bind(id, generation, lease, handle, states);
+                        media.opened(id, generation);
                     } else {
                         handle.request_stop();
                     }
@@ -1477,6 +1480,7 @@ mod enterprise_chat {
     use super::*;
     use crate::enterprise_peer::{EnterprisePeer, LeaseObserver};
     use crate::first_screen::{self, Delivery, Message};
+    use crate::reliable::{Effect, Link, MAGIC};
     use std::collections::BTreeMap;
     use surreal_ck_native_identity::SignalConnection;
     use surreal_ck_native_signaling::Signaling;
@@ -1508,8 +1512,10 @@ mod enterprise_chat {
         Listening(String),
         Inbox(Vec<Invitation>),
         Negotiating(String),
+        Recovering,
         Open(LeaseObserver),
         Text(String, LeaseObserver),
+        Incoming(String, LeaseObserver, oneshot::Sender<()>),
         Queued(u64, String, LeaseObserver),
         Rejected,
         Stopped(String, bool),
@@ -1647,9 +1653,21 @@ mod enterprise_chat {
                     self.selected_invitation = None;
                     self.status = message;
                 }
-                Update::Open(_) if self.phase == ChatPhase::Negotiating => {
+                Update::Recovering if self.phase == ChatPhase::Connected => {
+                    self.status =
+                        "网络中断，正在自动重连。未确认消息将在重连后重发，请勿关闭会话。".into();
+                }
+                Update::Open(_)
+                    if matches!(self.phase, ChatPhase::Negotiating | ChatPhase::Connected) =>
+                {
                     self.phase = ChatPhase::Connected;
                     self.status.clear();
+                }
+                Update::Incoming(message, lease, accepted)
+                    if self.phase == ChatPhase::Connected && lease.is_active() =>
+                {
+                    first_screen::received(&mut self.messages, message);
+                    let _ = accepted.send(());
                 }
                 Update::Text(message, _) if self.phase == ChatPhase::Connected => {
                     first_screen::received(&mut self.messages, message);
@@ -1896,6 +1914,54 @@ mod enterprise_chat {
         out.try_send((epoch, Event::Chat(generation, update)))
             .is_ok()
     }
+    async fn resume(
+        session: Arc<Session>,
+        slug: &str,
+        local: &str,
+        link: &Link,
+        relay: bool,
+    ) -> Result<(EnterprisePeer, tokio::sync::mpsc::Receiver<PeerEvent>), String> {
+        let key = link.key.as_ref().ok_or("未建立续连密钥")?;
+        let mut conn = connection(session.clone(), slug).await?;
+        if conn.member_id() != local {
+            return Err("身份已变化".into());
+        }
+        conn.revalidate_peer(&link.target)
+            .await
+            .map_err(|e| e.to_string())?;
+        if link.caller {
+            EnterprisePeer::invite_bound(
+                conn,
+                &link.target,
+                chat_route(&session, relay).await?,
+                Some(key),
+            )
+            .await
+        } else {
+            let rows = Signaling::new(conn)
+                .inbox()
+                .await
+                .map_err(|e| e.to_string())?;
+            for row in rows.into_iter().filter(|r| r.sender == link.target).take(8) {
+                let conn = connection(session.clone(), slug).await?;
+                if conn.member_id() != local {
+                    return Err("身份已变化".into());
+                }
+                if let Ok(pair) = EnterprisePeer::accept_bound(
+                    conn,
+                    &row.id,
+                    chat_route(&session, relay).await?,
+                    Some((&link.target, key)),
+                )
+                .await
+                {
+                    return Ok(pair);
+                }
+            }
+            Err("等待原会话".into())
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn run(
         epoch: u64,
@@ -1942,14 +2008,69 @@ mod enterprise_chat {
         #[cfg(feature = "experimental-enterprise-files")]
         let mut files_attached = false;
         let mut invitations = Vec::<Invitation>::new();
+        let mut link = Link::default();
+        let mut retry = false;
+        let mut resuming = false;
+        let mut retry_at = tokio::time::Instant::now();
+        let mut timeout_at = None;
         let mut opened = false;
+        let mut handshake = crate::reliable::EarlyHello::default();
         let mut awaiting_answer = false;
         let mut ticker = tokio::time::interval(Duration::from_secs(4));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut expiry = tokio::time::interval(Duration::from_secs(1));
         let reason = loop {
+            if retry {
+                if !link.established {
+                    break "对端未完成回执协商，请双方更新客户端。".into();
+                }
+                if !emit(&out, epoch, generation, Update::Recovering) {
+                    break "聊天界面已关闭。".into();
+                }
+                drop(events.take());
+                #[cfg(feature = "experimental-enterprise-files")]
+                {
+                    files_attached = false;
+                }
+                #[cfg(feature = "experimental-enterprise-media")]
+                {
+                    media_events = None;
+                }
+                if let Some(old) = peer.take() {
+                    match old.close().await {
+                        Ok(result) if result.local_closed => {
+                            #[cfg(feature = "experimental-enterprise-files")]
+                            if result.file_closure.as_ref().is_some_and(|c| !c.confirmed()) {
+                                emit(
+                                    &out,
+                                    epoch,
+                                    generation,
+                                    Update::Stopped("文件关闭未确认，已停止重连。".into(), false),
+                                );
+                                return Err("文件关闭未确认".into());
+                            }
+                        }
+                        _ => {
+                            let msg = "本地连接关闭未确认，已停止重连。".to_string();
+                            emit(&out, epoch, generation, Update::Stopped(msg.clone(), false));
+                            return Err(msg);
+                        }
+                    }
+                }
+                opened = false;
+                handshake = crate::reliable::EarlyHello::default();
+                link.ready = false;
+                awaiting_answer = false;
+                retry = false;
+                resuming = true;
+                retry_at = tokio::time::Instant::now() + Duration::from_secs(4);
+                timeout_at = None;
+            }
             #[cfg(feature = "experimental-enterprise-files")]
-            if !files_attached && let Some(peer) = peer.as_mut() {
+            if !files_attached
+                && link.ready
+                && let Some(peer) = peer.as_mut()
+            {
                 match peer.attach_files(generation).await {
                     Ok((handle, notices)) => {
                         if out
@@ -1965,6 +2086,7 @@ mod enterprise_chat {
             }
             #[cfg(feature = "experimental-enterprise-media")]
             if media_events.is_none()
+                && link.ready
                 && let Some(peer) = peer.as_mut()
                 && let (Some(handle), Some(states)) =
                     (peer.media_handle(), peer.media_capture_state())
@@ -1982,7 +2104,23 @@ mod enterprise_chat {
             }
             tokio::select! {
                 biased;
-                _ = &mut stop => break "聊天停止请求已处理。".to_owned(),
+                _ = &mut stop => {
+                    if let Some(active)=peer.as_ref().filter(|_|link.ready){
+                        let _=tokio::time::timeout(Duration::from_millis(500),active.send_frame(&link.bye())).await;
+                    }
+                    break "聊天停止请求已处理。".to_owned()
+                }
+                _ = tokio::time::sleep_until(retry_at), if resuming && peer.is_none()=>{
+                    if session.ensure_current().is_err(){break "登录已过期。".into()}
+                    match resume(session.clone(),&slug,&member_id,&link,relay).await {
+                        Ok((next,rx))=>{
+                            events=Some(rx); peer=Some(next);
+                            awaiting_answer=link.caller;
+                            timeout_at=Some(tokio::time::Instant::now()+Duration::from_secs(55));
+                        }
+                        Err(_)=>retry_at=tokio::time::Instant::now()+Duration::from_secs(6),
+                    }
+                }
                 notice = async {
                     #[cfg(feature = "experimental-enterprise-media")]
                     if let Some(events) = media_events.as_ref() { return events.recv().await.ok(); }
@@ -1991,13 +2129,14 @@ mod enterprise_chat {
                     #[cfg(feature = "experimental-enterprise-media")]
                     if let Some(notice) = notice {
                         if out.try_send((epoch, Event::Media(generation, notice))).is_err() { break "媒体界面缓冲已满，已请求停止。".into(); }
-                    } else { break "媒体状态通道已关闭，正在确认会话停止。".into(); }
+                    } else { retry=true;continue; }
                     #[cfg(not(feature = "experimental-enterprise-media"))]
                     let _ = notice;
                 }
                 _ = expiry.tick() => {
                     if session.ensure_current().is_err() { break "登录已过期，聊天已停止接收新操作。".into(); }
-                    if peer.as_ref().is_some_and(|peer| !peer.lease_active()) { break "成员有效性检查已失效，聊天已停止接收新操作。".into(); }
+                    if peer.as_ref().is_some_and(|peer| !peer.lease_active()) || timeout_at.is_some_and(|t|tokio::time::Instant::now()>=t) || (opened && link.stalled()) {retry=true;continue;}
+                    if let (Some(active),Some(frame))=(peer.as_ref(),link.tick()) && active.send_frame(&frame).await.is_err() {retry=true;continue;}
                 }
                 event = async {
                     match events.as_mut() {
@@ -2006,22 +2145,58 @@ mod enterprise_chat {
                     }
                 } => {
                     match event {
-                        Some(PeerEvent::Open) => {
+                        Some(PeerEvent::Binary(bytes)) if !opened && bytes.starts_with(MAGIC)=>{
+                            if !handshake.hold(bytes){retry=true;}
+                        }
+                        Some(PeerEvent::Open) if !opened => {
                             let Some(peer) = peer.as_ref().filter(|p| p.lease_active()) else { break "成员会话已失效。".into(); };
                             opened = true;
-                            if !emit(&out, epoch, generation, Update::Open(peer.lease_observer())) { break "聊天界面不再接收事件。".into(); }
+                            let Some(frame)=link.open() else {break "无法创建安全会话".into()};
+                            if peer.send_frame(&frame).await.is_err(){retry=true;continue;}
+                            if let Some(bytes)=handshake.take(){
+                                let Some(Effect::Reply(reply))=link.input(&bytes) else {retry=true;continue;};
+                                if peer.send_frame(&reply).await.is_err(){retry=true;}
+                            }
                         }
-                        Some(PeerEvent::Text(text)) if opened => {
+                        Some(PeerEvent::Binary(bytes)) if opened && bytes.starts_with(MAGIC)=>{
+                            let Some(active)=peer.as_ref().filter(|p|p.lease_active()) else {retry=true;continue};
+                            let frame=match link.input(&bytes){
+                                Some(Effect::Ready)=>{
+                                    resuming=false;
+                                    timeout_at=None;
+                                    if !emit(&out,epoch,generation,Update::Open(active.lease_observer())){break "聊天界面已关闭".into()}
+                                    link.tick()
+                                }
+                                Some(Effect::Incoming(id,text))=>{
+                                    let (accepted,receipt)=oneshot::channel();
+                                    if !emit(&out,epoch,generation,Update::Incoming(text,active.lease_observer(),accepted)){break "聊天缓冲已满".into()}
+                                    if receipt.await.is_err(){retry=true;continue;}
+                                    Some(link.accepted(id))
+                                }
+                                Some(Effect::Delivered(op,text))=>{
+                                    if !emit(&out,epoch,generation,Update::Queued(op,text,active.lease_observer())){break "聊天界面已关闭".into()}
+                                    None
+                                }
+                                Some(Effect::Reply(bytes))=>Some(bytes),
+                                Some(Effect::Ignore)=>None,
+                                Some(Effect::End)=>break "对端已结束会话。".into(),
+                                None if resuming=>{retry=true;continue;}
+                                None=>break "无法核实原会话，已停止。".into()
+                            };
+                            if let Some(frame)=frame && active.send_frame(&frame).await.is_err() {retry=true;}
+
+                        }
+                        Some(PeerEvent::Text(text)) if link.ready => {
                             let Some(peer) = peer.as_ref().filter(|p| p.lease_active()) else { break "成员会话已失效，旧消息已丢弃。".into(); };
                             if !emit(&out, epoch, generation, Update::Text(text, peer.lease_observer())) { break "聊天界面消息缓冲已满。".into(); }
                         }
                         #[cfg(feature = "experimental-enterprise-files")]
-                        Some(PeerEvent::Binary(bytes)) => {
+                        Some(PeerEvent::Binary(bytes)) if link.ready => {
                             let Some(peer) = peer.as_ref() else { break "文件通道未建立。".into(); };
                             if let Err(error) = peer.file_binary(bytes) { peer.transport_closed(); break format!("文件数据未接收：{error}"); }
                         }
-                        Some(PeerEvent::Closed) | None => { if let Some(peer) = peer.as_ref() { peer.transport_closed(); } break "对端或本地通道已关闭。".into(); },
-                        Some(PeerEvent::State(state)) if matches!(state.as_str(), "failed" | "disconnected" | "closed") => { if let Some(peer) = peer.as_ref() { peer.transport_closed(); } break "聊天连接已中断。".into(); },
+                        Some(PeerEvent::Closed) | None => { if let Some(peer) = peer.as_ref() { peer.transport_closed(); } retry=true;continue; },
+                        Some(PeerEvent::State(state)) if matches!(state.as_str(), "failed" | "disconnected" | "closed") => { if let Some(peer) = peer.as_ref() { peer.transport_closed(); } retry=true;continue; },
                         _ => {}
                     }
                 }
@@ -2031,6 +2206,8 @@ mod enterprise_chat {
                     match request {
                         Action::Invite(recipient) if peer.is_none() => {
                             if recipient == member_id || !members.iter().any(|m| m.id == recipient && !m.pending) { break "接收者不在已验证的可用成员列表中。".into(); }
+                            link.target=recipient.clone();
+                            link.caller=true;
                             let result = async {
                                 let connection = connection(session.clone(), &slug).await?;
                                 EnterprisePeer::invite_via(connection, &recipient, chat_route(&session, relay).await?).await
@@ -2042,6 +2219,7 @@ mod enterprise_chat {
                         }
                         Action::Accept(id) if peer.is_none() => {
                             if !invitations.iter().any(|invitation| invitation.id == id) { break "该邀请不在最近真实列表中，请重新启用并检查。".into(); }
+                            link.target=invitations.iter().find(|r|r.id==id).unwrap().sender.clone();
                             let result = async {
                                 let connection = connection(session.clone(), &slug).await?;
                                 EnterprisePeer::accept_via(connection, &id, chat_route(&session, relay).await?).await
@@ -2058,13 +2236,9 @@ mod enterprise_chat {
                                 Err(error) => break format!("拒绝未确认：{error}。不会自动重复提交。"),
                             }
                         }
-                        Action::Send(operation, text) if opened => {
-                            if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES { break "消息为空或超过 16 KiB，未发送。".into(); }
-                            let Some(peer) = peer.as_ref() else { break "聊天通道不可用。".into(); };
-                            match peer.send_text(&text).await {
-                                Ok(()) => { if !emit(&out, epoch, generation, Update::Queued(operation, text, peer.lease_observer())) { break "聊天界面已关闭。".into(); } }
-                                Err(error) => break format!("消息未确认交给通道：{error}"),
-                            }
+                        Action::Send(operation,text) if link.established=>{
+                            if text.trim().is_empty() || text.len()>MAX_TEXT_BYTES || !link.queue(operation,text){break "无法加入待发送队列".into()}
+                            if let (Some(active),Some(frame))=(peer.as_ref(),link.tick()) && active.send_frame(&frame).await.is_err() {retry=true;}
                         }
                         _ => break "聊天操作已过期或与当前状态不符。".into(),
                     }
@@ -2075,10 +2249,12 @@ mod enterprise_chat {
                             match peer.poll_answer().await {
                                 Ok(true) => { awaiting_answer = false; if !emit(&out, epoch, generation, Update::Negotiating("应答已验证，等待真实聊天通道连通。".into())) { break "聊天界面已关闭。".into(); } }
                                 Ok(false) => {}
+                                Err(_) if resuming=>{retry=true;continue;}
                                 Err(error) => break format!("邀请协商已停止：{error}"),
                             }
                         }
                     } else {
+                        if resuming{continue;}
                         match inbox.inbox().await {
                             Ok(rows) => {
                                 invitations = rows.into_iter().map(|row| Invitation {
@@ -2613,7 +2789,16 @@ mod enterprise_chat {
                                                             |next| !next.continues(message),
                                                         )
                                                 })
-                                                .and_then(Message::status)
+                                                .and_then(|m| match m.delivery {
+                                                    Delivery::Sending => {
+                                                        Some("等待对方确认 · 断线后自动重试")
+                                                    }
+                                                    Delivery::Failed => {
+                                                        Some("送达未确认 · 重发前请核对")
+                                                    }
+                                                    Delivery::Sent if m.mine => Some("已送达"),
+                                                    _ => None,
+                                                })
                                                 .unwrap_or_default()
                                                 .into()
                                         }))
@@ -2631,6 +2816,7 @@ mod enterprise_chat {
                                 },
                             )
                             .estimated_item_size(px(67.0))
+                            .follow_end(px(80.0))
                             .h(px(245.0)),
                         )
                         .child(ui::composer(
