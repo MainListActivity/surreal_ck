@@ -42,7 +42,7 @@ test("the verified catalog includes archived and ready reserve, excludes indepen
   expect(receipt).toMatchObject({ format: "workspace-frontend-readiness-v1", targetSha: "a".repeat(40),
     deploymentId: "123-2", generatedAt: "2026-01-02T03:04:05.000Z", pass: true });
 });
-test("paused lower versions and inconsistent actual reserve are not skipped", async () => {
+test("paused workspaces are read and evaluated by their actual version; reserve mismatch is blocked", async () => {
   const names = inventory([workspace("ws_fixture_live","active",true)]);
   const f = source(names, names, { ws_fixture_live: { version: 118 }, ws_fixture_reserve: { version: 118, seal: 119 } });
   const result = await checkWorkspaceFrontendReadiness(f.adapter, 119, excluded);
@@ -51,6 +51,9 @@ test("paused lower versions and inconsistent actual reserve are not skipped", as
   expect(result.databases[0]).toMatchObject({ paused: true, actualVersion: 118, issues: ["below-minimum"] });
   expect(result.databases[1]!.issues).toEqual(["below-minimum","reserve-version-mismatch"]);
   expect(publicFrontendReadiness(result).counts.paused).toBe(1);
+  const alreadyCurrent = await checkWorkspaceFrontendReadiness(source(names).adapter, 119, excluded);
+  expect(alreadyCurrent.pass).toBe(true);
+  expect(alreadyCurrent.databases[0]).toMatchObject({ paused: true, actualVersion: 119, issues: [] });
 });
 test("unknown, unreadable, missing and pending registrations fail closed", async () => {
   const v = inventory([workspace("ws_fixture_live","provisioning"), workspace("ws_fixture_archived"), workspace("ws_missing")], [reserve("ws_fixture_reserve",false)]);

@@ -3,7 +3,7 @@ name: Frontend recovery
 run-name: "Frontend recovery ${{ inputs.sha }} (evidence PR #${{ inputs.evidence_pr }}, approval ${{ inputs.approval_ref }})"
 
 # 前端定向恢复：只把 web / marketing / ops / edge 发布到 Cloudflare。
-# 本文件不调用 deploy-origin.yml，不含 SSH/SCP，不停服、不切换 current、不改 server.env；origin 不由本工作流改动。
+# 不调用 deploy-origin.yml，不停服、不切换 current、不改 server.env；只有声明需要新 schema 的目标进入独立受保护只读核验作业。Cloudflare 发布作业不接触主机凭据。
 # 只能从默认分支手动触发。发布作业先完成构建（无生产写入），再在本次运行内生成 barrier 并写入作业摘要。
 # 运营在 barrier 之后只读核定 origin 运行 SHA，并在证据 PR 上发表绑定该 barrier 的评论（见 runbook）。
 # barrier 同时以 artifact origin-barrier-<run id>-<attempt> 上传，运行中由运营经 origin-verification.py fetch 取回并校验（见 runbook）。
@@ -105,9 +105,22 @@ jobs:
             echo "- origin is verified under the lock in the deploy job; this job does not change origin"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  frontend-schema:
+    name: Verify declared frontend database requirement
+    needs: validate
+    if: github.ref == 'refs/heads/main' && !inputs.dry_run
+    permissions:
+      contents: read
+    uses: ./.github/workflows/frontend-schema-release.yml
+    with:
+      sha: ${{ inputs.sha }}
+    secrets:
+      ORIGIN_SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY }}
+      SSH_KEY: ${{ secrets.SSH_KEY }}
+
   deploy:
     name: Cloudflare frontend (origin verified under the lock)
-    needs: validate
+    needs: [validate, frontend-schema]
     if: github.ref == 'refs/heads/main' && !inputs.dry_run
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -326,11 +339,30 @@ jobs:
             || { echo "::error::origin health is not ok immediately before the production writes; stopping"; exit 1; }
           echo "origin evidence and origin health hold immediately before the first production write"
 
+      - name: Verify declared schema and fresh machine readback before production writes
+        env:
+          SCHEMA_RECEIPT: ${{ needs.frontend-schema.outputs.receipt }}
+          SCHEMA_MINIMUM: ${{ needs.frontend-schema.outputs.minimum }}
+          SCHEMA_READBACK_REQUIRED: ${{ needs.frontend-schema.outputs.require_readback }}
+          DEPLOYMENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$SCHEMA_RECEIPT" > "$RUNNER_TEMP/frontend-schema-receipt.json"
+          python3 tooling/scripts/deploy/frontend-schema-contract.py verify-build --repo . --sha "$RELEASE_SHA" --deployment-id "$DEPLOYMENT_ID" --runtime web/dist/runtime-version.json
+          contract="$(python3 tooling/scripts/deploy/frontend-schema-contract.py verify --repo . --sha "$RELEASE_SHA" --deployment-id "$DEPLOYMENT_ID" --receipt "$RUNNER_TEMP/frontend-schema-receipt.json")"
+          test "$(jq -er '.minimumSchemaVersion' <<< "$contract")" = "$SCHEMA_MINIMUM"
+          test "$(jq -er '.requireReadback | tostring' <<< "$contract")" = "$SCHEMA_READBACK_REQUIRED"
+
       - name: Deploy Hono edge proxy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: pnpm dlx wrangler@4.135.0 deploy
+
+      - name: Recheck machine readback freshness immediately before application publish
+        env:
+          DEPLOYMENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: python3 tooling/scripts/deploy/frontend-schema-contract.py verify --repo . --sha "$RELEASE_SHA" --deployment-id "$DEPLOYMENT_ID" --receipt "$RUNNER_TEMP/frontend-schema-receipt.json"
 
       - name: Deploy application
         env:
@@ -361,6 +393,7 @@ jobs:
       - name: Verify production
         env:
           EXPECTED_DEPLOYMENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          EXPECTED_WEB_SCHEMA_MINIMUM: ${{ needs.frontend-schema.outputs.minimum }}
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --retry 8 --retry-all-errors \

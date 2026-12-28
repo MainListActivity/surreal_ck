@@ -139,6 +139,27 @@ def verify_receipt(contract, receipt, deployment_id, now=None):
         raise Refused("machine readiness empty inventory has inconsistent versions")
 
 
+
+def public_diagnostic_summary(contract, receipt, deployment_id):
+    """Failure diagnostics are never admission evidence. Only typed counts
+    from the exact target/attempt may be projected to public logs."""
+    if not DEPLOYMENT.fullmatch(deployment_id) or not isinstance(receipt, dict) or set(receipt) != RECEIPT_KEYS:
+        raise Refused("machine diagnostic shape is invalid")
+    if (receipt["format"] != "workspace-frontend-readiness-v1" or receipt["targetSha"] != contract["targetSha"]
+            or receipt["deploymentId"] != deployment_id or receipt["minimumSchemaVersion"] != contract["minimumSchemaVersion"]):
+        raise Refused("machine diagnostic identity is invalid")
+    counts, issues = receipt["counts"], receipt["issues"]
+    if (not isinstance(counts, dict) or set(counts) != COUNT_KEYS or
+            not isinstance(issues, dict) or set(issues) != ISSUES):
+        raise Refused("machine diagnostic counts are invalid")
+    for key, value in counts.items():
+        if not integer(value) and not (key in {"minimumObserved", "maximumObserved"} and value is None):
+            raise Refused("machine diagnostic counts are invalid")
+    if not all(integer(value) for value in issues.values()):
+        raise Refused("machine diagnostic issue counts are invalid")
+    return {"counts": counts, "issues": issues}
+
+
 def verify_build(contract, built, deployment_id):
     if not DEPLOYMENT.fullmatch(deployment_id) or not isinstance(built, dict):
         raise Refused("built web release identity is invalid")
@@ -162,7 +183,7 @@ def file_json(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["resolve", "verify", "verify-build"])
+    parser.add_argument("command", choices=["resolve", "verify", "verify-build", "diagnostic-summary"])
     parser.add_argument("--repo", required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--deployment-id")
@@ -178,6 +199,10 @@ def main():
             verify_receipt(contract, receipt, args.deployment_id or "")
         elif args.command == "verify-build":
             verify_build(contract, file_json(args.runtime), args.deployment_id or "")
+        elif args.command == "diagnostic-summary":
+            summary = public_diagnostic_summary(contract, file_json(args.receipt), args.deployment_id or "")
+            print(json.dumps(summary, separators=(",", ":")))
+            return 0
         print(json.dumps(contract, separators=(",", ":")))
     except (Refused, OSError, UnicodeError, ValueError) as exc:
         # Refused strings above are fixed; do not relay subprocess/file data.

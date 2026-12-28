@@ -1,11 +1,20 @@
 """Offline synthetic negatives: exercise the actual credential-free admission shell."""
 import json
+import importlib.util
 import os
 import subprocess
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+
+# Keep the new credential-free frontend schema verifier and workflow contract
+# in this existing standard release-admission test entry point.
+_schema_spec = importlib.util.spec_from_file_location("frontend_schema_contract_tests", Path(__file__).with_name("frontend-schema-contract.test.py"))
+_schema_tests = importlib.util.module_from_spec(_schema_spec)
+_schema_spec.loader.exec_module(_schema_tests)
+FrontendSchemaContractTest = _schema_tests.ContractTest
+FrontendSchemaWorkflowContractTest = _schema_tests.WorkflowContractTest
 
 ROOT = Path(__file__).resolve().parents[2]
 WF = ROOT / ".github/workflows"
@@ -93,7 +102,10 @@ esac
         resolve = prod.split("\n  resolve-release:\n")[1].split("\n  release-admission:")[0]
         self.assertNotIn("environment:", resolve)
         self.assertNotIn("secrets.", resolve)
-        self.assertEqual(prod.count("needs.resolve-release.outputs.release_sha"), 4)
+        self.assertEqual(prod.count("needs.resolve-release.outputs.release_sha"), 5)
+        frontend_schema = prod.split("\n  frontend-schema:\n")[1].split("\n  deploy:")[0]
+        self.assertIn("needs: [resolve-release, origin]", frontend_schema)
+        self.assertIn("uses: ./.github/workflows/frontend-schema-release.yml", frontend_schema)
         probe = (WF / "deploy-probe-worker.yml").read_text()
         self.assertNotIn("\n  push:", probe)
         plan = probe.split("\n  plan:\n")[1].split("\n  deploy:\n")[0]

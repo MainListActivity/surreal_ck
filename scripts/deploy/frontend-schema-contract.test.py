@@ -87,6 +87,23 @@ class ContractTest(unittest.TestCase):
         with self.assertRaises(m.Refused):
             m.verify_receipt(target, receipt, self.deployment, self.now)
 
+    def test_failed_diagnostic_only_projects_exact_attempt_numeric_counts(self):
+        target = self.target()
+        receipt = self.receipt()
+        receipt["pass"] = False
+        receipt["counts"]["blocked"] = 1
+        receipt["counts"]["paused"] = 1
+        receipt["issues"]["below-minimum"] = 1
+        self.assertEqual(m.public_diagnostic_summary(target, receipt, self.deployment),
+                         {"counts": receipt["counts"], "issues": receipt["issues"]})
+        with self.assertRaises(m.Refused):
+            m.verify_receipt(target, receipt, self.deployment, self.now)
+        with self.assertRaises(m.Refused):
+            m.public_diagnostic_summary(target, receipt, "1234-1")
+        receipt["counts"]["blocked"] = "not a number"
+        with self.assertRaises(m.Refused):
+            m.public_diagnostic_summary(target, receipt, self.deployment)
+
     def test_built_web_identity_and_version_must_match(self):
         target = self.target()
         valid = {"sha": self.sha, "deploymentId": self.deployment, "minimumWorkspaceSchemaVersion": 119}
@@ -95,6 +112,66 @@ class ContractTest(unittest.TestCase):
                       {"minimumWorkspaceSchemaVersion": None}, {"minimumWorkspaceSchemaVersion": "119"}]:
             with self.subTest(patch=patch), self.assertRaises(m.Refused):
                 m.verify_build(target, {**valid, **patch}, self.deployment)
+
+
+class WorkflowContractTest(unittest.TestCase):
+    workflow = Path(__file__).resolve().parents[2] / ".github/workflows"
+
+    def test_only_release_callers_can_request_protected_readback(self):
+        text = (self.workflow / "frontend-schema-release.yml").read_text()
+        contract, readback = text.split("\n  readback:\n", 1)
+        self.assertIn("workflow_call:", text)
+        self.assertNotIn("\n  pull_request:", text)
+        self.assertNotIn("\n  workflow_dispatch:", text)
+        self.assertIn("github.ref == 'refs/heads/main'", contract)
+        self.assertIn("deploy-production.yml@refs/heads/main", contract)
+        self.assertIn("release-frontend-recovery.yml@refs/heads/main", contract)
+        self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", contract)
+        self.assertIn("github.event.workflow_run.conclusion == 'success'", contract)
+        self.assertIn("github.event.workflow_run.event == 'push'", contract)
+        self.assertIn('git merge-base --is-ancestor "$RELEASE_SHA" origin/main', contract)
+        self.assertNotIn("environment:", contract)
+        self.assertNotIn("secrets.", contract)
+        self.assertIn("needs: contract", readback)
+        self.assertIn("needs.contract.outputs.require_readback == 'true'", readback)
+        self.assertIn("environment:\n      name: production", readback)
+        self.assertIn("workspace-frontend-readiness-cli.ts", readback)
+        self.assertIn("verify --repo .", readback)
+        self.assertIn("jq -c '.counts'", readback)
+        self.assertNotIn("secrets.CLOUDFLARE", readback)
+        self.assertNotIn("deploy-origin.yml", readback)
+        self.assertNotIn("systemctl", readback)
+
+    def test_both_publish_paths_require_same_run_actual_target(self):
+        for filename in ("deploy-production.yml", "release-frontend-recovery.yml"):
+            with self.subTest(filename=filename):
+                text = (self.workflow / filename).read_text()
+                call = text.split("\n  frontend-schema:\n", 1)[1].split("\n  deploy:\n", 1)[0]
+                publish = text.split("\n  deploy:\n", 1)[1]
+                self.assertIn("uses: ./.github/workflows/frontend-schema-release.yml", call)
+                self.assertRegex(publish, r"needs: \[.*frontend-schema\]")
+                self.assertNotIn("secrets.ORIGIN_SSH_KEY", publish)
+                self.assertNotIn("secrets.SSH_KEY", publish)
+                self.assertNotIn("ORIGIN_KNOWN_HOSTS", publish)
+                self.assertIn("SCHEMA_RECEIPT: ${{ needs.frontend-schema.outputs.receipt }}", publish)
+                self.assertIn("DEPLOYMENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}", publish)
+                self.assertIn("verify-build --repo . --sha", publish)
+                self.assertIn("verify --repo . --sha", publish)
+                self.assertIn('= "$SCHEMA_READBACK_REQUIRED"', publish)
+                self.assertIn('= "$SCHEMA_MINIMUM"', publish)
+                self.assertLess(publish.index("Verify declared schema and fresh machine readback"),
+                                publish.index("Deploy Hono edge proxy"))
+                self.assertLess(publish.index("Recheck machine readback freshness"),
+                                publish.index("Deploy application"))
+                self.assertIn("verify-pages-release.sh", publish)
+                self.assertIn("EXPECTED_WEB_SCHEMA_MINIMUM:", publish)
+                if filename.startswith("release-"):
+                    self.assertIn("needs: validate", call)
+                    self.assertIn("!inputs.dry_run", call)
+                    self.assertIn("Refuse reruns", publish)
+                    self.assertLess(publish.index("Re-verify origin evidence and origin health"), publish.index("Verify declared schema and fresh machine readback"))
+                else:
+                    self.assertIn("needs: [resolve-release, origin]", call)
 
 
 if __name__ == "__main__":

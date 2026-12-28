@@ -62,6 +62,10 @@ localTest("frontend release reads actual registered workspace and reserve versio
     expect(publicFrontendReadiness(ready).counts).toEqual({ workspaces: 2, reserves: 1, checked: 3, paused: 0, blocked: 0,
       ignoredUnregistered: 1, minimumObserved: 119, maximumObserved: 119 });
     expect(JSON.stringify(await source.readInventory())).toBe(before);
+    await createPhysical("ws_fixture_held_current",119); await register("ws_fixture_held_current","active",true);
+    const currentHeld = await checkWorkspaceFrontendReadiness(source,119,excluded);
+    expect(currentHeld.pass).toBe(true);
+    expect(currentHeld.databases.find(row => row.database === "ws_fixture_held_current")).toMatchObject({ paused: true, actualVersion:119, issues:[] });
     await createPhysical("ws_fixture_held",118); await register("ws_fixture_held","active",true);
     const lower = await checkWorkspaceFrontendReadiness(source,119,excluded);
     expect(lower.pass).toBe(false);
