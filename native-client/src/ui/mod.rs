@@ -174,7 +174,7 @@ pub fn composer(
                         })
                         .child(
                             image(ImageSrc::svg_markup(include_str!(
-                                "../../preview/assets/maximize-2.svg"
+                                "../../assets/icons/maximize-2.svg"
                             )))
                             .w(px(20.))
                             .h(px(20.)),

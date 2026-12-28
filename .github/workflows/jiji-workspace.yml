@@ -67,7 +67,7 @@ jobs:
               build_client
               mkdir Jiji
               cp native-client/target/release/surreal-collaboration Jiji/Jiji
-              cp native-client/preview/assets/Lucide-LICENSE Jiji/
+              cp native-client/assets/icons/Lucide-LICENSE Jiji/
               ldd Jiji/Jiji | tee deps.txt
               if grep -q 'not found' deps.txt; then exit 1; fi
               tar czf packages/Jiji-linux-x64.tar.gz Jiji

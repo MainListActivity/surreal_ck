@@ -7,7 +7,7 @@ const GRAY: u32 = 0xf5f6f8ff;
 const WHITE: u32 = 0xffffffff;
 macro_rules! icon {
     ($name:literal) => {
-        include_str!(concat!("../preview/assets/", $name, ".svg"))
+        include_str!(concat!("../assets/icons/", $name, ".svg"))
     };
 }
 pub fn narrow() -> bool {
