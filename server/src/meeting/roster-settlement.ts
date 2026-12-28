@@ -171,6 +171,7 @@ export class RosterSettlementStore {
   async due(): Promise<SettlementReceipt[]> {
     const result = await this.query(`SELECT * FROM roster_meeting_settlement WHERE completed_at = NONE AND next_check_at <= time::now()
       AND (start_token != NONE OR started_at != NONE OR closed_at != NONE OR (last_failure = 'start' AND last_alert_at = NONE))
+      AND workspace.status = 'active' AND workspace.db_name = database
       ORDER BY next_check_at LIMIT 50;`, {});
     return last<SettlementReceipt[]>(result) ?? [];
   }

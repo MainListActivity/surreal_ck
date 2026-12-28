@@ -17,3 +17,11 @@ export function evidenceAbandonReason(workspaceExists: WorkspaceExists): Evidenc
     return null;
   };
 }
+
+/** 封存队列可能比工作区活得久。先读系统索引，再允许打开业务库。 */
+export function guardEvidenceWorkspace(exists: WorkspaceExists, finalize: (job: EvidenceJob) => Promise<void>) {
+  return async (job: EvidenceJob) => {
+    if (!await exists(job.workspace)) throw new Error("workspace-deleted");
+    await finalize(job);
+  };
+}

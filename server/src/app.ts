@@ -5,7 +5,7 @@ import { createPaddleReconciliationOpsRoutes } from "./routes/paddle-reconciliat
 import { createPaddleWebhookRoutes } from "./routes/paddle-webhook";
 import { createDeliveryOrderRoutes } from "./routes/delivery-orders";
 import { createUpgradeProbeRoutes } from "./self-host/upgrade-probe";
-import { evidenceAbandonReason } from "./meeting/evidence-abandon";
+import { evidenceAbandonReason, guardEvidenceWorkspace } from "./meeting/evidence-abandon";
 import { createHostedTranscriptionQuotaFactory } from "./meeting/hosted-transcription-quota";
 import { createTranscriptionQuotaMetrics } from "./meeting/transcription-quota-metrics";
 import { workspaceDatabaseExists } from "./workspaces/workspace-exists";
@@ -516,7 +516,8 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   const recording = configuredTrackRecording();
   let roster: RosterMeetingService;
   const evidenceJobs = meetingEvidence && recording && meetingEvidence.finalization(
-    (job) => job.kind === "daily" ? finalizeDaily(meetingEvidence, recording, job) : roster.finalizeEvidence(job),
+    guardEvidenceWorkspace(workspaceDatabaseExists, (job) => job.kind === "daily"
+      ? finalizeDaily(meetingEvidence, recording, job) : roster.finalizeEvidence(job)),
     evidenceAbandonReason(workspaceDatabaseExists),
   );
   const meetingSfu = options.meetingSfu ?? createPrivateMeetingSfu(env, recording?.start.bind(recording),

@@ -209,6 +209,12 @@ describe("test-subject reaper against real fork SurrealDB", () => {
       ];
       DEFINE DATABASE ws_ret_expired;
       DEFINE DATABASE ws_ret_live;
+      CREATE roster_meeting_settlement:removed SET workspace=workspace:ret_expired, database="ws_ret_expired",
+        meeting="roster_meeting:gone", started_at=time::now();
+      CREATE roster_meeting_settlement:kept SET workspace=workspace:ret_live, database="ws_ret_live",
+        meeting="roster_meeting:kept", started_at=time::now();
+      CREATE roster_meeting_settlement:sealed SET workspace=workspace:ret_expired, database="ws_ret_expired",
+        meeting="roster_meeting:sealed", completed_at=time::now(), archived_at=time::now();
       INSERT INTO user_workspace_index { workspace: workspace:ret_expired, db_name: "ws_ret_expired", subject: "owner", role: "admin" };
       CREATE quota_override_revision:ret_expired CONTENT { workspace: workspace:ret_expired, revision: 1, patches: [],
         customer_reason: "test", operator_reason: "test", created_by_subject: "ops", authorized_capability: "quota.manage",
@@ -239,9 +245,13 @@ describe("test-subject reaper against real fork SurrealDB", () => {
       ...deps(clock), dropDatabase: async () => { throw new Error("transient failure"); },
     }, { ...input, dryRun: false })).rejects.toThrow("hosted-workspace-purge-failed");
     expect(rows(await db!.query('SELECT id FROM workspace:ret_expired WHERE hosted_purge_started_at != NONE AND status = "archived";'))).toHaveLength(1);
+    expect(rows(await db!.query("SELECT id FROM roster_meeting_settlement:removed WHERE completed_at=NONE"))).toHaveLength(1);
     const apply = () => sweepHostedWorkspaces(deps(clock), { ...input, dryRun: false });
     await apply();
     await apply();
+    expect(rows(await db!.query("SELECT id FROM roster_meeting_settlement:removed WHERE completed_at!=NONE AND last_failure='workspace-removed' AND archived_at=NONE"))).toHaveLength(1);
+    expect(rows(await db!.query("SELECT id FROM roster_meeting_settlement:kept WHERE completed_at=NONE"))).toHaveLength(1);
+    expect(rows(await db!.query("SELECT id FROM roster_meeting_settlement:sealed WHERE archived_at!=NONE AND last_failure=NONE"))).toHaveLength(1);
     expect(rows(await db!.query("SELECT id FROM workspace:ret_missing WHERE hosted_purge_started_at = NONE;"))).toHaveLength(1);
     expect(rows(await db!.query(`SELECT id FROM [workspace:ret_live, workspace:ret_hold, workspace:ret_newsub, workspace:ret_expired];`))).toHaveLength(3);
     expect(rows(await db!.query("SELECT id FROM user_workspace_index WHERE workspace = workspace:ret_expired;"))).toHaveLength(0);

@@ -306,6 +306,14 @@ async function removeArchivedWorkspace(
   const catalogResult = await deps.systemDb.query(`RETURN (INFO FOR DB).tables;`);
   const catalogTables = (Array.isArray(catalogResult) ? catalogResult[0] : undefined) as Record<string, unknown> | undefined;
   const existingTables = new Set(Object.keys(catalogTables ?? {}));
+  // 拆库成功后终止调度，不把未封存的会议标成已封存。保留回执、出席记录和存证。
+  if (existingTables.has("roster_meeting_settlement")) {
+    await retryAtomicConflict(() => deps.systemDb.query(`
+      UPDATE roster_meeting_settlement SET completed_at = time::now(), last_failure = 'workspace-removed',
+        lease_token = NONE, lease_until = NONE
+      WHERE database = $dbName AND workspace = $wid AND completed_at = NONE RETURN NONE;
+    `, { wid, dbName }));
+  }
   // 两类子记录没有 workspace。必须在父记录尚在时认定归属，子表与父表一起提交。
   // 仅 test-kit 的显式清理和到期清理进入此分支，托管客户保留期拆库维持原规则。
   if (verification === "verify-test-purge" || verification === "test-expiry") {
