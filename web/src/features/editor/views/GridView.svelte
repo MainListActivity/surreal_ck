@@ -880,8 +880,10 @@
         onclick={appendRowAtEnd}
         disabled={!canWriteEntityData || !editorStore.activeSheetId}
       >
-        <span class="footer-add-icon">+</span>
-        <span class="footer-add-label">{copy.addNewRecord}</span>
+        <span class="footer-add-action">
+          <span class="footer-add-icon">+</span>
+          <span class="footer-add-label">{copy.addNewRecord}</span>
+        </span>
       </button>
     </div>
     {#if editorStore.saveConflict}
@@ -1227,6 +1229,12 @@
   .grid-footer:disabled {
     opacity: .5;
     cursor: not-allowed;
+  }
+
+  .footer-add-action {
+    display: inline-flex;
+    align-items: center;
+    gap: inherit;
   }
 
   .footer-add-icon {
@@ -1599,6 +1607,7 @@
 
   @media (max-width: 960px) {
     .grid-wrap { padding: 8px; }
+    .footer-add-action { position: sticky; left: 16px; }
     /* The complete sheet already scrolls in grid-wrap. A one-pixel inner scroll range can consume the first swipe. */
     .grid-wrap :global(revogr-viewport-scroll) { overflow-x: hidden; }
   }

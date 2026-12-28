@@ -23,6 +23,10 @@ async function fixtures(page: Page, base: string) {
       }
       return route.fulfill({ json: { available: true, plans: ["team_usd_monthly", "business_usd_annual"], seatLimit: 3 } });
     }
+    if (path.endsWith("/product-entitlement")) return route.fulfill({ json: {
+      ai: { ledger: "ok", consumableAllowance: 100 },
+      baseSource: { kind: "trial", planName: "Pro 试用", planNameEn: "Pro trial", planKey: "pro_trial_v1" },
+    } });
     if (path.endsWith("/billing")) return route.fulfill({ json: {
       subscription: { seats: 3, status: "active", planCode: "pro" }, transactions: [], canManageSubscription: true,
     } });
@@ -77,6 +81,16 @@ for (const lang of ["en", "zh"]) for (const width of [375, 768]) {
           const main = await page.locator(".app-main").boundingBox();
           expect(launcher!.y).toBeGreaterThanOrEqual(main!.y + main!.height);
         }
+        if (screen === "billing") {
+          for (const size of [360, 390]) {
+            await page.setViewportSize({ width: size, height: 800 });
+            const values = page.locator("section.summary > div > span + strong");
+            await expect(values).toHaveCount(2);
+            for (const value of await values.all()) {
+              expect(await value.evaluate(el => el.getBoundingClientRect().top >= el.previousElementSibling!.getBoundingClientRect().bottom)).toBe(true);
+            }
+          }
+        }
         if (screen === "home") {
           for (const button of await page.locator(".mobile-bar button").all()) {
             await button.tap();
@@ -109,6 +123,12 @@ for (const lang of ["en", "zh"]) for (const width of [375, 768]) {
           await page.locator(ready).scrollIntoViewIfNeeded();
           await expect(page.locator(ready)).toBeInViewport();
           await expect.poll(() => page.locator(ready).evaluate(el => el.parentElement!.clientWidth)).toBeGreaterThanOrEqual(40);
+          for (const size of [360, 390]) {
+            await page.setViewportSize({ width: size, height: 800 });
+            await grid.evaluate(el => { el.scrollTop = el.scrollHeight; el.scrollLeft = el.scrollWidth; });
+            await expect(page.locator(".footer-add-label")).toBeInViewport({ ratio: 1, timeout: 2000 });
+          }
+          await page.setViewportSize({ width, height: width === 375 ? 812 : 1024 });
           await page.locator('[data-editor-tool="fields"]').tap();
           await expect(page.locator(".tool-overlay")).toBeInViewport({ ratio: 1 });
           await layout(page, ".tool-overlay");

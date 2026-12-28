@@ -146,8 +146,9 @@ test("checks the live lease again when a preauthorized upgrade races a demotion 
 });
 
 function rosterTelemetryFixture(recordTrack?: ConstructorParameters<typeof PrivateMeetingSfu>[3],
-  startDaily?: ConstructorParameters<typeof PrivateMeetingSfu>[4]) {
-  let now = Date.now();
+  startDaily?: ConstructorParameters<typeof PrivateMeetingSfu>[4], wallClock?: () => number) {
+  let logicalNow = Date.now();
+  const now = wallClock ?? (() => logicalNow);
   const notices: string[] = [];
   const participants: ParticipantInfo[] = [];
   const service = new PrivateMeetingSfu(
@@ -161,11 +162,11 @@ function rosterTelemetryFixture(recordTrack?: ConstructorParameters<typeof Priva
       removeParticipant: async () => {},
       updateParticipant: async () => new ParticipantInfo(),
     },
-    () => now,
+    now,
     recordTrack,
     startDaily,
   );
-  const host = { workspace: "workspace1", subject: "roster-host", name: "主持人", workspaceAdmin: true, expiresAt: now + 300_000 };
+  const host = { workspace: "workspace1", subject: "roster-host", name: "主持人", workspaceAdmin: true, expiresAt: now() + 300_000 };
   const pass = "roster_meeting_pass:fixture";
   const guest = { ...host, subject: `roster:${pass}`, name: "名册成员", workspaceAdmin: false };
   const app = topologyFixture(service).onError(handleError);
@@ -178,9 +179,12 @@ function rosterTelemetryFixture(recordTrack?: ConstructorParameters<typeof Priva
       method: "POST", body, headers: { Authorization: signature, "Content-Type": "application/webhook+json" },
     });
   };
-  const body = (event: string, roomId: string, identity: string, sid: string, at = Math.floor(now / 1000) * 1000) =>
+  const body = (event: string, roomId: string, identity: string, sid: string, at = Math.floor(now() / 1000) * 1000) =>
     JSON.stringify({ event, room: { name: `ck-meeting-${roomId}` }, participant: { identity, sid }, createdAt: String(at / 1000) });
-  return { service, host, pass, guest, app, webhook, body, post, participants, notices, now: () => now, advance: () => { now += 1000; } };
+  return { service, host, pass, guest, app, webhook, body, post, participants, notices, now, advance: () => {
+    if (wallClock) throw new Error("manual advance requires a logical fixture clock");
+    logicalNow += 1000;
+  } };
 }
 
 test("普通大会只允许创建者主持，名册大会允许同工作区的现任管理员进入主持席", async () => {
@@ -518,7 +522,7 @@ test("日常录制开启与停止广播状态；初始采集失败公开中断�
   const { service, host, notices, participants, post } = rosterTelemetryFixture(async () => {
     if (fail) throw new Error("fixture: capture unavailable");
   }, async () => ({ append: async () => {}, close: async () => {}, canStop: async () => true,
-    stop: async () => {}, resume: () => {} }));
+    stop: async () => {}, resume: () => {} }), Date.now);
   try {
     const first = await service.create(host, 2);
     const present = { ...host, subject: "connected-member", workspaceAdmin: false };
@@ -539,6 +543,9 @@ test("日常录制开启与停止广播状态；初始采集失败公开中断�
     expect(await service.recordingState(host, second.id)).toMatchObject({ interrupted: true });
     expect(JSON.parse(notices.at(-1)!).recording).toBe("interrupted");
     await service.end(host, second.id);
+    // Two ordinary recording phases can span a wall-clock second. Keep the
+    // fixture on the same live clock rather than a pinned step clock.
+    await Bun.sleep(1000 - Date.now() % 1000 + 5);
     const formal = await service.startRoster(host, 2, undefined, { append: async () => {} });
     const before = await service.credentials(host, formal.id, true);
     expect(await service.authorizeSignal(before.token)).toBeDefined();

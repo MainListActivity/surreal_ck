@@ -1,7 +1,7 @@
 import { env } from "../env";
 import { createServerSurreal, closeSurrealBounded } from "./surreal-close";
 import {
-  checkWorkspaceFrontendReadiness, createFrontendReadinessReceipt, createWorkspaceFrontendReadinessSource,
+  checkWorkspaceFrontendReadiness, waitForWorkspaceFrontendReadiness, createFrontendReadinessReceipt, createWorkspaceFrontendReadinessSource,
 } from "./workspace-frontend-readiness";
 
 // The deployment scripts derive these values from the certified target tree
@@ -26,6 +26,7 @@ function parseArgs(args: string[]) {
   return { sha, deploymentId, minimum: Number(raw), privatePaused };
 }
 
+const readbackStartedAt = performance.now();
 const timeout = setTimeout(() => {
   console.error("frontend schema readback timed out");
   process.exit(2);
@@ -35,7 +36,12 @@ try {
   const args = parseArgs(process.argv.slice(2));
   await db.connect(env.SURREAL_URL, { authentication: { username: env.SURREAL_ROOT_USER, password: env.SURREAL_ROOT_PASS } });
   const source = createWorkspaceFrontendReadinessSource({ use: scope => db.use(scope), query: (sql, params) => db.query(sql, params).collect() }, env.SURREAL_NS);
-  const readiness = await checkWorkspaceFrontendReadiness(source, args.minimum, ["_system", env.CONTENT_DATABASE]);
+  const excluded = ["_system", env.CONTENT_DATABASE];
+  // The private on-host diagnostic remains a single immediate observation.
+  // The protected release path may wait for normal provisioning to complete.
+  const readiness = await (args.privatePaused
+    ? checkWorkspaceFrontendReadiness(source, args.minimum, excluded)
+    : waitForWorkspaceFrontendReadiness(source, args.minimum, excluded, { startedAt: readbackStartedAt }));
   if (args.privatePaused) {
     // Optional local operator view only. The protected deployment job never
     // requests it; public release output is the fixed aggregate receipt.
