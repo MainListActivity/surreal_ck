@@ -336,11 +336,15 @@ def scenario(exe, account, profile):
         print("Selected synthetic workspace", flush=True)
         stage = "invite"
         screen.click("连接团队会话")
+        time.sleep(3)
+        Screen().save("03-session")
         if args.role == "a":
             screen = wait("邀请此成员")
+            screen.save("03-members")
             screen.click("邀请此成员", "合成验证b")
         else:
             screen = wait("查看邀请详情", 360, True)
+            screen.save("03-invite")
             screen.click("查看邀请详情", "合成验证a")
             screen = wait("接受已选邀请", scroll=True)
             require(screen.find("合成验证a"), "unexpected invitation")
@@ -349,6 +353,7 @@ def scenario(exe, account, profile):
         outgoing = ("alpha" if args.role == "a" else "bravo") + args.nonce
         incoming = ("bravo" if args.role == "a" else "alpha") + args.nonce
         screen = wait(COMPOSE, 120, True)
+        screen.save("03-compose")
         screen.click(COMPOSE)
         gui.write(outgoing, interval=.07)
         wait(outgoing)
@@ -381,6 +386,13 @@ def scenario(exe, account, profile):
         screen = wait(LOGIN)
         require(not screen.find(incoming) and not screen.find("合成测试"), "stale session")
         screen.save("11-reopen")
+    except Exception:
+        if stage in ("workspace", "invite", "exchange", "pages", "logout") and proc.poll() is None:
+            try:
+                Screen().save("00-" + stage + "-stopped")
+            except Exception:
+                pass
+        raise
     finally:
         if proc.poll() is None:
             proc.terminate()

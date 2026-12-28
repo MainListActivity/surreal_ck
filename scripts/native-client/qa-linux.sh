@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 export PATH="$RUNNER_TEMP/qa/bin:$PATH"
-export DIGEST=cec417097413bdcc1fd15cbbecd07cc37bfc50b060cb893f77863224207e695e
+export DIGEST=0ac3edee1ec3fb5e1ea2ea326c211386800cd4c0a54600d633566c32ce8f50e1
 if [[ $# == 0 ]]; then
   private=$(mktemp -d)
   trap 'rm -rf "$private"' EXIT
