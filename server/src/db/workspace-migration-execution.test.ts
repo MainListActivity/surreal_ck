@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { buildWorkbookRecordActivity } from "@surreal-ck/shared/workbook-record-activity";
 import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
 
 describe("materializeWorkspaceMigrationSql", () => {
@@ -116,6 +117,40 @@ describe("materializeWorkspaceMigrationSql", () => {
     expect(sql).toContain("ON TABLE qa_materials");
     expect(sql).not.toContain("bad name");
     expect(sql).not.toContain("DROP TABLE user");
+  });
+
+  describe("119 workbook entity activity", () => {
+    const migration = { version: 119, name: "119-workbook-entity-lifecycle.surql", sql: "-- static marker" };
+    function fixture(bound: string[], events: Record<string, string | undefined>) {
+      const queries: string[] = [];
+      return { queries, db: { async query(sql: string) {
+        queries.push(sql);
+        if (sql === "SELECT VALUE table_name FROM sheet;") return [bound];
+        if (sql === "INFO FOR DB;") return [{ tables: Object.fromEntries(Object.keys(events).map(name => [name, `DEFINE TABLE ${name}`])) }];
+        const names = [...sql.matchAll(/INFO FOR TABLE ([a-z0-9_]+);/gu)].map(match => match[1]);
+        if (!names.length) throw new Error("unexpected metadata query");
+        return names.map(name => ({ events: events[name] === undefined ? {} : { record_activity: events[name] } }));
+      } } };
+    }
+    test("actual generated/bound tables are handled once, without creating dangling bindings or altering other definitions", async () => {
+      const { db, queries } = fixture(["ent_bound", "ent_bound", "qa_registered", "qa_missing", "invalid name", "creditor_roster"], {
+        ent_bound: undefined, ent_unbound: undefined, qa_registered: undefined,
+        mtg_arch_0123456789abcdef: undefined, qa_legacy: buildWorkbookRecordActivity("qa_legacy"),
+        nonbusiness: undefined, creditor_roster: undefined,
+      });
+      const sql = await materializeWorkspaceMigrationSql(db, migration);
+      expect(sql.startsWith("BEGIN TRANSACTION;\n-- static marker")).toBe(true);
+      expect(sql.endsWith("COMMIT TRANSACTION;")).toBe(true);
+      for (const name of ["ent_bound", "ent_unbound", "qa_registered", "mtg_arch_0123456789abcdef", "qa_legacy"]) expect(sql.match(new RegExp(`ON TABLE ${name}\\b`, "gu"))).toHaveLength(1);
+      for (const name of ["qa_missing", "invalid name", "nonbusiness", "creditor_roster"]) expect(sql).not.toContain(name);
+      expect(queries.every(query => query.startsWith("SELECT VALUE table_name FROM sheet") || query.startsWith("INFO FOR DB") || query.startsWith("INFO FOR TABLE"))).toBe(true);
+      expect(sql).not.toContain("ALTER TABLE");
+    });
+    test("an unclassified existing activity event stops before any DDL", async () => {
+      const { db, queries } = fixture(["ent_example"], { ent_example: 'DEFINE EVENT record_activity ON ent_example WHEN $event = "CREATE" THEN { RETURN NONE; }' });
+      await expect(materializeWorkspaceMigrationSql(db, migration)).rejects.toThrow("1 custom activity definitions");
+      expect(queries.every(query => !query.includes("DEFINE EVENT"))).toBe(true);
+    });
   });
 
   describe("entity member permissions (043)", () => {

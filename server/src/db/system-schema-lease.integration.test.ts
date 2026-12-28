@@ -703,7 +703,8 @@ independentTest("名册收尾 105/109 与续投快照 106/110、计票依据 108
       await writeFile(join(oldDir, name), await readFile(join(MIGRATIONS_DIR, name)));
     }
     expect((await ensureSystemSchema(next, { namespace, migrationsDir: oldDir })).toVersion).toBe(104);
-    const scripts = await loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL });
+    // This historical upgrade/rollback contract intentionally ends at 118.
+    const scripts = (await loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL })).filter(x => x.version <= 118);
     const oldScripts = scripts.filter(x => x.version <= 108);
     await next.query(`DEFINE DATABASE ws_small; DEFINE DATABASE ws_large;
       CREATE workspace:small SET db_name='ws_small',slug='small',name='Small fixture',owner_subject='fixture-small',status='active',quota_migration_state='cleanup_done';
@@ -859,7 +860,8 @@ independentTest("工作区118退休收据：旧数据、DDL后检查点前中断
   await first.query(`DEFINE DATABASE ${database};
     CREATE workspace:retirement SET db_name=$database,slug=$database,name='Synthetic migration fixture',
       owner_subject='fixture-owner',status='active',quota_migration_state='cleanup_done';`,{database}).collect();
-  const scripts=await loadTemplateScripts({oidcJwksUrl:env.OIDC_JWKS_URL});
+  // Preserve the exact 117→118 interrupted retirement-receipt scenario.
+  const scripts=(await loadTemplateScripts({oidcJwksUrl:env.OIDC_JWKS_URL})).filter(x=>x.version<=118);
   expect(scripts.at(-1)?.version).toBe(118);
   const baseline=await migrateAllWorkspaces(first,{namespace,loadScripts:async()=>scripts.filter(x=>x.version<=117)});
   expect(baseline.migrated.map(({toVersion})=>toVersion)).toEqual([117]);
