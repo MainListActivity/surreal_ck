@@ -1672,21 +1672,19 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
         let result: unknown = null;
         let changed = false;
         if (rpc.method === "version") result = "surrealdb-4.0.1";
-        else if (options.draftColumns && rpc.method === "create") {
-          const target = rpc.params?.[0];
-          const value = rpc.params?.[1];
-          if (!(target instanceof RecordId) || !String(target).startsWith("ent_fixture_lifecycle:") || !value || typeof value !== "object") {
-            throw new Error("Unexpected create in the isolated workbook model");
-          }
-          createRequests++;
-          const record = { ...(value as Record<string, unknown>), id: target };
-          createdRows.push(record);
-          result = [record];
-        }
         else if (rpc.method === "live" || rpc.method === "attach") result = new Uuid(randomUUID());
         else if (rpc.method === "query" || rpc.method === "query_stream") {
           let rows: unknown = [];
-          if (/^\s*LIVE SELECT/iu.test(sql)) {
+          if (options.draftColumns && /^\s*CREATE\s+(?:ONLY\s+)?[^;]+\s+CONTENT\s+/iu.test(sql)) {
+            const target = Object.values(bindings).find(value => value instanceof RecordId && value.table.name === "ent_fixture_lifecycle") as RecordId | undefined;
+            const value = Object.values(bindings).find((value): value is Record<string, unknown> =>
+              !!value && typeof value === "object" && "name" in value && "note" in value && "final" in value);
+            if (!target || !value) throw new Error("Isolated row create query shape was not recognized");
+            createRequests++;
+            const record = { id: target, name: value.name, note: value.note, final: value.final };
+            createdRows.push(record);
+            rows = /CREATE\s+ONLY/iu.test(sql) ? record : [record];
+          } else if (/^\s*LIVE SELECT/iu.test(sql)) {
             const liveId = new Uuid(randomUUID());
             const values = Object.values(bindings);
             if (values.some(value => String(value) === "workbook") && values.some(value => String(value) === String(workbook))) {
@@ -1734,7 +1732,10 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
           } else if (cellConfirmation && /^SELECT \* FROM \$records/iu.test(sql)) {
             readbacks++;
             await acknowledgeReadback.promise;
-            rows = modelRows().slice(0, 1);
+            rows = options.draftColumns ? modelRows().filter(item => {
+              const requested = Array.isArray(bindings.records) ? bindings.records : [];
+              return requested.some(value => value instanceof RecordId && value.equals(item.id));
+            }) : modelRows().slice(0, 1);
           } else if (/SELECT \* FROM type::table/iu.test(sql)) rows = modelRows();
           const statements = sql.split(";").filter(statement => statement.trim());
           if (rpc.method === "query_stream") {
@@ -1972,6 +1973,7 @@ test.describe("workspace release continuity witnesses", () => {
     if (data.result !== "PASS") {
       await test.info().attach(name + "-" + lang, { body: await page.screenshot({ timeout: 5000 }), contentType: "image/png" });
     }
+    expect(data.result, name + " (" + lang + ")").toBe("PASS");
   }
 
   async function enter(page: Page, context: BrowserContext, language: "zh" | "en", fixture: ReturnType<typeof workbookLifecycleFixture>) {
@@ -2035,14 +2037,16 @@ test.describe("workspace release continuity witnesses", () => {
           const cancel = update.notice ? await chooseReleaseRefresh(page, false) : [];
           const kept = { value: await inputValue(input), focused: await focused(input), reloads: release.documents.length - documentCount, edits: fixture.editRequests, sha: await currentSha(page) };
           const accept = update.notice ? await chooseReleaseRefresh(page, true) : [];
-          let recovered = false, completed = false, reloadReadback = false;
+          let recoveryItem = false, recovered = false, completed = false, reloadReadback = false;
           let newDocumentCount = 0;
           const sha = await currentSha(page);
           if (sha === NEW_RELEASE && await visible(page.locator(".doc-topbar"), 10000)) {
             const draft = page.locator(".draft-restore-item").filter({ hasText: value });
-            if (await visible(draft)) {
+            recoveryItem = await visible(draft, 12000);
+            if (recoveryItem) {
               await draft.locator(".draft-refill").click();
-              recovered = await inputValue(activeInput(page)) === value;
+              try { await expect(activeInput(page)).toHaveValue(value, { timeout: 12000 }); recovered = true; }
+              catch { /* record the actual separate refill result */ }
               if (recovered) {
                 await activeInput(page).press("Enter");
                 await expect.poll(() => fixture.readbacks, { timeout: 10000 }).toBe(1);
@@ -2060,8 +2064,8 @@ test.describe("workspace release continuity witnesses", () => {
           }
           const pass = update.notice?.includes(expectedNotice) && update.naturalCheck && before.value === value && before.reloads === 0 && before.edits === 0 &&
             kept.value === value && kept.focused && kept.reloads === 0 && kept.edits === 0 && cancel.some(d => d.text.includes(expectedConfirm)) &&
-            sha === NEW_RELEASE && recovered && completed && reloadReadback && newDocumentCount === 1 && release.assetFailures.length === 0;
-          await sample(page, "ordinary cell", lang, { result: pass ? "PASS" : "FAIL", offline, net, update, before, cancel, kept, accept, sha, recovered, completed, reloadReadback, newDocumentCount, finalEdits: fixture.editRequests, finalRow: fixture.rowValue, documents: release.documents, assetFailures: release.assetFailures });
+            sha === NEW_RELEASE && recovered && completed && reloadReadback && newDocumentCount === 1 && !release.assetFailures.some(failure => failure.phase === "retained" && failure.oldOnly);
+          await sample(page, "ordinary cell", lang, { result: pass ? "PASS" : "FAIL", offline, net, update, before, cancel, kept, accept, sha, recoveryItem, recovered, completed, reloadReadback, newDocumentCount, finalEdits: fixture.editRequests, finalRow: fixture.rowValue, documents: release.documents, assetFailures: release.assetFailures });
         } finally {
           fixture.releaseReadback();
           await context.setOffline(false);
@@ -2074,6 +2078,7 @@ test.describe("workspace release continuity witnesses", () => {
       const fixture = workbookLifecycleFixture(confirmation);
       try {
         const release = await enter(page, context, lang, fixture);
+        await page.clock.fastForward(295000);
         await ordinaryCell(page).dblclick();
         const value = "Synthetic release pending receipt";
         await activeInput(page).fill(value);
@@ -2083,7 +2088,9 @@ test.describe("workspace release continuity witnesses", () => {
         const before = await sync.innerText();
         const documentCount = release.documents.length;
         release.publish();
-        const update = await detectPublishedRelease(page, release);
+        const update = await detectPublishedRelease(page, release, 6000);
+        const stillBusy = await page.locator(".doc-topbar").getAttribute("data-refresh-busy") === "true";
+        expect(stillBusy, "The measured response must still be in flight").toBe(true);
         const dialogs = update.notice ? await chooseReleaseRefresh(page, false) : [];
         const during = { sync: await sync.innerText(), documents: release.documents.length - documentCount, sha: await currentSha(page), edits: fixture.editRequests, reads: fixture.readbacks };
         fixture.releaseReadback();
@@ -2166,12 +2173,21 @@ test.describe("workspace release continuity witnesses", () => {
         await page.getByRole("button", { name: fillForm, exact: true }).click();
         const fields = page.locator(".form-body input[type=text], .form-body textarea");
         await expect(fields).toHaveCount(3);
+        // Establish a real ordinary create with this same fixture before
+        // classifying cross-version behavior.
+        await fields.nth(0).fill("Synthetic baseline name");
+        await fields.nth(1).fill("Synthetic baseline note");
+        await fields.nth(2).fill("Synthetic baseline final");
+        await page.getByRole("button", { name: lang === "zh" ? "提交记录" : "Submit record", exact: true }).click();
+        await expect.poll(() => fixture.createRequests, { timeout: 10000 }).toBe(1);
+        await expect.poll(() => fixture.modelRows.length).toBe(2);
+        await expect(fields.nth(0)).toHaveValue("");
         const name = "Synthetic release form name", note = "Synthetic release form note", final = "Synthetic release form final";
         await fields.nth(0).fill(name);
         await fields.nth(1).fill(note);
         await expect(fields.nth(0)).toHaveValue(name);
         await expect(fields.nth(1)).toHaveValue(note);
-        expect(fixture.createRequests).toBe(0);
+        expect(fixture.createRequests).toBe(1);
         const initialDocuments = release.documents.length;
         release.publish();
         const update = await detectPublishedRelease(page, release);
@@ -2192,12 +2208,12 @@ test.describe("workspace release continuity witnesses", () => {
           if (restored) {
             await fields.nth(2).fill(final);
             await page.getByRole("button", { name: lang === "zh" ? "提交记录" : "Submit record", exact: true }).click();
-            await expect.poll(() => fixture.createRequests, { timeout: 10000 }).toBe(1);
-            completed = fixture.modelRows.length === 2 && fixture.modelRows.some(row => row.name === name && "note" in row && row.note === note && "final" in row && row.final === final);
+            await expect.poll(() => fixture.createRequests, { timeout: 10000 }).toBe(2);
+            completed = fixture.modelRows.length === 3 && fixture.modelRows.some(row => row.name === name && "note" in row && row.note === note && "final" in row && row.final === final);
           }
         }
-        const pass = update.naturalCheck && update.notice?.includes(expectedNotice) && kept.first === name && kept.second === note && kept.focused && kept.creates === 0 && kept.documents === 0 &&
-          sha === NEW_RELEASE && restored && completed && fixture.createRequests === 1;
+        const pass = update.naturalCheck && update.notice?.includes(expectedNotice) && kept.first === name && kept.second === note && kept.focused && kept.creates === 1 && kept.documents === 0 &&
+          sha === NEW_RELEASE && restored && completed && fixture.createRequests === 2;
         await sample(page, "new record form", lang, { result: pass ? "PASS" : "FAIL", update, cancel, kept, accept, sha, recoveryText, restored, completed, creates: fixture.createRequests, finalRows: fixture.modelRows.length, documents: release.documents });
       } finally { fixture.releaseReadback(); }
     });
@@ -2246,31 +2262,37 @@ test.describe("workspace release continuity witnesses", () => {
     });
 
     test(`release witness: expired previous static files ${lang}`, async ({ page, context }) => {
-      const fixture = workbookLifecycleFixture("confirmed");
+      const fixture = workbookLifecycleFixture("confirmed", { draftColumns: true });
       try {
         const release = await enter(page, context, lang, fixture);
         const value = "Synthetic old release draft";
-        await ordinaryCell(page).dblclick();
+        await page.getByRole("button", { name: lang === "zh" ? "添加新记录" : "Add new record", exact: true }).click();
+        const cell = page.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="0"]:not(.disabled)');
+        await cell.dblclick();
         await activeInput(page).fill(value);
-        await expect(activeInput(page)).toHaveValue(value);
+        await activeInput(page).press("Enter");
+        await expect(cell).toContainText(value);
+        expect(fixture.createRequests).toBe(0);
+        expect(release.assetRequests.some(request => /DataCheckDialog-/u.test(request.file))).toBe(false);
         const initialDocuments = release.documents.length;
         release.publish({ keepOldAssets: false });
-        const update = await detectPublishedRelease(page, release);
-        const afterDetection = { value: await inputValue(activeInput(page)), docs: release.documents.length - initialDocuments, sha: await currentSha(page), actual404: release.assetFailures.length };
-        const cancel = update.notice ? await chooseReleaseRefresh(page, false) : [];
-        const afterCancel = { value: await inputValue(activeInput(page)), docs: release.documents.length - initialDocuments };
-        const accept = update.notice ? await chooseReleaseRefresh(page, true) : [];
-        const sha = await currentSha(page);
-        let recovered = false;
-        if (sha === NEW_RELEASE && await visible(page.locator(".doc-topbar"), 10000)) {
-          recovered = await visible(page.locator(".draft-restore-item").filter({ hasText: value }));
-        }
+        // Click the real lazy-loaded editor action while the unfinished new
+        // row remains visible; do not inject a marker or preload failure.
+        await page.getByRole("button", { name: lang === "zh" ? "数据体检" : "Data check", exact: true }).click();
         const fallback = lang === "zh" ? "页面资源加载失败，请刷新重试" : "Page resources failed to load. Refresh to retry.";
-        const encountered = afterDetection.actual404 > 0;
-        const pass = encountered && update.notice?.includes(fallback) && afterDetection.value === value && afterDetection.docs === 0 &&
-          afterCancel.value === value && afterCancel.docs === 0 && sha === NEW_RELEASE && recovered && fixture.editRequests === 0 &&
+        await expect.poll(() => release.assetFailures.some(f => f.phase === "expired" && f.oldOnly), { timeout: 10000 }).toBe(true);
+        const notice = page.locator(".runtime-update");
+        await expect(notice).toContainText(fallback);
+        const afterDetection = { value: await visible(cell) ? await cell.innerText() : null, docs: release.documents.length - initialDocuments, sha: await currentSha(page), actual404: release.assetFailures.filter(f => f.phase === "expired" && f.oldOnly).length };
+        const cancel = await chooseReleaseRefresh(page, false);
+        const afterCancel = { value: await visible(cell) ? await cell.innerText() : null, docs: release.documents.length - initialDocuments };
+        const accept = await chooseReleaseRefresh(page, true);
+        const sha = await currentSha(page);
+        const recovered = sha === NEW_RELEASE && await visible(cell, 12000) && (await cell.innerText()).includes(value);
+        const pass = afterDetection.actual404 > 0 && afterDetection.value?.includes(value) && afterDetection.docs === 0 &&
+          afterCancel.value?.includes(value) && afterCancel.docs === 0 && sha === NEW_RELEASE && recovered && fixture.createRequests === 0 &&
           release.documents.filter(d => d.sha === NEW_RELEASE).length === 1;
-        await sample(page, "expired previous static files", lang, { result: !encountered ? "UNVERIFIED" : pass ? "PASS" : "FAIL", update, afterDetection, cancel, afterCancel, accept, sha, recovered, documents: release.documents, assetFailures: release.assetFailures, writes: fixture.editRequests });
+        await sample(page, "expired previous static files", lang, { result: pass ? "PASS" : "FAIL", afterDetection, cancel, afterCancel, accept, sha, recovered, documents: release.documents, assetFailures: release.assetFailures, creates: fixture.createRequests });
       } finally { fixture.releaseReadback(); }
     });
   }

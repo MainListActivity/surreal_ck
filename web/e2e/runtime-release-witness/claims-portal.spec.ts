@@ -57,9 +57,8 @@ async function records(page: Page): Promise<Records> {
   return response.json();
 }
 
-// First-pass observational release witness. A product discrepancy is recorded
-// as such, not made a setup failure that would prevent other browser suites
-// from running. The subsequent regression commit will enforce the findings.
+// The first run retained each observation. These same real two-build
+// scenarios now enforce the reviewed regression expectations.
 type FilingReleaseVerdict = "PASS" | "FAIL" | "UNVERIFIED" | "INVALID";
 
 test.describe("ordinary filing release witness", () => {
@@ -152,6 +151,8 @@ test.describe("ordinary filing release witness", () => {
         try {
           expect(baseURL).toBe("http://127.0.0.1:18763");
           expect(releases).toBeDefined();
+          // A release notice must not cover filing actions on a narrow screen.
+          await page.setViewportSize({ width: 360, height: 800 });
           await context.addCookies([{ name: "mp_lang", value: locale, url: baseURL! }]);
           release = await releases!.install(page);
           await page.clock.install();
@@ -267,11 +268,30 @@ test.describe("ordinary filing release witness", () => {
           const update = await detectPublishedRelease(page, release);
           const expectedNotice = locale === "zh" ? /有新版本/u : /A new version/u;
           const noticeOk = update.naturalCheck && !!update.notice && expectedNotice.test(update.notice);
+          if (update.notice) await page.locator(".runtime-update").scrollIntoViewIfNeeded().catch(() => {});
           evidence("natural-version-notice", noticeOk ? "PASS" : "FAIL", {
             naturalCheck: update.naturalCheck, naturalReads: update.naturalReads.length,
             newVersionReads: update.naturalReads.filter(r => r.sha === NEW_RELEASE).length,
             notice: clean(update.notice), screenshot: await screenshot("release-notice"),
           });
+          if (update.notice) {
+            const notice = page.locator(".runtime-update");
+            await save.scrollIntoViewIfNeeded();
+            const geometry = await notice.evaluate(el => ({
+              position: getComputedStyle(el).position,
+              scrollWidth: document.documentElement.scrollWidth,
+              viewport: innerWidth,
+            }));
+            const bar = await notice.boundingBox();
+            const action = await save.boundingBox();
+            const overlaps = Boolean(bar && action
+              && bar.x < action.x + action.width && action.x < bar.x + bar.width
+              && bar.y < action.y + action.height && action.y < bar.y + bar.height);
+            const fits = geometry.viewport === 360 && geometry.scrollWidth <= geometry.viewport && geometry.position === "static" && !overlaps;
+            evidence("narrow-without-obstruction", fits ? "PASS" : "FAIL", {
+              ...geometry, overlaps, screenshot: await screenshot("narrow-layout"),
+            });
+          } else evidence("narrow-without-obstruction", "UNVERIFIED", { reason: "No natural version notice" });
           const during = await formValues();
           const stayed = release.documents.length === initialDocuments && await sha() === OLD_RELEASE && full(during);
           evidence("no-forced-refresh", stayed ? "PASS" : "FAIL", {
@@ -283,23 +303,43 @@ test.describe("ordinary filing release witness", () => {
             stage = "pending-write";
             const busy = (await page.locator("main.portal").getAttribute("data-refresh-busy").catch(() => null)) === "true";
             const pending = await records(page);
+            // The empty list intentionally has a muted placeholder; it is
+            // not a confirmed attachment. Check real items and the live
+            // ordinary upload state, not the count of placeholder elements.
+            const uploadProgress = page.getByRole("status").filter({ hasText: locale === "zh" ? "正在上传，请保留此页。" : "Uploading. Keep this page open." });
+            const uploading = scenario === "pending-upload" && await uploadProgress.isVisible();
+            const actualAttachmentItems = await page.locator(".attachments li:not(.muted)").count();
             const noPrematureSuccess = scenario === "pending-save"
               ? await saved.count() === 0 && pending.submissions[0]?.principal === baseline.submissions[0]?.principal
-              : pending.attachments.length === 0 && await page.locator(".attachments li").count() === 0;
+              : pending.attachments.length === 0 && actualAttachmentItems === 0 && uploading
+                && await page.locator(".attachments li").filter({ hasText: "synthetic-release-attachment.csv" }).count() === 0;
             const noPremature = busy && noPrematureSuccess && writes === 1;
             evidence("pending-write-not-success", noPremature ? "PASS" : "FAIL", {
               busy, requests: writes, submissions: pending.submissions.length, attachments: pending.attachments.length,
+              actualAttachmentItems, uploadProgress: uploading ? clean(await uploadProgress.innerText()) : null,
               savedNotice: await saved.count() > 0, screenshot: await screenshot("pending"),
             });
             if (update.notice) {
               const documents = release.documents.length;
-              const action = await chosen(false);
-              const dialogues = action.dialogs;
-              const blocked = action.clicked && dialogues.some(d => d.type === "alert")
-                && !dialogues.some(d => d.type === "confirm" || d.type === "beforeunload")
+              const control = page.locator(".runtime-update button");
+              await control.scrollIntoViewIfNeeded();
+              const disabled = await control.isDisabled();
+              const bbox = await control.boundingBox();
+              const warning = await page.locator(".runtime-update").getByText(
+                locale === "zh" ? "请等待当前保存或上传结束后再刷新。" : "Wait for any current saving or uploading to finish before refreshing.",
+                { exact: true },
+              ).isVisible();
+              const dialogs: string[] = [];
+              const listener = async (dialog: import("@playwright/test").Dialog) => { dialogs.push(dialog.type()); await dialog.dismiss(); };
+              page.on("dialog", listener);
+              // Real pointer click on the visible native disabled control;
+              // no force activation or fabricated DOM event.
+              try { if (bbox) await page.mouse.click(bbox.x + bbox.width / 2, bbox.y + bbox.height / 2); }
+              finally { page.off("dialog", listener); }
+              const blocked = disabled && warning && Boolean(bbox) && dialogs.length === 0
                 && release.documents.length === documents && await sha() === OLD_RELEASE;
               evidence("refresh-blocked-during-write", blocked ? "PASS" : "FAIL", {
-                dialogs: dialogues.map(d => ({ type: d.type, text: clean(d.text) })),
+                disabled, warning, clicked: Boolean(bbox), dialogs,
                 navigationCount: release.documents.length - documents, screenshot: await screenshot("pending-notice"),
               });
             } else evidence("refresh-blocked-during-write", "UNVERIFIED", { reason: "No natural version notice" });
@@ -311,7 +351,7 @@ test.describe("ordinary filing release witness", () => {
             const actual = scenario === "pending-save" ? rowMatches(confirmed) : confirmed.attachments.length === 1
               && confirmed.attachments[0]?.file_name === "synthetic-release-attachment.csv";
             const completion = scenario === "pending-save" ? saved
-              : page.locator(".attachments li").filter({ hasText: "synthetic-release-attachment.csv" });
+              : page.locator(".attachments li:not(.muted)").filter({ hasText: "synthetic-release-attachment.csv" });
             let uiConfirmed = false;
             try { await completion.first().waitFor({ state: "visible", timeout: 8_000 }); uiConfirmed = true; } catch { /* observe missing confirmation */ }
             evidence("ordinary-write-completion", status === 200 && actual && uiConfirmed && writes === 1 ? "PASS" : "FAIL", {
@@ -324,9 +364,16 @@ test.describe("ordinary filing release witness", () => {
             const documents = release.documents.length;
             const action = await chosen(false);
             const retained = await formValues();
+            const afterCancel = await records(page);
+            const unchanged = afterCancel.submissions.length === baseline.submissions.length
+              && afterCancel.submissions[0]?.id === baseline.submissions[0]?.id
+              && afterCancel.submissions[0]?.status === baseline.submissions[0]?.status
+              && afterCancel.submissions[0]?.principal === baseline.submissions[0]?.principal
+              && afterCancel.submissions[0]?.statement === baseline.submissions[0]?.statement
+              && afterCancel.attachments.length === baseline.attachments.length;
             evidence("cancel-refresh", action.clicked && action.dialogs.some(d => d.type === "confirm")
-              && release.documents.length === documents && full(retained) && await sha() === OLD_RELEASE ? "PASS" : "FAIL", {
-              dialogs: action.dialogs.map(d => ({ type: d.type, text: clean(d.text) })), fields: retained,
+              && release.documents.length === documents && full(retained) && unchanged && await sha() === OLD_RELEASE ? "PASS" : "FAIL", {
+              dialogs: action.dialogs.map(d => ({ type: d.type, text: clean(d.text) })), fields: retained, unchanged,
               navigationCount: release.documents.length - documents, screenshot: await screenshot("cancel"),
             });
           } else {
@@ -400,7 +447,8 @@ test.describe("ordinary filing release witness", () => {
           const after = await records(page);
           const restored = await formValues();
           const persisted = scenario === "pending-save" ? rowMatches(after)
-            : scenario === "pending-upload" ? after.attachments.length === 1 && after.attachments[0]?.file_name === "synthetic-release-attachment.csv"
+            : scenario === "pending-upload" ? after.submissions.length === 1 && after.submissions[0]?.status === "draft"
+              && after.attachments.length === 1 && after.attachments[0]?.file_name === "synthetic-release-attachment.csv"
             : after.submissions.length === baseline.submissions.length
               && after.submissions[0]?.principal === baseline.submissions[0]?.principal
               && after.submissions[0]?.statement === baseline.submissions[0]?.statement;
@@ -434,8 +482,21 @@ test.describe("ordinary filing release witness", () => {
           if (inFlightPath) await page.unroute(inFlightPath).catch(() => {});
           await testInfo.attach("filing-release-observations", { body: JSON.stringify({ locale, scenario, rows }), contentType: "application/json" });
         }
-        expect(rows.length).toBeGreaterThan(0);
-        expect(rows.filter(row => row.verdict === "INVALID")).toHaveLength(0);
+        const required = [
+          "natural-version-notice", "narrow-without-obstruction", "no-forced-refresh", "new-version-content-readback",
+          ...(scenario === "offline-draft" ? ["offline-retains-input"] : []),
+          ...(scenario === "verification-refresh"
+            ? ["ordinary-old-page-refill-before-release", "dedicated-refresh-entry", "cancel-refresh", "dedicated-refresh-cancel", "approved-dedicated-refresh"]
+            : ["approved-banner-refresh"]),
+          ...(scenario === "draft" || scenario === "offline-draft" ? ["cancel-refresh"] : []),
+          ...(scenario === "pending-save" || scenario === "pending-upload"
+            ? ["pending-write-not-success", "refresh-blocked-during-write", "ordinary-write-completion"] : []),
+          ...(scenario !== "pending-save" ? ["normal-resumed-draft-save"] : []),
+        ];
+        // No expected-failure convention, missing check, or unreadable
+        // fixture result can pass the formal regression.
+        expect(rows.filter(row => row.verdict !== "PASS")).toHaveLength(0);
+        expect(required.every(check => rows.some(row => row.check === check && row.verdict === "PASS"))).toBe(true);
       });
     }
   }

@@ -85,7 +85,9 @@ export async function buildRuntimeReleases(origin: string, kind: "workspace" | "
         let offline = false;
         const runtimeReads: Array<{ sha: string | null; at: string }> = [];
         const documents: Array<{ sha: string; at: string }> = [];
-        const assetFailures: Array<{ at: string; status: number }> = [];
+        const assetFailures: Array<{ at: string; status: number; file: string; phase: "old" | "retained" | "expired"; oldOnly: boolean }> = [];
+        const assetRequests: Array<{ at: string; file: string; phase: "old" | "retained" | "expired"; status: number }> = [];
+        const phase = () => active === old ? "old" as const : active === retained ? "retained" as const : "expired" as const;
         const releaseSha = () => active === old ? OLD_RELEASE : NEW_RELEASE;
         await page.route(origin + "/**", async route => {
           if (route.request().method() !== "GET") return route.fallback();
@@ -105,9 +107,15 @@ export async function buildRuntimeReleases(origin: string, kind: "workspace" | "
           if (runtime) runtimeReads.push({ sha: releaseSha(), at: new Date().toISOString() });
           if (document) documents.push({ sha: releaseSha(), at: new Date().toISOString() });
           if (!existsSync(path) || !statSync(path).isFile()) {
-            assetFailures.push({ at: new Date().toISOString(), status: 404 });
+            if (asset) {
+              const file = relative.split("/").at(-1)!;
+              const oldOnly = existsSync(join(old, relative)) && !existsSync(join(next, relative));
+              assetFailures.push({ at: new Date().toISOString(), status: 404, file, phase: phase(), oldOnly });
+              assetRequests.push({ at: new Date().toISOString(), status: 404, file, phase: phase() });
+            }
             return route.fulfill({ status: 404, headers: { "cache-control": "no-store" }, contentType: "text/plain", body: "Not found" });
           }
+          if (asset) assetRequests.push({ at: new Date().toISOString(), status: 200, file: relative.split("/").at(-1)!, phase: phase() });
           return route.fulfill({ status: 200, contentType: mime[extname(path)] ?? "application/octet-stream", headers: {
             "cache-control": asset ? "public, max-age=31536000, immutable" : "no-store",
           }, body: readFileSync(path) });
@@ -115,7 +123,7 @@ export async function buildRuntimeReleases(origin: string, kind: "workspace" | "
         return {
           publish(options: { keepOldAssets?: boolean } = {}) { active = options.keepOldAssets === false ? next : retained; },
           setOffline(value: boolean) { offline = value; },
-          runtimeReads, documents, assetFailures,
+          runtimeReads, documents, assetFailures, assetRequests,
         };
       },
       cleanup() { rmSync(scratch, { recursive: true, force: true }); },
@@ -129,11 +137,11 @@ export async function buildRuntimeReleases(origin: string, kind: "workspace" | "
 export type RuntimeReleases = Awaited<ReturnType<typeof buildRuntimeReleases>>;
 export type RuntimeReleasePage = Awaited<ReturnType<RuntimeReleases["install"]>>;
 
-export async function detectPublishedRelease(page: Page, release: RuntimeReleasePage) {
+export async function detectPublishedRelease(page: Page, release: RuntimeReleasePage, advanceMs = 301_000) {
   // Advance the already installed Chromium clock by the normal five-minute
   // polling interval. The actual app performs the check, if it has one.
   // No notification event or dirty marker is injected.
-  await page.clock.fastForward(301_000);
+  await page.clock.fastForward(advanceMs);
   let naturalCheck = false;
   try {
     await expect.poll(() => release.runtimeReads.some(read => read.sha === NEW_RELEASE), { timeout: 5000 }).toBe(true);
