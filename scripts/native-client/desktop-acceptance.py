@@ -465,6 +465,9 @@ def authenticate(pw, profile, account):
     require(returned.value.response() is not None, "loopback not delivered")
     if not page.is_closed():
         page.close()
+    if os.getenv("MEETING_PAIR")=="yes":
+        global qa_session
+        qa_session=context.storage_state()
     browser.close()
 
 
@@ -601,6 +604,41 @@ def scenario(exe, account, profile):
             check_workspace(screen)
         screen.save("03-workspace")
         print("Selected synthetic workspace", flush=True)
+        if os.getenv("MEETING_PAIR")=="yes":
+            import pathlib
+            rail=rail_positions(screen)
+            require("会议" in rail,"meeting tab")
+            gui.click(*rail["会议"])
+            screen=wait("打开工作区会议",40)
+            screen.save("04-meeting-entry")
+            screen.click("打开工作区会议")
+            link=pathlib.Path.home()/"meeting-url"
+            for _ in range(20):
+                if link.exists(): break
+                time.sleep(.5)
+            url=link.read_text().strip()
+            require(url=="https://l.maplayer.top/w/jiji-real-1228i-a/meeting","workspace meeting route")
+            print("Verified system browser handoff for selected workspace",args.role,flush=True)
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(channel="chrome", headless=False, args=["--no-first-run"])
+                ctx=browser.new_context(locale="zh-CN",storage_state=qa_session)
+                page=ctx.new_page()
+                page.goto(url,wait_until="domcontentloaded",timeout=90000)
+                for _ in range(90):
+                    if page.url==url and page.get_by_test_id("meeting-code-input").is_visible(): break
+                    if urlsplit(page.url).netloc=="l.maplayer.top":
+                        login=page.get_by_role("button",name="登录",exact=True)
+                        if login.count()==1 and login.is_visible():
+                            login.click()
+                    page.wait_for_timeout(1000)
+                else:
+                    print("No meeting input",urlsplit(page.url).hostname,flush=True)
+                    raise RuntimeError("web meeting unavailable")
+                require(page.get_by_test_id("meeting-join").is_visible(),"join control")
+                page.screenshot(path=str(args.evidence/"05-web-meeting.png"))
+                print("Web meeting room code input and join control visible",args.role,flush=True)
+                browser.close()
+            return
         if os.getenv("ONLY_LOGOUT")=="1":
             rail=rail_positions(screen)
         else:
