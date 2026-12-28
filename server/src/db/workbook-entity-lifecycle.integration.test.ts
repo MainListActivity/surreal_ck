@@ -3,6 +3,8 @@ import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { AuthenticationError, ConnectionUnavailableError, NotAllowedError, QueryError, RecordId, ServerError, Surreal, isRetryableConflict } from "surrealdb";
 import { loadTemplateScripts, type WorkspaceTemplateScript } from "@surreal-ck/shared/workspace-template";
 import { ENTITY_TABLE_MEMBER_PERMISSIONS, buildEntityTableMemberPermissions } from "@surreal-ck/shared/entity-table-permissions";
+import { decideOfficeDdl, type DdlConnection, type DdlTransactionWriter } from "@surreal-ck/shared/office-ddl-execution";
+import { officeDdlFingerprint, type OfficeDdlChange } from "@surreal-ck/shared/office-ddl";
 import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
 import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
 import { countWorkbookLifecyclePreflight } from "../../../scripts/qa/workbook-lifecycle-preflight";
@@ -194,6 +196,25 @@ const restore = (name: string, revision = 2) => `UPDATE workbook:${name} SET lif
   deleted_at = NONE, deleted_by = NONE, trash_expires_at = NONE,
   trash_operation_id = 'fixture-restore-${revision}', trash_fingerprint = 'fixture-restore-${revision}';`;
 
+function ddlConnection(db: Surreal): DdlConnection {
+  const firstRows = <T>(value: unknown[]): T[] => {
+    const first = value[0]; return Array.isArray(first) ? first as T[] : first == null ? [] : [first as T];
+  };
+  return {
+    async query<T>(sql: string, params?: Record<string, unknown>) { return firstRows<T>(await db.query(sql, params).collect()); },
+    async transaction<T>(run: (tx: DdlTransactionWriter) => Promise<T>): Promise<T> {
+      const tx = await db.beginTransaction();
+      try {
+        const result = await run({ async query<R>(sql: string, params?: Record<string, unknown>) {
+          return firstRows<R>(await tx.query(sql, params).collect());
+        } });
+        await tx.commit();
+        return result;
+      } catch (cause) { await tx.cancel().catch(() => undefined); throw cause; }
+    },
+  };
+}
+
 localTest("119 resumes and replays over existing workbooks, preserving row history and classifying ordinary writes", async () => {
   const f = await fixture();
   try {
@@ -335,8 +356,33 @@ localTest("119 resumes and replays over existing workbooks, preserving row histo
     expect(await f.query("SELECT verb, actor FROM activity_event WHERE target = ent_old_archive:existing AND verb = 'record.update';"))
       .toEqual([[{ verb: "record.update", actor: new RecordId("user", "member") }]]);
 
-    // Client-generated structure changes remain on their existing definition in
-    // the database-only release; the separate client release owns those tests.
+    // Normal approved structure changes, using an inert synthetic intent from
+    // an existing legitimate task author. No employee authentication is used.
+    await f.query(`CREATE user:analyst CONTENT { subject: 'fixture-analyst', email: 'analyst@example.test', kind: 'virtual', is_admin: false, virtual_profile: { role_key: 'data-analyst', status: 'active' } };`);
+    const ddl = ddlConnection(owner);
+    let intentNum = 0;
+    async function proposal(change: OfficeDdlChange) {
+      const suffix = `fixture_${++intentNum}`;
+      const intent = `office_ddl_intent:${suffix}`;
+      const task = `office_task:${suffix}`;
+      await f.query(`CREATE ${task} CONTENT { goal: 'Ordinary proposal', assigner: user:owner, assignee: user:analyst };`);
+      const fingerprint = await officeDdlFingerprint(task, "user:analyst", change);
+      await f.query(`CREATE ${intent} CONTENT { author: user:analyst, task: ${task}, op: $op, spec: $change, rationale: 'Normal change', impact: 'No existing field rewrite', fingerprint: $fingerprint };`, { op: change.op, change, fingerprint });
+      return decideOfficeDdl(ddl, intent, "approve");
+    }
+    expect((await proposal({ op: "define_table", table: "ent_office_fixture" })).status).toBe("succeeded");
+    expect((await proposal({ op: "define_field", table: "ent_office_fixture", field: "title", type: "string" })).status).toBe("succeeded");
+    await act(owner, "CREATE sheet:office SET workbook = workbook:current, label = 'Office table', table_name = 'ent_office_fixture'; CREATE ent_office_fixture:normal SET title = 'ordinary';");
+    expect(await f.query("SELECT VALUE verb FROM activity_event WHERE target = ent_office_fixture:normal;")).toEqual([["record.create"]]);
+    await act(owner, archive("current", 3));
+    const rejected = await proposal({ op: "define_field", table: "ent_office_fixture", field: "detail", type: "string" });
+    expect(rejected.status).toBe("failed");
+    expect(rejected.result).toMatchObject({ code: "workbook-write-archived" });
+    const [archivedInfo] = await f.query("INFO FOR TABLE ent_office_fixture;") as [{ fields: Record<string, string> }];
+    expect(archivedInfo.fields.detail).toBeUndefined();
+    await act(owner, restore("current", 4));
+    expect((await proposal({ op: "define_field", table: "ent_office_fixture", field: "detail", type: "string" })).status).toBe("succeeded");
+
     // The reserved forward-stop version 120 is a disposable fixture script,
     // not shipped in the migration directory or applied to any real workspace.
     // Previous lifecycle guards and new activity history remain.
@@ -362,12 +408,13 @@ localTest("119 resumes and replays over existing workbooks, preserving row histo
   } finally { await f.close(); }
 }, 180_000);
 
-// The first rollout phase changes only the workspace database. The existing
-// frontend modules must still work when two workspace versions coexist.
-localTest("workspace migration preserves ordinary client flows across versions", async () => {
+// The historical frontend store is deliberately fixed to the last database-only
+// release; the new frontend must instead use its declared database version.
+for (const historical of [true, false] as const) {
+localTest(historical ? "workspace migration preserves ordinary client flows across versions" : "current workbook client preserves ordinary flows for its declared schema", async () => {
   const [{ createWorkbooksStore }, { createEditorStore }, { createBrowserConn },
     { createWorkbookTemplatesStore, templateSheetsForCreate }, { loadTemplatePackScripts }] = await Promise.all([
-    import("../../../web/src/lib/workbooks"),
+    historical ? import("../../../web/test-fixtures/workbooks-118") : import("../../../web/src/lib/workbooks"),
     import("../../../web/src/lib/editor-store"),
     import("../../../web/src/lib/surreal"),
     import("../../../web/src/lib/workbook-templates"),
@@ -378,7 +425,7 @@ localTest("workspace migration preserves ordinary client flows across versions",
   const readVersion = async (f: Fixture) =>
     (await f.query("SELECT VALUE version FROM ONLY schema_version:current;"))[0];
   async function setup(f: Fixture) {
-    for (const script of f.scripts.filter(s => s.version <= 118)) await f.apply(script);
+    for (const script of f.scripts.filter(s => s.version <= (historical ? 118 : 119))) await f.apply(script);
     await f.query("CREATE user:fixture_client CONTENT {subject:'fixture-client', email:'synthetic@example.invalid', kind:'human', is_admin:true};");
     const [pack] = await loadTemplatePackScripts({ selectedPacks: ["bankruptcy-claims"] });
     await f.query(pack!.sql);
@@ -425,6 +472,10 @@ localTest("workspace migration preserves ordinary client flows across versions",
       expect(reopened.rows.map(r => r.values.name)).toEqual([restoredName]);
       expect(await f.query("SELECT VALUE name FROM type::table($table);", { table })).toEqual([[restoredName]]);
     } finally { reopened.reset(); }
+    if (!historical) {
+      const [verbs] = await f.query("SELECT VALUE verb FROM activity_event WHERE target_kind = 'record' AND target INSIDE (SELECT VALUE id FROM type::table($table));", { table }) as [string[]];
+      expect(verbs.sort()).toEqual(["record.create", "record.update", "record.update"]);
+    }
     const templates = createWorkbookTemplatesStore({ getConn: () => c.conn });
     await templates.load();
     const template = templates.byKey("bankruptcy-claims");
@@ -443,8 +494,12 @@ localTest("workspace migration preserves ordinary client flows across versions",
     console.log("WORKBOOK_COMPATIBILITY_FLOW", JSON.stringify({ label, version, utc: new Date().toISOString(), templateRows: counts, ordinaryWrites: 3, restored: true }));
   }
   try {
-    right = await fixture();
     const first = await setup(left);
+    if (!historical) {
+      await exercise(left, first, "declared-schema", 119);
+      return;
+    }
+    right = await fixture();
     const second = await setup(right);
     await exercise(left, first, "before-upgrade", 118);
     await left.apply(left.scripts.find(s => s.version === 119)!);
@@ -460,6 +515,7 @@ localTest("workspace migration preserves ordinary client flows across versions",
     await left.close();
   }
 }, 600_000);
+}
 
 const metricAvailabilityTest = test.skipIf(!tiKv || process.env.LOCAL_WORKBOOK_ENTITY_METRIC_PROBE !== "1");
 metricAvailabilityTest("ordinary write query timing is observable on the local fixture", async () => {

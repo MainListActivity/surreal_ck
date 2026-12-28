@@ -168,6 +168,16 @@ async function setupDatabase(): Promise<{
     import.meta.url,
   )).text();
   await root.query(quotaMigration).collect();
+  // The generated entity activity uses the 119 workbook lifecycle functions.
+  // This deliberately small fixture has no full workspace catalog; install the
+  // actual migration's function definitions rather than replacing them with mocks.
+  const lifecycleMigration = await Bun.file(new URL(
+    "../../../shared/sql/workspace-template/119-workbook-entity-lifecycle.surql",
+    import.meta.url,
+  )).text();
+  const activityFieldStart = lifecycleMigration.indexOf("DEFINE FIELD OVERWRITE verb ON TABLE activity_event");
+  if (activityFieldStart < 0) throw new Error("workbook lifecycle migration function section not found");
+  await root.query(lifecycleMigration.slice(0, activityFieldStart)).collect();
   await root.query(`
     UPDATE resource_quota_plan:plus SET
       max_sheets = 10,
