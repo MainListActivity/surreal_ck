@@ -9,12 +9,12 @@ name = "nsh"
 path = "lib.rs"
 crate-type = ["cdylib"]
 [dependencies]
-nsh-core = "=0.4.0"
-nsh-base = { version = "=0.4.0", features = ["highlight"] }
+nsh-core = "=0.11.1"
+nsh-base = { version = "=0.11.1", features = ["highlight"] }
 app = { package = "nsh-app-native-client", path = "..", features = ["android-auto-update"] }
 surreal-ck-native-updater-platform = { path = "../../native-updater-platform" }
 [target.'cfg(target_os = "android")'.dependencies]
-nsh-platform-android = { version = "=0.4.0", default-features = false }
+nsh-platform-android = { version = "=0.11.1", default-features = false }
 jni = "0.21.1"
 [profile.release]
 strip = "debuginfo"

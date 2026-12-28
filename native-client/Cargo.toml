@@ -18,12 +18,12 @@ async-channel = "2"
 serde_json = "1"
 bytes = "1"
 
-nsh-core = "0.4.0"
-nsh-base = { version = "0.4.0", default-features = false }
+nsh-core = "0.11.1"
+nsh-base = { version = "0.11.1", default-features = false }
 env_logger = "0.11"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.4.0", default-features = false, optional = true }
+nsh-platform-linux = { version = "0.11.1", default-features = false, optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 livekit = { version = "=0.12.1", features = ["rustls-tls-webpki-roots"], optional = true }
@@ -32,11 +32,11 @@ zeroize = { version = "1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 surreal-ck-native-updater-platform = { path = "../native-updater-platform", optional = true }
-nsh-platform-macos = { version = "0.4.0", default-features = false, optional = true }
+nsh-platform-macos = { version = "0.11.1", default-features = false, optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 surreal-ck-native-updater-platform = { path = "../native-updater-platform", optional = true }
-nsh-platform-windows = { version = "0.4.0", default-features = false, optional = true }
+nsh-platform-windows = { version = "0.11.1", default-features = false, optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 surreal-ck-native-media-platform = { path = "../native-media-platform", optional = true }
@@ -66,8 +66,8 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [dev-dependencies]
-nsh-engine = { version = "0.4.0", default-features = false }
-nsh-testing = { version = "0.4.0", default-features = false }
+nsh-engine = { version = "0.11.1", default-features = false }
+nsh-testing = { version = "0.11.1", default-features = false }
 
 [[example]]
 name = "synthetic_video"

@@ -167,6 +167,14 @@ fn search(q: Signal<String>, hint: &'static str) -> impl IntoElement {
     search_field(q, element_ref(), hint)
 }
 fn search_field(q: Signal<String>, target: ElementRef, hint: &'static str) -> impl IntoElement {
+    icon_input(q, target, hint, icon!("search"))
+}
+fn icon_input(
+    q: Signal<String>,
+    target: ElementRef,
+    hint: &'static str,
+    asset: &'static str,
+) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
@@ -175,7 +183,7 @@ fn search_field(q: Signal<String>, target: ElementRef, hint: &'static str) -> im
         .h(px(39.))
         .rounded(px(11.))
         .bg(rgba(GRAY).to_hsla())
-        .child(svg(icon!("search"), 17.))
+        .child(svg(asset, 17.))
         .child(
             input()
                 .element_ref(&target)
@@ -1054,7 +1062,7 @@ fn page(u: Ui, p: &'static str) -> impl IntoElement {
                     })),
             )
             .child(label("加入会议", 17.))
-            .child(search(code, "输入 9 位会议号"))
+            .child(icon_input(code, element_ref(), "输入 9 位会议号", icon!("video")))
             .child(
                 button()
                     .disabled(move || {
@@ -1373,10 +1381,11 @@ fn panel(u: Ui, m: &'static str) -> impl IntoElement {
             )),
         _ => body,
     };
-    scroll()
+    view()
         .w(px(if matches!(m, PDF | PHOTO) { 660. } else { 440. }))
-        .max_w(relative(0.96))
+        .max_w(relative(0.94))
         .max_h(relative(0.9))
+        .overflow_hidden()
         .style_when(
             move || drawer(m),
             |s| s.w(px(320.)).h_full().max_h(relative(1.)),
@@ -1384,7 +1393,8 @@ fn panel(u: Ui, m: &'static str) -> impl IntoElement {
         .style_when(move || menu(m), |s| s.w(px(228.)).max_h(px(320.)))
         .rounded(px(18.))
         .bg(rgba(WHITE).to_hsla())
-        .child(body)
+        .shadow_lg()
+        .child(scroll().w_full().max_h(relative(1.)).child(body))
 }
 #[component]
 pub fn App() -> impl IntoElement {
@@ -1539,7 +1549,26 @@ pub fn App() -> impl IntoElement {
             move |m, _| {
                 nsh_base::dialog()
                     .on_cancel(move || u.open(""))
-                    .child(panel(u, m.get_untracked()))
+                    .child(
+                        view()
+                            .w_full()
+                            .h_full()
+                            .items_center()
+                            .justify_center()
+                            .p_4()
+                            .bg(rgba(0x00000059).to_hsla())
+                            .child(
+                                button()
+                                    .accessibility_label("关闭遮罩")
+                                    .absolute()
+                                    .top(px(0.))
+                                    .left(px(0.))
+                                    .right(px(0.))
+                                    .bottom(px(0.))
+                                    .on_press(move || u.open("")),
+                            )
+                            .child(panel(u, m.get_untracked())),
+                    )
             },
         ))
 }
