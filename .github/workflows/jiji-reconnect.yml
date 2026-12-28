@@ -1,0 +1,84 @@
+name: Reconnect two isolated desktops
+on:
+  push:
+    branches: [qa/jiji-gui-1227]
+    paths: ['.github/workflows/jiji-reconnect.yml']
+env:
+  USE_RELAY: "1"
+permissions:
+  actions: read
+  contents: read
+concurrency: jiji-reconnect
+jobs:
+  round:
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    outputs:
+      nonce: ${{ steps.nonce.outputs.id }}
+    steps:
+      - name: Await pinned Linux artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..12}; do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52329322584/jobs" --jq '.jobs[]|select(.name|startswith("build (linux"))|(.conclusion // .status)')
+            case "$state" in
+              success) exit 0 ;;
+              queued|in_progress|waiting|pending) sleep 310 ;;
+              *) exit 1 ;;
+            esac
+          done
+          exit 1
+      - id: nonce
+        run: python3 -c 'import secrets; print("id="+"".join(secrets.choice("23456789") for _ in range(8)))' >> "$GITHUB_OUTPUT"
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [a,b]
+    needs: round
+    if: ${{ !cancelled() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
+    runs-on: ubuntu-24.04
+    environment: jiji-gui-1227
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: 52329322584
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Prepare disposable desktops
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Run paired synthetic desktops
+        env:
+          ROUND: ${{ needs.round.outputs.nonce }}
+          ROLE: ${{ matrix.role }}
+          QA_B: ${{ matrix.role == 'a' && secrets.JIJI_QA_A || secrets.JIJI_QA_B }}
+        run: |
+          set -eu
+          umask 077
+          echo "machine $RUNNER_NAME"
+          sha256sum packages/Jiji-linux-x64.tar.gz
+          (cd packages && sha256sum -c SHA256SUMS.txt)
+          sudo mkdir /sys/fs/cgroup/jiji-test
+          if [[ "$ROLE" == a ]]; then sleep 25; fi
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/peer.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA_B" > "$JIJI_FIXTURE_FILE"
+          unset QA_B
+          xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/native-client/qa-linux.sh "$ROLE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: paired-linux-${{ matrix.role }}
+          retention-days: 1
+          path: evidence/
+

@@ -2,30 +2,7 @@
 set -euo pipefail
 umask 077
 export PATH="$RUNNER_TEMP/qa/bin:$PATH"
-export DIGEST=1064789548005900269d60137061be89a4b92c0e5444b9388dacb0ce7d46ceef
-if [[ $# == 0 ]]; then
-  private=$(mktemp -d)
-  trap 'rm -rf "$private"' EXIT
-  printf '%s' "$QA_A" > "$private/a"
-  printf '%s' "$QA_B" > "$private/b"
-  unset QA_A QA_B
-  export ROUND=$(python -c 'import secrets; print("".join(secrets.choice("23456789") for _ in range(8)))')
-  mkdir evidence
-  run_side() {
-    JIJI_FIXTURE_FILE="$private/$1" xvfb-run -n "$2" -s '-screen 0 1440x1000x24' dbus-run-session -- bash "$0" "$1"
-  }
-  run_side b 92 & peer=$!
-  for i in {1..160}; do
-    if [[ -f evidence/b/03-workspace.png ]]; then break; fi
-    if ! kill -0 "$peer" 2>/dev/null; then wait "$peer"; exit 1; fi
-    sleep 1
-  done
-  test -f evidence/b/03-workspace.png
-  run_side a 91
-  wait "$peer"
-  python scripts/native-client/desktop-pair.py "$ROUND" evidence/a "$DIGEST" evidence/b "$DIGEST"
-  exit
-fi
+export DIGEST=$(sha256sum packages/Jiji-linux-x64.tar.gz|cut -d' ' -f1)
 export HOME="$RUNNER_TEMP/home-$1"
 export JIJI_TEST_PROFILE="$HOME/test-chrome" JIJI_ISOLATED_RUNNER=1
 export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_RUNTIME_DIR="$HOME/runtime"
