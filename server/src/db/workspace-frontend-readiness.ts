@@ -51,6 +51,8 @@ export type ReadinessIssue =
 export type ReadinessDatabase = {
   kind: "workspace" | "reserve"; database: string; paused: boolean;
   actualVersion: number | null; issues: ReadinessIssue[];
+  /** Internal lifecycle evidence. Never an admission result or public receipt field. */
+  normalProvisioning: boolean;
 };
 export type FrontendReadiness = {
   minimumSchemaVersion: number; stable: boolean; inventoryDigest: string | null;
@@ -105,6 +107,7 @@ function versionOf(raw: unknown): number | null {
  * actual scoped schema_version:current readback. */
 export async function checkWorkspaceFrontendReadiness(
   source: FrontendReadinessSource, minimumSchemaVersion: number, excludedDatabases: readonly string[],
+  signal?: AbortSignal,
 ): Promise<FrontendReadiness> {
   if (!Number.isSafeInteger(minimumSchemaVersion) || minimumSchemaVersion < 119) {
     throw new Error("invalid minimum for the declared frontend schema gate");
@@ -113,9 +116,11 @@ export async function checkWorkspaceFrontendReadiness(
     minimumSchemaVersion, stable: false, inventoryDigest: null, pass: false,
     issues: [], databases: [], ignoredUnregistered: 0,
   };
+  signal?.throwIfAborted();
   let before: Inventory;
   try { before = parseInventory(await source.readInventory()); }
   catch { result.issues.push("inventory-unreadable"); return result; }
+  signal?.throwIfAborted();
   const fingerprint = inventoryFingerprint(before);
   result.inventoryDigest = fingerprint;
   const targets = [
@@ -129,10 +134,11 @@ export async function checkWorkspaceFrontendReadiness(
   // registered physical database missing from the catalog is not an empty
   // successful inventory; the owner must resolve it before publication.
   for (const target of targets) {
+    signal?.throwIfAborted();
     const { kind, row } = target;
     const db: ReadinessDatabase = {
       kind, database: row.db_name, paused: kind === "workspace" && row.paused,
-      actualVersion: null, issues: [],
+      actualVersion: null, issues: [], normalProvisioning: false,
     };
     result.databases.push(db);
     const matching = before.physical.filter(physical => physical.name === row.db_name);
@@ -143,7 +149,18 @@ export async function checkWorkspaceFrontendReadiness(
     if (kind === "workspace") {
       if (!workspaceStatuses.has(row.status)) add("unknown-status");
       if (row.status === "provisioning" || row.status === "provisioning_error" || row.teardown) add("pending-registration");
-    } else if (!row.ready) add("pending-registration");
+      // The foreground creator may register before it creates a physical DB.
+      // A recorded physical identity which subsequently disappears is different.
+      db.normalProvisioning = row.status === "provisioning" && !row.paused && !row.teardown
+        && (matching.length === 1 || (row.provisioning_database_id == null && row.provisioning_database_marker == null));
+    } else if (!row.ready) {
+      add("pending-registration");
+      // The reserve producer atomically registers its one unfinished builder
+      // together with its physical DB; other unready records are not evidence
+      // of that normal path. Identity verification below still applies.
+      db.normalProvisioning = row.id.table.name === "workspace_reserve" && row.id.id === "builder"
+        && row.version >= minimumSchemaVersion && matching.length === 1;
+    }
     if (matching.length !== 1) { add("implicated-database-missing"); continue; }
     const physical = matching[0]!;
     if (physical.id == null) add("physical-identity-mismatch");
@@ -166,14 +183,80 @@ export async function checkWorkspaceFrontendReadiness(
         add("reserve-version-mismatch");
       }
     } catch { add("read-failed"); }
+    signal?.throwIfAborted();
   }
+  signal?.throwIfAborted();
   try {
     const after = parseInventory(await source.readInventory());
     result.stable = inventoryFingerprint(after) === fingerprint;
     if (!result.stable) result.issues.push("inventory-changed");
   } catch { result.issues.push("inventory-unreadable"); }
+  signal?.throwIfAborted();
   result.pass = result.stable && result.issues.length === 0 && result.databases.every(db => db.issues.length === 0);
   return result;
+}
+
+// Finite allowance for actual, normal provisioning. Existing release CLI and
+// SSH limits remain larger; no per-target or per-round renewal of this budget.
+export const FRONTEND_PROVISIONING_WAIT_MS = 780_000;
+export const FRONTEND_PROVISIONING_POLL_MS = 15_000;
+
+function canReadinessWait(result: FrontendReadiness, alreadyWaiting: boolean): boolean {
+  if (result.issues.some(issue => issue !== "inventory-changed")) return false;
+  const blocked = result.databases.filter(db => db.issues.length > 0);
+  if (blocked.length === 0) {
+    // A fresh complete scan may have become unstable while a previous normal
+    // provisioning round was still settling. Never accept that scan itself.
+    return alreadyWaiting && result.issues.includes("inventory-changed");
+  }
+  return blocked.every(db => db.normalProvisioning && db.issues.includes("pending-registration")
+    && db.issues.every(issue => ["pending-registration", "implicated-database-missing", "version-unconfirmed", "below-minimum"].includes(issue)));
+}
+
+/** Repeat the unchanged complete gate, never a subset or a cached pass.
+ * Known normal provisioning can settle; every other observed failure stops.
+ * A single monotonic deadline includes scans, sleeps, and any new arrivals. */
+export async function waitForWorkspaceFrontendReadiness(
+  source: FrontendReadinessSource, minimumSchemaVersion: number, excludedDatabases: readonly string[],
+  options: { maxWaitMs?: number; pollMs?: number; startedAt?: number; now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<FrontendReadiness> {
+  const { maxWaitMs = FRONTEND_PROVISIONING_WAIT_MS, pollMs = FRONTEND_PROVISIONING_POLL_MS,
+    now = () => performance.now(), sleep = ms => Bun.sleep(ms) } = options;
+  if (!Number.isSafeInteger(maxWaitMs) || maxWaitMs <= 0 || !Number.isSafeInteger(pollMs) || pollMs <= 0) {
+    throw new Error("invalid readiness wait budget");
+  }
+  const start = options.startedAt ?? now();
+  if (!Number.isFinite(start) || start > now()) throw new Error("invalid readiness start time");
+  const deadline = start + maxWaitMs;
+  let last: FrontendReadiness | undefined;
+  // A deadline during an unfinished scan cannot be represented as a complete
+  // inventory. Produce only an existing anonymous failure category, no receipt
+  // implying version coverage. In-flight SDK reads are never retried in parallel.
+  const unconfirmed = (): FrontendReadiness => ({ minimumSchemaVersion, stable: false, inventoryDigest: null,
+    pass: false, issues: ["read-failed"], databases: [], ignoredUnregistered: 0 });
+  for (;;) {
+    const remaining = deadline - now();
+    if (remaining <= 0) return last ?? unconfirmed();
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let round: FrontendReadiness | undefined;
+    try {
+      const timeout = new Promise<undefined>(resolve => {
+        timer = setTimeout(() => { resolve(undefined); controller.abort(); }, remaining);
+      });
+      round = await Promise.race([
+        checkWorkspaceFrontendReadiness(source, minimumSchemaVersion, excludedDatabases, controller.signal), timeout,
+      ]);
+    } finally { if (timer !== undefined) clearTimeout(timer); }
+    if (!round) return unconfirmed();
+    // A result resolving after the deadline is not usable, even if complete.
+    if (now() >= deadline) return round.pass ? unconfirmed() : round;
+    if (round.pass || !canReadinessWait(round, last !== undefined)) return round;
+    last = round;
+    const sleepRemaining = deadline - now();
+    if (sleepRemaining <= 0) return last;
+    await sleep(Math.min(pollMs, sleepRemaining));
+  }
 }
 
 const reasons = ["inventory-unreadable", "inventory-changed", "implicated-database-missing", "duplicate-registration",
