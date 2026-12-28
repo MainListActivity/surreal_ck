@@ -3,7 +3,7 @@ import { clearBooks } from "./auth";
 import { referenceCache } from "./reference-cache.svelte";
 import { loginLoop } from "./login-loop";
 import { getToken, getUserClaims, refresh } from "./auth";
-import { configureSessionDrafts, resetSessionDraftNamespace } from "./session-draft";
+import { activateRecordDraftSession, configureSessionDrafts, resetSessionDraftNamespace, retireRecordDraftSession } from "./session-draft";
 import { browserTabSession } from "./browser-tab-session";
 import { loadCurrentUser } from "./profile-data";
 import { configureRenewalCapture, invalidateRenewal } from "./auth";
@@ -99,6 +99,7 @@ browserTabSession?.subscribe(() => {
   entryEpoch++;
   entered = null;
   void closeSurreal().catch(() => {});
+  retireRecordDraftSession();
 }, { beforeCleanup: true });
 
 browserTabSession?.subscribe(() => {
@@ -162,6 +163,7 @@ export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> 
   assertCurrent();
   if (getSurreal() !== conn || conn.status !== "connected") throw new Error("Workspace connection unavailable");
   entered = {conn, dbName: input.dbName, slug: input.slug};
+  activateRecordDraftSession(browserTabSession?.draftRevision() ?? null);
   completed = true;
   membershipChange = null;
   if (user?.subject && (input.role === "admin" || input.role === "participant")) {

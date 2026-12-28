@@ -2131,6 +2131,7 @@ test.describe("workspace release continuity witnesses", () => {
         const documentCount = release.documents.length;
         const initialRows = fixture.modelRows.length;
         const initialSync = await page.locator(".doc-topbar .sync").innerText();
+        expect(initialSync.trim()).not.toBe(savedLabel);
         const draftHint = await page.locator(".doc-topbar .draft-hint").getAttribute("title");
         release.publish();
         const update = await detectPublishedRelease(page, release);
@@ -2145,11 +2146,15 @@ test.describe("workspace release continuity witnesses", () => {
         if (gridReady) await visible(page.locator(".draft-restore-item").filter({ hasText: note }));
         const recovered = gridReady ? await texts(page.locator(".draft-restore-item")) : [];
         const recoveredNote = recovered.some(item => item.includes(note));
-        let completed = false;
+        let completed = false, readback = false;
+        const restoredSync = gridReady ? await page.locator(".doc-topbar .sync").innerText() : null;
         if (restoredRow && restoredName?.includes(name) && recoveredNote) {
           const draft = page.locator(".draft-restore-item").filter({ hasText: note });
           await draft.locator(".draft-refill").click();
-          if (await inputValue(activeInput(page)) === note) {
+          let refilled = false;
+          try { await expect(activeInput(page)).toHaveValue(note, { timeout: 10000 }); refilled = true; }
+          catch { /* sample records the actual preservation result */ }
+          if (refilled) {
             await activeInput(page).press("Enter");
             const last = page.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="2"]:not(.disabled)');
             await last.dblclick();
@@ -2157,11 +2162,19 @@ test.describe("workspace release continuity witnesses", () => {
             await activeInput(page).press("Enter");
             await expect.poll(() => fixture.createRequests, { timeout: 10000 }).toBe(1);
             completed = fixture.modelRows.length === 2 && fixture.modelRows.some(row => row.name === name && "note" in row && row.note === note && "final" in row && row.final === final);
+            if (completed) {
+              await expect(page.locator(".doc-topbar .draft-hint")).toHaveCount(0);
+              await page.reload();
+              readback = await visible(page.locator("revo-grid .rgCell").filter({ hasText: name }), 12000)
+                && await visible(page.locator("revo-grid .rgCell").filter({ hasText: note }))
+                && await visible(page.locator("revo-grid .rgCell").filter({ hasText: final }))
+                && fixture.createRequests === 1 && fixture.modelRows.length === 2;
+            }
           }
         }
         const pass = update.naturalCheck && update.notice?.includes(expectedNotice) && retained && beforeRefresh.rows === initialRows && beforeRefresh.creates === 0 && beforeRefresh.docs === 0 &&
-          sha === NEW_RELEASE && completed && fixture.createRequests === 1;
-        await sample(page, "new grid record", lang, { result: pass ? "PASS" : "FAIL", update, initialSync, draftHint, initialRows, cancel, retained, beforeRefresh, accept, sha, gridReady, restoredRow, restoredName, recovered, completed, creates: fixture.createRequests, finalRows: fixture.modelRows.length, documents: release.documents });
+          sha === NEW_RELEASE && restoredSync?.trim() !== savedLabel && completed && readback && fixture.createRequests === 1;
+        await sample(page, "new grid record", lang, { result: pass ? "PASS" : "FAIL", update, initialSync, draftHint, initialRows, cancel, retained, beforeRefresh, accept, sha, gridReady, restoredRow, restoredName, restoredSync, recovered, completed, readback, creates: fixture.createRequests, finalRows: fixture.modelRows.length, documents: release.documents });
       } finally { fixture.releaseReadback(); }
     });
 
@@ -2258,6 +2271,65 @@ test.describe("workspace release continuity witnesses", () => {
           secondAfter.value === secondText && secondAfter.docs === 0 && secondAfter.sha === OLD_RELEASE && fixture.editRequests === 0;
         if (!pass) await test.info().attach("other-tab-" + lang, { body: await second.screenshot(), contentType: "image/png" });
         await sample(page, "same-browser independent drafts", lang, { result: pass ? "PASS" : "FAIL", firstUpdate, secondUpdate, secondCancel, firstBefore, secondBefore, firstAccept, firstSha, firstRecovery, secondAfter, writes: fixture.editRequests, firstDocuments: firstRelease.documents, secondDocuments: secondRelease.documents });
+      } finally { fixture.releaseReadback(); await second.close(); }
+    });
+
+    test(`release witness: normal session ending clears unfinished new records ${lang}`, async ({ page, context }) => {
+      const fixture = workbookLifecycleFixture("confirmed", { draftColumns: true });
+      // Count only the new record draft type and its virtual cell capture;
+      // no identity material, actual values or other account state is read.
+      const storedCount = (tab: Page) => tab.evaluate(() => Object.keys(sessionStorage)
+        .filter(key => key.startsWith("ckdraft.v1."))
+        .flatMap(key => {
+          try { return JSON.parse(sessionStorage.getItem(key) ?? "{}").entries ?? []; }
+          catch { return []; }
+        })
+        .filter((entry: {kind?: string; value?: {rowId?: string}}) => entry.kind === "grid-row" || (entry.kind === "grid-cell" && entry.value?.rowId?.startsWith("__draft:"))).length);
+      const second = await context.newPage();
+      try {
+        await enter(page, context, lang, fixture);
+        await enter(second, context, lang, fixture);
+        for (const tab of [page, second]) {
+          await tab.bringToFront();
+          await tab.getByRole("button", { name: lang === "zh" ? "添加新记录" : "Add new record", exact: true }).click();
+          const first = tab.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="0"]:not(.disabled)');
+          const note = tab.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="1"]:not(.disabled)');
+          await first.dblclick();
+          await activeInput(tab).fill("Synthetic unfinished record");
+          await activeInput(tab).press("Enter");
+          await note.dblclick();
+          await activeInput(tab).fill("Synthetic unfinished cell");
+          await expect.poll(() => storedCount(tab)).toBe(2);
+        }
+        // The initiating tab uses the ordinary Home / account action.
+        // The receiving tab stays in its editor with an active cell capture.
+        await page.bringToFront();
+        await page.getByRole("button", { name: lang === "en" ? "Back" : "返回", exact: true }).first().click();
+        await expect(page.locator(".workspace-shell")).toBeVisible();
+        const before = { local: await storedCount(page), other: await storedCount(second) };
+        expect(before.local).toBeGreaterThan(0);
+        expect(before.other).toBeGreaterThan(0);
+        const action = lang === "en" ? "Sign out" : "切换账号";
+        await page.getByRole("button", { name: action, exact: true }).click();
+        await expect(second.getByRole("heading", { name: lang === "en" ? "Signed out in another tab" : "已在其他标签页退出", exact: true })).toBeVisible();
+        // The result must be in the actual isolated application origin,
+        // never an identity-provider document with a different storage.
+        await expect.poll(() => new URL(page.url()).origin).toBe("http://127.0.0.1:18817");
+        expect(new URL(second.url()).origin).toBe("http://127.0.0.1:18817");
+        await expect.poll(() => storedCount(page)).toBe(0);
+        await expect.poll(() => storedCount(second)).toBe(0);
+        const clearedBeforeLogin = { local: await storedCount(page), other: await storedCount(second) };
+        // Same ordinary synthetic identity signs in again through the already
+        // installed normal fixture. Clearing is proved before this sign-in.
+        await second.bringToFront();
+        await second.getByRole("button", { name: lang === "en" ? "Sign in again" : "重新登录", exact: true }).click();
+        await expect(second.locator(".workspace-shell")).toBeVisible({ timeout: 15000 });
+        await second.locator(".workbook-card .card-main").filter({ hasText: "Fixture lifecycle workbook" }).click();
+        await expect(ordinaryCell(second)).toBeVisible();
+        await expect(second.locator(".doc-topbar .draft-hint")).toHaveCount(0);
+        await expect.poll(() => storedCount(second)).toBe(0);
+        expect(fixture.createRequests).toBe(0);
+        await sample(second, "normal session ending clears unfinished new records", lang, { result: "PASS", action, before, clearedBeforeLogin, sameAccountAfterLogin: await storedCount(second), writes: fixture.createRequests });
       } finally { fixture.releaseReadback(); await second.close(); }
     });
 

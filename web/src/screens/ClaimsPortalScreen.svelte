@@ -13,7 +13,7 @@
   import { ExternalLink, Megaphone } from "@lucide/svelte";
   import type { CreditorAnnouncementSummary } from "@surreal-ck/shared/creditor-announcements";
   import ClaimsPortalCasePanel from "../components/ClaimsPortalCasePanel.svelte";
-  import { requestRefresh } from "../lib/runtime-update";
+  import { requestRefresh, warnUnconfirmedDraftPreservation, watchRuntimeRelease } from "../lib/runtime-update";
   import { publicTurnstileZh } from "../lib/i18n/public-turnstile.zh";
   import { publicTurnstileEn } from "../lib/i18n/public-turnstile.en";
   import PublicTurnstile from "../components/PublicTurnstile.svelte";
@@ -103,7 +103,10 @@
   const caseName = $derived(activeStatus?.caseName || caseRecordName || announcement?.case_name || workspaceName);
   const initialAnnouncement = new AbortController();
   const pageRequest = new AbortController();
+  let releaseAvailable = $state(false);
+  let releaseRefreshing = $state(false);
   onMount(() => {
+    let stopRelease: (() => void) | undefined;
     void fetchPublicAnnouncementSummary(slug, initialAnnouncement.signal).then((summary) => {
       if (!initialAnnouncement.signal.aborted) announcement = summary;
     }).catch(() => undefined);
@@ -111,11 +114,20 @@
       if (pageRequest.signal.aborted || inactiveStatus) return;
       sessionToken = tabSession.read();
       if (sessionToken) await restoreSession();
-    }).finally(() => { if (!pageRequest.signal.aborted) checkingStatus = false; });
+    }).finally(() => {
+      if (pageRequest.signal.aborted) return;
+      checkingStatus = false;
+      // Do not compete with the lightweight entry or normal status/session
+      // recovery for first-screen network requests.
+      stopRelease = watchRuntimeRelease(import.meta.env.SCK_RELEASE_SHA || undefined, () => {
+        if (!pageRequest.signal.aborted) releaseAvailable = true;
+      });
+    });
     const updateLanguage = () => claimsPortalLocale.set(resolveClaimsPortalLocale(location.search, navigator.languages, document.cookie));
     window.addEventListener("popstate", updateLanguage);
     const clock = setInterval(() => { now = Date.now(); }, 15_000);
     return () => {
+      stopRelease?.();
       initialAnnouncement.abort();
       pageRequest.abort();
       clearInterval(clock);
@@ -285,7 +297,7 @@
     };
   }
 
-  async function refreshVerificationPage() {
+  async function refreshVerificationPage(requireDraftPreserved = false) {
     if (refreshBusy) return;
     if (phase === "form" && !inactiveStatus && (hasUnsavedChanges || editing)) {
       let confirmed = false;
@@ -300,11 +312,22 @@
       } catch { /* Do not reload automatically when browser storage is unavailable. */ }
       if (refreshBusy || pageRequest.signal.aborted) return;
       if (!confirmed) {
-        if (window.confirm(refreshCopy.refreshDraftFailed) && !refreshBusy) window.location.reload();
+        // The release notice must never discard a draft whose preservation
+        // could not be verified. The pre-existing recovery control keeps its
+        // separate explicit user-confirmation behavior.
+        if (requireDraftPreserved) warnUnconfirmedDraftPreservation();
+        else if (window.confirm(refreshCopy.refreshDraftFailed) && !refreshBusy) window.location.reload();
         return;
       }
     }
     requestRefresh();
+  }
+
+  async function refreshFromReleaseNotice() {
+    if (refreshBusy || releaseRefreshing) return;
+    releaseRefreshing = true;
+    try { await refreshVerificationPage(true); }
+    finally { releaseRefreshing = false; }
   }
 
   function clearTabDrafts(namespace?: string | null) {
@@ -941,6 +964,16 @@
     {#if caseName}<p>{portalCopy.tagline}</p>{/if}
   </header>
 
+  {#if releaseAvailable}
+    <aside class="runtime-update claims-release-notice" role="status">
+      <span>{language === "en" ? "A new version is available. Refresh to update." : "有新版本，刷新后生效"}</span>
+      <button type="button" class="secondary" disabled={refreshBusy || releaseRefreshing} onclick={() => void refreshFromReleaseNotice()}>
+        {language === "en" ? "Refresh" : "刷新"}
+      </button>
+      {#if refreshBusy}<p>{refreshCopy.refreshBusy}</p>{/if}
+    </aside>
+  {/if}
+
   {#if phase === "form" && sessionExpired}
     <section class="warning" role="alert">
       <strong>{portalCopy.sessionExpired}</strong>
@@ -1358,6 +1391,31 @@
 </main>
 
 <style>
+  /* Stay in the document flow at every width, including the full-entry
+     fallback which also loads the application's fixed notice style. */
+  .claims-release-notice {
+    position: static;
+    z-index: auto;
+    right: auto;
+    bottom: auto;
+    max-width: none;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--warning-bg, #fff7ed);
+    color: var(--text-1);
+    box-shadow: none;
+    font: inherit;
+  }
+  .claims-release-notice span { flex: 1 1 185px; min-width: 0; overflow-wrap: anywhere; }
+  .claims-release-notice button { white-space: normal; }
+  .claims-release-notice p { flex: 1 1 100%; margin: 0; }
   /* 外部债权人门户：与名册会议页同一套 token（暖白纸张 + 主色绿），不另起配色。 */
   .portal {
     display: grid;

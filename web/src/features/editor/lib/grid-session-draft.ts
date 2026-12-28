@@ -11,7 +11,7 @@
  *   用户审阅后按 Enter 正常提交——不做隐式提交。
  * - 行被删/表不在时回填不可达，草稿内容仍在恢复中心可读可复制。
  */
-import { currentDraftNamespace, loadDrafts, removeDraft, saveDraft, type DraftEntry } from "../../../lib/session-draft";
+import { currentDraftNamespace, currentRecordDraftRevision, loadDrafts, removeDraft, saveDraft, type DraftEntry } from "../../../lib/session-draft";
 import { registerSessionPreserver } from "../../../lib/auth";
 
 export interface GridActiveEditFreeze {
@@ -28,6 +28,9 @@ export interface GridDraftCaptureDeps {
   pagePath: () => string;
   /** 活动编辑器存在期间，调用方钉住当前 source 快照，避免 LIVE 行快照重绘覆盖输入框。 */
   onActiveChange?: (edit: GridActiveEditFreeze | null) => void;
+  /** Since a new row may not yet have written the active field into its whole
+   * row snapshot, explicitly report when the cell capture could not be saved. */
+  onNewRecordPreservationFailure?: (failed: boolean) => void;
 }
 
 interface ActiveEdit {
@@ -41,6 +44,7 @@ interface ActiveEdit {
   /** 进入编辑时刻钉住的命名空间——dot 口径：按捕获时身份与工作区固定。
    * 编辑中途切库/换号，本条草稿的写与清都仍落在捕获时的命名空间。 */
   namespace: string | null;
+  recordSession: string | null;
 }
 
 function draftKey(sheetId: string, rowId: string, columnKey: string): string {
@@ -69,10 +73,11 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
     const sheetId = active?.sheetId;
     if (!active || !sheetId) return;
     if (text === active.originalText) {
-      removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey), active.namespace);
+      const removed = removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey), active.namespace);
+      if (active.rowId.startsWith("__draft:")) deps.onNewRecordPreservationFailure?.(!removed);
       return;
     }
-    saveDraft({
+    const saved = saveDraft({
       kind: "grid-cell",
       key: draftKey(sheetId, active.rowId, active.columnKey),
       label: `grid-${sheetId}-${active.rowId}-${active.columnKey}`,
@@ -85,8 +90,10 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
         // 即「别人在我离开期间改过这格」，必须提示让用户选，不得静默覆盖。
         originalText: active.originalText,
       },
-      pagePath: deps.pagePath(),
+      pagePath: active.rowId.startsWith("__draft:") ? deps.pagePath().split("?")[0]! : deps.pagePath(),
+      ...(active.rowId.startsWith("__draft:") ? { recordSession: active.recordSession } : {}),
     }, active.namespace);
+    if (active.rowId.startsWith("__draft:")) deps.onNewRecordPreservationFailure?.(!saved);
   };
 
   const notifyActive = () => {
@@ -98,7 +105,8 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
   const clearActive = (submitted = false) => {
     const sheetId = active?.sheetId;
     if (!submitted && active && sheetId) {
-      removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey), active.namespace);
+      const removed = removeDraft("grid-cell", draftKey(sheetId, active.rowId, active.columnKey), active.namespace);
+      if (active.rowId.startsWith("__draft:")) deps.onNewRecordPreservationFailure?.(!removed);
     }
     lastSubmitted = submitted ? active : null;
     active = null;
@@ -116,6 +124,7 @@ export function createGridDraftCapture(grid: DraftGrid, deps: GridDraftCaptureDe
       originalText: asText(cell.value),
       originalValue: cell.value,
       namespace: currentDraftNamespace(),
+      recordSession: currentRecordDraftRevision(),
     };
   }
 

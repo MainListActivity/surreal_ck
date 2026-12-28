@@ -299,6 +299,43 @@ test.describe("ordinary filing release witness", () => {
             oldVersion: await sha() === OLD_RELEASE, assetFailures: release.assetFailures.length,
           });
 
+          if (scenario === "draft" && update.notice) {
+            stage = "unconfirmed-preservation";
+            // A browser may reject draft storage writes. Only the existing
+            // tab-draft keys are blocked in this synthetic test; identity,
+            // session, and other storage remain untouched.
+            await page.evaluate(() => {
+              const original = Storage.prototype.setItem;
+              Storage.prototype.setItem = function (key, value) {
+                if (key.startsWith("ckdraft.v1.")) throw new DOMException("Test draft storage unavailable", "QuotaExceededError");
+                original.call(this, key, value);
+              };
+              window.addEventListener("witness-restore-draft-storage", () => { Storage.prototype.setItem = original; }, { once: true });
+            });
+            try {
+              const latest = "Synthetic latest note with unconfirmed preservation";
+              await note.fill(latest);
+              const documents = release.documents.length;
+              const action = await chosen(false);
+              const expected = locale === "zh"
+                ? "无法确认当前草稿已保留。请先完成或复制内容后再刷新。"
+                : "Draft preservation could not be confirmed. Finish or copy your changes before refreshing.";
+              const stays = release.documents.length === documents && await sha() === OLD_RELEASE
+                && await note.inputValue({ timeout: 2_000 }).catch(() => "") === latest;
+              const refused = action.clicked && action.dialogs.length === 1 && action.dialogs[0]?.type === "alert"
+                && action.dialogs[0]?.text === expected && stays;
+              evidence("unconfirmed-preservation-blocks-refresh", refused ? "PASS" : "FAIL", {
+                dialogs: action.dialogs.map(d => ({ type: d.type, text: clean(d.text) })), stays,
+                navigationCount: release.documents.length - documents, screenshot: await screenshot("unconfirmed-preservation"),
+              });
+            } finally {
+              await page.evaluate(() => window.dispatchEvent(new Event("witness-restore-draft-storage")));
+            }
+            // Ordinary subsequent editing can safely resume with storage
+            // restored; the later approved-refresh test checks this content.
+            await note.fill(statement);
+          }
+
           if (waiting) {
             stage = "pending-write";
             const busy = (await page.locator("main.portal").getAttribute("data-refresh-busy").catch(() => null)) === "true";
@@ -489,6 +526,7 @@ test.describe("ordinary filing release witness", () => {
             ? ["ordinary-old-page-refill-before-release", "dedicated-refresh-entry", "cancel-refresh", "dedicated-refresh-cancel", "approved-dedicated-refresh"]
             : ["approved-banner-refresh"]),
           ...(scenario === "draft" || scenario === "offline-draft" ? ["cancel-refresh"] : []),
+          ...(scenario === "draft" ? ["unconfirmed-preservation-blocks-refresh"] : []),
           ...(scenario === "pending-save" || scenario === "pending-upload"
             ? ["pending-write-not-success", "refresh-blocked-during-write", "ordinary-write-completion"] : []),
           ...(scenario !== "pending-save" ? ["normal-resumed-draft-save"] : []),
