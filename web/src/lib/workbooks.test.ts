@@ -877,9 +877,12 @@ describe("buildCreateWorkbookTransaction — 纯 SurrealQL 构造", () => {
     const tableName = String(bindings.tableName);
     // event 定义与建表在同一事务内
     expect(sql).toMatch(new RegExp(`DEFINE EVENT (IF NOT EXISTS |OVERWRITE )?\\w+ ON TABLE ${tableName}`));
-    // CREATE/UPDATE → record.write，DELETE → record.delete
-    expect(sql).toContain('"record.write"');
+    // CREATE/UPDATE/DELETE each produce their classified event.
+    expect(sql).toContain('"record.create"');
+    expect(sql).toContain('"record.update"');
     expect(sql).toContain('"record.delete"');
+    expect(sql).toContain(`fn::workbook_entity_write_unbound("${tableName}")`);
+    expect(sql).toContain("workbook_binding_unresolved:");
     // 写入 activity_event，归因由表字段 DEFAULT fn::current_user() 负责（event 内不手填 actor）
     expect(sql).toContain("CREATE activity_event CONTENT");
     expect(sql).not.toContain("actor:");

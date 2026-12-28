@@ -192,6 +192,14 @@ async function runClaimsChain(report: ClaimsReport): Promise<void> {
         (await reviewer.query<{ actor: unknown; target: unknown }>(
           "SELECT actor, target FROM activity_event WHERE verb = $verb", { verb },
         )).map(event => ({ actor: recordIdString(event.actor), target: recordIdString(event.target) }));
+      const readClassifiedWrites = async (created: number, updated: number) => {
+        const creations = await readAudits("record.create");
+        const updates = await readAudits("record.update");
+        expect(creations).toHaveLength(created);
+        expect(updates).toHaveLength(updated);
+        expect(await readAudits("record.write")).toHaveLength(0);
+        return [...creations, ...updates];
+      };
       const [persistedWorkbookId] = await reviewer.query<unknown>(
         "SELECT VALUE id FROM $workbook", { workbook: toRecordId(workbook.id) },
       );
@@ -205,7 +213,7 @@ async function runClaimsChain(report: ClaimsReport): Promise<void> {
       ]));
       expect(sheetAudits).toHaveLength(2);
       expect(dashboardAudits).toEqual([expect.objectContaining({ actor: adminActor })]);
-      expect(await readAudits("record.write")).toHaveLength(0);
+      expect(await readClassifiedWrites(0, 0)).toHaveLength(0);
       const initialRoster = await roster.scanAllRecords();
       const initialClaims = await claims.scanAllRecords();
       expect(initialRoster.scannedCount).toBe(0);
@@ -277,7 +285,7 @@ async function runClaimsChain(report: ClaimsReport): Promise<void> {
       const importedIds = [...rosterScan.records, ...claimsScan.records].map(row => row.id).sort();
       expect(imported.rows.map(row => row.status)).toEqual(Array(4).fill("success"));
       expect(imported.rows.map(row => row.targetRecordId).sort()).toEqual(importedIds);
-      const importAudits = await readAudits("record.write");
+      const importAudits = await readClassifiedWrites(4, 0);
       expect(importAudits.map(event => event.target).sort()).toEqual(importedIds);
       expect(importAudits.every(event => event.actor === reviewerActor)).toBe(true);
       const firstRosterRow = rosterScan.records.find(row => row.values.creditor_name === firstCreditor);
@@ -318,7 +326,7 @@ async function runClaimsChain(report: ClaimsReport): Promise<void> {
         "SELECT created_by FROM $run", { run: toRecordId(checked.id) },
       );
       expect(checkOwners.map(row => String(row.created_by))).toEqual([reviewerActor]);
-      expect(await readAudits("record.write")).toHaveLength(4);
+      expect(await readClassifiedWrites(4, 0)).toHaveLength(4);
       report.checkpoints.push({
         name: "data-check", status: checked.status,
         counts: { scannedRows: checked.scannedCount, findings: checked.findingCount },
@@ -376,7 +384,7 @@ async function runClaimsChain(report: ClaimsReport): Promise<void> {
       expect(await readFence()).toEqual([{ status: "pending" }]);
       expect(await adoptionCount()).toBe(0);
       expect((await claims.scanAllRecords()).records).toEqual(claimsScan.records);
-      expect(await readAudits("record.write")).toHaveLength(4);
+      expect(await readClassifiedWrites(4, 0)).toHaveLength(4);
       const confirm = () => app.request("/api/chat/runs/" + runId + "/proposal-write", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ suspendKey, intent, values }),
@@ -397,8 +405,9 @@ async function runClaimsChain(report: ClaimsReport): Promise<void> {
       expect(await replay.json()).toMatchObject({ error: { code: CHAT_WRITE_FENCE_ERRORS.consumed } });
       const adoptions = await adoptionCount();
       expect(adoptions).toBe(1);
-      const confirmationAudits = await readAudits("record.write");
+      const confirmationAudits = await readClassifiedWrites(4, 1);
       expect(confirmationAudits).toHaveLength(5);
+      expect(await readAudits("record.update")).toEqual([{ target: firstClaim.id, actor: reviewerActor }]);
       expect(confirmationAudits.filter(event => event.target === firstClaim.id))
         .toEqual(Array(2).fill({ target: firstClaim.id, actor: reviewerActor }));
       report.checkpoints.push({
@@ -449,7 +458,7 @@ async function runClaimsChain(report: ClaimsReport): Promise<void> {
       ]);
       expect(partial.rows.slice(1).every(row => row.reason && row.sourceCells.length === claimHeaders.length)).toBe(true);
       const partialScan = await claims.scanAllRecords();
-      const partialAudits = await readAudits("record.write");
+      const partialAudits = await readClassifiedWrites(5, 1);
       expect(partialScan.scannedCount).toBe(3);
       expect(partialAudits).toHaveLength(6);
       report.checkpoints.push({
@@ -480,7 +489,7 @@ async function runClaimsChain(report: ClaimsReport): Promise<void> {
       });
       expect(importReplay).toEqual({ importedCount: 1, rejected: [], replayedCount: 1, outcomeUnknownCount: 0 });
       expect((await batches.load(batch.id))?.rows).toEqual(retried.rows);
-      const retryAudits = await readAudits("record.write");
+      const retryAudits = await readClassifiedWrites(7, 1);
       expect(retryAudits).toHaveLength(8);
       report.checkpoints.push({
         name: "retry-rejections", status: retried.status, counts: {
@@ -518,7 +527,7 @@ async function runClaimsChain(report: ClaimsReport): Promise<void> {
       expect(clean).toMatchObject({ status: "completed", scannedCount: 7, totalCount: 7, findingCount: 0, stale: false });
       expect(await finalChecks.load(clean.id)).toMatchObject({ status: "completed", scannedCount: 7, findings: [] });
       expect(await finalChecks.load(checked.id)).toMatchObject({ status: "completed", findings: checked.findings });
-      const finalAudits = await readAudits("record.write");
+      const finalAudits = await readClassifiedWrites(7, 1);
       expect(finalAudits.map(event => event.target).sort()).toEqual(
         [...finalRosterScan.records, ...finalClaimsScan.records].map(row => row.id).concat(firstClaim.id).sort(),
       );

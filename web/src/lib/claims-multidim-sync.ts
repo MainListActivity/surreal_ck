@@ -1,3 +1,4 @@
+import { buildWorkbookRecordActivity } from "@surreal-ck/shared/workbook-record-activity";
 import { isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { issueFromWriteCause, writeIssueText, type WriteIssue } from "./write-issue";
 import { currentLocale } from "./i18n/locale";
@@ -575,7 +576,7 @@ DEFINE FIELD IF NOT EXISTS created_at ON TABLE ${spec.tableName} TYPE datetime V
 DEFINE FIELD IF NOT EXISTS updated_at ON TABLE ${spec.tableName} TYPE datetime VALUE time::now();
 ${fieldDdl}
 ${quotaGuard}
-DEFINE EVENT OVERWRITE record_activity ON TABLE ${spec.tableName} WHEN $event = "CREATE" OR $event = "UPDATE" OR $event = "DELETE" THEN { LET $verb = IF $event = "DELETE" { "record.delete" } ELSE { "record.write" }; LET $rec = IF $event = "DELETE" { $before } ELSE { $after }; CREATE activity_event CONTENT { verb: $verb, target_kind: "record", target: $rec.id }; };
+${buildWorkbookRecordActivity(spec.tableName)}
 CREATE ${spec.sheetId} CONTENT { workbook: $workbook, label: $label${index}, table_name: $tableName${index}, column_defs: $columnDefs${index}${tplKeyClause} };`);
 
     bindings[`label${index}`] = spec.label;
