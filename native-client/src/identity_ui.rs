@@ -2109,9 +2109,7 @@ mod enterprise_chat {
                 _ = expiry.tick() => {
                     if session.ensure_current().is_err() { break "登录已过期，聊天已停止接收新操作。".into(); }
                     if peer.as_ref().is_some_and(|peer| !peer.lease_active()) || timeout_at.is_some_and(|t|tokio::time::Instant::now()>=t) || (opened && link.stalled()) {retry=true;continue;}
-                    if let (Some(active),Some(frame))=(peer.as_ref(),link.tick()){
-                        if active.send_frame(&frame).await.is_err(){retry=true;continue;}
-                    }
+                    if let (Some(active),Some(frame))=(peer.as_ref(),link.tick()) && active.send_frame(&frame).await.is_err() {retry=true;continue;}
                 }
                 event = async {
                     match events.as_mut() {
@@ -2150,7 +2148,7 @@ mod enterprise_chat {
                                 Some(Effect::End)=>break "对端已结束会话。".into(),
                                 None=>break "无法核实原会话，已停止。".into()
                             };
-                            if let Some(frame)=frame {if active.send_frame(&frame).await.is_err(){retry=true;}}
+                            if let Some(frame)=frame && active.send_frame(&frame).await.is_err() {retry=true;}
 
                         }
                         Some(PeerEvent::Text(text)) if link.ready => {
@@ -2205,9 +2203,7 @@ mod enterprise_chat {
                         }
                         Action::Send(operation,text) if link.established=>{
                             if text.trim().is_empty() || text.len()>MAX_TEXT_BYTES || !link.queue(operation,text){break "无法加入待发送队列".into()}
-                            if let (Some(active),Some(frame))=(peer.as_ref(),link.tick()){
-                                if active.send_frame(&frame).await.is_err(){retry=true;}
-                            }
+                            if let (Some(active),Some(frame))=(peer.as_ref(),link.tick()) && active.send_frame(&frame).await.is_err() {retry=true;}
                         }
                         _ => break "聊天操作已过期或与当前状态不符。".into(),
                     }
