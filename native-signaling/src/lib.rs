@@ -5,6 +5,8 @@ pub mod meeting;
 pub mod mock_meeting;
 mod protocol;
 mod session;
+mod resume;
+pub use resume::ResumeKey;
 pub use protocol::{AuthenticatedAnswer, AuthenticatedOffer, Error, InvitationSummary, Result};
 pub use session::Signaling;
 

@@ -54,6 +54,14 @@ impl Signaling {
     }
     /// 只能传 WebRTC 本次生成的 offer；接收者由已认证成员目录显式选择。
     pub async fn invite(&mut self, recipient: &str, offer: &str) -> Result<String> {
+        self.invite_bound(recipient, offer, None).await
+    }
+    pub async fn invite_bound(
+        &mut self,
+        recipient: &str,
+        offer: &str,
+        resume: Option<&crate::ResumeKey>,
+    ) -> Result<String> {
         if self.active.is_some() {
             return Err(Error::Busy);
         }
@@ -62,8 +70,11 @@ impl Signaling {
         }
         let hash = protocol::validate_sdp(offer, "offer")?;
         let id = protocol::random_id()?;
-        let nonce = protocol::random_id()?;
         let generation = protocol::random_id()?;
+        let nonce = match resume {
+            Some(key) => key.nonce(&id, &generation, &hash),
+            None => protocol::random_id()?,
+        };
         let started = Instant::now();
         let row = self
             .connection
@@ -86,6 +97,13 @@ impl Signaling {
     }
     /// 仅在用户明确接受具体邀请后调用。列表摘要本身不是媒体认证证明。
     pub async fn accept(&mut self, id: &str) -> Result<AuthenticatedOffer> {
+        self.accept_bound(id, None).await
+    }
+    pub async fn accept_bound(
+        &mut self,
+        id: &str,
+        resume: Option<(&str, &crate::ResumeKey)>,
+    ) -> Result<AuthenticatedOffer> {
         if self.active.is_some() {
             return Err(Error::Busy);
         }
@@ -100,6 +118,13 @@ impl Signaling {
             || row.status != SignalStatus::Pending
         {
             return Err(Error::Binding);
+        }
+        if let Some((sender, key)) = resume {
+            let b = &row.binding;
+            if b.sender != sender || b.nonce != key.nonce(&b.id, &b.generation, &b.offer_hash) {
+                return Err(Error::Binding);
+            }
+            self.connection.revalidate_peer(sender).await?;
         }
         let accepted = self.connection.decide(&row.binding, true).await?;
         self.validate_row(&accepted)?;
@@ -231,7 +256,7 @@ fn validate(row: &SignalRow, database: &str, member: &str) -> Result<()> {
         SignalStatus::Pending | SignalStatus::Accepted | SignalStatus::Rejected
             if row.answer.is_some() =>
         {
-            return Err(Error::Binding)
+            return Err(Error::Binding);
         }
         SignalStatus::Answered if row.answer.is_none() => return Err(Error::Binding),
         _ => {}

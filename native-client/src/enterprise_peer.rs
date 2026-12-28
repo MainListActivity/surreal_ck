@@ -163,6 +163,14 @@ impl EnterprisePeer {
         recipient: &str,
         (route, stun): (Route, Vec<String>),
     ) -> Result<(Self, Receiver<Event>), String> {
+        Self::invite_bound(connection, recipient, (route, stun), None).await
+    }
+    pub async fn invite_bound(
+        connection: SignalConnection,
+        recipient: &str,
+        (route, stun): (Route, Vec<String>),
+        resume: Option<&surreal_ck_native_signaling::ResumeKey>,
+    ) -> Result<(Self, Receiver<Event>), String> {
         let mut signaling = Signaling::new(connection);
         let (chat, events) = Chat::new(true, route, stun)
             .await
@@ -211,7 +219,7 @@ impl EnterprisePeer {
                 return Err(error.to_string());
             }
         };
-        if let Err(error) = signaling.invite(recipient, &offer).await {
+        if let Err(error) = signaling.invite_bound(recipient, &offer, resume).await {
             drop(events);
             #[cfg(feature = "experimental-enterprise-media")]
             drop(media_events);
@@ -258,9 +266,17 @@ impl EnterprisePeer {
         invitation_id: &str,
         (route, stun): (Route, Vec<String>),
     ) -> Result<(Self, Receiver<Event>), String> {
+        Self::accept_bound(connection, invitation_id, (route, stun), None).await
+    }
+    pub async fn accept_bound(
+        connection: SignalConnection,
+        invitation_id: &str,
+        (route, stun): (Route, Vec<String>),
+        resume: Option<(&str, &surreal_ck_native_signaling::ResumeKey)>,
+    ) -> Result<(Self, Receiver<Event>), String> {
         let mut signaling = Signaling::new(connection);
         let offer = signaling
-            .accept(invitation_id)
+            .accept_bound(invitation_id, resume)
             .await
             .map_err(|e| e.to_string())?;
         let (chat, events) = match Chat::new(false, route, stun).await {
@@ -538,6 +554,17 @@ impl EnterprisePeer {
                 Ok(true)
             }
         }
+    }
+    pub async fn send_frame(&self, frame: &[u8]) -> Result<(), String> {
+        if !self.lease_active() {
+            return Err("连接已失效".into());
+        }
+        self.signaling
+            .lock()
+            .await
+            .ensure_current()
+            .map_err(|e| e.to_string())?;
+        self.chat.send_binary(frame).await
     }
     pub async fn send_text(&self, text: &str) -> Result<(), String> {
         if !self.lease_active() {

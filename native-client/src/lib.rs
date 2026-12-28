@@ -16,6 +16,8 @@ mod enterprise_file_tools;
 mod enterprise_files;
 #[cfg(feature = "experimental-enterprise-signaling")]
 pub mod enterprise_peer;
+#[cfg(feature = "experimental-enterprise-signaling")]
+mod reliable;
 #[cfg(feature = "experimental-enterprise-media")]
 mod enterprise_tools;
 mod file_dialogs;
