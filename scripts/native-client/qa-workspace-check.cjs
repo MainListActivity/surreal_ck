@@ -40,7 +40,7 @@ const socket=new WebSocket('wss://data.maplayer.top/rpc','json')
 await new Promise((r,j)=>{socket.onopen=r;socket.onerror=j})
 const report=[]
 let id=0
-for(const [method,params] of [['use',['main',db]],['authenticate',[token]],['query',[sql,{}]]]){
+for(const [method,params] of [['authenticate',[token]],['use',['main',db]],['query',[sql,{}]]]){
 const msg=await new Promise((r,j)=>{socket.onmessage=e=>r(JSON.parse(e.data));socket.onclose=j;socket.send(JSON.stringify({id:++id,method,params}))})
 report.push({method,idType:typeof msg.id,idOk:msg.id===id,keys:Object.keys(msg),error:msg.error?.code,kind:msg.error?.kind,status:msg.result?.[0]?.status,count:msg.result?.[0]?.result?.length})
 if(msg.error)break}
