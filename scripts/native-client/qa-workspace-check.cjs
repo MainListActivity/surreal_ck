@@ -32,6 +32,13 @@ const ws=list.workspaces.find(w=>w.slug==='jiji-real-1227-a')
 check(ws&&ws.role==='participant')
 const scope=await (await request.post(api+'switch-workspace',{headers,data:{workspaceSlug:ws.slug},maxRedirects:0})).json()
 check(scope.accessToken);console.log('Workspace selected')
+stage='ice'
+const ice=await request.post('https://l.maplayer.top/api/meeting/ice-servers',{headers:{Authorization:'Bearer '+scope.accessToken},maxRedirects:0})
+console.log('ICE HTTP',ice.status())
+if(ice.ok()){
+ const servers=(await ice.json()).iceServers
+ console.log('ICE protocols',servers.flatMap(x=>x.urls.map(u=>[u.split(':')[0], u.includes('transport=tcp')?'tcp':'udp',!!x.credential])))
+}
 stage='db'
 const sql=fs.readFileSync('native-identity/src/members.rs','utf8').match(/MEMBERS_QUERY: &str = "([^"]+)"/)[1]
 await page.goto('about:blank')
