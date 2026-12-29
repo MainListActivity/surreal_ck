@@ -85,9 +85,8 @@ jobs:
               codesign --force --sign - dmg/吉吉.app
               codesign --verify --deep --strict dmg/吉吉.app
               python native-client/scripts/brand_icon.py verify-bundle dmg/吉吉.app
-              ln -s /Applications dmg/Applications
               size_mb=$(( $(du -sk dmg | cut -f1) / 1024 + 256 ))
-              hdiutil create -size "${size_mb}m" -fs HFS+ -volname Jiji -format UDRW staging.dmg
+              hdiutil create -size "${size_mb}m" -fs HFS+ -volname Jiji staging.dmg
               mkdir mounted
               hdiutil attach -nobrowse -mountpoint "$PWD/mounted" staging.dmg
               ditto dmg/吉吉.app mounted/吉吉.app
