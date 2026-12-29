@@ -169,7 +169,10 @@
   let lateSupplementAcknowledged = $state(false);
   const sessionExpired = $derived(sessionRejected || now >= Date.parse(sessionExpiresAt));
   $effect(() => {
-    if (phase === "form" && sessionExpired && sessionToken) forgetSession();
+    if (phase === "form" && sessionExpired && sessionToken) {
+      pending = [];
+      forgetSession();
+    }
   });
   const effectiveFilingDeadline = $derived(activeStatus ? activeStatus.effectiveFilingDeadline : announcement?.filing_deadline ?? null);
   const effectiveIsPastFilingDeadline = $derived(!!effectiveFilingDeadline && (activeStatus?.isPastFilingDeadline === true
@@ -198,8 +201,10 @@
   const attachmentAccept = ".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.xls,.csv,.txt,text/plain";
   let submission = $state<ClaimPortalSubmission | null>(null);
   let incompleteAttachmentCount = $state(0);
-  let uploadUnconfirmed = $state(false);
-  let upload = $state<{ reply: boolean; controller: AbortController; checking: boolean }>();
+  type PendingFile = { file: File; type: ClaimAttachmentType; reply: boolean; key?: string };
+  let pending = $state<PendingFile[]>([]);
+  const uploadUnconfirmed = $derived(pending.length > 0);
+  let upload = $state<{ reply: boolean; controller: AbortController; stage: "preparing" | "sending" | "checking"; name: string }>();
   let verificationSection = $state<HTMLElement>();
   let returnPoint = $state<{ element: HTMLElement; reply: boolean }>();
 
@@ -457,7 +462,7 @@
     submission = null;
     attachments = [];
     incompleteAttachmentCount = 0;
-    uploadUnconfirmed = false;
+    pending = [];
     supplements = [];
     progress = { stage: null, events: [] };
     decisions = [];
@@ -815,12 +820,16 @@
     busy = true;
     error = null;
     const controller = new AbortController();
-    upload = { reply: includeInReply, controller, checking: false };
+    let key: string | undefined;
+    const session = sessionToken;
+    let confirmed = false;
+    upload = { reply: includeInReply, controller, stage: "preparing", name: file.name };
     try {
-      const key = await claimUploadKey(slug, token, type, file);
+      key = await claimUploadKey(slug, token, type, file);
       const form = new FormData();
       form.set("attachmentType", type);
       form.set("file", file);
+      upload.stage = "sending";
       const res = await fetchPortal("/attachments", {
         method: "POST",
         headers: { "x-turnstile-token": writeToken, "Idempotency-Key": key },
@@ -828,26 +837,28 @@
         body: form,
       });
       if (!res.ok) {
-        uploadUnconfirmed = true;
         const httpErr = await readError(res);
         error = httpErr && isUploadRestartError(httpErr) ? "uploadInterrupted" : httpErr;
         return;
       }
       const body = await res.json() as { attachment?: ClaimPortalAttachment };
       const id = body.attachment?.id;
-      upload.checking = true;
+      upload.stage = "checking";
       if (!await loadSubmission() || !confirmedClaimAttachment(id, attachments)) {
-        uploadUnconfirmed = true;
         error = "uploadInterrupted";
         return;
       }
-      uploadUnconfirmed = false;
+      confirmed = true;
       if (error === "uploadInterrupted") error = null;
       if (includeInReply && !replyAttachments.includes(id)) replyAttachments = [...replyAttachments, id];
     } catch {
-      uploadUnconfirmed = true;
       if (!controller.signal.aborted && !pageRequest.signal.aborted) error = "uploadInterrupted";
     } finally {
+      if (session && session === sessionToken && !pageRequest.signal.aborted) {
+        pending = pending.filter(item => item.reply !== includeInReply ||
+          !(key && item.key === key || item.file === file && item.type === type));
+        if (!confirmed) pending.push({ file, type, reply: includeInReply, key });
+      }
       upload = undefined;
       resetWrite();
       busy = false;
@@ -923,8 +934,12 @@
 {#snippet attachmentPicker(type: ClaimAttachmentType, reply = false)}
   <div class="upload-action" tabindex="-1">
     {#if upload?.reply === reply}
-      <p role="status">{upload.checking ? portalCopy.confirmingUpload : portalCopy.uploading}</p>
-      {#if !upload.checking}
+      <div role="status">
+        <span>{upload.name}</span>
+        <progress max="3" value={upload.stage === "preparing" ? 0 : upload.stage === "sending" ? 1 : 2} aria-label={upload.name}></progress>
+        <p>{upload.stage === "preparing" ? portalCopy.preparingFile : upload.stage === "sending" ? portalCopy.uploading : portalCopy.confirmingUpload}</p>
+      </div>
+      {#if upload.stage !== "checking"}
         <button class="secondary" type="button" onclick={() => upload?.controller.abort()}>{portalCopy.cancelUpload}</button>
       {/if}
     {:else if writeBlocked && !sessionExpired && !busy && !supplementBusy}
@@ -934,6 +949,13 @@
         reveal(verificationSection);
       }}>{portalCopy.goToCheck}</button>
     {/if}
+    {#each pending.filter(item => item.reply === reply) as failed (failed)}
+      <p>{failed.file.name} · {labels.attachment[failed.type]}</p>
+      <button type="button" class="secondary" disabled={busy || supplementBusy || writeBlocked || attachmentsLocked || (reply && replyAttachments.length >= 20)}
+        onclick={() => void uploadAttachment(failed.file, failed.type, reply)}>{portalCopy.retryFile}</button>
+      <button type="button" class="secondary" disabled={busy || supplementBusy}
+        onclick={() => { pending = pending.filter(item => item !== failed); }}>{portalCopy.removeRetry}</button>
+    {/each}
     <label class="file-picker">
       <span class="secondary">{reply ? portalCopy.chooseSupplementFile : portalCopy.chooseFile}</span>
       <span class="hint">{reply ? portalCopy.replyUploadHint : portalCopy.uploadHint}</span>
@@ -1557,7 +1579,8 @@
     cursor: not-allowed;
   }
   textarea { resize: vertical; line-height: 1.6; }
-  .upload-action { display: grid; gap: 8px; align-content: center; }
+  .upload-action progress { display: block; width: 100%; margin: 6px 0; }
+  .upload-action { min-width: 0; overflow-wrap: anywhere; display: grid; gap: 8px; align-content: center; }
   .upload-action p { margin: 0; }
   .file-picker { align-content: center; justify-items: start; }
   .file-picker .secondary { display: inline-flex; align-items: center; min-height: 40px; padding: 0 16px; border-radius: var(--radius-control); cursor: pointer; }
