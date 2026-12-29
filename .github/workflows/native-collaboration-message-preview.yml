@@ -26,6 +26,9 @@ on:
       - 'native-client/src/collaboration_settings_dialogs/**'
       - 'native-client/examples/collaboration_settings_dialogs_preview.rs'
       - 'native-client/examples/collaboration_settings_dialogs_preview/**'
+      - 'native-client/src/collaboration_member_dialogs/**'
+      - 'native-client/examples/collaboration_member_dialogs_preview.rs'
+      - 'native-client/examples/collaboration_member_dialogs_preview/**'
       - 'web/src/collaboration/**'
 
 permissions:
@@ -1356,5 +1359,237 @@ jobs:
             ${{ runner.temp }}/native-settings-dialogs-preview/after/*.png
             ${{ runner.temp }}/native-settings-dialogs-preview/toggled/*.png
             ${{ runner.temp }}/native-settings-dialogs-preview/manifest.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+
+  linux-member-dialogs-preview:
+    name: Linux NSH member dialogs preview (synthetic only)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify native host and checked-out revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-member-dialogs-preview-target" >> "$GITHUB_ENV"
+      - name: Install bounded Linux native and virtual display dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends             clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev             xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+      - name: Fetch locked Rust dependencies (bounded)
+        shell: bash
+        run: |
+          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 --             cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Build and test the development-only native example
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_member_dialogs_preview
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_member_dialogs_preview
+          test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_member_dialogs_preview"
+      - name: Capture actual native member and new-conversation windows (DPR 1)
+        id: screenshots
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-member-dialogs-preview"
+          mkdir -p "$root/before" "$root/after"
+          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_member_dialogs_preview"
+          export SCREENSHOT_REVISION="$EXPECTED_HEAD"
+          export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
+          cat > "$RUNNER_TEMP/capture-native-member-dialog.sh" <<'CAPTURE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          binary=$1; output=$2; scene=$3; width=$4; content_height=$5; mode=$6
+          offset=22
+          height=$((content_height + offset))
+          app_home="$(mktemp -d "$RUNNER_TEMP/preview-home.XXXXXX")"
+          mkdir -m 700 "$app_home/runtime"
+          args=()
+          case "$mode" in
+            member|self) args+=(--contacts) ;;
+            empty-search) args+=(--empty-search) ;;
+            new-chat) ;;
+            *) exit 1 ;;
+          esac
+          # The only additional argument is a synthetic preview state. No
+          # user home, accounts, files, credentials, service, network or media.
+          env -i HOME="$app_home" PATH="$PATH" DISPLAY="$DISPLAY"             XAUTHORITY="$XAUTHORITY" XDG_RUNTIME_DIR="$app_home/runtime"             LANG=C.UTF-8 GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1             GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1             "$binary" --size "${width}x${content_height}" "${args[@]}"             > "$app_home/app.log" 2>&1 &
+          pid=$!
+          cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
+          trap cleanup EXIT
+          fail() { echo "$1" >&2; cat "$app_home/app.log" >&2; exit 1; }
+          window=''
+          for i in $(seq 1 100); do
+            kill -0 "$pid" 2>/dev/null || fail "Native preview exited before window ($scene)"
+            window=$(xdotool search --onlyvisible --all --pid "$pid" --name '^吉吉成员弹层' 2>/dev/null | head -n 1 || true)
+            if [[ -n "$window" ]]; then break; fi
+            sleep 0.2
+          done
+          test -n "$window" || fail "Native window not found ($scene)"
+          test "$(xdotool getwindowpid "$window")" = "$pid"
+          xdotool windowsize "$window" "$width" "$height"
+          sleep 1
+          for i in $(seq 1 40); do
+            observed=$(xwininfo -id "$window" | awk '/Width:/{w=$2}/Height:/{h=$2} END{print w, h}')
+            [[ "$observed" == "$width $height" ]] && break
+            sleep 0.2
+          done
+          test "$observed" = "$width $height" || fail "Native window refused requested size: $scene $observed"
+          xdotool windowfocus --sync "$window"
+          xdotool mousemove --window "$window" 2 2
+          sleep 1
+          before="$output/before/$scene.png"
+          main="$output/$scene.png"
+          after="$output/after/$scene.png"
+          capture() {
+            kill -0 "$pid"
+            import -silent -window "$window" "$1"
+            local dimensions top left_edge right_edge content_right
+            dimensions=$(identify -format '%w %h' "$1")
+            test "$dimensions" = "$width $height" || fail "PNG dimensions differ from actual native window: $scene $dimensions"
+            read -r top left_edge right_edge content_right <<< "$(identify -format "%[hex:p{0,0}] %[hex:p{0,21}] %[hex:p{$((width-1)),21}] %[hex:p{$((width-5)),22}]" "$1")"
+            for edge in "$top" "$left_edge" "$right_edge"; do
+              [[ "$edge" == FFE7A2* ]] || fail "22px synthetic marker not verified: $scene"
+            done
+            [[ "$content_right" != FFE7A2* ]] || fail "Content region starts at wrong offset: $scene"
+          }
+          capture "$before"
+          before_edge=$(identify -format "%[hex:p{$((width-5)),22}]" "$before")
+          [[ "$before_edge" == FFFFFF* ]] || fail "Initial header not white: $scene $before_edge"
+          # Actual directory member row / new-chat button click, then actual
+          # close in the real native dialog. Coordinates include the 22 bar.
+          case "$width:$mode" in
+            1440:member) open_x=500; open_y=248; close_x=901; close_y=322 ;;
+            1440:self) open_x=500; open_y=434; close_x=901; close_y=328 ;;
+            1440:new-chat) open_x=391; open_y=61; close_x=901; close_y=166 ;;
+            1440:empty-search) open_x=391; open_y=61; close_x=901; close_y=446; search_y=476 ;;
+            1024:member) open_x=300; open_y=227; close_x=693; close_y=256 ;;
+            1024:self) open_x=300; open_y=413; close_x=693; close_y=262 ;;
+            1024:new-chat) open_x=334; open_y=55; close_x=693; close_y=100 ;;
+            1024:empty-search) open_x=334; open_y=55; close_x=693; close_y=380; search_y=410 ;;
+            360:member) open_x=100; open_y=194; close_x=310; close_y=272 ;;
+            360:self) open_x=100; open_y=380; close_x=310; close_y=278 ;;
+            360:new-chat) open_x=322; open_y=55; close_x=310; close_y=116 ;;
+            360:empty-search) open_x=322; open_y=55; close_x=310; close_y=396; search_y=426 ;;
+            *) exit 1 ;;
+          esac
+          xdotool mousemove --window "$window" "$open_x" "$open_y" click 1
+          xdotool mousemove --window "$window" 2 2
+          sleep 2
+          capture "$main"
+          edge=$(identify -format "%[hex:p{$((width-5)),22}]" "$main")
+          python3 - "$edge" <<'PYOPEN'
+          import sys
+          rgb=tuple(int(sys.argv[1][i:i+2],16) for i in (0,2,4))
+          assert all(abs(a-b)<=1 for a,b in zip(rgb,(191,192,196))),rgb
+          PYOPEN
+          if [[ "$mode" == empty-search ]]; then
+            # The example initializes the exact Chinese query via its normal
+            # scoped Search intent and real directory filter (not X11 typing).
+            # The actual native input must visibly show its focused-style
+            # search border, not a generic empty or unrelated dialog.
+            found=0
+            for delta in -2 -1 0 1 2; do
+              color=$(identify -format "%[hex:p{$((width/2)),$((search_y+delta))}]" "$main")
+              if [[ "$color" == E3BD3B* ]]; then found=1; break; fi
+            done
+            [[ "$found" == 1 ]] || fail "Native zero-match input border missing: $scene"
+          fi
+          xdotool mousemove --window "$window" "$close_x" "$close_y" click 1
+          xdotool mousemove --window "$window" 2 2
+          sleep 2
+          capture "$after"
+          after_edge=$(identify -format "%[hex:p{$((width-5)),22}]" "$after")
+          [[ "$after_edge" == "$before_edge" ]] || fail "Dialog backdrop remained after close: $scene"
+          difference=$(compare -metric AE "$before" "$after" null: 2>&1 || true)
+          python3 - "$difference" <<'PYCLOSE'
+          import sys
+          value=float(sys.argv[1].split()[0])
+          assert 0<=value<=500,value
+          PYCLOSE
+          python3 - "$output/manifest.jsonl" "$scene" "$main" "$before" "$after" "$window" "$pid" "$width" "$height" "$content_height" "$offset" "$mode" "$open_x" "$open_y" "$close_x" "$close_y" "$difference" <<'PY'
+          import hashlib,json,os,pathlib,sys
+          manifest,scene,filename,before,after,window,pid,width,height,content_height,offset,mode,open_x,open_y,close_x,close_y,difference=sys.argv[1:]
+          image=pathlib.Path(filename)
+          def digest(file):
+              return hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest()
+          row={
+              "scene":scene,"file":image.name,"sourceCommit":os.environ["SCREENSHOT_REVISION"],
+              "toolchain":os.environ["SCREENSHOT_TOOLCHAIN"],"platform":"Linux NSH native X11 window",
+              "windowId":window,"pid":int(pid),"width":int(width),"height":int(height),
+              "contentRect":{"x":0,"y":int(offset),"width":int(width),"height":int(content_height)},
+              "syntheticMarkerHeight":int(offset),"markerColorVerified":True,
+              "deviceScaleFactor":1,"synthetic":True,"production":False,
+              "sha256":digest(image),"bytes":image.stat().st_size,
+              "openClick":{"x":int(open_x),"y":int(open_y)},"closeClick":{"x":int(close_x),"y":int(close_y)},
+              "openVerified":True,"closedVerified":True,
+              "searchViaScopedExampleIntent":mode=="empty-search",
+              "beforeFile":"before/"+pathlib.Path(before).name,"beforeSha256":digest(before),
+              "afterFile":"after/"+pathlib.Path(after).name,"afterSha256":digest(after),
+              "beforeAfterChangedPixels":float(difference.split()[0]),
+          }
+          with open(manifest,"a",encoding="utf-8") as stream:
+              stream.write(json.dumps(row,ensure_ascii=False)+"\n")
+          PY
+          CAPTURE
+          chmod +x "$RUNNER_TEMP/capture-native-member-dialog.sh"
+          for viewport in 'desktop 1440 900' 'compact 1024 768' 'mobile 360 800'; do
+            read -r group width height <<< "$viewport"
+            for state in 'D06-member-profile member' 'D06-self-profile self' 'D07-new-chat new-chat' 'D07-search-empty empty-search'; do
+              read -r label mode <<< "$state"
+              scene="$group-$label-${width}x${height}"
+              timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-member-dialog.sh" "$binary" "$root" "$scene" "$width" "$height" "$mode"
+            done
+          done
+          python3 - "$root/manifest.jsonl" <<'PY'
+          import json,pathlib,sys
+          rows=[json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+          assert len(rows)==12
+          states=["D06-member-profile","D06-self-profile","D07-new-chat","D07-search-empty"]
+          expected={(f"{group}-{state}-{w}x{h}",w,h+22)
+                    for group,w,h in [("desktop",1440,900),("compact",1024,768),("mobile",360,800)]
+                    for state in states}
+          assert {(row["scene"],row["width"],row["height"]) for row in rows}==expected
+          for row in rows:
+              assert row["contentRect"]=={"x":0,"y":22,"width":row["width"],"height":row["height"]-22}
+              assert row["syntheticMarkerHeight"]==22 and row["markerColorVerified"]
+              assert row["openVerified"] and row["closedVerified"]
+              assert 0<=row["beforeAfterChangedPixels"]<=500
+          assert sum(row["searchViaScopedExampleIntent"] for row in rows)==3
+          print("Verified twelve original native member dialog PNGs, actual open and close, and full content geometry.")
+          PY
+      - name: Preserve only original synthetic images and manifest
+        if: always() && steps.screenshots.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-collaboration-member-dialogs-preview
+          path: |
+            ${{ runner.temp }}/native-member-dialogs-preview/*.png
+            ${{ runner.temp }}/native-member-dialogs-preview/before/*.png
+            ${{ runner.temp }}/native-member-dialogs-preview/after/*.png
+            ${{ runner.temp }}/native-member-dialogs-preview/manifest.jsonl
           if-no-files-found: warn
           retention-days: 7
