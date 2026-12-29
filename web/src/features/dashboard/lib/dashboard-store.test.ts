@@ -208,6 +208,31 @@ describe("ordinary dashboard read retry", () => {
     expect(calls.every(call => call.sql.startsWith("SELECT"))).toBe(true);
   });
 
+  test("a new ordinary workspace connection never displays the last connection's page list", async () => {
+    const previous = fakeConn({ onQuery: () => [pageRow("old", "Earlier workspace", [])] });
+    let fail = true;
+    const next = fakeConn({ onQuery(sql) {
+      if (sql.startsWith("SELECT * FROM dashboard_page") && fail) {
+        fail = false;
+        throw new Error("Synthetic ordinary read unavailable");
+      }
+      return [pageRow("new", "Current workspace", [])];
+    } });
+    let conn = previous;
+    const store = createDashboardStore({ getConn: () => conn });
+    await store.open({});
+    expect(store.state.activePage?.title).toBe("Earlier workspace");
+    conn = next;
+    await store.open({});
+    expect(store.state.error).toBe("Synthetic ordinary read unavailable");
+    expect(store.state.pages).toEqual([]);
+    expect(store.state.activePage).toBeNull();
+    await store.retryRead();
+    expect(store.state.error).toBeNull();
+    expect(store.state.pages.map(page => page.title)).toEqual(["Current workspace"]);
+    expect(store.state.activePage?.title).toBe("Current workspace");
+  });
+
   test("late list results from an earlier scope cannot overwrite the current ordinary read", async () => {
     let settle!: (rows: unknown[]) => void;
     const old = new Promise<unknown[]>(resolve => { settle = resolve; });

@@ -1,4 +1,4 @@
-import { expect, test as base, type Page, type TestInfo } from "@playwright/test";
+import { expect, test as base, type Page } from "@playwright/test";
 import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import type { PublicClaimsSchedule } from "@surreal-ck/shared/claims-portal";
 import { installTurnstileFixture, verifyTurnstile } from "../turnstile-fixture";
@@ -33,26 +33,6 @@ async function openForRead(page: Page, portal: Portal, language: "zh" | "en") {
   expect((await response).status()).toBe(200);
   await expect(page.getByRole("status").filter({ hasText: language === "zh" ? "身份已核验" : "Identity verified" })).toBeVisible();
 }
-// Only these new measurement cases classify a failed prerequisite as invalid.
-// Formal regressions must later restore strict uncaught product assertions.
-async function observeSchedule(page: Page, portal: Portal, info: TestInfo, language: "zh" | "en", scenario: string, run: () => Promise<void>) {
-  try { await run(); }
-  catch (cause) {
-    let message = cause instanceof Error ? cause.message : String(cause);
-    for (const value of [portal.portalPath, portal.apiPath, portal.identityCode, portal.name, portal.apiPath.split("/").at(-1)]) {
-      if (value) message = message.replaceAll(value, "[fixture identifier]");
-    }
-    const observation = { surface: "claims-schedule", language, width: 360, scenario, result: "INVALID", error: message.slice(0, 1600) };
-    console.log("PAGE_READ_INVALID", JSON.stringify(observation));
-    await info.attach("invalid-"+scenario+"-"+language, { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
-    const file = info.outputPath("invalid-"+scenario+"-"+language+".png");
-    try {
-      await page.screenshot({ path: file, animations: "disabled", mask: [page.locator("input")] });
-      await info.attach("invalid-"+scenario+"-"+language+"-screenshot", { path: file, contentType: "image/png" });
-    } catch { console.log("PAGE_READ_SCREENSHOT_UNAVAILABLE", scenario, language); }
-  }
-}
-
 const empty: PublicClaimsSchedule = {
   entries: [], employeeClaims: { entries: [], totalWage: 0, totalCompensation: 0, totalAmount: 0 },
 };
@@ -68,12 +48,9 @@ const populated: PublicClaimsSchedule = {
 
 for (const language of ["zh", "en"] as const) {
   const copy = language === "zh"
-    ? { section: "全案《债权表》核查与异议（破产法第 58 条）", table: "全案债权表", error: "未能读取债权表，请重试", refresh: "刷新债权表", empty: "无匹配的债权记录。" }
-    : { section: "Claims schedule review and objections (Bankruptcy Law Article 58)", table: "Case claims schedule", error: "Could not load the claims schedule. Try again.", refresh: "Refresh claims schedule", empty: "No matching claims." };
-  const readAction = /重试|Retry|Try again|刷新债权表|Refresh claims schedule/u;
-
-  test(`ordinary claims schedule failed read observation (${language}, 360px)`, async ({ page, portal }, info) => {
-    await observeSchedule(page, portal, info, language, "failed-read", async () => {
+    ? { section: "全案《债权表》核查与异议（破产法第 58 条）", table: "全案债权表", error: "未能读取债权表，请重试", refresh: "刷新债权表", retry: "重试", waiting: "正在读取债权表…", last: "显示上次读取的债权表，当前数据尚未核实。", empty: "无匹配的债权记录。" }
+    : { section: "Claims schedule review and objections (Bankruptcy Law Article 58)", table: "Case claims schedule", error: "Could not load the claims schedule. Try again.", refresh: "Refresh claims schedule", retry: "Retry", waiting: "Loading the claims schedule…", last: "Showing the last loaded claims schedule. Current data has not been confirmed.", empty: "No matching claims." };
+  test(`ordinary claims schedule failed read recovers through visible retry (${language}, 360px)`, async ({ page, portal }) => {
     await openForRead(page, portal, language);
     const summary = page.getByText(copy.section, { exact: true });
     const panel = summary.locator("xpath=..");
@@ -87,38 +64,18 @@ for (const language of ["zh", "en"] as const) {
     await summary.click();
     await expect.poll(() => reads).toBe(1);
     await expect(panel.getByText(copy.error, { exact: true })).toBeVisible();
-    const action = panel.getByRole("button", { name: readAction });
-    const canRetry = await action.count() > 0 && await action.first().isEnabled() && await action.first().isVisible();
-    const falseEmpty = await panel.getByText(copy.empty, { exact: true }).isVisible();
-    let recovery = false;
-    if (canRetry) {
-      await action.first().click();
-      await expect(page.getByRole("table", { name: copy.table })).toBeVisible();
-      expect(reads).toBe(2);
-      recovery = true;
-    } else {
-      await summary.click();
-      await summary.click();
-      await expect(panel.getByText(copy.error, { exact: true })).toBeVisible();
-      expect(reads).toBe(1);
-    }
-    if (!canRetry || !recovery || falseEmpty) {
-      const file = info.outputPath("claims-read-"+language+"-before.png");
-      try {
-        await page.screenshot({ path: file, animations: "disabled", mask: [page.locator("input")] });
-        await info.attach("claims-read-"+language+"-before", { path: file, contentType: "image/png" });
-      } catch { console.log("PAGE_READ_SCREENSHOT_UNAVAILABLE", "failed-read", language); }
-    }
-    console.log("PAGE_READ_BASELINE", JSON.stringify({
-      surface: "claims-schedule", language, width: 360, reads, canRetry,
-      result: canRetry && recovery && !falseEmpty ? "PASS" : "FAIL",
-      reproduced: !canRetry || !recovery || falseEmpty, falseEmpty, recovery, visibleError: copy.error,
-    }));
-    });
+    await expect(panel.getByText(copy.empty, { exact: true })).toHaveCount(0);
+    const action = panel.getByRole("button", { name: copy.retry, exact: true });
+    await expect(action).toBeVisible();
+    await expect(action).toBeEnabled();
+    await action.click();
+    await expect(page.getByRole("table", { name: copy.table })).toBeVisible();
+    await expect(panel.getByText(copy.error, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.last, { exact: true })).toHaveCount(0);
+    expect(reads).toBe(2);
   });
 
-  test(`ordinary claims schedule actual read time (${language}, 360px)`, async ({ page, portal }, info) => {
-    await observeSchedule(page, portal, info, language, "read-timing", async () => {
+  test(`ordinary claims schedule actual read time (${language}, 360px)`, async ({ page, portal }) => {
     await openForRead(page, portal, language);
     const summary = page.getByText(copy.section, { exact: true });
     const panel = summary.locator("xpath=..");
@@ -152,11 +109,9 @@ for (const language of ["zh", "en"] as const) {
         }));
       } finally { page.off("request", observe); }
     }
-    });
   });
 
-  test(`ordinary claims schedule confirmed empty and populated responses (${language}, 360px)`, async ({ page, portal }, info) => {
-    await observeSchedule(page, portal, info, language, "empty-populated", async () => {
+  test(`ordinary claims schedule confirmed empty and populated responses (${language}, 360px)`, async ({ page, portal }) => {
     await openForRead(page, portal, language);
     const summary = page.getByText(copy.section, { exact: true });
     const panel = summary.locator("xpath=..");
@@ -165,7 +120,8 @@ for (const language of ["zh", "en"] as const) {
     await page.route(url => url.pathname === portal.apiPath + "/claims-schedule", async route => {
       expect(route.request().method()).toBe("GET");
       reads++;
-      await route.fulfill({ json: reads === 1 ? empty : populated });
+      if (reads === 3) return route.abort("failed");
+      await route.fulfill({ json: reads === 1 || reads === 4 ? empty : populated });
     });
     await summary.click();
     await expect(table).toBeVisible();
@@ -184,7 +140,66 @@ for (const language of ["zh", "en"] as const) {
     await expect(creditorCell.locator("small")).toHaveText("Fixture receipt");
     await expect(panel.getByText(copy.empty, { exact: true })).toHaveCount(0);
     expect(reads).toBe(2);
-    console.log("PAGE_READ_CONTROL", JSON.stringify({ surface: "claims-schedule", language, width: 360, result: "PASS", empty: true, populated: true, reads }));
+    // A later normal refresh may fail. Keep the confirmed row with an
+    // explicit previous-data notice; another read can really confirm empty.
+    await panel.getByRole("button", { name: copy.refresh, exact: true }).click();
+    await expect(panel.getByText(copy.error, { exact: true })).toBeVisible();
+    await expect(panel.getByText(copy.last, { exact: true })).toBeVisible();
+    await expect(creditorCell).toHaveText(/^Fixture creditor\s*Fixture receipt$/u);
+    await expect(panel.getByText(copy.empty, { exact: true })).toHaveCount(0);
+    expect(reads).toBe(3);
+    await panel.getByRole("button", { name: copy.refresh, exact: true }).click();
+    await expect(panel.getByText(copy.empty, { exact: true })).toBeVisible();
+    await expect(panel.getByText(copy.error, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.last, { exact: true })).toHaveCount(0);
+    expect(reads).toBe(4);
+  });
+
+  test(`ordinary claims schedule unanswered read ends at its deadline and can be retried (${language}, 360px)`, async ({ page, portal }) => {
+    test.setTimeout(45_000);
+    await openForRead(page, portal, language);
+    const summary = page.getByText(copy.section, { exact: true });
+    const panel = summary.locator("xpath=..");
+    let release!: () => void;
+    let acknowledged!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const finished = new Promise<void>(resolve => { acknowledged = resolve; });
+    let reads = 0;
+    let readStarted = 0;
+    await page.route(url => url.pathname === portal.apiPath + "/claims-schedule", async route => {
+      expect(route.request().method()).toBe("GET");
+      reads++;
+      if (reads === 1) {
+        readStarted = performance.now();
+        await held;
+        try { await route.fulfill({ json: empty }); } catch { /* the old browser read was canceled */ }
+        finally { acknowledged(); }
+      } else await route.fulfill({ json: populated });
     });
+    try {
+      await summary.click();
+      await expect(panel.getByText(copy.waiting, { exact: true })).toBeVisible();
+      await expect.poll(() => reads).toBe(1);
+      await expect(panel.getByText(copy.empty, { exact: true })).toHaveCount(0);
+      await expect(panel.getByText(copy.error, { exact: true })).toBeVisible({ timeout: 23_000 });
+      const elapsed = performance.now() - readStarted;
+      expect(elapsed).toBeGreaterThanOrEqual(19_000);
+      expect(elapsed).toBeLessThan(24_000);
+      expect(reads).toBe(1);
+      const retry = panel.getByRole("button", { name: copy.retry, exact: true });
+      await expect(retry).toBeVisible();
+      await expect(retry).toBeEnabled();
+      await retry.click();
+      const table = page.getByRole("table", { name: copy.table });
+      const cell = table.locator("tbody tr").first().getByRole("cell").first();
+      await expect(cell).toHaveText(/^Fixture creditor\s*Fixture receipt$/u);
+      expect(reads).toBe(2);
+      // A late normal reply to the timed-out GET cannot replace the fresh row.
+      release();
+      await finished;
+      await expect(cell).toHaveText(/^Fixture creditor\s*Fixture receipt$/u);
+      await expect(panel.getByText(copy.empty, { exact: true })).toHaveCount(0);
+      await expect(panel.getByText(copy.error, { exact: true })).toHaveCount(0);
+    } finally { release(); }
   });
 }

@@ -31,6 +31,21 @@ describe("OIP-18 风险提醒收件箱", () => {
     expect(await countRiskNotifications({ query: async () => [] })).toBe(0);
   });
 
+  test("ordinary inbox, count and settings reads forward the caller's cancellation signal", async () => {
+    const controller = new AbortController();
+    const signals: Array<AbortSignal | undefined> = [];
+    const conn = {
+      async query(_sql: string, _bindings?: Record<string, unknown>, options?: { signal?: AbortSignal }) {
+        signals.push(options?.signal);
+        return [];
+      },
+    } as Pick<SurrealConn, "query">;
+    await loadRiskNotifications(conn, controller.signal);
+    await countRiskNotifications(conn, controller.signal);
+    await loadClaimsReminderSettings(conn, controller.signal);
+    expect(signals).toEqual([controller.signal, controller.signal, controller.signal]);
+  });
+
   test("收件箱在 LIVE 恢复后仅补通知列表，卸载后忽略迟到回调", async () => {
     const queries: string[] = [];
     let options: LiveTableOptions | undefined;

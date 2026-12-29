@@ -1355,6 +1355,7 @@ async function prepareLoginTimingSocket(context: BrowserContext, populated: bool
     members: () => memberReads,
     caseTemplateReads: () => templateReads,
     rejectedWorkbookReads: () => workbookRejected,
+    liveRegistrations: () => liveSequence,
     stamps: () => stamps,
     workbookName,
   };
@@ -2838,7 +2839,7 @@ for (const language of ["zh", "en"] as const) {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.clock.install();
     const origin = baseURL!;
-    await preparePageReadObservation(page, context, origin, language);
+    const peer = await preparePageReadObservation(page, context, origin, language, { populated: true });
     let reads = 0;
     let fail = true;
     await page.route(origin + "/api/workspaces/" + alpha.slug + "/pro-trial/reminder", route => {
@@ -2870,6 +2871,16 @@ for (const language of ["zh", "en"] as const) {
     await foreground();
     expect(reads).toBe(4);
     await expect(reminder.getByRole("alert")).toBeVisible();
+    // A normal same-workspace view transition remounts the reminder without
+    // granting another automatic round or revealing somebody else's state.
+    await page.locator(".home").getByText(peer.workbookName, { exact: true }).first().click();
+    await expect(page.locator(".editor-shell")).toBeVisible();
+    await expect(reminder.getByRole("alert")).toBeVisible();
+    expect(reads).toBe(4);
+    await page.goBack();
+    await expect(page.locator(".home")).toBeVisible();
+    await expect(reminder.getByRole("alert")).toBeVisible();
+    expect(reads).toBe(4);
     fail = false;
     await retry.click();
     await expect.poll(() => reads).toBe(5);
@@ -3256,13 +3267,14 @@ for (const language of ["zh", "en"] as const) {
       await expect(drawer).toBeVisible();
       await expect.poll(() => reads).toBeGreaterThan(beforeOpen);
     });
-    await expect(drawer.locator(".allowance-error[role=alert]")).toBeVisible();
+    await expect(drawer.locator(".allowance-error[role=status]")).toBeVisible();
     await page.waitForTimeout(900);
     const amountLine = drawer.locator(".allowance-line:not(.allowance-error):not(.allowance-status)");
     const allowanceVisible = await amountLine.isVisible();
-    const errorLine = drawer.locator(".allowance-error[role=alert]");
+    const errorLine = drawer.locator(".allowance-error[role=status]");
     const alerts = (await drawer.getByRole("alert").allInnerTexts()).map(text => text.trim().slice(0, 150));
-    const allowanceAlert = await errorLine.isVisible();
+    const allowanceErrorVisible = await errorLine.isVisible();
+    await expect(errorLine.getByText(language === "zh" ? "暂时无法读取 AI 余量，请重试。" : "Could not load the latest AI credits. Try again.", { exact: true })).toBeVisible();
     const retry = errorLine.getByRole("button", { name: pageReadCopy[language].retry, exact: true });
     const retryAvailable = await retry.count() === 1 && await retry.isEnabled();
     const failedReads = reads;
@@ -3279,11 +3291,11 @@ for (const language of ["zh", "en"] as const) {
     } catch { /* retain observation */ }
     expect(chatWrites).toBe(0);
     await recordPageReadObservation(page, info, "ai-allowance", language,
-      allowanceVisible === prior && (!prior || staleShown) && allowanceAlert && retryAvailable && recovered ? "PASS" : "FAIL",
-      { prior, allowanceVisible, staleShown, alerts, allowanceAlert, retryAvailable, failedReads, recovered, finalReads: reads, normalVisibleMs, chatWrites });
+      allowanceVisible === prior && (!prior || staleShown) && allowanceErrorVisible && retryAvailable && recovered ? "PASS" : "FAIL",
+      { prior, allowanceVisible, staleShown, alerts, allowanceErrorVisible, retryAvailable, failedReads, recovered, finalReads: reads, normalVisibleMs, chatWrites });
     expect(allowanceVisible).toBe(prior);
     if (prior) expect(staleShown).toBe(true);
-    expect(allowanceAlert).toBe(true);
+    expect(allowanceErrorVisible).toBe(true);
     expect(retryAvailable).toBe(true);
     expect(recovered).toBe(true);
     expect(reads).toBe(failedReads + 1);
@@ -3293,13 +3305,8 @@ for (const language of ["zh", "en"] as const) {
   }
 }
 
-// Additional ordinary page-read observations. They exercise only the existing
+// Additional ordinary page-read regressions. They exercise only the existing
 // loopback browser fixtures and their normal data reads; no business writes.
-const ordinaryPageRetry = /^(?:重试|再次尝试|Retry|Try again)$/u;
-async function ordinaryVisibleRetry(scope: import("@playwright/test").Locator) {
-  const action = scope.getByRole("button", { name: ordinaryPageRetry });
-  return await action.count() > 0 && await action.first().isVisible() && await action.first().isEnabled();
-}
 const ordinaryDashboardRow = {
   id: new RecordId("dashboard_page", "example"), title: "Example dashboard", slug: "example",
   widgets: [], updated_at: "2026-01-01T00:00:00Z",
@@ -3347,15 +3354,17 @@ function ordinaryActivityProbe(filled: boolean, failures: Set<OrdinaryActivityRe
 
 for (const language of ["zh", "en"] as const) {
   const copy = language === "zh" ? {
-    editorError: "fixture ordinary read unavailable", editorEmpty: /^(?:工作簿不包含任何 Sheet|该工作簿下没有工作表)$/u,
-    dashboardError: "fixture ordinary read unavailable", dashboardEmpty: "暂无仪表盘",
-    activityTab: "动态", overviewTab: "数据概览", risksTab: "提醒", feedEmpty: "暂无动态", feedLoading: "加载中…",
-    inboxEmpty: "暂无待处理风险提醒",
+    retry: "重试", editorError: "无法读取工作簿，请重试。", editorEmpty: "工作簿不包含任何 Sheet",
+    dashboardError: "无法加载仪表盘，请重试。", dashboardEmpty: "暂无仪表盘",
+    activityTab: "动态", overviewTab: "数据概览", risksTab: "提醒", feedEmpty: "暂无动态",
+    feedError: "读取失败，请重试。", unverified: "尚未核实", badgeUnknown: "提醒数量尚未核实",
+    inboxEmpty: "暂无待处理风险提醒", inboxError: "提醒加载失败", settingsError: "提醒设置读取失败，请重试。",
   } : {
-    editorError: "Could not load", editorEmpty: /^This workbook has no sheets\.$/u,
+    retry: "Retry", editorError: "Could not load the workbook. Try again.", editorEmpty: "This workbook has no sheets.",
     dashboardError: "Could not load the dashboard. Try again.", dashboardEmpty: "No dashboards",
-    activityTab: "Activity", overviewTab: "Data overview", risksTab: "Notifications", feedEmpty: "No activity yet", feedLoading: "Loading…",
-    inboxEmpty: "No pending risk notifications",
+    activityTab: "Activity", overviewTab: "Data overview", risksTab: "Notifications", feedEmpty: "No activity yet",
+    feedError: "Could not load. Try again.", unverified: "Not confirmed", badgeUnknown: "Notification count not confirmed",
+    inboxEmpty: "No pending risk notifications", inboxError: "Could not load notifications.", settingsError: "Could not load reminder settings. Try again.",
   };
   const editorUrl = (origin: string) => origin + "/w/" + alpha.slug + "/wb/" + encodeURIComponent("workbook:fixture_lifecycle");
   const dashboardUrl = (origin: string) => origin + "/w/" + alpha.slug + "/dashboard";
@@ -3366,8 +3375,14 @@ for (const language of ["zh", "en"] as const) {
     await expect(panel.getByRole("tab", { name: copy.activityTab, exact: true })).toBeVisible();
     return panel;
   }
+  async function clickReadRetry(scope: import("@playwright/test").Locator) {
+    const action = scope.getByRole("button", { name: copy.retry, exact: true });
+    await expect(action).toBeVisible();
+    await expect(action).toBeEnabled();
+    await action.click();
+  }
 
-  pageReadDiagnostic(`observe editor ordinary first read failure (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
+  test(`editor ordinary first read failure recovers through its visible retry (${language}, 360px)`, async ({ page, context, baseURL }) => {
     const origin = baseURL!;
     let failed = true;
     await page.setViewportSize({ width: 360, height: 800 });
@@ -3375,41 +3390,37 @@ for (const language of ["zh", "en"] as const) {
     await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
     await prepareSessionTab(page, origin);
     await fixture.install(page);
+    await enterSessionTab(page);
+    await page.goto(editorUrl(origin), { waitUntil: "commit" });
     const body = page.locator(".editor .main-view");
-    await requirePageReadFixture(page, info, "editor-first-read", language, async () => {
-      await enterSessionTab(page);
-      await page.goto(editorUrl(origin), { waitUntil: "commit" });
-      await expect.poll(() => fixture.sheetListReads).toBeGreaterThan(0);
-      await expect(body.locator(".body-state.error")).toBeVisible();
-      await expect(body).toContainText(copy.editorError);
-    });
-    const before = await body.innerText();
-    const retryAvailable = await ordinaryVisibleRetry(body);
-    const falseEmpty = await body.getByText(copy.editorEmpty, { exact: true }).isVisible();
+    await expect.poll(() => fixture.sheetListReads).toBeGreaterThan(0);
+    await expect(body.getByRole("alert")).toContainText(copy.editorError);
+    await expect(body.getByText(copy.editorEmpty, { exact: true })).toHaveCount(0);
+    await expect(body.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
     const failedReads = fixture.sheetListReads;
-    let recovered = false;
-    await snapshotPageReadObservation(page, info, "editor-first-read", language);
-    if (retryAvailable) {
-      failed = false;
-      await body.getByRole("button", { name: ordinaryPageRetry }).first().click();
-      try {
-        await expect(page.getByText("Synthetic unchanged", { exact: true }).first()).toBeVisible({ timeout: 5_000 });
-        recovered = true;
-      } catch { /* keep the actual observation */ }
-    }
-    await recordPageReadObservation(page, info, "editor-first-read", language, retryAvailable && recovered && !falseEmpty ? "PASS" : "FAIL",
-      { reproduced: !retryAvailable || !recovered || falseEmpty, width: 360, visibleError: before.trim().slice(0, 160), retryAvailable,
-        falseEmpty, failedReads, finalReads: fixture.sheetListReads, recovered, lifecycleReads: fixture.lifecycleReads });
+    const lifecycleReads = fixture.lifecycleReads;
+    expect(failedReads).toBeLessThanOrEqual(2);
+    expect(lifecycleReads).toBe(1);
+    failed = false;
+    await clickReadRetry(body);
+    await expect(page.getByText("Synthetic unchanged", { exact: true }).first()).toBeVisible();
+    await expect(body.getByRole("alert")).toHaveCount(0);
+    expect(fixture.sheetListReads).toBe(failedReads + 1);
+    expect(fixture.lifecycleReads).toBe(lifecycleReads);
+    expect(fixture.subscriptions).toBe(1);
+    expect(fixture.transitions).toBe(0);
+    expect(fixture.createRequests).toBe(0);
+    expect(fixture.editRequests).toBe(0);
   });
 
-  pageReadDiagnostic(`observe editor ordinary successful and empty reads (${language}, 360px)`, async ({ browser, baseURL }, info) => {
+  test(`editor ordinary successful and confirmed empty reads (${language}, 360px)`, async ({ browser, baseURL }, info) => {
     test.setTimeout(90_000);
     const origin = baseURL!;
     const results: Array<{ sample: number; navigationToReadyMs: number; listToReadyMs: number; rowToReadyMs: number }> = [];
     for (const sample of [1, 2, 3, 4]) {
       const context = await browser.newContext({ viewport: { width: 360, height: 800 } });
-      const page = await context.newPage();
       try {
+        const page = await context.newPage();
         const fixture = workbookLifecycleFixture(undefined, { emptySheetList: sample === 4 });
         await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
         await prepareSessionTab(page, origin);
@@ -3419,8 +3430,10 @@ for (const language of ["zh", "en"] as const) {
         await page.goto(editorUrl(origin), { waitUntil: "commit" });
         await expect.poll(() => fixture.sheetListReads).toBeGreaterThan(0);
         if (sample === 4) {
-          await expect(page.locator(".editor .main-view").getByText(copy.editorEmpty)).toBeVisible();
-          console.log("PAGE_READ_CONTROL " + JSON.stringify({ scenario: "editor", language, width: 360, confirmedEmpty: true, reads: fixture.sheetListReads }));
+          const main = page.locator(".editor .main-view");
+          await expect(main.getByText(copy.editorEmpty, { exact: true })).toBeVisible();
+          await expect(main.getByRole("alert")).toHaveCount(0);
+          await expect(main.getByRole("button", { name: copy.retry, exact: true })).toHaveCount(0);
         } else {
           await expect(page.getByText("Synthetic unchanged", { exact: true }).first()).toBeVisible();
           const ready = Date.now();
@@ -3428,8 +3441,8 @@ for (const language of ["zh", "en"] as const) {
           results.push({ sample, navigationToReadyMs: ready - started, listToReadyMs: ready - fixture.lastSheetListAt,
             rowToReadyMs: ready - fixture.lastRowReadAt });
         }
-      } catch (error) {
-        await invalidPageReadObservation(page, info, `editor-control-${sample}`, language, error);
+        expect(fixture.createRequests).toBe(0);
+        expect(fixture.editRequests).toBe(0);
       } finally { await context.close(); }
     }
     expect(results).toHaveLength(3);
@@ -3438,43 +3451,35 @@ for (const language of ["zh", "en"] as const) {
     await info.attach("editor-"+language+"-timing", { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
   });
 
-  pageReadDiagnostic(`observe dashboard ordinary first read failure (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
+  test(`dashboard ordinary first read failure recovers through its visible retry (${language}, 360px)`, async ({ page, context, baseURL }) => {
     const origin = baseURL!;
     const probe = { failed: true, empty: false, reads: 0, lastRead: 0 };
     await page.setViewportSize({ width: 360, height: 800 });
     await preparePageReadObservation(page, context, origin, language, { businessRead: statement => ordinaryDashboardProbe(probe, statement) });
+    await enterSessionTab(page);
+    await page.goto(dashboardUrl(origin), { waitUntil: "commit" });
     const panel = page.locator(".dashboard-page");
-    await requirePageReadFixture(page, info, "dashboard-first-read", language, async () => {
-      await enterSessionTab(page);
-      await page.goto(dashboardUrl(origin), { waitUntil: "commit" });
-      await expect.poll(() => probe.reads).toBeGreaterThan(0);
-      await expect(panel.locator(".state.error")).toBeVisible();
-      await expect(panel).toContainText(copy.dashboardError);
-    });
-    const retryAvailable = await ordinaryVisibleRetry(panel);
-    const falseEmpty = await panel.getByText(copy.dashboardEmpty, { exact: true }).isVisible();
-    const failedReads = probe.reads;
-    const visibleError = (await panel.locator(".state.error").innerText()).trim().slice(0, 180);
-    await snapshotPageReadObservation(page, info, "dashboard-first-read", language);
-    let recovered = false;
-    if (retryAvailable) {
-      probe.failed = false;
-      await panel.getByRole("button", { name: ordinaryPageRetry }).first().click();
-      try { await expect(panel.getByRole("button", { name: "Example dashboard", exact: true })).toBeVisible({ timeout: 5_000 }); recovered = true; }
-      catch { /* keep the actual observation */ }
-    }
-    await recordPageReadObservation(page, info, "dashboard-first-read", language, retryAvailable && recovered && !falseEmpty ? "PASS" : "FAIL",
-      { reproduced: !retryAvailable || !recovered || falseEmpty, width: 360, retryAvailable, falseEmpty, visibleError, failedReads, finalReads: probe.reads, recovered });
+    await expect.poll(() => probe.reads).toBeGreaterThan(0);
+    await expect(panel.getByRole("alert")).toContainText(copy.dashboardError);
+    await expect(panel.getByText(copy.dashboardEmpty, { exact: true })).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+    const before = probe.reads;
+    expect(before).toBeLessThanOrEqual(2);
+    probe.failed = false;
+    await clickReadRetry(panel);
+    await expect(panel.getByRole("button", { name: "Example dashboard", exact: true })).toBeVisible();
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+    expect(probe.reads).toBe(before + 1);
   });
 
-  pageReadDiagnostic(`observe dashboard ordinary successful and empty reads (${language}, 360px)`, async ({ browser, baseURL }, info) => {
+  test(`dashboard ordinary successful and confirmed empty reads (${language}, 360px)`, async ({ browser, baseURL }, info) => {
     test.setTimeout(90_000);
     const origin = baseURL!;
     const results: Array<{sample: number; navigationToReadyMs: number; readToReadyMs: number}> = [];
     for (const sample of [1, 2, 3, 4]) {
       const context = await browser.newContext({ viewport: { width: 360, height: 800 } });
-      const page = await context.newPage();
       try {
+        const page = await context.newPage();
         const probe = { failed: false, empty: sample === 4, reads: 0, lastRead: 0 };
         await preparePageReadObservation(page, context, origin, language, { businessRead: statement => ordinaryDashboardProbe(probe, statement) });
         await enterSessionTab(page);
@@ -3484,14 +3489,13 @@ for (const language of ["zh", "en"] as const) {
         const panel = page.locator(".dashboard-page");
         if (sample === 4) {
           await expect(panel.getByText(copy.dashboardEmpty, { exact: true })).toBeVisible();
-          console.log("PAGE_READ_CONTROL " + JSON.stringify({ scenario: "dashboard", language, width: 360, confirmedEmpty: true, reads: probe.reads }));
+          await expect(panel.getByRole("alert")).toHaveCount(0);
+          await expect(panel.getByRole("button", { name: copy.retry, exact: true })).toHaveCount(0);
         } else {
           await expect(panel.getByRole("button", { name: "Example dashboard", exact: true })).toBeVisible();
           const ready = Date.now();
           results.push({ sample, navigationToReadyMs: ready - start, readToReadyMs: ready - probe.lastRead });
         }
-      } catch (error) {
-        await invalidPageReadObservation(page, info, `dashboard-control-${sample}`, language, error);
       } finally { await context.close(); }
     }
     expect(results).toHaveLength(3);
@@ -3501,163 +3505,127 @@ for (const language of ["zh", "en"] as const) {
   });
 
   for (const surface of ["dynamic", "dynamic-overview", "risk-inbox"] as const) {
-    pageReadDiagnostic(`observe ordinary ${surface} failure (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
+    test(`ordinary ${surface} read failure is explicit and can recover (${language}, 360px)`, async ({ page, context, baseURL }) => {
       const origin = baseURL!;
       const failures = new Set<OrdinaryActivityRead>(["feed", "overview", "trend", "riskCount", "riskList", "settings"]);
       const probe = ordinaryActivityProbe(true, failures);
       await page.setViewportSize({ width: 360, height: 800 });
-      await preparePageReadObservation(page, context, origin, language, { businessRead: probe.read });
-      const panel = page.locator(".activity-panel");
-      await requirePageReadFixture(page, info, surface, language, async () => {
-        await enterSessionTab(page);
-        await enterMobileActivity(page);
-      });
+      const peer = await preparePageReadObservation(page, context, origin, language, { businessRead: probe.read });
+      await enterSessionTab(page);
+      const panel = await enterMobileActivity(page);
       if (surface === "dynamic") {
-      await requirePageReadFixture(page, info, "dynamic", language, async () => {
         await expect.poll(() => probe.count.feed).toBeGreaterThan(0);
-        const feedState = panel.locator(".panel-body .feed-state").first();
-        await expect(feedState).toBeVisible();
-        await expect.poll(async () => (await feedState.innerText()).trim()).not.toBe(copy.feedLoading);
-      });
-      const feedEmpty = await panel.getByText(copy.feedEmpty, { exact: true }).isVisible();
-      const feedRetry = await ordinaryVisibleRetry(panel.locator(".panel-body"));
-      const feedText = (await panel.locator(".panel-body").innerText()).trim().slice(0, 180);
-      await snapshotPageReadObservation(page, info, "dynamic", language);
-      let feedRecovered = false;
-      if (feedRetry) {
+        const body = panel.locator(".panel-body");
+        await expect(body.getByRole("alert")).toContainText(copy.feedError);
+        await expect(body.getByText(copy.feedEmpty, { exact: true })).toHaveCount(0);
+        await expect(body.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+        const reads = probe.count.feed;
+        const registrations = peer.liveRegistrations();
+        expect(reads).toBeLessThanOrEqual(4);
         failures.delete("feed");
-        await panel.locator(".panel-body").getByRole("button", { name: ordinaryPageRetry }).first().click();
-        try { await expect(panel.getByText(/Example activity/u).first()).toBeVisible({ timeout: 5_000 }); feedRecovered = true; }
-        catch { /* keep actual observation */ }
+        await clickReadRetry(body);
+        await expect(body.getByText(/Example activity/u).first()).toBeVisible();
+        await expect(body.getByRole("alert")).toHaveCount(0);
+        expect(probe.count.feed).toBe(reads + 1);
+        expect(peer.liveRegistrations()).toBe(registrations);
+        return;
       }
-      await recordPageReadObservation(page, info, "dynamic", language, !feedEmpty && feedRetry && feedRecovered ? "PASS" : "FAIL",
-        { reproduced: feedEmpty || !feedRetry || !feedRecovered, width: 360, feedEmpty, feedRetry, feedText, feedRecovered, reads: probe.count.feed });
-      return;
-      }
-
       if (surface === "dynamic-overview") {
-      await requirePageReadFixture(page, info, "dynamic-overview", language, async () => {
         await panel.getByRole("tab", { name: copy.overviewTab, exact: true }).click();
         await expect.poll(() => probe.count.overview).toBeGreaterThan(0);
         await expect.poll(() => probe.count.trend).toBeGreaterThan(0);
-        await expect.poll(async () => (await panel.locator(".insight-stat").innerText()).trim()).not.toBe("…");
-      });
-      const overviewText = (await panel.locator(".insight-stat").innerText()).trim();
-      const overviewRetry = await ordinaryVisibleRetry(panel.locator(".panel-body"));
-      const falseZero = overviewText === "0";
-      const bars = await panel.locator(".insight-mini-chart .mini-bar").count();
-      await snapshotPageReadObservation(page, info, "dynamic-overview", language);
-      let overviewRecovered = false;
-      if (overviewRetry) {
+        await expect(panel.locator(".insight-stat")).toHaveText(copy.unverified);
+        await expect(panel.locator(".insight-mini-chart .mini-bar")).toHaveCount(0);
+        const body = panel.locator(".panel-body");
+        await expect(body.getByRole("alert")).toContainText(copy.feedError);
+        await expect(body.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+        const reads = { overview: probe.count.overview, trend: probe.count.trend };
+        const registrations = peer.liveRegistrations();
+        expect(reads.overview).toBeLessThanOrEqual(2);
+        expect(reads.trend).toBeLessThanOrEqual(2);
         failures.delete("overview"); failures.delete("trend");
-        await panel.locator(".panel-body").getByRole("button", { name: ordinaryPageRetry }).first().click();
-        try {
-          await expect(panel.locator(".insight-stat")).toHaveText("4", { timeout: 5_000 });
-          await expect(panel.locator(".insight-mini-chart .mini-bar")).toHaveCount(7);
-          overviewRecovered = true;
-        } catch { /* keep actual observation */ }
-      } else {
-        const previous = { overview: probe.count.overview, trend: probe.count.trend };
-        await panel.getByRole("tab", { name: copy.activityTab, exact: true }).click();
-        await panel.getByRole("tab", { name: copy.overviewTab, exact: true }).click();
-        console.log("PAGE_READ_REOPEN " + JSON.stringify({ scenario: "dynamic-overview", language, previous, current: { overview: probe.count.overview, trend: probe.count.trend } }));
-      }
-      await recordPageReadObservation(page, info, "dynamic-overview", language, !falseZero && overviewRetry && overviewRecovered ? "PASS" : "FAIL",
-        { reproduced: falseZero || !overviewRetry || !overviewRecovered, width: 360, overviewText, falseZero, bars, overviewRetry, overviewRecovered, overviewReads: probe.count.overview, trendReads: probe.count.trend });
-      return;
+        await clickReadRetry(body);
+        await expect(panel.locator(".insight-stat")).toHaveText("4");
+        await expect(panel.locator(".insight-mini-chart .mini-bar")).toHaveCount(7);
+        await expect(body.getByRole("alert")).toHaveCount(0);
+        expect(probe.count.overview).toBe(reads.overview + 1);
+        expect(probe.count.trend).toBe(reads.trend + 1);
+        expect(peer.liveRegistrations()).toBe(registrations);
+        return;
       }
 
-      // The unread count and list are independent normal reads. Inspect their
-      // outcome separately without attempting any notification or settings write.
       const riskTab = panel.getByRole("tab", { name: new RegExp("^" + copy.risksTab, "u") });
-      await requirePageReadFixture(page, info, "risk-inbox", language, async () => {
-        await expect.poll(() => probe.count.riskCount).toBeGreaterThan(0);
-      });
-      const badgeUnknown = await riskTab.locator(".notification-unknown").isVisible();
-      const badgePresent = await riskTab.locator(".notification-dot").isVisible();
-      const riskTabText = (await riskTab.innerText()).trim();
-      await requirePageReadFixture(page, info, "risk-inbox", language, async () => {
-        await riskTab.click();
-        await expect.poll(() => probe.count.riskList).toBeGreaterThan(0);
-        await expect.poll(() => probe.count.settings).toBeGreaterThan(0);
-        await expect(panel.locator(".inbox .state.error").first()).toBeVisible();
-      });
+      await expect.poll(() => probe.count.riskCount).toBeGreaterThan(0);
+      const unknownBadge = riskTab.locator(".notification-unknown");
+      await expect(unknownBadge).toBeVisible();
+      await expect(unknownBadge).toHaveAttribute("aria-label", copy.badgeUnknown);
+      await expect(riskTab.locator(".notification-dot")).toHaveCount(0);
+      await riskTab.click();
       const inbox = panel.locator(".inbox");
-      const riskRetry = await ordinaryVisibleRetry(inbox);
-      const riskFalseEmpty = await inbox.getByText(copy.inboxEmpty, { exact: true }).isVisible();
-      const riskError = (await inbox.innerText()).trim().slice(0, 180);
-      await snapshotPageReadObservation(page, info, "risk-inbox", language);
-      let riskRecovered = false;
-      if (riskRetry) {
-        failures.delete("riskList"); failures.delete("settings");
-        await inbox.getByRole("button", { name: ordinaryPageRetry }).first().click();
-        try {
-          await expect(inbox.getByText("Example risk", { exact: true })).toBeVisible({ timeout: 5_000 });
-          await expect(inbox.getByText("Example reminder settings", { exact: true })).toBeVisible();
-          riskRecovered = true;
-        } catch { /* keep actual observation */ }
-      }
-      await recordPageReadObservation(page, info, "risk-inbox", language, !riskFalseEmpty && riskRetry && riskRecovered && badgeUnknown ? "PASS" : "FAIL",
-        { reproduced: riskFalseEmpty || !riskRetry || !riskRecovered || !badgeUnknown, width: 360, badgeUnknown, badgePresent, riskTabText, riskError, riskRetry, riskFalseEmpty, riskRecovered, reads: probe.count });
+      await expect.poll(() => probe.count.riskList).toBeGreaterThan(0);
+      await expect.poll(() => probe.count.settings).toBeGreaterThan(0);
+      await expect(inbox.getByRole("alert")).toContainText(copy.inboxError);
+      await expect(inbox.getByRole("alert")).toContainText(copy.settingsError);
+      await expect(inbox.getByText(copy.inboxEmpty, { exact: true })).toHaveCount(0);
+      await expect(panel.locator(".panel-body > .feed-state").getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+      await expect(inbox.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+      const reads = { count: probe.count.riskCount, list: probe.count.riskList, settings: probe.count.settings };
+      const registrations = peer.liveRegistrations();
+      expect(reads.count).toBeLessThanOrEqual(4);
+      expect(reads.list).toBeLessThanOrEqual(4);
+      expect(reads.settings).toBeLessThanOrEqual(2);
+      failures.delete("riskCount");
+      await clickReadRetry(panel.locator(".panel-body > .feed-state"));
+      await expect(riskTab.locator(".notification-dot")).toBeVisible();
+      await expect(unknownBadge).toHaveCount(0);
+      failures.delete("riskList"); failures.delete("settings");
+      await clickReadRetry(inbox);
+      await expect(inbox.getByText("Example risk", { exact: true })).toBeVisible();
+      await expect(inbox.getByText("Example reminder settings", { exact: true })).toBeVisible();
+      await expect(inbox.getByRole("alert")).toHaveCount(0);
+      expect(probe.count.riskCount).toBe(reads.count + 1);
+      expect(probe.count.riskList).toBe(reads.list + 1);
+      expect(probe.count.settings).toBe(reads.settings + 1);
+      expect(peer.liveRegistrations()).toBe(registrations);
     });
   }
 
-  pageReadDiagnostic(`observe ordinary dynamic overview and risk successful and empty reads (${language}, 360px)`, async ({ browser, baseURL }, info) => {
+  test(`ordinary dynamic overview and risk successful and confirmed empty reads (${language}, 360px)`, async ({ browser, baseURL }, info) => {
     test.setTimeout(90_000);
     const origin = baseURL!;
     const results: Array<Record<string, number>> = [];
     for (const sample of [1, 2, 3, 4]) {
       const context = await browser.newContext({ viewport: { width: 360, height: 800 } });
-      const page = await context.newPage();
       try {
+        const page = await context.newPage();
         const probe = ordinaryActivityProbe(sample !== 4, new Set());
         await preparePageReadObservation(page, context, origin, language, { businessRead: probe.read });
         await enterSessionTab(page);
         const panel = await enterMobileActivity(page);
-        const sampleTiming: Record<string, number> = { sample };
-        try {
-          await expect.poll(() => probe.count.feed).toBeGreaterThan(0);
-          if (sample === 4) await expect(panel.getByText(copy.feedEmpty, { exact: true })).toBeVisible();
-          else await expect(panel.getByText(/Example activity/u).first()).toBeVisible();
-          sampleTiming.feedToObservedMs = Date.now() - probe.last.feed!;
-          if (sample === 4) console.log("PAGE_READ_CONTROL " + JSON.stringify({ scenario: "dynamic", language, width: 360, confirmedEmpty: true, reads: probe.count.feed }));
-        } catch (error) {
-          await invalidPageReadObservation(page, info, `dynamic-feed-control-${sample}`, language, error);
+        await expect.poll(() => probe.count.feed).toBeGreaterThan(0);
+        if (sample === 4) await expect(panel.getByText(copy.feedEmpty, { exact: true })).toBeVisible();
+        else await expect(panel.getByText(/Example activity/u).first()).toBeVisible();
+        await expect(panel.getByRole("alert")).toHaveCount(0);
+        const feedMs = Date.now() - probe.last.feed!;
+        await panel.getByRole("tab", { name: copy.overviewTab, exact: true }).click();
+        await expect(panel.locator(".insight-stat")).toHaveText(sample === 4 ? "0" : "4");
+        await expect(panel.locator(".insight-mini-chart .mini-bar")).toHaveCount(7);
+        await expect(panel.getByRole("alert")).toHaveCount(0);
+        const overviewMs = Date.now() - probe.last.overview!;
+        const trendMs = Date.now() - probe.last.trend!;
+        await panel.getByRole("tab", { name: new RegExp("^" + copy.risksTab, "u") }).click();
+        const inbox = panel.locator(".inbox");
+        if (sample === 4) {
+          await expect(inbox.getByText(copy.inboxEmpty, { exact: true })).toBeVisible();
+          await expect(panel.locator(".notification-dot")).toHaveCount(0);
+        } else {
+          await expect(inbox.getByText("Example risk", { exact: true })).toBeVisible();
+          await expect(inbox.getByText("Example reminder settings", { exact: true })).toBeVisible();
+          await expect(panel.locator(".notification-dot")).toBeVisible();
+          results.push({ sample, feedToObservedMs: feedMs, overviewToVisibleMs: overviewMs, trendToVisibleMs: trendMs,
+            riskListToVisibleMs: Date.now() - probe.last.riskList!, settingsToVisibleMs: Date.now() - probe.last.settings! });
         }
-        try {
-          await panel.getByRole("tab", { name: copy.overviewTab, exact: true }).click();
-          await expect.poll(() => probe.count.overview).toBeGreaterThan(0);
-          await expect.poll(() => probe.count.trend).toBeGreaterThan(0);
-          await expect(panel.locator(".insight-stat")).toHaveText(sample === 4 ? "0" : "4");
-          await expect(panel.locator(".insight-mini-chart .mini-bar")).toHaveCount(7);
-          sampleTiming.overviewToVisibleMs = Date.now() - probe.last.overview!;
-          sampleTiming.trendToVisibleMs = Date.now() - probe.last.trend!;
-          if (sample === 4) console.log("PAGE_READ_CONTROL " + JSON.stringify({ scenario: "dynamic-overview", language, width: 360, confirmedEmpty: true, reads: { overview: probe.count.overview, trend: probe.count.trend } }));
-        } catch (error) {
-          await invalidPageReadObservation(page, info, `dynamic-overview-control-${sample}`, language, error);
-        }
-        try {
-          await panel.getByRole("tab", { name: new RegExp("^" + copy.risksTab, "u") }).click();
-          await expect.poll(() => probe.count.riskList).toBeGreaterThan(0);
-          await expect.poll(() => probe.count.settings).toBeGreaterThan(0);
-          const inbox = panel.locator(".inbox");
-          if (sample === 4) {
-            await expect(inbox.getByText(copy.inboxEmpty, { exact: true })).toBeVisible();
-            await expect(panel.locator(".notification-dot")).toHaveCount(0);
-            console.log("PAGE_READ_CONTROL " + JSON.stringify({ scenario: "risk-inbox", language, width: 360, confirmedEmpty: true, reads: probe.count }));
-          } else {
-            await expect(inbox.getByText("Example risk", { exact: true })).toBeVisible();
-            await expect(inbox.getByText("Example reminder settings", { exact: true })).toBeVisible();
-            await expect(panel.locator(".notification-dot")).toBeVisible();
-            sampleTiming.riskListToVisibleMs = Date.now() - probe.last.riskList!;
-            sampleTiming.settingsToVisibleMs = Date.now() - probe.last.settings!;
-          }
-        } catch (error) {
-          await invalidPageReadObservation(page, info, `risk-inbox-control-${sample}`, language, error);
-        }
-        if (sample !== 4) results.push(sampleTiming);
-      } catch (error) {
-        await invalidPageReadObservation(page, info, `dynamic-risk-control-${sample}`, language, error);
+        await expect(panel.getByRole("alert")).toHaveCount(0);
       } finally { await context.close(); }
     }
     expect(results).toHaveLength(3);

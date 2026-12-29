@@ -71,7 +71,7 @@ export const dashboardZh = {
   delete: "删除",
   refresh: "刷新",
   retryRead: "重试",
-  lastPageData: "显示上次读取的仪表盘列表，当前数据尚未核实。",
+  lastPageData: "显示上次读取的仪表盘，当前数据尚未核实。",
   addChart: "添加图表",
   loadingDashboard: "加载仪表盘…",
   noDashboards: "暂无仪表盘",

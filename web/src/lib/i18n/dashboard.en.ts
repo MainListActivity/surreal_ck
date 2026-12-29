@@ -73,7 +73,7 @@ export const dashboardEn = {
   delete: "Delete",
   refresh: "Refresh",
   retryRead: "Retry",
-  lastPageData: "Showing the last loaded dashboard list. Current data has not been confirmed.",
+  lastPageData: "Showing the last loaded dashboard. Current data has not been confirmed.",
   addChart: "Add chart",
   loadingDashboard: "Loading dashboard…",
   noDashboards: "No dashboards",

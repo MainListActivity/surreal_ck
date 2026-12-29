@@ -828,7 +828,9 @@
     </div>
 
     {#if allowanceError}
-      <div class="allowance-line allowance-error" role="alert">
+      <!-- This is background read status, not the result of a submitted action.
+           Announce it politely without competing with an action's urgent alert. -->
+      <div class="allowance-line allowance-error" role="status">
         <span>{copy.allowanceReadFailed}</span>
         <button type="button" class="feedback-link" disabled={allowanceLoading} onclick={() => void refreshAllowance()}>{copy.allowanceRetry}</button>
       </div>

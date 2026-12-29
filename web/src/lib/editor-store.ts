@@ -363,6 +363,8 @@ export function createEditorStore(deps: EditorDeps) {
       bindLegacyWatchers();
       applyRuntimeSnapshot(opened.snapshot);
     } catch (err) {
+      // The other ordinary metadata read must not outlive this failed attempt.
+      attempt.abort();
       if (generation === loadGeneration) state.error = String(err);
     } finally {
       if (pendingWorkbookRead === attempt) pendingWorkbookRead = null;

@@ -43,6 +43,8 @@
   let pendingLoad = false;
   let queuedLoad = false;
   let queuedSettings = false;
+  let queuedWait: Promise<void> | null = null;
+  let finishQueued: (() => void) | null = null;
   let listGeneration = 0;
   let settingsGeneration = 0;
   let expanded = $state<string | null>(null);
@@ -62,7 +64,8 @@
       // follow-up ordinary read is necessary for the whole burst.
       queuedLoad = true;
       queuedSettings ||= includeSettings;
-      return;
+      queuedWait ??= new Promise<void>(resolve => { finishQueued = resolve; });
+      return queuedWait;
     }
     pendingLoad = true;
     const listAttempt = ++listGeneration;
@@ -94,8 +97,10 @@
         pendingLoad = false;
         if (queuedLoad) {
           const settingsNeeded = queuedSettings;
+          const finish = finishQueued;
           queuedLoad = queuedSettings = false;
-          void load(settingsNeeded);
+          queuedWait = finishQueued = null;
+          void load(settingsNeeded).then(() => finish?.(), () => finish?.());
         }
       }
     }
@@ -103,7 +108,7 @@
 
   async function retryRead() {
     if (pendingLoad || loading || settingsLoading) return;
-        if (!ambientConn) {
+    if (!ambientConn) {
       try {
         ambientConn = getSurreal();
         if (!unsubscribe) unsubscribe = watchNotificationInbox(getSurreal(), () => void load());
@@ -141,6 +146,8 @@
         readLifetime?.abort();
         readLifetime = undefined;
         ambientConn = undefined;
+        finishQueued?.();
+        queuedWait = finishQueued = null;
         listGeneration += 1;
         settingsGeneration += 1;
         unsubscribe?.();

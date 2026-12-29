@@ -1,3 +1,14 @@
+<script module lang="ts">
+  // Per-document, per existing reminder key. Retain only a bounded failed-read
+  // budget across normal view remounts, never business/entitlement data.
+  type FailureRound = { attempts: number; due?: number };
+  const failedRounds = new Map<string, FailureRound>();
+  function rememberRound(key: string, round: FailureRound) {
+    if (failedRounds.size >= 64 && !failedRounds.has(key)) failedRounds.delete(failedRounds.keys().next().value!);
+    failedRounds.set(key, round);
+  }
+</script>
+
 <script lang="ts">
   import { onMount } from "svelte";
   import { locale, localeTag } from "../../lib/i18n/locale";
@@ -31,24 +42,38 @@
     controller?.abort();
   }
 
-  function scheduleFailureRetry() {
+  function armFailureTimer() {
+    if (retryDue === undefined) return;
+    const wait = Math.max(0, Math.ceil(retryDue - performance.now()));
+    timer = setTimeout(() => {
+      if (retryDue !== undefined && performance.now() < retryDue) armFailureTimer();
+      else void refresh();
+    }, wait);
+  }
+
+  function rememberFailureRound(schedule: boolean) {
     const delay = failureDelays[failedAttempts - 1];
-    if (delay === undefined) {
-      retryDue = undefined;
-      return;
-    }
-    retryDue = performance.now() + delay;
-    timer = setTimeout(() => void refresh(), delay);
+    retryDue = delay === undefined ? undefined : performance.now() + delay;
+    rememberRound(key, { attempts: failedAttempts, due: retryDue });
+    if (schedule) armFailureTimer();
   }
 
   async function refresh(manual = false) {
     if (document.visibilityState !== "visible" || reading) return;
     // Visibility events cannot restart a failed round, increase its budget or
     // trigger fresh requests before its due time. An explicit click may.
+    const automatic = !manual && readUnconfirmed;
     if (manual) {
       failedAttempts = 0;
       retryDue = undefined;
-    } else if (readUnconfirmed && (retryDue === undefined || performance.now() < retryDue)) return;
+      failedRounds.delete(key);
+    } else if (automatic) {
+      if (retryDue === undefined || performance.now() < retryDue) return;
+      // Reserve the attempt when it starts. Navigating away during a failed
+      // round cancels the query, but does not grant another immediate retry.
+      failedAttempts += 1;
+      rememberFailureRound(false);
+    }
     cancel();
     controller = new AbortController();
     const { signal } = controller;
@@ -63,6 +88,7 @@
       readUnconfirmed = false;
       failedAttempts = 0;
       retryDue = undefined;
+      failedRounds.delete(key);
       if (!data || data.remainingMs <= 0) {
         snapshot = null;
         return;
@@ -80,8 +106,8 @@
     } catch {
       if (!signal.aborted) {
         readUnconfirmed = true;
-        failedAttempts += 1;
-        scheduleFailureRetry();
+        if (!automatic) failedAttempts += 1;
+        rememberFailureRound(true);
       }
     } finally {
       if (!signal.aborted) reading = false;
@@ -99,7 +125,16 @@
     const onDismissedElsewhere = (event: StorageEvent) => {
       if (event.key === key && snapshot && trialReminderDismissed(storage(), key, snapshot.endsAt, snapshot.band)) snapshot = null;
     };
-    void refresh();
+    const remembered = failedRounds.get(key);
+    if (remembered) {
+      readUnconfirmed = true;
+      failedAttempts = remembered.attempts;
+      retryDue = remembered.due;
+      if (retryDue !== undefined) {
+        if (retryDue <= performance.now()) void refresh();
+        else armFailureTimer();
+      }
+    } else void refresh();
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("storage", onDismissedElsewhere);
     return () => {
