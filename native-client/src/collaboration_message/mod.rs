@@ -418,7 +418,7 @@ where
                                             })
                                         },
                                         move || {
-                                            view().flex_1().items_center().pt(px(36.)).child(
+                                            view().flex_1().items_center().pt(px(39.)).child(
                                                 text(move || {
                                                     data.get().selected().map_or_else(
                                                         String::new,

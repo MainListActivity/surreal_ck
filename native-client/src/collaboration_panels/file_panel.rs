@@ -18,7 +18,7 @@ pub fn files(ui: Presentation) -> impl IntoElement {
             || {
                 view()
                     .items_center()
-                    .pt(px(36.))
+                    .pt(px(39.))
                     .child(text("暂无文件").text_size(px(14.)).text_color(rgb(MUTED)))
             },
         ))

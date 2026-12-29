@@ -65,7 +65,7 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                     .w_full()
                     .items_center()
                     .p(px(10.))
-                    .gap_3()
+                    .gap(px(9.))
                     .rounded(px(9.))
                     .hover(|s| s.bg(rgb(SURFACE)))
                     .child(
