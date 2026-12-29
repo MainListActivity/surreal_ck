@@ -81,7 +81,7 @@ await db.connect(dbUrl, { namespace: "main", database: workspaceDb, authenticati
 for (const { sql } of await loadTemplateScripts({ oidcJwksUrl: `${issuer}/jwks` })) await db.query(sql).collect();
 await db.query(`
   CREATE bankruptcy_case:current SET case_name = "浏览器回归案件";
-  CREATE user:admin SET kind = "human", subject = "admin", email = "admin@fixture.test", is_admin = true;
+  CREATE user:admin SET kind = "human", subject = "admin", email = "admin@fixture.test", display_name = "PrivateWorkspaceName", is_admin = true;
 `).collect();
 
 const adminToken = await new SignJWT({
@@ -255,11 +255,11 @@ app.post("/__claims_fixture/paper/:stage", async c => {
   if (!current) return c.notFound();
   const { service, roster, identityCode, name } = current;
   const rosterId = String(roster);
-  const actor = "fixture-admin";
-  const paper = (body: Record<string, unknown>) => service.paper(workspaceDb, actor, "Manager", { ...body, rosterId });
+  const actor = c.req.param("stage") === "returned" ? "admin" : "fixture-admin";
+  const paper = (body: Record<string, unknown>) => service.paper(workspaceDb, actor, "PrivatePaperOperator", { ...body, rosterId });
   await paper({ action: "begin", received: "2024-02-01", zone: "Asia/Shanghai", source: "邮寄",
     creditor: name, identity: identityCode, items: [{ title: "Paper", nature: "ordinary", principal: 33 }] });
-  if (c.req.param("stage") === "submitted") {
+  if (["submitted", "returned"].includes(c.req.param("stage"))) {
     const info = await paper({ action: "read" });
     if (!("draft" in info) || !info.draft) throw Error("paper fixture draft missing");
     const id = info.draft.id;
@@ -267,6 +267,31 @@ app.post("/__claims_fixture/paper/:stage", async c => {
     const file = await service.uploadBytes({ workspaceDb, rosterId, paper: { actor, submission: id },
       fileName:"paper.txt", contentType:"text/plain", attachmentType:"other", bytes, byteSize:bytes.length });
     await paper({ action:"submit", id, files:[file.id] });
+    if (c.req.param("stage") === "returned") {
+      const caller = new ClaimsPortalService({
+        getSession: async () => ({ query: (sql, vars) => adminDb.query(sql, vars).collect() }),
+      });
+      const submission = new StringRecordId(id);
+      await caller.paper(workspaceDb, actor, "PrivatePaperOperator", {
+        rosterId, id, action: "verify", outcome: "exception", confirm: true, reason: "PrivateExceptionReason",
+      });
+      await adminDb.query(`
+        UPDATE $submission SET portal_stage="accepted", portal_stage_by="admin";
+        UPDATE $submission SET portal_stage="under_review", portal_stage_by="admin";
+        CREATE claim_decision SET submission_id=$submission, version=1, confirmed_principal=33,
+          confirmed_interest=0, confirmed_penalty=0, unconfirmed_amount=0, reason="Confirmed";
+      `, { submission }).collect();
+      await caller.paper(workspaceDb, actor, "PrivatePaperOperator", { rosterId, action: "add", id, received: "2024-02-02", note: "InternalPaperNote", version: 1, decision: 1, files: [] });
+      const result = await paper({ action: "history" });
+      if (!("history" in result) || !result.history?.items[0]) throw Error("Missing supplement");
+      if (result.history.members?.find(member => member.subject === actor)?.label !== "PrivateWorkspaceName") {
+        throw Error("Missing workspace name in admin history");
+      }
+      await caller.paper(workspaceDb, actor, "PrivateReviewer", {
+        action: "dispose", rosterId, id, addition: result.history.items[0].id, decision: 1,
+        outcome: "return", reason: "InternalReviewReason", request: "请补交收据",
+      });
+    }
   }
   return c.body(null, 204);
 });

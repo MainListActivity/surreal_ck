@@ -1,3 +1,4 @@
+import { paperHistory, addPaperRecord, verifyPaper } from "./paper-additions";
 import { StringRecordId, isRetryableConflict } from "surrealdb";
 import { claimReceiptNo } from "@surreal-ck/shared/claims-portal";
 import { HttpError } from "../http-error";
@@ -26,7 +27,7 @@ async function query(db: ClaimsQueryable, sql: string, vars: Row): Promise<Row[]
   return result[0];
 }
 
-export async function paperIntake(db: ClaimsQueryable, actor: string, name: string, body: Row, now: number) {
+export async function paperIntake(db: ClaimsQueryable, actor: string, name: string, body: Row, now: number, task?: string) {
   const roster = rosterRef(body.rosterId);
   const [info] = await query(db, `SELECT case_name, paper_zone, filing_deadline, acceptance_date,
     fn::paper_intake_ready() AS ready FROM bankruptcy_case:current`, {});
@@ -34,7 +35,17 @@ export async function paperIntake(db: ClaimsQueryable, actor: string, name: stri
   const zone = String(info.paper_zone ?? body.zone ?? "Asia/Shanghai");
   const today = paperToday(zone, now);
   const [existing] = await query(db, `SELECT id, status, paper_actor, paper_source, paper_received, paper_review,
-    claim_items, statement FROM claim_submission WHERE roster_id=$roster LIMIT 1`, { roster });
+    claim_items, statement, submitted_at, portal_stage FROM claim_submission WHERE roster_id=$roster LIMIT 1`, { roster });
+  if (existing?.paper_actor && existing.status !== "draft") {
+    if (body.action === "read" && body.includeHistory === true) return { zone, today, fixed: true, submittedId: String(existing.id) };
+    if (body.action === "history") {
+      return { zone, today, fixed: true, history: await paperHistory(db, existing, actor) };
+    }
+    if (body.action === "verify") return verifyPaper(db, existing, actor, body);
+    if (body.action === "add" || body.action === "dispose") return addPaperRecord(db, existing, actor, name, body, today);
+    throw blocked();
+  }
+  if (body.action === "history") throw blocked();
   if (body.action === "read") {
     if (!existing) return { zone, today, fixed: Boolean(info.paper_zone) };
     if (existing.paper_actor !== actor || existing.status !== "draft") throw blocked();
@@ -76,10 +87,10 @@ export async function paperIntake(db: ClaimsQueryable, actor: string, name: stri
         OR $roster.transfer_identity_pending=true OR $roster.employee_claim_id!=NONE
         OR $roster.identity_code!=$identity OR $roster.name!=$creditor { THROW "paper-conflict"; };
       CREATE claim_submission SET roster_id=$roster, identity_code=$identity, status="draft",
-        paper_actor=$actor, paper_name=$name, paper_received=$received, paper_source=$source,
+        ${task ? "paper_task=$task," : ""} paper_actor=$actor, paper_name=$name, paper_received=$received, paper_source=$source,
         paper_zone=$zone, paper_review=$review, principal=$principal, fixed_interest=$interest,
         penalty=$penalty, claim_items=$items, statement=$statement;
-      COMMIT TRANSACTION; /* redact */`, { actor, name, roster, zone, received, source: source.trim(), review,
+      COMMIT TRANSACTION; /* redact */`, { actor, name, roster, zone, received, ...(task ? {task:new StringRecordId(task)} : {}), source: source.trim(), review,
         identity: body.identity, creditor: body.creditor, principal: toSurrealNone(draft.principal),
         interest: toSurrealNone(draft.fixed_interest), penalty: toSurrealNone(draft.penalty),
         items: draft.claim_items, statement: toSurrealNone(draft.statement) });

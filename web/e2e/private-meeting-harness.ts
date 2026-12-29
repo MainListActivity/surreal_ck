@@ -50,11 +50,23 @@ window.WebSocket = FakeTranscriptSocket as never;
 
 const params = new URLSearchParams(window.location.search);
 const target = document.getElementById("app")!;
-if (params.get("mode") === "paper-intake") {
+if (params.get("mode") === "paper-tasks") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  const { default: PaperAssignments } = await import("../src/components/PaperAssignments.svelte");
+  mount(PaperAssignments, { target, props: { slug: "example",
+    selected: params.has("manage") ? ["creditor_roster:one","creditor_roster:two"] : undefined } });
+} else if (params.get("mode") === "paper-verification") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  const { default: PaperAdditions } = await import("../src/components/PaperAdditions.svelte");
+  mount(PaperAdditions, { target, props: { slug: "example", submission: "claim_submission:example",
+    roster: "creditor_roster:example", allowVerification: true } });
+} else if (params.get("mode") === "paper-intake") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
   setPageLocale(params.get("locale") === "en" ? "en" : "zh");
   const { default: PaperClaim } = await import("../src/components/PaperClaim.svelte");
-  mount(PaperClaim, { target, props: { endpoint: "/api/fixture/paper", row: { id: "creditor_roster:fixture", name: "Fixture", identity_code: "SYNTHETIC" }, onsubmitted: () => { target.dataset.paperSubmitted = String(Number(target.dataset.paperSubmitted ?? 0) + 1); } } });
+  mount(PaperClaim, { target, props: { endpoint: "/api/fixture/paper", slug: "example", row: { id: "creditor_roster:fixture", name: "Fixture", identity_code: "SYNTHETIC" }, onsubmitted: () => { target.dataset.paperSubmitted = String(Number(target.dataset.paperSubmitted ?? 0) + 1); } } });
 } else if (params.get("mode") === "professional-labels") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
   setPageLocale(params.get("locale") === "en" ? "en" : "zh");

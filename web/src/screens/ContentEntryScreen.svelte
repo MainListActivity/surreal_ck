@@ -30,12 +30,24 @@
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let saved = $state<Array<{ id: string; content_public_id: string; content_version_id: string; title: string; locator?: string; note?: string }>>([]);
   let savedError = $state(false);
+  let savedReady = $state(false);
+  let savedLoading = $state(false);
+  let savedDisposed = false;
 
   async function loadSaved() {
+    if (savedLoading || savedDisposed) return;
+    savedLoading = true;
     try {
-      saved = await getSurreal().query("SELECT id, created_at, content_public_id, content_version_id, title, locator, note FROM legal_reference ORDER BY created_at DESC LIMIT 100;");
+      const rows = await getSurreal().query<typeof saved[number]>("SELECT id, created_at, content_public_id, content_version_id, title, locator, note FROM legal_reference ORDER BY created_at DESC LIMIT 100;");
+      if (savedDisposed) return;
+      saved = rows;
+      savedReady = true;
       savedError = false;
-    } catch { saved = []; savedError = true; }
+    } catch {
+      if (!savedDisposed) savedError = true;
+    } finally {
+      if (!savedDisposed) savedLoading = false;
+    }
   }
 
   async function openSearch() {
@@ -81,7 +93,7 @@
     invalid = !result.success;
     if (result.success) onopen(result.data.contentPublicId);
   }
-  onMount(() => { void openSearch(); void loadSaved(); return () => { if (expiryTimer) clearTimeout(expiryTimer); void searcher.close(); }; });
+  onMount(() => { void openSearch(); void loadSaved(); return () => { savedDisposed = true; if (expiryTimer) clearTimeout(expiryTimer); void searcher.close(); }; });
 </script>
 
 <section class="entry" lang={localeTag(language)}>
@@ -152,7 +164,13 @@
   {/if}
   <section class="saved" aria-label={copy.savedRegion}>
     <h2>{copy.saved}</h2>
-    {#if savedError}<p role="alert">{copy.savedUnavailable}</p>
+    {#if savedError}
+      <p role="alert">{copy.savedUnavailable}</p>
+      {#if savedReady}<p role="status">{copy.savedLastRead}</p>{/if}
+      {#if savedLoading}<p role="status">{copy.savedLoading}</p>{/if}
+      <button type="button" disabled={savedLoading} onclick={() => void loadSaved()}>{copy.retry}</button>
+    {:else if savedLoading || !savedReady}
+      <p role="status">{copy.savedLoading}</p>
     {:else if saved.length === 0}<p>{copy.noSaved}</p>{/if}
     <ul class="results">
       {#each saved as card (String(card.id))}

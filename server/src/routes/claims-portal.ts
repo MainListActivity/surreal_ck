@@ -18,7 +18,9 @@ import type { CreditorAnnouncementSummary } from "@surreal-ck/shared/creditor-an
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { requireOidc } from "../middleware/oidc";
-import { ClaimsPortalService } from "../claims-portal/service";
+import { managePaperTasks, noPaperTask, paperTasks, requirePaperTask } from "../claims-portal/paper-assignments";
+import { paperIntake } from "../claims-portal/paper";
+import { ClaimsPortalService, type ClaimsQueryable } from "../claims-portal/service";
 import { ensureClaimsWorkbook } from "../claims-portal/workbook";
 import { createCallerSession } from "../ai/caller-session";
 import { createWorkspaceScopeModule } from "../workspaces/workspace-scope";
@@ -32,7 +34,7 @@ export type ClaimsPortalRouteOptions = {
   service?: ClaimsPortalService;
   requireUser?: () => MiddlewareHandler<AppBindings>;
   getAnnouncementSummary?: (workspaceDb: string, slug: string) => Promise<CreditorAnnouncementSummary | null>;
-  workspaceScope?: Pick<ReturnType<typeof createWorkspaceScopeModule>, "hasCurrentAdminScope">;
+  workspaceScope?: Pick<ReturnType<typeof createWorkspaceScopeModule>, "hasCurrentAdminScope"> & Partial<Pick<ReturnType<typeof createWorkspaceScopeModule>, "resolveCollaborationScope">>;
   openCallerSession?: typeof createCallerSession;
   systemWorkbookSession?: Parameters<typeof ensureClaimsWorkbook>[2];
   assertWorkspaceWritable?: (database: string) => Promise<void>;
@@ -369,7 +371,7 @@ export function createClaimsPortalRoutes(
   });
 
   async function upload(c: Context<AppBindings>, workspaceDb: string, rosterId: string,
-    paper?: { actor: string; submission: string }) {
+    paper?: { actor: string; submission: string; addition?: boolean }, callerDb?: ClaimsQueryable) {
     // 缺附件存储配置时先 fail-closed，不把 multipart/字节体读入内存再 501。
     service.assertAttachmentStorageConfigured();
     const contentType = c.req.header("content-type") ?? "";
@@ -421,6 +423,7 @@ export function createClaimsPortalRoutes(
 
     const attachment = await service.uploadBytes({
       ...(paper ? { paper } : {}),
+      callerDb,
       idempotencyKey: c.req.header("Idempotency-Key"),
       workspaceDb,
       rosterId,
@@ -435,34 +438,84 @@ export function createClaimsPortalRoutes(
 
   // ── 管理人：OIDC + workspace admin ────────────────────────────────────
 
-  async function checkManager(user: AppBindings["Variables"]["user"], slug: string, workspaceDb: string) {
+  async function withPaperCaller<T>(token: string, run: (db: ClaimsQueryable) => Promise<T>) {
+    const caller = await (options.openCallerSession ?? createCallerSession)(token, { logQueries: false });
+    try {
+      return await run({ query: (sql, vars) => caller.query(sql, vars).collect() });
+    } finally {
+      await closeSurrealBounded(caller);
+    }
+  }
+
+  async function checkManager(user: AppBindings["Variables"]["user"], slug: string, workspaceDb: string, allowReadOnly?: true) {
     assertAdminScope(user, workspaceDb);
     // 和导出一致，按用户、工作区及当前管理员身份复核。成员变更后不沿用签发时的资格。
-    if (!await scope.hasCurrentAdminScope({ subject: user.subject, workspaceSlug: slug, dbName: workspaceDb })) {
+    if (!await scope.hasCurrentAdminScope({ subject: user.subject, workspaceSlug: slug, dbName: workspaceDb, ...(allowReadOnly ? { allowReadOnly } : {}) })) {
       throw new HttpError(403, "claims-portal-scope-mismatch", "需要目标工作区的 admin 身份");
     }
+  }
+
+  async function withClerk<T>(user: AppBindings["Variables"]["user"], slug: string, db: string,
+    run: (session: ClaimsQueryable) => Promise<T>) {
+    if (user.raw.ac !== "participant" || user.raw.db !== db) throw noPaperTask();
+    const current = await scope.resolveCollaborationScope?.({ subject:user.subject, workspaceSlug:slug, dbName:db });
+    if (current?.kind !== "participant" || current.scope.db !== db) throw noPaperTask();
+    await options.assertWorkspaceWritable?.(db);
+    return withPaperCaller(user.rawToken, run);
   }
 
   routes.post("/api/workspaces/:slug/claims-portal/paper", requireUser(), bodyLimit({ maxSize: 256 * 1024 }), async c => {
     const user = c.var.user;
     const slug = c.req.param("slug");
     const db = await service.resolveWorkspaceDb(slug);
-    await checkManager(user, slug, db);
-    await options.assertWorkspaceWritable?.(db);
     const body = readJsonBody(await c.req.json().catch(() => null));
+    if (user.raw.ac === "participant") {
+      return withClerk(user,slug,db,async session => {
+        if (body.action === "tasks") return c.json(await paperTasks(session,false));
+        if (body.action !== "read" && body.action !== "submit" && body.action !== "begin") throw noPaperTask();
+        const task = await requirePaperTask(session,user.subject,body.rosterId,body.task);
+        const result = await service.paper(db,user.subject,String(user.raw.name || user.subject).slice(0,128),
+          {...body,includeHistory:false},task);
+        if (body.action==="read") await requirePaperTask(session,user.subject,body.rosterId,task);
+        return c.json(result);
+      });
+    }
+    await checkManager(user, slug, db, body.action === "history" ? true : undefined);
+    if (body.action !== "history") await options.assertWorkspaceWritable?.(db);
+    if (body.action === "tasks") return c.json(await withPaperCaller(user.rawToken, session => paperTasks(session,true)));
+    if (body.action === "assign" || body.action === "withdraw") {
+      return c.json(await withPaperCaller(user.rawToken, session => managePaperTasks(session,user.subject,body)));
+    }
     const name = typeof user.raw.name === "string" && user.raw.name.trim() ? user.raw.name.slice(0, 128) : user.subject;
+    if (body.action === "verify" || body.action === "history" || body.action === "add" || body.action === "dispose") {
+      return c.json(await withPaperCaller(user.rawToken, session => paperIntake(session, user.subject, name, body, Date.now())));
+    }
     return c.json(await service.paper(db, user.subject, name, body));
   });
 
   routes.post("/api/workspaces/:slug/claims-portal/paper/:roster/:submission/attachments", requireUser(), async c => {
     const { slug, roster, submission } = c.req.param();
     const db = await service.resolveWorkspaceDb(slug);
+    if (c.var.user.raw.ac === "participant") {
+      const actor = c.var.user.subject;
+      if (c.req.query("addition") || !submission.startsWith("claim_submission:")) throw noPaperTask();
+      return withClerk(c.var.user,slug,db,async session => {
+        const task = await requirePaperTask(session,actor,roster,c.req.query("task"));
+        const result = await upload(c,db,roster,{actor,submission});
+        await requirePaperTask(session,actor,roster,task);
+        return result;
+      });
+    }
     await checkManager(c.var.user, slug, db);
     await options.assertWorkspaceWritable?.(db);
     if (!/^creditor_roster:[^:\s]+$/u.test(roster) || !submission.startsWith("claim_submission:")) {
       throw new HttpError(400, "paper-invalid", "请核对名册和申报记录");
     }
-    return upload(c, db, roster, { actor: c.var.user.subject, submission });
+    const paper = { actor: c.var.user.subject, submission };
+    if (c.req.query("addition") === "1") {
+      return withPaperCaller(c.var.user.rawToken, session => upload(c, db, roster, {...paper, addition:true}, session));
+    }
+    return upload(c, db, roster, paper);
   });
 
   routes.post("/api/workspaces/:slug/claims-portal/workbook", requireUser(), async (c) => {

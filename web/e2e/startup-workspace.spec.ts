@@ -2518,15 +2518,24 @@ test.describe("workspace release continuity witnesses", () => {
 
     test(`release witness: normal session ending clears unfinished new records ${lang}`, async ({ page, context, baseURL }) => {
       const fixture = workbookLifecycleFixture("confirmed", { draftColumns: true });
-      // Count only the new record draft type and its virtual cell capture;
-      // no identity material, actual values or other account state is read.
-      const storedCount = (tab: Page) => tab.evaluate(() => Object.keys(sessionStorage)
-        .filter(key => key.startsWith("ckdraft.v1."))
-        .flatMap(key => {
-          try { return JSON.parse(sessionStorage.getItem(key) ?? "{}").entries ?? []; }
-          catch { return []; }
-        })
-        .filter((entry: {kind?: string; value?: {rowId?: string}}) => entry.kind === "grid-row" || (entry.kind === "grid-cell" && entry.value?.rowId?.startsWith("__draft:"))).length);
+      // Read only matching synthetic fields. Never return account data or other draft values.
+      const stored = (tab: Page, suffix = "") => tab.evaluate((id) => {
+        type Entry = { kind: string; value?: { rowId?: string; columnKey?: string; text?: string;
+          sheets?: { rows: { id: string; values: { name?: string } }[] }[] } };
+        const entries = Object.keys(sessionStorage).filter(key => key.startsWith("ckdraft.v1."))
+          .flatMap((key): Entry[] => {
+            const store = JSON.parse(sessionStorage.getItem(key) ?? "{}") as { entries?: Entry[] };
+            return store.entries ?? [];
+          });
+        const rows = entries.filter(entry => entry.kind === "grid-row");
+        const cells = entries.filter(entry => entry.kind === "grid-cell" && entry.value?.rowId?.startsWith("__draft:"));
+        const row = rows.flatMap(entry => entry.value?.sheets ?? []).flatMap(sheet => sheet.rows)
+          .find(item => item.values.name === "Synthetic unfinished record " + id);
+        const note = cells.some(entry => entry.value?.rowId === row?.id && entry.value?.columnKey === "note"
+          && entry.value.text === "Synthetic unfinished cell " + id);
+        return { count: rows.length + cells.length, row: !!row, note };
+      }, suffix);
+      const storedCount = async (tab: Page) => (await stored(tab)).count;
       const second = await context.newPage();
       try {
         // Ordinary sign-out/re-entry does not publish a release. Use the same
@@ -2544,17 +2553,27 @@ test.describe("workspace release continuity witnesses", () => {
           await expect(ordinaryCell(tab)).toBeVisible();
           await expect(tab.locator("html")).toHaveAttribute("data-build-sha", "a".repeat(40));
         }
-        for (const tab of [page, second]) {
+        const tabs = [{ tab: page, id: "A" }, { tab: second, id: "B" }];
+        for (const { tab, id } of tabs) {
           await tab.bringToFront();
           await tab.getByRole("button", { name: lang === "zh" ? "添加新记录" : "Add new record", exact: true }).click();
           const first = tab.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="0"]:not(.disabled)');
           const note = tab.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="1"]:not(.disabled)');
+          const name = "Synthetic unfinished record " + id;
           await first.dblclick();
-          await activeInput(tab).fill("Synthetic unfinished record");
+          await activeInput(tab).fill(name);
           await activeInput(tab).press("Enter");
+          // Enter can return while the previous editor is still being replaced.
+          await expect(first).toContainText(name);
+          await expect(activeInput(tab)).toHaveCount(0);
+          await expect.poll(async () => (await stored(tab, id)).row).toBe(true);
           await note.dblclick();
-          await activeInput(tab).fill("Synthetic unfinished cell");
-          await expect.poll(() => storedCount(tab)).toBe(2);
+          await expect(activeInput(tab)).toBeFocused();
+        }
+        await Promise.all(tabs.map(({ tab, id }) => activeInput(tab).fill("Synthetic unfinished cell " + id)));
+        for (const { tab, id } of tabs) {
+          await expect(activeInput(tab)).toHaveValue("Synthetic unfinished cell " + id);
+          await expect.poll(() => stored(tab, id)).toEqual({ count: 2, row: true, note: true });
         }
         // The initiating tab uses the ordinary Home / account action.
         // The receiving tab stays in its editor with an active cell capture.
@@ -3637,5 +3656,350 @@ for (const language of ["zh", "en"] as const) {
     const observation = { scenario: "dynamic-risk", language, width: 360, timingKind: "synthetic ordinary SDK read to visible; feed includes opening the mobile panel", samples: results };
     console.log("PAGE_READ_TIMING " + JSON.stringify(observation));
     await info.attach("dynamic-risk-"+language+"-timing", { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
+  });
+}
+
+
+// Ordinary read recovery for case assets and reconciliation; the existing
+// approved synthetic case fixture and all preceding regressions stay intact.
+const caseReadRecoveryCopy = {
+  zh: {
+    assetTitle: "债务人财产与担保物台账", expenseFailure: "暂时无法读取财产与费用台账",
+    expenseTotal: "合计", expenseEmpty: "尚未登记费用。", assetEmpty: "尚未登记财产。",
+    assetReadUnconfirmed: "读取失败，台账金额暂未确认。",
+    reconcileTitle: "债权对账 · 并排差异", reconcileUnconfirmed: "读取失败，债权核查数据暂未确认。",
+    reconcileEmpty: "还没有可对账的债权人。请先在首页「案件办理」导入债权人名册，并签发填报链接收集申报。",
+    refresh: "刷新", lastRead: "以下为上次成功读取的数据，可能不是最新。",
+  },
+  en: {
+    assetTitle: "Debtor assets and collateral ledger", expenseFailure: "Could not load the asset and expense ledgers.",
+    expenseTotal: "Total", expenseEmpty: "No expenses have been recorded.", assetEmpty: "No assets have been recorded.",
+    assetReadUnconfirmed: "Could not load the ledger. Its amounts are not confirmed.",
+    reconcileTitle: "Claims reconciliation · Side-by-side differences", reconcileUnconfirmed: "Could not load the reconciliation data. It is not confirmed.",
+    reconcileEmpty: "No creditors to reconcile. Import the creditor roster under Casework, then issue filing links to collect submissions.",
+    refresh: "Refresh", lastRead: "Showing the last successfully loaded data; it may not be up to date.",
+  },
+} as const;
+
+function caseRecoveryRead(statement: string): OrdinaryObservationReply | undefined {
+  if (/^\s*SELECT \* FROM bankruptcy_case:current\b/iu.test(statement)) return { rows: [{
+    id: new RecordId("bankruptcy_case", "current"), case_name: "Example case",
+    case_number: "EXAMPLE", procedure_type: "liquidation", currency_code: "CNY",
+    acceptance_date: "2026-01-01", court_approved_remuneration: 20,
+    updated_at: "2026-01-01T00:00:00Z",
+  }] };
+  if (/^\s*RETURN \[\{\s*employees:/iu.test(statement)) return { rows: [{
+    employees: 0, publicized: 0, openObjections: 0, assets: 1,
+    resolvedAssets: 1, pendingPayouts: 0, batchItems: 0,
+  }] };
+  if (/^\s*SELECT require_partner_approval, currency_code FROM bankruptcy_case:current\b/iu.test(statement)) {
+    return { rows: [{ require_partner_approval: false, currency_code: "CNY" }] };
+  }
+  if (/^\s*SELECT \* FROM estate_asset ORDER BY created_at, id\s*$/iu.test(statement)) return { rows: [{
+    id: new RecordId("estate_asset", "example"), asset_name: "Example asset", category: "other",
+    status: "realized", appraisal_value: 200, realized_net_value: 180, updated_at: "2026-01-01T00:00:00Z",
+  }] };
+  return undefined;
+}
+
+
+for (const language of ["zh", "en"] as const) {
+  const copy = caseReadRecoveryCopy[language];
+
+  test(`asset-expenses: unavailable, previous and confirmed empty reads (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const origin = baseURL!;
+    type ReadMode = "failed" | "populated" | "empty";
+    let mode: ReadMode = "failed";
+    let reads = 0;
+    let ledgerWrites = 0;
+    await preparePageReadObservation(page, context, origin, language, {
+      caseTemplate: true,
+      businessRead(statement) {
+        if (/^\s*(?:CREATE|UPDATE|UPSERT|INSERT|DELETE)\b[\s\S]*\bestate_(?:asset|expense)\b/iu.test(statement)) ledgerWrites++;
+        if (/^\s*SELECT \* FROM estate_expense ORDER BY created_at, id\s*$/iu.test(statement)) {
+          reads++;
+          if (mode === "failed") return { reject: true };
+          return { rows: mode === "empty" ? [] : [{ id: new RecordId("estate_expense", "example"), title: "Example expense",
+            kind: "bankruptcy_cost", amount: 125, paid: false, updated_at: "2026-01-01T00:00:00Z" }] };
+        }
+        return caseRecoveryRead(statement);
+      },
+    });
+    const panel = page.locator("section.case-workbench section.ledger").filter({ hasText: copy.assetTitle });
+    const total = panel.locator(".section > header.toolbar span");
+    const feeFacts = panel.locator(".fee-facts");
+    const refresh = panel.locator("header.toolbar").first().getByRole("button", { name: copy.refresh, exact: true });
+    await requirePageReadFixture(page, info, "asset-expenses", language, async () => {
+      await enterSessionTab(page);
+      await page.goto(origin + "/w/" + alpha.slug + "/case?step=assets", { waitUntil: "commit" });
+      await expect(panel).toBeVisible();
+      await expect.poll(() => reads).toBeGreaterThan(0);
+      await expect(panel.getByRole("alert").filter({ hasText: copy.expenseFailure })).toBeVisible();
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toBeEnabled();
+    });
+    await expect(panel.getByText(copy.assetReadUnconfirmed, { exact: true })).toBeVisible();
+    await expect(total).toHaveCount(0);
+    await expect(feeFacts).toHaveCount(0);
+    await expect(panel.getByText(copy.expenseEmpty, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.assetEmpty, { exact: true })).toHaveCount(0);
+    await snapshotPageReadObservation(page, info, "asset-expenses-unconfirmed", language);
+    const initialReads = reads;
+    // Before the first stream frame, the locked SDK may fall back to a buffered
+    // query on ServerError. A rejected read sends two RPCs; a successful read sends one.
+    expect(initialReads).toBe(2);
+
+    async function refreshTo(next: ReadMode, count: number) {
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toBeEnabled();
+      mode = next;
+      await refresh.click();
+      await expect.poll(() => reads).toBe(count);
+      await expect(refresh).toBeEnabled();
+    }
+    await refreshTo("populated", 3);
+    await expect(panel.getByText("Example expense", { exact: true })).toBeVisible();
+    await expect(total).toContainText(copy.expenseTotal);
+    await expect(total).toContainText(/\b125[.,]00\b/u);
+    await expect(feeFacts).toBeVisible();
+    await expect(panel.getByText(copy.assetReadUnconfirmed, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.lastRead, { exact: true })).toHaveCount(0);
+    const previousTotal = await total.innerText();
+    const previousFee = await feeFacts.innerText();
+    expect(reads).toBe(3);
+
+    await refreshTo("failed", 5);
+    await expect(panel.getByText(copy.lastRead, { exact: true })).toBeVisible();
+    await expect(panel.getByText("Example expense", { exact: true })).toBeVisible();
+    await expect.poll(() => total.innerText()).toBe(previousTotal);
+    await expect.poll(() => feeFacts.innerText()).toBe(previousFee);
+    await expect(panel.getByText(copy.expenseEmpty, { exact: true })).toHaveCount(0);
+    await snapshotPageReadObservation(page, info, "asset-expenses-last-read", language);
+    expect(reads).toBe(5);
+
+    await refreshTo("empty", 6);
+    await expect(panel.getByText(copy.lastRead, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.assetReadUnconfirmed, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText("Example expense", { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.expenseEmpty, { exact: true })).toBeVisible();
+    await expect(total).toContainText(copy.expenseTotal);
+    await expect(total).toContainText(/\b0[.,]00\b/u);
+    await expect(feeFacts).toBeVisible();
+    expect(reads).toBe(6);
+    expect(ledgerWrites).toBe(0);
+    await recordPageReadObservation(page, info, "asset-expenses", language, "PASS", {
+      unconfirmed: copy.assetReadUnconfirmed, lastRead: copy.lastRead, previousTotal,
+      confirmedEmpty: await total.innerText(), initialReads, reads, ledgerWrites,
+    });
+  });
+
+  test(`creditor-reconciliation: unavailable, previous and confirmed empty reads (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const origin = baseURL!;
+    type ReadMode = "failed" | "populated" | "empty";
+    let mode: ReadMode = "failed";
+    let reads = 0;
+    let reconciliationWrites = 0;
+    await preparePageReadObservation(page, context, origin, language, {
+      caseTemplate: true,
+      businessRead(statement) {
+        if (/^\s*(?:CREATE|UPDATE|UPSERT|INSERT|DELETE)\b[\s\S]*\bcreditor_roster\b/iu.test(statement)) reconciliationWrites++;
+        if (/^\s*SELECT id, identity_code, name, subject_type, contact_name, contact_channel, transfer_identity_pending\s+FROM creditor_roster\b/iu.test(statement)) {
+          reads++;
+          if (mode === "failed") return { reject: true };
+          return { rows: mode === "empty" ? [] : [{ id: new RecordId("creditor_roster", "example"), name: "Example creditor",
+            identity_code: "EXAMPLE-ONLY", subject_type: "企业" }] };
+        }
+        return caseRecoveryRead(statement);
+      },
+    });
+    const panel = page.locator("section[aria-labelledby='claims-reconcile-title']");
+    const chips = panel.locator(".filters .chip");
+    const refresh = panel.locator(".header-actions").getByRole("button", { name: copy.refresh, exact: true });
+    await requirePageReadFixture(page, info, "creditor-reconciliation", language, async () => {
+      await enterSessionTab(page);
+      await page.goto(origin + "/w/" + alpha.slug + "/case?step=review", { waitUntil: "commit" });
+      await expect(panel.getByRole("heading", { name: copy.reconcileTitle, exact: true })).toBeVisible();
+      await expect.poll(() => reads).toBeGreaterThan(0);
+      await expect(panel.getByRole("alert").first()).toBeVisible();
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toBeEnabled();
+    });
+    await expect(panel.getByText(copy.reconcileUnconfirmed, { exact: true })).toBeVisible();
+    await expect(chips).toHaveCount(0);
+    await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toHaveCount(0);
+    await snapshotPageReadObservation(page, info, "creditor-reconciliation-unconfirmed", language);
+    const initialReads = reads;
+    // Before the first stream frame, the locked SDK may fall back to a buffered
+    // query on ServerError. A rejected read sends two RPCs; a successful read sends one.
+    expect(initialReads).toBe(2);
+
+    async function refreshTo(next: ReadMode, count: number) {
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toBeEnabled();
+      mode = next;
+      await refresh.click();
+      await expect.poll(() => reads).toBe(count);
+      await expect(refresh).toBeEnabled();
+    }
+    await refreshTo("populated", 3);
+    await expect(panel.getByText("Example creditor", { exact: true })).toBeVisible();
+    await expect(chips).toHaveCount(5);
+    await expect(chips.first()).toHaveText(/\b1$/u);
+    await expect(panel.getByText(copy.reconcileUnconfirmed, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toHaveCount(0);
+    for (const width of [390, 360]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect.poll(() => panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await expect.poll(() => panel.evaluate(el => el.getBoundingClientRect().right)).toBeLessThanOrEqual(width);
+    }
+    const oldChips = await chips.allInnerTexts();
+    expect(reads).toBe(3);
+
+    await refreshTo("failed", 5);
+    await expect(panel.getByText(copy.lastRead, { exact: true })).toBeVisible();
+    await expect(panel.getByText("Example creditor", { exact: true })).toBeVisible();
+    await expect.poll(() => chips.allInnerTexts()).toEqual(oldChips);
+    await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toHaveCount(0);
+    await snapshotPageReadObservation(page, info, "creditor-reconciliation-last-read", language);
+    expect(reads).toBe(5);
+
+    await refreshTo("empty", 6);
+    await expect(panel.getByText(copy.lastRead, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.reconcileUnconfirmed, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText("Example creditor", { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toBeVisible();
+    await expect(chips).toHaveCount(5);
+    for (const chip of await chips.all()) await expect(chip).toHaveText(/\b0$/u);
+    expect(reads).toBe(6);
+    expect(reconciliationWrites).toBe(0);
+    await recordPageReadObservation(page, info, "creditor-reconciliation", language, "PASS", {
+      unconfirmed: copy.reconcileUnconfirmed, lastRead: copy.lastRead, previousCounts: oldChips,
+      confirmedEmptyCounts: await chips.allInnerTexts(), initialReads, reads, reconciliationWrites,
+    });
+  });
+}
+
+
+// Secondary read regressions need the existing, private normal full-app
+// session/SDK fixture above. Append only; do not copy or alter auth helpers.
+async function verifySecondaryRead(info: TestInfo, scenario: string, language: "zh" | "en",
+  run: () => Promise<Record<string, unknown>>) {
+  const detail = await run();
+  const observation = { scenario, language, result: "PASS", ...detail };
+  console.log("SECONDARY_READ_REGRESSION " + JSON.stringify(observation));
+  await info.attach(scenario + "-" + language, { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
+}
+
+for (const language of ["zh", "en"] as const) {
+  const copy = language === "zh" ? {
+    notFound: "无法定位当前用户", readFailed: "暂时无法读取账户资料", notesPrior: "以下为上次读取的会议记录，可能不是最新。", notesError: "无法读取会议记录，请稍后重试。", notesEmpty: "还没有会议记录。在私有大会或债权人会议中由主持人开启实时转写即可开始记录。",
+    refresh: "刷新", retry: /^(?:刷新|重试)$/u,
+  } : {
+    notFound: "Can’t find your account", readFailed: "Could not load your account details", notesPrior: "Showing the last loaded meeting records; they may not be up to date.", notesError: "Could not load meeting records. Try again later.", notesEmpty: "No meeting records yet. The host can start a record by enabling live transcription in a private meeting or creditors’ meeting.",
+    refresh: "Refresh", retry: /^(?:Refresh|Retry)$/u,
+  };
+
+  test(`ordinary profile read failure (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await verifySecondaryRead(info, "profile-read", language, async () => {
+      const origin = baseURL!;
+      let mode: "failed" | "positive" | "empty" = "failed";
+      const counts = { failed: 0, positive: 0, empty: 0 };
+      await preparePageReadObservation(page, context, origin, language, {
+        businessRead(statement) {
+          if (/^\s*SELECT \* FROM user WHERE id = fn::current_user\(\) LIMIT 1\s*$/iu.test(statement)) {
+            counts[mode]++;
+            if (mode === "failed") return { reject: true };
+            return { rows: mode === "empty" ? [] : [{ id: new RecordId("user", "example_profile"),
+              email: "profile-read@example.test", display_name: "Example profile", is_admin: true }] };
+          }
+          return undefined;
+        },
+      });
+      await enterSessionTab(page);
+      await page.goto(origin + "/w/" + alpha.slug + "/settings", { waitUntil: "commit" });
+      const profile = page.locator(".profile");
+      const missing = profile.locator(".empty-state");
+      await expect(profile).toBeVisible();
+      await expect.poll(() => counts.failed).toBeGreaterThan(0);
+      await expect(missing.getByText(copy.readFailed, { exact: true })).toBeVisible();
+      await expect(missing.getByText(copy.notFound, { exact: true })).toHaveCount(0);
+      const failedText = await missing.innerText();
+      const retry = missing.getByRole("button", { name: copy.retry });
+      await expect(retry).toBeVisible();
+      await expect(retry).toBeEnabled();
+      await snapshotPageReadObservation(page, info, "secondary-profile-failed", language);
+
+      mode = "positive";
+      await retry.click();
+      await expect(profile.locator("input[type=text]")).toHaveValue("Example profile");
+      await expect(profile.getByText("profile-read@example.test", { exact: true })).toBeVisible();
+      await expect(missing).toHaveCount(0);
+      expect(counts.positive).toBeGreaterThan(0);
+      mode = "empty";
+      await page.reload();
+      await expect(missing.getByText(copy.notFound, { exact: true })).toBeVisible();
+      expect(counts.empty).toBeGreaterThan(0);
+      const confirmedMissingText = await missing.innerText();
+      expect(failedText).not.toBe(confirmedMissingText);
+      await expect(missing.getByText(copy.readFailed, { exact: true })).toHaveCount(0);
+      return { failedText, confirmedMissingText, counts, recovered: "Example profile" };
+    });
+  });
+
+  test(`ordinary meeting records read failure (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await verifySecondaryRead(info, "meeting-records", language, async () => {
+      const origin = baseURL!;
+      let mode: "failed" | "positive" | "empty" = "failed";
+      const counts = { failed: 0, positive: 0, empty: 0 };
+      await preparePageReadObservation(page, context, origin, language, {
+        businessRead(statement) {
+          if (/^\s*SELECT id, title, kind, started_at, ended_at, minutes_status, host = fn::current_user\(\) AS mine\s+FROM meeting_note ORDER BY started_at DESC LIMIT \$limit\s*$/iu.test(statement)) {
+            counts[mode]++;
+            if (mode === "failed") return { reject: true };
+            return { rows: mode === "empty" ? [] : [{ id: new RecordId("meeting_note", "example"),
+              title: "Example meeting record", kind: "private", started_at: "2026-01-01T01:00:00Z", ended_at: "2026-01-01T01:30:00Z",
+              minutes_status: "none", mine: true }] };
+          }
+          return undefined;
+        },
+      });
+      await enterSessionTab(page);
+      await page.goto(origin + "/w/" + alpha.slug + "/meeting", { waitUntil: "commit" });
+      const notes = page.getByTestId("meeting-notes");
+      const refresh = notes.getByRole("button", { name: copy.refresh, exact: true });
+      await expect(notes).toBeVisible();
+      await expect.poll(() => counts.failed).toBeGreaterThan(0);
+      await expect(notes.getByRole("alert")).toHaveText(copy.notesError);
+      await expect(notes.getByText(copy.notesEmpty, { exact: true })).toHaveCount(0);
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toBeEnabled();
+      await snapshotPageReadObservation(page, info, "secondary-meeting-notes-failed", language);
+
+      mode = "positive";
+      await refresh.click();
+      await expect(notes.getByText("Example meeting record", { exact: true })).toBeVisible();
+      await expect(notes.getByRole("alert")).toHaveCount(0);
+      expect(counts.positive).toBeGreaterThan(0);
+      mode = "failed";
+      await refresh.click();
+      await expect(notes.getByRole("alert")).toHaveText(copy.notesError);
+      await expect(notes.getByText("Example meeting record", { exact: true })).toBeVisible();
+      await expect(notes.getByText(copy.notesPrior, { exact: true })).toBeVisible();
+      await expect(notes.getByText(copy.notesEmpty, { exact: true })).toHaveCount(0);
+      await snapshotPageReadObservation(page, info, "secondary-meeting-notes-prior-failure", language);
+      mode = "empty";
+      await refresh.click();
+      await expect(notes.getByText(copy.notesEmpty, { exact: true })).toBeVisible();
+      await expect(notes.getByText("Example meeting record", { exact: true })).toHaveCount(0);
+      await expect(notes.getByRole("alert")).toHaveCount(0);
+      expect(counts.empty).toBeGreaterThan(0);
+      await expect(notes.getByText(copy.notesPrior, { exact: true })).toHaveCount(0);
+      return { pageText: copy.notesError, previousData: copy.notesPrior,
+        recovered: "Example meeting record", confirmedEmpty: copy.notesEmpty, counts };
+    });
   });
 }
