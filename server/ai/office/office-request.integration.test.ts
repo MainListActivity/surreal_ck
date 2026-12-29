@@ -837,6 +837,12 @@ test("VO03 续跑关联守卫：其他请求、其他 assignee 和取消终态�
       result: { waiting_on: caseName === "other-assignee" ? notificationId : "user_notification:different" },
     }).collect();
     await stack.triggerRuntime.reconcile({ database: fixture.database, employeeId: pmId });
+    // reconcile 返回时可能已经排了后续窗口。openSession 会复用同一员工的连接，
+    // 等窗口释放租约并关闭会话后，夹具才可自行打开和关闭，避免中断取件。
+    await waitFor(async () => {
+      const { windows, sessions } = stack.triggerRuntime.metrics();
+      return windows.running === 0 && windows.queued === 0 && sessions.open === 0 ? true : null;
+    });
     const pm = await stack.employeeRuntime.openSession(fixture.database, pmId);
     try {
       await createOfficeRequest(pm, {
@@ -857,6 +863,7 @@ test("VO03 续跑关联守卫：其他请求、其他 assignee 和取消终态�
       task: new StringRecordId(taskId),
     })).toHaveLength(0);
   }
+  expect(stack.triggerRuntime.metrics().windows.crashed).toBe(0);
   await stopStack(stack);
 }, 60_000);
 
