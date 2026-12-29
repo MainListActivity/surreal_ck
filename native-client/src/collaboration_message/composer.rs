@@ -9,6 +9,14 @@ use super::{
 
 pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
     let data = ui.data;
+    let hooks = ui.composer_hooks.clone();
+    let mode_enabled = hooks.is_some();
+    let menu_active = hooks.as_ref().map(|h| h.menu_active.clone());
+    let editor_focused = signal(false);
+    let composing = signal(false);
+    let shortcut = ui.intent_dispatch();
+    let shortcut_gate = conversation.clone();
+    let shortcut_target = conversation.clone();
     let change = ui.intent_dispatch();
     let submit = ui.intent_dispatch();
     let key_submit = ui.intent_dispatch();
@@ -24,7 +32,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
             thread.id == target && thread.can_compose && !thread.draft.trim().is_empty()
         })
     };
-    view()
+    let root = view()
         .mx(gutter)
         .mb(move || {
             px(if narrow() {
@@ -60,8 +68,13 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                 color: rgba(0x20243e05).into(),
                 inset: false,
             },
-        ])
-        .child(
+        ]);
+    let root = if mode_enabled {
+        root.focus_within(|s| s.border_color(rgb(0xeaca52)))
+            .style_when(move || menu_active.as_ref().is_some_and(|active|active()),
+                |s| s.border_color(rgb(0xeaca52)))
+    } else { root };
+    root.child(
             view()
                 .flex_row()
                 .h(move || {
@@ -72,10 +85,15 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                         (content_height(data) * 0.065).clamp(46., 78.)
                     })
                 })
-                .child(
-                    input()
+                .child({
+                    let editor = input()
                         .multiline(true)
-                        .submit_behavior(SubmitBehavior::Submit)
+                        .submit_behavior(move || if mode_enabled && data.get().send_on_enter != Some(true) {
+                            SubmitBehavior::Newline
+                        } else { SubmitBehavior::Submit })
+                        .on_focus(move || editor_focused.set(true))
+                        .on_blur(move || { editor_focused.set(false); composing.set(false); })
+                        .on_composition_change(move |value: &Composition| composing.set(value.composing))
                         .placeholder("输入消息，Shift + Enter 换行")
                         .value(move || {
                             data.get()
@@ -93,7 +111,8 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                             }
                         })
                         .on_submit(move |_: &str| {
-                            if eligible(&key_gate) {
+                            if (!mode_enabled || (data.get_untracked().send_on_enter==Some(true)
+                                && !composing.get_untracked())) && eligible(&key_gate) {
                                 key_submit(Intent::SubmitDraft {
                                     conversation: key_target.clone(),
                                 });
@@ -101,8 +120,9 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                         })
                         .flex_1()
                         .pl(px(3.))
-                        .text_size(px(15.)),
-                )
+                        .text_size(px(15.));
+                    if let Some(hooks) = hooks.as_ref() { editor.element_ref(&hooks.editor) } else { editor }
+                })
                 .child(icon_button(
                     "切换输入框大小",
                     Icon::Expand,
@@ -110,8 +130,8 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                     Intent::ToggleComposer,
                 )),
         )
-        .child(
-            view()
+        .child({
+            let toolbar = view()
                 .flex_row()
                 .items_center()
                 .gap(move || px(if compact(data) { 0. } else { 6. }))
@@ -210,6 +230,29 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                                 .justify_center()
                                 .child(glyph(Icon::Down, 15.)),
                         ),
-                ),
-        )
+                );
+            if let Some(hooks) = hooks.as_ref() { toolbar.element_ref(&hooks.toolbar) } else { toolbar }
+        })
+        .child(when(
+            move || mode_enabled && editor_focused.get() && !composing.get()
+                && data.get().send_on_enter.is_some()
+                && data.get().selected().is_some_and(|thread|thread.id==shortcut_gate && thread.can_compose),
+            move || {
+                let send=shortcut.clone();
+                let target=shortcut_target.clone();
+                // Register only for the focused composer lifetime, never for
+                // a search field or an input method still composing text.
+                on_key_with("mod+enter", KeyOptions {when:nsh_core::keymap::When::Always,repeat:false},
+                    move |_| {
+                        let snapshot=data.get_untracked();
+                        if editor_focused.get_untracked() && !composing.get_untracked()
+                            && snapshot.send_on_enter.is_some()
+                            && snapshot.selected().is_some_and(|thread|
+                                thread.id==target && thread.can_compose && !thread.draft.trim().is_empty()) {
+                            send(Intent::SubmitDraft {conversation:target.clone()});
+                        }
+                    });
+                view().absolute().w(px(0.)).h(px(0.))
+            },
+        ))
 }

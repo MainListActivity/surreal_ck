@@ -20,12 +20,21 @@ use parts::*;
 /// The preview resolver only knows its bundled synthetic assets.
 pub type AssetResolver = fn(&str) -> Option<String>;
 
+// Optional presentation-only composer integration. The host still owns intent handling.
+#[derive(Clone)]
+pub struct ComposerHooks {
+    pub toolbar: ElementRef,
+    pub editor: ElementRef,
+    pub menu_active: Rc<dyn Fn() -> bool>,
+}
+
 #[derive(Clone)]
 pub struct Presentation {
     pub data: Signal<ScreenData>,
     dispatch: Rc<dyn Fn(ScopedIntent)>,
     pub resolve_asset: AssetResolver,
     scope: ScreenScope,
+    composer_hooks: Option<ComposerHooks>,
 }
 
 impl Presentation {
@@ -40,7 +49,13 @@ impl Presentation {
             dispatch,
             resolve_asset,
             scope,
+            composer_hooks: None,
         }
+    }
+
+    pub fn with_composer_hooks(mut self, hooks: ComposerHooks) -> Self {
+        self.composer_hooks = Some(hooks);
+        self
     }
 
     /// Bind every UI intent to the mount that created it. The host must reject
