@@ -1,10 +1,10 @@
-name: Android native gesture tap Linux messages and bidirectional file verification
+name: Android small keyboard and decline Linux messages and bidirectional file verification
 on:
   push:
     branches: [qa/jiji-gui-1227]
     paths: ['.github/workflows/jiji-android-login.yml']
 env:
-  NAV_PROFILE: gesture
+  NAV_PROFILE: small
   FILE_PAIR: "yes"
   ANDROID_INVITES: "1"
   USE_RELAY: "1"
@@ -79,7 +79,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-signed-android
-          run-id: 52499532201
+          run-id: 52494789371
           github-token: ${{ github.token }}
           path: candidate
       - name: Verify original APK and live association
