@@ -13,7 +13,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Check four platform downloads from the public site
+      - name: Read public release metadata with the job API allowance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api repos/MainListActivity/surreal_ck/releases/tags/v0.1.4 > public-release.json
+      - name: Check remaining Windows and macOS public site downloads
         run: |
           python3 -m venv "$RUNNER_TEMP/site"
           "$RUNNER_TEMP/site/bin/pip" install -q playwright==1.56.0

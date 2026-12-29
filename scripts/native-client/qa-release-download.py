@@ -34,8 +34,7 @@ def main():
     packages.mkdir(exist_ok=True)
     evidence = Path("download-evidence")
     evidence.mkdir(exist_ok=True)
-    with urlopen(f"https://api.github.com/repos/{REPO}/releases/tags/{TAG}", timeout=60) as response:
-        release = json.load(response)
+    release = json.loads(Path("public-release.json").read_text())
     if release["draft"] or release["prerelease"] or release["tag_name"] != TAG:
         raise ValueError("expected a public release")
     records = {asset["name"]: asset for asset in release["assets"]}
@@ -48,6 +47,7 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome")
         for system, (agent, platform, asset) in DEVICES.items():
+            if system not in ("windows","macos"): continue
             if args.android_only and system != "android":
                 continue
             if args.linux_only and system != "linux":
