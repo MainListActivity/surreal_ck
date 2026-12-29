@@ -3639,3 +3639,220 @@ for (const language of ["zh", "en"] as const) {
     await info.attach("dynamic-risk-"+language+"-timing", { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
   });
 }
+
+
+// Ordinary read recovery for case assets and reconciliation; the existing
+// approved synthetic case fixture and all preceding regressions stay intact.
+const caseReadRecoveryCopy = {
+  zh: {
+    assetTitle: "债务人财产与担保物台账", expenseFailure: "暂时无法读取财产与费用台账",
+    expenseTotal: "合计", expenseEmpty: "尚未登记费用。", assetEmpty: "尚未登记财产。",
+    assetReadUnconfirmed: "读取失败，台账金额暂未确认。",
+    reconcileTitle: "债权对账 · 并排差异", reconcileUnconfirmed: "读取失败，债权核查数据暂未确认。",
+    reconcileEmpty: "还没有可对账的债权人。请先在首页「案件办理」导入债权人名册，并签发填报链接收集申报。",
+    refresh: "刷新", lastRead: "以下为上次成功读取的数据，可能不是最新。",
+  },
+  en: {
+    assetTitle: "Debtor assets and collateral ledger", expenseFailure: "Could not load the asset and expense ledgers.",
+    expenseTotal: "Total", expenseEmpty: "No expenses have been recorded.", assetEmpty: "No assets have been recorded.",
+    assetReadUnconfirmed: "Could not load the ledger. Its amounts are not confirmed.",
+    reconcileTitle: "Claims reconciliation · Side-by-side differences", reconcileUnconfirmed: "Could not load the reconciliation data. It is not confirmed.",
+    reconcileEmpty: "No creditors to reconcile. Import the creditor roster under Casework, then issue filing links to collect submissions.",
+    refresh: "Refresh", lastRead: "Showing the last successfully loaded data; it may not be up to date.",
+  },
+} as const;
+
+function caseRecoveryRead(statement: string): OrdinaryObservationReply | undefined {
+  if (/^\s*SELECT \* FROM bankruptcy_case:current\b/iu.test(statement)) return { rows: [{
+    id: new RecordId("bankruptcy_case", "current"), case_name: "Example case",
+    case_number: "EXAMPLE", procedure_type: "liquidation", currency_code: "CNY",
+    acceptance_date: "2026-01-01", court_approved_remuneration: 20,
+    updated_at: "2026-01-01T00:00:00Z",
+  }] };
+  if (/^\s*RETURN \[\{\s*employees:/iu.test(statement)) return { rows: [{
+    employees: 0, publicized: 0, openObjections: 0, assets: 1,
+    resolvedAssets: 1, pendingPayouts: 0, batchItems: 0,
+  }] };
+  if (/^\s*SELECT require_partner_approval, currency_code FROM bankruptcy_case:current\b/iu.test(statement)) {
+    return { rows: [{ require_partner_approval: false, currency_code: "CNY" }] };
+  }
+  if (/^\s*SELECT \* FROM estate_asset ORDER BY created_at, id\s*$/iu.test(statement)) return { rows: [{
+    id: new RecordId("estate_asset", "example"), asset_name: "Example asset", category: "other",
+    status: "realized", appraisal_value: 200, realized_net_value: 180, updated_at: "2026-01-01T00:00:00Z",
+  }] };
+  return undefined;
+}
+
+
+for (const language of ["zh", "en"] as const) {
+  const copy = caseReadRecoveryCopy[language];
+
+  test(`asset-expenses: unavailable, previous and confirmed empty reads (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const origin = baseURL!;
+    type ReadMode = "failed" | "populated" | "empty";
+    let mode: ReadMode = "failed";
+    let reads = 0;
+    let ledgerWrites = 0;
+    await preparePageReadObservation(page, context, origin, language, {
+      caseTemplate: true,
+      businessRead(statement) {
+        if (/^\s*(?:CREATE|UPDATE|UPSERT|INSERT|DELETE)\b[\s\S]*\bestate_(?:asset|expense)\b/iu.test(statement)) ledgerWrites++;
+        if (/^\s*SELECT \* FROM estate_expense ORDER BY created_at, id\s*$/iu.test(statement)) {
+          reads++;
+          if (mode === "failed") return { reject: true };
+          return { rows: mode === "empty" ? [] : [{ id: new RecordId("estate_expense", "example"), title: "Example expense",
+            kind: "bankruptcy_cost", amount: 125, paid: false, updated_at: "2026-01-01T00:00:00Z" }] };
+        }
+        return caseRecoveryRead(statement);
+      },
+    });
+    const panel = page.locator("section.case-workbench section.ledger").filter({ hasText: copy.assetTitle });
+    const total = panel.locator(".section > header.toolbar span");
+    const feeFacts = panel.locator(".fee-facts");
+    const refresh = panel.locator("header.toolbar").first().getByRole("button", { name: copy.refresh, exact: true });
+    await requirePageReadFixture(page, info, "asset-expenses", language, async () => {
+      await enterSessionTab(page);
+      await page.goto(origin + "/w/" + alpha.slug + "/case?step=assets", { waitUntil: "commit" });
+      await expect(panel).toBeVisible();
+      await expect.poll(() => reads).toBeGreaterThan(0);
+      await expect(panel.getByRole("alert").filter({ hasText: copy.expenseFailure })).toBeVisible();
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toBeEnabled();
+    });
+    await expect(panel.getByText(copy.assetReadUnconfirmed, { exact: true })).toBeVisible();
+    await expect(total).toHaveCount(0);
+    await expect(feeFacts).toHaveCount(0);
+    await expect(panel.getByText(copy.expenseEmpty, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.assetEmpty, { exact: true })).toHaveCount(0);
+    await snapshotPageReadObservation(page, info, "asset-expenses-unconfirmed", language);
+    const initialReads = reads;
+    // Before the first stream frame, the locked SDK may fall back to a buffered
+    // query on ServerError. A rejected read sends two RPCs; a successful read sends one.
+    expect(initialReads).toBe(2);
+
+    async function refreshTo(next: ReadMode, count: number) {
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toBeEnabled();
+      mode = next;
+      await refresh.click();
+      await expect.poll(() => reads).toBe(count);
+      await expect(refresh).toBeEnabled();
+    }
+    await refreshTo("populated", 3);
+    await expect(panel.getByText("Example expense", { exact: true })).toBeVisible();
+    await expect(total).toContainText(copy.expenseTotal);
+    await expect(total).toContainText(/\b125[.,]00\b/u);
+    await expect(feeFacts).toBeVisible();
+    await expect(panel.getByText(copy.assetReadUnconfirmed, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.lastRead, { exact: true })).toHaveCount(0);
+    const previousTotal = await total.innerText();
+    const previousFee = await feeFacts.innerText();
+    expect(reads).toBe(3);
+
+    await refreshTo("failed", 5);
+    await expect(panel.getByText(copy.lastRead, { exact: true })).toBeVisible();
+    await expect(panel.getByText("Example expense", { exact: true })).toBeVisible();
+    await expect.poll(() => total.innerText()).toBe(previousTotal);
+    await expect.poll(() => feeFacts.innerText()).toBe(previousFee);
+    await expect(panel.getByText(copy.expenseEmpty, { exact: true })).toHaveCount(0);
+    await snapshotPageReadObservation(page, info, "asset-expenses-last-read", language);
+    expect(reads).toBe(5);
+
+    await refreshTo("empty", 6);
+    await expect(panel.getByText(copy.lastRead, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.assetReadUnconfirmed, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText("Example expense", { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.expenseEmpty, { exact: true })).toBeVisible();
+    await expect(total).toContainText(copy.expenseTotal);
+    await expect(total).toContainText(/\b0[.,]00\b/u);
+    await expect(feeFacts).toBeVisible();
+    expect(reads).toBe(6);
+    expect(ledgerWrites).toBe(0);
+    await recordPageReadObservation(page, info, "asset-expenses", language, "PASS", {
+      unconfirmed: copy.assetReadUnconfirmed, lastRead: copy.lastRead, previousTotal,
+      confirmedEmpty: await total.innerText(), initialReads, reads, ledgerWrites,
+    });
+  });
+
+  test(`creditor-reconciliation: unavailable, previous and confirmed empty reads (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const origin = baseURL!;
+    type ReadMode = "failed" | "populated" | "empty";
+    let mode: ReadMode = "failed";
+    let reads = 0;
+    let reconciliationWrites = 0;
+    await preparePageReadObservation(page, context, origin, language, {
+      caseTemplate: true,
+      businessRead(statement) {
+        if (/^\s*(?:CREATE|UPDATE|UPSERT|INSERT|DELETE)\b[\s\S]*\bcreditor_roster\b/iu.test(statement)) reconciliationWrites++;
+        if (/^\s*SELECT id, identity_code, name, subject_type, contact_name, contact_channel, transfer_identity_pending\s+FROM creditor_roster\b/iu.test(statement)) {
+          reads++;
+          if (mode === "failed") return { reject: true };
+          return { rows: mode === "empty" ? [] : [{ id: new RecordId("creditor_roster", "example"), name: "Example creditor",
+            identity_code: "EXAMPLE-ONLY", subject_type: "企业" }] };
+        }
+        return caseRecoveryRead(statement);
+      },
+    });
+    const panel = page.locator("section[aria-labelledby='claims-reconcile-title']");
+    const chips = panel.locator(".filters .chip");
+    const refresh = panel.locator(".header-actions").getByRole("button", { name: copy.refresh, exact: true });
+    await requirePageReadFixture(page, info, "creditor-reconciliation", language, async () => {
+      await enterSessionTab(page);
+      await page.goto(origin + "/w/" + alpha.slug + "/case?step=review", { waitUntil: "commit" });
+      await expect(panel.getByRole("heading", { name: copy.reconcileTitle, exact: true })).toBeVisible();
+      await expect.poll(() => reads).toBeGreaterThan(0);
+      await expect(panel.getByRole("alert").first()).toBeVisible();
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toBeEnabled();
+    });
+    await expect(panel.getByText(copy.reconcileUnconfirmed, { exact: true })).toBeVisible();
+    await expect(chips).toHaveCount(0);
+    await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toHaveCount(0);
+    await snapshotPageReadObservation(page, info, "creditor-reconciliation-unconfirmed", language);
+    const initialReads = reads;
+    // Before the first stream frame, the locked SDK may fall back to a buffered
+    // query on ServerError. A rejected read sends two RPCs; a successful read sends one.
+    expect(initialReads).toBe(2);
+
+    async function refreshTo(next: ReadMode, count: number) {
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toBeEnabled();
+      mode = next;
+      await refresh.click();
+      await expect.poll(() => reads).toBe(count);
+      await expect(refresh).toBeEnabled();
+    }
+    await refreshTo("populated", 3);
+    await expect(panel.getByText("Example creditor", { exact: true })).toBeVisible();
+    await expect(chips).toHaveCount(5);
+    await expect(chips.first()).toHaveText(/\b1$/u);
+    await expect(panel.getByText(copy.reconcileUnconfirmed, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toHaveCount(0);
+    const oldChips = await chips.allInnerTexts();
+    expect(reads).toBe(3);
+
+    await refreshTo("failed", 5);
+    await expect(panel.getByText(copy.lastRead, { exact: true })).toBeVisible();
+    await expect(panel.getByText("Example creditor", { exact: true })).toBeVisible();
+    await expect.poll(() => chips.allInnerTexts()).toEqual(oldChips);
+    await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toHaveCount(0);
+    await snapshotPageReadObservation(page, info, "creditor-reconciliation-last-read", language);
+    expect(reads).toBe(5);
+
+    await refreshTo("empty", 6);
+    await expect(panel.getByText(copy.lastRead, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.reconcileUnconfirmed, { exact: true })).toHaveCount(0);
+    await expect(panel.getByText("Example creditor", { exact: true })).toHaveCount(0);
+    await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toBeVisible();
+    await expect(chips).toHaveCount(5);
+    for (const chip of await chips.all()) await expect(chip).toHaveText(/\b0$/u);
+    expect(reads).toBe(6);
+    expect(reconciliationWrites).toBe(0);
+    await recordPageReadObservation(page, info, "creditor-reconciliation", language, "PASS", {
+      unconfirmed: copy.reconcileUnconfirmed, lastRead: copy.lastRead, previousCounts: oldChips,
+      confirmedEmptyCounts: await chips.allInnerTexts(), initialReads, reads, reconciliationWrites,
+    });
+  });
+}

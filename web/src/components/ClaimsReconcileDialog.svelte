@@ -78,8 +78,10 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
   let loadedForDb = $state("");
+  let reconciliationReadFailed = $state(false);
   const connectionState = $derived(getConnectionState());
   const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
+  const reconciliationReady = $derived(workspaceDb !== "" && loadedForDb === workspaceDb);
   let rows = $state<ReconRow[]>([]);
   let findings = $state<ReconFinding[]>([]);
   let supplements = $state<ClaimSupplement[]>([]);
@@ -456,7 +458,9 @@
         }
         if (itemsChanged || (requirePartnerApproval && !preserveDecision)) resetDecision(selected);
       }
+      reconciliationReadFailed = false;
     } catch (cause) {
+      reconciliationReadFailed = true;
       error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
     } finally {
       busy = false;
@@ -764,6 +768,10 @@
       </div>
     </header>
 
+    {#if reconciliationReady}
+    {#if reconciliationReadFailed}
+      <p class="hint" role="status">{reviewCopy.lastRead}</p>
+    {/if}
     <p class="hint">
       {reviewCopy.comparisonHint(rows.length)}
     </p>
@@ -795,6 +803,7 @@
         </select>
       </label>
     </div>
+    {/if}
 
     {#if error}
       <div class="status error" role="alert">{error}</div>
@@ -848,7 +857,9 @@
     {/if}
 
     <section class="panel">
-      {#if busy && rows.length === 0}
+      {#if !reconciliationReady}
+        <p class="muted" role="status">{reconciliationReadFailed ? reviewCopy.readUnconfirmed : reviewCopy.loading}</p>
+      {:else if busy && rows.length === 0}
         <p class="muted">{reviewCopy.loading}</p>
       {:else if filteredRows.length === 0}
         <p class="muted">{reviewCopy.empty}</p>
