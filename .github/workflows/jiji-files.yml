@@ -1,4 +1,4 @@
-name: Verify bidirectional transfers with expanded file panels
+name: Verify bidirectional transfers with receiver ready first
 on:
   push:
     branches: [qa/jiji-gui-1227]
@@ -85,7 +85,7 @@ jobs:
           sha256sum packages/Jiji-linux-x64.tar.gz
           (cd packages && sha256sum -c SHA256SUMS.txt)
           sudo mkdir /sys/fs/cgroup/jiji-test
-          if [[ "$ROLE" == a ]]; then sleep 12; fi
+          if [[ "$ROLE" == a ]]; then sleep 45; fi
           export JIJI_FIXTURE_FILE="$RUNNER_TEMP/peer.json"
           trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
           printf '%s' "$QA_B" > "$JIJI_FIXTURE_FILE"
