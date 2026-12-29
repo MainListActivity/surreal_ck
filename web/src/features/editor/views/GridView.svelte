@@ -145,9 +145,17 @@
     _rowNumber?: number | null;
   };
 
+  // Each RevoGrid viewport numbers its own columns from zero.
+  function visibleColumn(cell: HTMLElement) {
+    const viewport = cell.closest("revogr-viewport-scroll");
+    if (!viewport?.matches(".rgCol, .colPinStart")) return;
+    const index = Number(cell.getAttribute("data-rgcol"));
+    return tableView.visibleColumns[index + (pinned && viewport.classList.contains("rgCol") ? 1 : 0)];
+  }
+
   function editableCell(cell: HTMLElement) {
     const row = gridSource[Number(cell.getAttribute("data-rgrow"))];
-    const column = tableView.visibleColumns[Number(cell.getAttribute("data-rgcol"))];
+    const column = visibleColumn(cell);
     return canWriteEntityData && isGridRecordRow(row) && !!column && column.fieldType !== "formula";
   }
 
@@ -269,11 +277,31 @@
   const GRID_ROW_HEADER_WIDTH = 56;
   const GRID_HEADER_HEIGHT = 45;
   let viewportWidth = $state(1440);
+  let hostContent = $state<DOMRectReadOnly>();
+  let freezeFirst = $state(false);
+  const canFreeze = $derived(viewportWidth <= 960 && tableView.visibleColumns.length > 1);
+  const pinned = $derived(canFreeze && freezeFirst);
+  function trackFirstColumn(event: Event & { currentTarget: HTMLDivElement }) {
+    const wrap = event.currentTarget;
+    // The outer sheet scrolls. Collapse the row gutter before pinning the first field.
+    const inset = GRID_ROW_HEADER_WIDTH + 8 + 1; // mobile padding and card border
+    wrap.style.setProperty("--pin-x", Math.max(0, wrap.scrollLeft - inset) + "px");
+  }
   const gridRowHeight = $derived(viewportWidth <= 960 ? 40 : 36);
   const addFieldWidth = $derived(viewportWidth <= 960 ? 72 : 56);
   const ADD_ROW_HEIGHT = 52;
 
   let columnWidths = $state<Record<string, number>>({});
+
+  function addField(event: MouseEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!canWriteSharedStructure) {
+      editorStore.blockAddField();
+      return;
+    }
+    editorUi.openNewFieldEditor();
+  }
 
   const addFieldColumn = $derived<ColumnRegular>({
     prop: "__add_field__",
@@ -297,23 +325,22 @@
           title: canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields,
           "aria-label": canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields,
           disabled: editorStore.saving,
-          onClick: (event: MouseEvent) => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!canWriteSharedStructure) {
-              editorStore.blockAddField();
-              return;
-            }
-            editorUi.openNewFieldEditor();
-          },
+          onClick: addField,
         },
         h("span", { class: { "grid-add-field-header__icon": true }, "aria-hidden": "true" }, "+"),
       ),
   });
 
+  // When frozen the add-field action moves above the grid, leaving room for the last field.
+  const pinnedLimit = $derived(Math.max(80, Math.min(GRID_COLUMN_WIDTH, (hostContent?.width ?? 300) - GRID_COLUMN_WIDTH - 4)));
+  function columnSize(key: string, index: number) {
+    const size = columnWidths[key] ?? GRID_COLUMN_WIDTH;
+    return pinned && index === 0 ? Math.min(size, pinnedLimit) : size;
+  }
+
   const gridColumns = $derived<ColumnRegular[]>(
     [
-      ...tableView.visibleColumns.map((col) => {
+      ...tableView.visibleColumns.map((col, index) => {
         const meta = getFieldTypeMeta(col.fieldType, copy);
         const iconPaths = getFieldTypeIconPaths(col.fieldType);
         const optionTable = tableName;
@@ -322,7 +349,8 @@
           prop: col.key,
           name: col.label,
           readonly: col.fieldType === "formula",
-          size: columnWidths[col.key] ?? GRID_COLUMN_WIDTH,
+          size: columnSize(col.key, index),
+          ...(pinned && index === 0 ? { pin: "colPinStart" as const, maxSize: pinnedLimit } : {}),
           columnTemplate: (h) =>
             h(
               "span",
@@ -409,19 +437,18 @@
         }
         return base;
       }),
-      addFieldColumn,
+      ...(pinned ? [] : [addFieldColumn]),
     ] satisfies ColumnRegular[],
   );
 
   const visibleGridRows = $derived(Math.max(gridSource.length, 8));
   const gridViewportWidth = $derived(
     GRID_ROW_HEADER_WIDTH +
-      tableView.visibleColumns.reduce((sum, col) => sum + (columnWidths[col.key] ?? GRID_COLUMN_WIDTH), 0) +
-      addFieldWidth +
+      tableView.visibleColumns.reduce((sum, col, index) => sum + columnSize(col.key, index), 0) +
+      (pinned ? 0 : addFieldWidth) +
       1,
   );
   // 保留全部已授权行及其下标，用于选择、分组、写入和 LIVE。大表只渲染视口附近的行。
-  let hostContent = $state<DOMRectReadOnly>();
   const windowRows = $derived(gridSource.length > 64);
   const sheetHeight = $derived(GRID_HEADER_HEIGHT + visibleGridRows * gridRowHeight + 1);
   const gridViewportHeight = $derived(windowRows
@@ -611,7 +638,7 @@
         const rawIndex = headerCell.getAttribute("data-rgCol");
         const index = rawIndex ? Number(rawIndex) : Number.NaN;
         if (!Number.isInteger(index)) return;
-        const column = tableView.visibleColumns[index];
+        const column = visibleColumn(headerCell);
         if (!column) return;
         mouseEvent.preventDefault();
         mouseEvent.stopPropagation();
@@ -842,7 +869,17 @@
 </script>
 
 <svelte:window bind:innerWidth={viewportWidth} />
-<div class="grid-wrap" class:windowed={windowRows} bind:contentRect={hostContent} data-refresh-unsafe={newRecordCaptureUnsafe ? "true" : undefined}>
+{#if canFreeze}
+  <div class="freeze-bar">
+    <button type="button" aria-pressed={pinned} disabled={!!activeGridEdit}
+      onclick={() => { freezeFirst = !freezeFirst; }}>{pinned ? copy.unfreezeFirst : copy.freezeFirst}</button>
+    {#if pinned}
+      <button type="button" disabled={editorStore.saving} onclick={addField}
+        title={canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields}>+ {copy.addColumn}</button>
+    {/if}
+  </div>
+{/if}
+<div class="grid-wrap" class:pinned onscroll={trackFirstColumn} class:windowed={windowRows} bind:contentRect={hostContent} data-refresh-unsafe={newRecordCaptureUnsafe ? "true" : undefined}>
   {#if newRecordCaptureUnsafe}
     <p role="alert">{copy.draftPreservationFailed}</p>
   {/if}
@@ -1610,6 +1647,16 @@
   .row-menu .menu-row input:disabled {
     opacity: .55;
     cursor: not-allowed;
+  }
+
+  .freeze-bar { display: flex; justify-content: space-between; padding: 0 8px; background: var(--bg); }
+  .freeze-bar button { min-height: 44px; cursor: pointer; padding: 0 12px; font-size: 13px; color: var(--text-2); }
+  .freeze-bar button[aria-pressed=true] { color: var(--primary); font-weight: 600; }
+  .pinned :global(revogr-viewport-scroll.colPinStart) {
+    transform: translateX(var(--pin-x, 0px));
+    background: var(--surface);
+    z-index: 3;
+    box-shadow: 2px 0 4px rgb(0 0 0 / 12%);
   }
 
   @media (max-width: 960px) {
