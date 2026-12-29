@@ -462,7 +462,7 @@ export function createClaimsPortalRoutes(
     await checkManager(user, slug, db, body.action === "history" ? true : undefined);
     if (body.action !== "history") await options.assertWorkspaceWritable?.(db);
     const name = typeof user.raw.name === "string" && user.raw.name.trim() ? user.raw.name.slice(0, 128) : user.subject;
-    if (body.action === "history" || body.action === "add" || body.action === "dispose") {
+    if (body.action === "verify" || body.action === "history" || body.action === "add" || body.action === "dispose") {
       return c.json(await withPaperCaller(user.rawToken, session => paperIntake(session, user.subject, name, body, Date.now())));
     }
     return c.json(await service.paper(db, user.subject, name, body));

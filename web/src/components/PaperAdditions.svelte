@@ -6,8 +6,8 @@
   import { claimsTokensCatalog } from "../lib/i18n/claims-tokens";
   import { claimLabels } from "../lib/i18n/claim-labels";
 
-  let { slug, roster, submission, onupdated }: {
-    slug: string; roster: string; submission: string; onupdated?: () => void;
+  let { slug, roster, submission, allowVerification = false, onupdated }: {
+    slug: string; roster: string; submission: string; allowVerification?: boolean; onupdated?: () => void;
   } = $props();
   const path = $derived<`/api/${string}`>(`/api/workspaces/${encodeURIComponent(slug)}/claims-portal/paper`);
   const lang = $derived($claimsTokensCatalog.language);
@@ -22,6 +22,8 @@
   let note = $state("");
   let corrects = $state("");
   let reason = $state("");
+  let confirmed = $state(false);
+  let exceptionReason = $state("");
   let reviewing = $state("");
   let outcome = $state("retain");
   let request = $state("");
@@ -43,6 +45,8 @@
     if (data.history.submission !== submission) throw new Error("409");
     today=data.today;
     zone=data.zone;
+    confirmed=false;
+    exceptionReason="";
     history=data.history;
     selected=selected.filter(id=>data.history.staged.some(file=>file.id===id));
   }
@@ -83,6 +87,16 @@
     success=t.additionSaved;
     onupdated?.();
   }
+  async function verify() {
+    const check = history?.check;
+    if (!confirmed || !check || !allowVerification || (!check.canVerify && !check.canExcept)) return;
+    await post({ action: "verify", confirm: confirmed, outcome: check.canVerify ? "verified" : "exception",
+      reason: check.canVerify ? "" : exceptionReason.trim() });
+    confirmed = false;
+    await refresh();
+    success = t.reviewSaved;
+    onupdated?.();
+  }
   async function review(){
     await post({action:"dispose",addition:reviewing,outcome,reason:reviewReason,request,decision:history?.decision});
     reviewing=reviewReason=request="";
@@ -100,6 +114,28 @@
   <button type="button" disabled={busy} onclick={()=>void run(refresh)}>{t.paperReload}</button>
   {#if history}
     <p>{t.original} · {t.paperDate} {history.received} ({zone}) · {t.recorded} {local(history.at)}</p>
+    {#if history.check}
+      {@const check = history.check}
+      <fieldset disabled={busy}>
+        <legend>{t.initialCheck}</legend>
+        <strong>{t[check.outcome]}</strong>
+        {#if check.at}<p>{check.reviewer} · {local(check.at)}</p>{/if}
+        {#if check.reason}<p>{check.reason}</p>{/if}
+        {#if check.outcome === "pending" && allowVerification}
+          {#if check.canVerify || check.canExcept}
+            {#if check.canExcept}
+              <label>{t.exceptionReason}<textarea maxlength="2000" bind:value={exceptionReason}></textarea></label>
+            {/if}
+            <label class="file"><input type="checkbox" bind:checked={confirmed}/>
+              {check.canVerify ? t.confirmInitial : t.confirmException}</label>
+            <button type="button" disabled={!confirmed || (check.canExcept && !exceptionReason.trim())}
+              onclick={()=>void run(verify)}>{check.canVerify ? t.verifyInitial : t.allowException}</button>
+          {:else}
+            <p>{t.needsAnother}</p>
+          {/if}
+        {/if}
+      </fieldset>
+    {/if}
     <fieldset disabled={busy}>
       <legend>{t.add}</legend>
       <label>{t.paperDate} ({zone})<input type="date" max={today} bind:value={received}/></label>

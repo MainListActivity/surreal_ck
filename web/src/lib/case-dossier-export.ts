@@ -5,7 +5,7 @@ import { centsToYuan, DISTRIBUTION_DISPOSITION_LABELS, toCents } from "@surreal-
 import {
   CLAIM_OBJECTION_STATUS_LABELS, CLAIM_PROGRESS_LABELS, EMPLOYEE_CLAIM_PUBLICITY_LABELS, OPEN_CLAIM_OBJECTION_STATUSES,
   SUPPLEMENT_FEE_STATUS_LABELS, claimReceiptNo, publicClaimStage,
-  type ClaimObjectionKind, type ClaimObjectionStatus, type ClaimProgressStage, type SupplementFeeStatus,
+  type PaperCheckOutcome, type ClaimObjectionKind, type ClaimObjectionStatus, type ClaimProgressStage, type SupplementFeeStatus,
 } from "@surreal-ck/shared/claims-portal";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import { REORG_VOTING_GROUP_LABELS } from "@surreal-ck/shared/roster-polls";
@@ -15,6 +15,7 @@ import {
   type CourtRuling, type EmployeeClaim, type ProcedureConversion,
 } from "./bankruptcy-case";
 import { PAYOUT_STATUS_LABELS, type DistributionBatchItem } from "./distribution-execution";
+import { paperCheckLabel } from "./claims-reconcile";
 import { downloadFile } from "./download-file";
 import {
   ESTATE_ASSET_CATEGORIES, ESTATE_ASSET_STATUSES, ESTATE_EXPENSE_KINDS, listEstateAssets, listEstateExpenses,
@@ -29,6 +30,8 @@ import type { SurrealConn } from "./surreal";
 type DossierEmployee = Pick<EmployeeClaim, "employee_name" | "wage_amount" | "compensation_amount" | "total_amount" | "publicity_status">;
 type DossierApproval = { drafted_by?: string; approved_by?: string; approved_at?: DateTime; approval_draft_id?: RecordId };
 type DossierClaim = {
+  paper_received?: string;
+  paper_check?: PaperCheckOutcome;
   id: RecordId;
   creditor_name?: string;
   status: string;
@@ -232,7 +235,7 @@ function claimReviewCells(row: DossierClaim, requirePartnerApproval?: boolean): 
     + toCents(decision.confirmed_interest) + toCents(decision.confirmed_penalty));
   return [receipt, row.creditor_name, transferHistory, decision?.version, review + pendingReview, money(confirmed),
     money(decision?.unconfirmed_amount), row.supplement_fee_status ? SUPPLEMENT_FEE_STATUS_LABELS[row.supplement_fee_status]
-      : row.is_late_supplement ? "待登记" : "—"];
+      : row.is_late_supplement ? "待登记" : "—", row.paper_received ? paperCheckLabel(row.paper_check) : undefined];
 }
 
 function distributionPayoutLabel(row: DossierDistribution): string {
@@ -252,7 +255,8 @@ export async function buildCaseDossier(conn: Pick<SurrealConn, "query">, referen
     listCourtRulings(conn),
     conn.query<DossierEmployee>(`SELECT employee_name, wage_amount, compensation_amount, total_amount, publicity_status
       FROM employee_claim WHERE publicity_status != 'draft' ORDER BY employee_name, id; /* redact */`),
-    conn.query<DossierClaim>(`SELECT id, roster_id.name AS creditor_name, portal_stage, status, is_late_supplement, supplement_fee_status,
+    conn.query<DossierClaim>(`SELECT id, roster_id.name AS creditor_name, portal_stage, status, is_late_supplement, supplement_fee_status, paper_received,
+      (SELECT VALUE outcome FROM claim_paper_check WHERE submission_id=$parent.id LIMIT 1)[0] AS paper_check,
       (SELECT version, confirmed_principal, confirmed_interest, confirmed_penalty, unconfirmed_amount,
         drafted_by, approved_by, approved_at, approval_draft_id FROM ONLY claim_decision
         WHERE submission_id = $parent.id ORDER BY version DESC LIMIT 1) AS decision,
@@ -330,7 +334,7 @@ export async function buildCaseDossier(conn: Pick<SurrealConn, "query">, referen
       [row.kind === "self" ? "本人异议" : "交叉异议", CLAIM_OBJECTION_STATUS_LABELS[row.status],
         money(row.requested_amount), row.lawsuit_case_no, timestamp(row.replied_at)])),
     "### 债权申报、转让溯源与签发审查明细表", "",
-    ...table(["申报编号", "当前债权人", "受让溯源", "签发版本", "四眼复核状态", "确认总额", "未确认总额", "第 56 条审查费状态"],
+    ...table(["申报编号", "当前债权人", "受让溯源", "签发版本", "四眼复核状态", "确认总额", "未确认总额", "第 56 条审查费状态", "代录内容独立复核"],
       claims.map((row) => claimReviewCells(row, caseRecord.require_partner_approval))),
     "## 六、历次债权人会议归档", "",
     ...table(["会议名称", "计划召开", "结束", "归档", "归档名册人数", "出席表", "表决表"], meetings.map((row) =>

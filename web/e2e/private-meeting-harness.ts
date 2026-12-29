@@ -50,7 +50,13 @@ window.WebSocket = FakeTranscriptSocket as never;
 
 const params = new URLSearchParams(window.location.search);
 const target = document.getElementById("app")!;
-if (params.get("mode") === "paper-intake") {
+if (params.get("mode") === "paper-verification") {
+  const { setPageLocale } = await import("../src/lib/i18n/locale");
+  setPageLocale(params.get("locale") === "en" ? "en" : "zh");
+  const { default: PaperAdditions } = await import("../src/components/PaperAdditions.svelte");
+  mount(PaperAdditions, { target, props: { slug: "example", submission: "claim_submission:example",
+    roster: "creditor_roster:example", allowVerification: true } });
+} else if (params.get("mode") === "paper-intake") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
   setPageLocale(params.get("locale") === "en" ? "en" : "zh");
   const { default: PaperClaim } = await import("../src/components/PaperClaim.svelte");

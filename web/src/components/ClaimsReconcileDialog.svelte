@@ -825,7 +825,7 @@
           <button type="button" class="secondary sm" disabled={busy || actionBusy || !checkedRows.length || checkedRows.some((row) => row.portal_stage !== "submitted")}
             onclick={() => void batchProgress("accepted")}>{reviewCopy.batchAccept}</button>
           <button type="button" class="secondary sm" disabled={busy || actionBusy || !checkedRows.length
-            || checkedRows.some((row) => row.portal_stage !== "accepted" && row.portal_stage !== "needs_info")}
+            || checkedRows.some((row) => row.paper?.check === "pending" || (row.portal_stage !== "accepted" && row.portal_stage !== "needs_info"))}
             onclick={() => void batchProgress("under_review")}>{reviewCopy.batchReview}</button>
           <button type="button" class="ghost sm" disabled={busy || actionBusy || !checkedRows.length}
             onclick={() => { checkedIds = []; }}>{reviewCopy.clearSelection}</button>
@@ -948,7 +948,7 @@
           {/if}
           {#if reconciliationReady && selected.paper && selected.roster_id && isAdmin && slug && selected.portal_stage}
             {#key slug + selected.submission_id}
-              <PaperAdditions {slug} roster={selected.roster_id} submission={selected.submission_id} onupdated={()=>void reload(true)} />
+              <PaperAdditions allowVerification {slug} roster={selected.roster_id} submission={selected.submission_id} onupdated={()=>void reload(true)} />
             {/key}
           {/if}
           <h4 id="claim-items-heading">{reviewCopy.claimItems}</h4>
@@ -1198,7 +1198,7 @@
               </div>
             {/if}
             {#if nextStage && isAdmin}
-              <button type="button" class="secondary sm" disabled={actionBusy} onclick={() => void updateProgress()}>
+              <button type="button" class="secondary sm" disabled={actionBusy || (nextStage === "under_review" && selected.paper?.check === "pending")} onclick={() => void updateProgress()}>
                 {nextStage === "accepted" ? reviewCopy.accept : reviewCopy.moveToReview}
               </button>
             {/if}

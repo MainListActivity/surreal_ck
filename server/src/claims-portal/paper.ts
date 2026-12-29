@@ -1,4 +1,4 @@
-import { paperHistory, addPaperRecord } from "./paper-additions";
+import { paperHistory, addPaperRecord, verifyPaper } from "./paper-additions";
 import { StringRecordId, isRetryableConflict } from "surrealdb";
 import { claimReceiptNo } from "@surreal-ck/shared/claims-portal";
 import { HttpError } from "../http-error";
@@ -41,6 +41,7 @@ export async function paperIntake(db: ClaimsQueryable, actor: string, name: stri
     if (body.action === "history") {
       return { zone, today, fixed: true, history: await paperHistory(db, existing, actor) };
     }
+    if (body.action === "verify") return verifyPaper(db, existing, actor, body);
     if (body.action === "add" || body.action === "dispose") return addPaperRecord(db, existing, actor, name, body, today);
     throw blocked();
   }
