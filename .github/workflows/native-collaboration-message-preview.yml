@@ -29,6 +29,9 @@ on:
       - 'native-client/src/collaboration_member_dialogs/**'
       - 'native-client/examples/collaboration_member_dialogs_preview.rs'
       - 'native-client/examples/collaboration_member_dialogs_preview/**'
+      - 'native-client/src/collaboration_meeting_dialogs/**'
+      - 'native-client/examples/collaboration_meeting_dialogs_preview.rs'
+      - 'native-client/examples/collaboration_meeting_dialogs_preview/**'
       - 'web/src/collaboration/**'
 
 permissions:
@@ -1591,5 +1594,274 @@ jobs:
             ${{ runner.temp }}/native-member-dialogs-preview/before/*.png
             ${{ runner.temp }}/native-member-dialogs-preview/after/*.png
             ${{ runner.temp }}/native-member-dialogs-preview/manifest.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+
+  linux-meeting-dialogs-preview:
+    name: Linux NSH meeting dialogs preview (synthetic only)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify native host and checked-out revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-meeting-dialogs-preview-target" >> "$GITHUB_ENV"
+      - name: Install bounded Linux native and virtual display dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends             clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev             xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+      - name: Fetch locked Rust dependencies (bounded)
+        shell: bash
+        run: |
+          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 --             cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Build and test the development-only native example
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_meeting_dialogs_preview
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_meeting_dialogs_preview
+          test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_meeting_dialogs_preview"
+      - name: Capture actual native meeting check and preview windows (DPR 1)
+        id: screenshots
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-meeting-dialogs-preview"
+          mkdir -p "$root/before" "$root/after" "$root/prejoin" "$root/microphone"
+          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_meeting_dialogs_preview"
+          export SCREENSHOT_REVISION="$EXPECTED_HEAD"
+          export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
+          cat > "$RUNNER_TEMP/capture-native-meeting-dialog.sh" <<'CAPTURE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          binary=$1; output=$2; scene=$3; width=$4; content_height=$5; mode=$6
+          offset=22
+          height=$((content_height + offset))
+          app_home="$(mktemp -d "$RUNNER_TEMP/preview-home.XXXXXX")"
+          mkdir -m 700 "$app_home/runtime"
+          # Synthetic preview only: no service, user home, actual media or room.
+          env -i HOME="$app_home" PATH="$PATH" DISPLAY="$DISPLAY"             XAUTHORITY="$XAUTHORITY" XDG_RUNTIME_DIR="$app_home/runtime"             LANG=C.UTF-8 GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1             GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1             "$binary" --size "${width}x${content_height}"             > "$app_home/app.log" 2>&1 &
+          pid=$!
+          cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
+          trap cleanup EXIT
+          fail() { echo "$1" >&2; cat "$app_home/app.log" >&2; exit 1; }
+          window=''
+          for i in $(seq 1 100); do
+            kill -0 "$pid" 2>/dev/null || fail "Native preview exited before window ($scene)"
+            window=$(xdotool search --onlyvisible --all --pid "$pid" --name '^吉吉会前弹层' 2>/dev/null | head -n 1 || true)
+            if [[ -n "$window" ]]; then break; fi
+            sleep 0.2
+          done
+          test -n "$window" || fail "Native window not found ($scene)"
+          test "$(xdotool getwindowpid "$window")" = "$pid"
+          xdotool windowsize "$window" "$width" "$height"
+          sleep 1
+          for i in $(seq 1 40); do
+            observed=$(xwininfo -id "$window" | awk '/Width:/{w=$2}/Height:/{h=$2} END{print w, h}')
+            [[ "$observed" == "$width $height" ]] && break
+            sleep 0.2
+          done
+          test "$observed" = "$width $height" || fail "Native window refused requested size: $scene $observed"
+          xdotool windowfocus --sync "$window"
+          xdotool mousemove --window "$window" 2 2
+          sleep 1
+          before="$output/before/$scene.png"
+          main="$output/$scene.png"
+          after="$output/after/$scene.png"
+          capture() {
+            kill -0 "$pid"
+            import -silent -window "$window" "$1"
+            local dimensions top left_edge right_edge content_right
+            dimensions=$(identify -format '%w %h' "$1")
+            test "$dimensions" = "$width $height" || fail "PNG dimensions differ from actual native window: $scene $dimensions"
+            read -r top left_edge right_edge content_right <<< "$(identify -format "%[hex:p{0,0}] %[hex:p{0,21}] %[hex:p{$((width-1)),21}] %[hex:p{$((width-5)),22}]" "$1")"
+            for edge in "$top" "$left_edge" "$right_edge"; do
+              [[ "$edge" == FFE7A2* ]] || fail "22px synthetic marker not verified: $scene"
+            done
+            [[ "$content_right" != FFE7A2* ]] || fail "Content region starts at wrong offset: $scene"
+          }
+          capture "$before"
+          before_edge=$(identify -format "%[hex:p{$((width-5)),22}]" "$before")
+          [[ "$before_edge" == FFFFFF* ]] || fail "Initial header not white: $scene $before_edge"
+          pixel() { identify -format "%[hex:p{$2,$3}]" "$1"; }
+          click() { xdotool mousemove --window "$window" "$1" "$2" click 1; }
+          clear_hover() { xdotool mousemove --window "$window" 2 2; sleep 2; }
+          case "$width" in
+            1440) start_x=762; start_y=299; close_x=901; close_y=305;
+                  stage_x=550; stage_y=400; mic_x=578; mic_gap_x=610; controls_y=635;
+                  camera_x=670; enter_x=806; enter_y=635; leave_x=644; leave_y=635 ;;
+            1024) start_x=548; start_y=278; close_x=693; close_y=239;
+                  stage_x=342; stage_y=334; mic_x=370; mic_gap_x=402; controls_y=569;
+                  camera_x=462; enter_x=598; enter_y=569; leave_x=436; leave_y=569 ;;
+            360) start_x=180; start_y=245; close_x=310; close_y=231;
+                  stage_x=60; stage_y=340; mic_x=89; mic_gap_x=121; controls_y=561;
+                  camera_x=181; enter_x=77; enter_y=610; leave_x=75; leave_y=610 ;;
+            *) exit 1 ;;
+          esac
+          click "$start_x" "$start_y"
+          clear_hover
+          prejoin="$main"
+          if [[ "$mode" != prejoin ]]; then prejoin="$output/prejoin/$scene.png"; fi
+          capture "$prejoin"
+          [[ "$(pixel "$prejoin" "$stage_x" "$stage_y")" == 374358* ]] ||
+            fail "Synthetic prejoin camera choice not displayed: $scene"
+          prejoin_edge=$(pixel "$prejoin" "$((width-5))" 22)
+          python3 - "$prejoin_edge" <<'PYOPEN'
+          import sys
+          rgb=tuple(int(sys.argv[1][i:i+2],16) for i in (0,2,4))
+          assert all(abs(a-b)<=1 for a,b in zip(rgb,(191,192,196))),rgb
+          PYOPEN
+          case "$mode" in
+            prejoin) ;;
+            toggled)
+              click "$mic_x" "$controls_y"
+              clear_hover
+              microphone="$output/microphone/$scene.png"
+              capture "$microphone"
+              [[ "$(pixel "$microphone" "$stage_x" "$stage_y")" == 374358* ]] ||
+                fail "First example toggle unexpectedly changed camera: $scene"
+              [[ "$(pixel "$prejoin" "$mic_gap_x" "$((controls_y-13))")" == F4F5F7* ]] ||
+                fail "Default microphone button width not displayed: $scene"
+              [[ "$(pixel "$microphone" "$mic_gap_x" "$((controls_y-13))")" == FFFFFF* ]] ||
+                fail "First example toggle did not reflow the microphone button: $scene"
+              difference=$(compare -metric AE "$prejoin" "$microphone" null: 2>&1 || true)
+              python3 - "$difference" <<'PYMIC'
+          import sys
+          assert float(sys.argv[1].split()[0])>0
+          PYMIC
+              click "$camera_x" "$controls_y"
+              clear_hover
+              capture "$main"
+              [[ "$(pixel "$main" "$stage_x" "$stage_y")" == 222222* ]] ||
+                fail "Second example toggle did not show camera off: $scene"
+              ;;
+            meeting-preview)
+              click "$enter_x" "$enter_y"
+              # Narrow reference shows actual hover after the transition.
+              if [[ "$width" == 360 ]]; then
+                xdotool mousemove --window "$window" "$((leave_x-1))" "$leave_y"
+                sleep 2
+              else
+                clear_hover
+              fi
+              capture "$main"
+              color=$(pixel "$main" "$((leave_x-24))" "$((leave_y-13))")
+              expected=EE5757
+              if [[ "$width" == 360 ]]; then expected=F9CE25; fi
+              [[ "$color" == "$expected"* ]] || fail "Real local meeting preview/leave control not displayed: $scene $color"
+              ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$mode" == meeting-preview ]]; then
+            close_x=$leave_x; close_y=$leave_y
+            click "$close_x" "$close_y"
+          else
+            click "$close_x" "$close_y"
+          fi
+          clear_hover
+          capture "$after"
+          after_edge=$(identify -format "%[hex:p{$((width-5)),22}]" "$after")
+          [[ "$after_edge" == "$before_edge" ]] || fail "Dialog backdrop remained after close: $scene"
+          difference=$(compare -metric AE "$before" "$after" null: 2>&1 || true)
+          python3 - "$difference" <<'PYCLOSE'
+          import sys
+          value=float(sys.argv[1].split()[0])
+          assert 0<=value<=500,value
+          PYCLOSE
+          python3 - "$output/manifest.jsonl" "$scene" "$main" "$before" "$after" "$window" "$pid" "$width" "$height" "$content_height" "$offset" "$mode" "$start_x" "$start_y" "$close_x" "$close_y" "$difference" "$prejoin" <<'PY'
+          import hashlib,json,os,pathlib,sys
+          manifest,scene,filename,before,after,window,pid,width,height,content_height,offset,mode,start_x,start_y,close_x,close_y,difference,prejoin=sys.argv[1:]
+          image=pathlib.Path(filename)
+          def digest(file):
+              return hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest()
+          row={
+              "scene":scene,"file":image.name,"sourceCommit":os.environ["SCREENSHOT_REVISION"],
+              "toolchain":os.environ["SCREENSHOT_TOOLCHAIN"],"platform":"Linux NSH native X11 window",
+              "windowId":window,"pid":int(pid),"width":int(width),"height":int(height),
+              "contentRect":{"x":0,"y":int(offset),"width":int(width),"height":int(content_height)},
+              "syntheticMarkerHeight":int(offset),"markerColorVerified":True,
+              "deviceScaleFactor":1,"synthetic":True,"production":False,
+              "sha256":digest(image),"bytes":image.stat().st_size,
+              "openClick":{"x":int(start_x),"y":int(start_y)},"closeClick":{"x":int(close_x),"y":int(close_y)},
+              "openVerified":True,"closedVerified":True,
+              "mode":mode,"localToggleClicks":2 if mode=="toggled" else 0,
+              "localEnterAndLeaveClicks":mode=="meeting-preview",
+              "beforeFile":"before/"+pathlib.Path(before).name,"beforeSha256":digest(before),
+              "afterFile":"after/"+pathlib.Path(after).name,"afterSha256":digest(after),
+              "beforeAfterChangedPixels":float(difference.split()[0]),
+          }
+          if mode!="prejoin":
+              row["intermediatePrejoinFile"]="prejoin/"+pathlib.Path(prejoin).name
+              row["intermediatePrejoinSha256"]=digest(prejoin)
+          if mode=="toggled":
+              candidate=pathlib.Path(manifest).parent/"microphone"/image.name
+              row["intermediateMicrophoneFile"]="microphone/"+image.name
+              row["intermediateMicrophoneSha256"]=digest(candidate)
+          with open(manifest,"a",encoding="utf-8") as stream:
+              stream.write(json.dumps(row,ensure_ascii=False)+"\n")
+          PY
+          CAPTURE
+          chmod +x "$RUNNER_TEMP/capture-native-meeting-dialog.sh"
+          for viewport in 'desktop 1440 900' 'compact 1024 768' 'mobile 360 800'; do
+            read -r group width height <<< "$viewport"
+            for state in 'D08-prejoin prejoin' 'D08-toggled-devices toggled' 'D09-meeting-preview meeting-preview'; do
+              read -r label mode <<< "$state"
+              scene="$group-$label-${width}x${height}"
+              timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-meeting-dialog.sh" "$binary" "$root" "$scene" "$width" "$height" "$mode"
+            done
+          done
+          python3 - "$root/manifest.jsonl" <<'PY'
+          import json,pathlib,sys
+          rows=[json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+          assert len(rows)==9
+          states=["D08-prejoin","D08-toggled-devices","D09-meeting-preview"]
+          expected={(f"{group}-{state}-{w}x{h}",w,h+22)
+                    for group,w,h in [("desktop",1440,900),("compact",1024,768),("mobile",360,800)]
+                    for state in states}
+          assert {(row["scene"],row["width"],row["height"]) for row in rows}==expected
+          for row in rows:
+              assert row["contentRect"]=={"x":0,"y":22,"width":row["width"],"height":row["height"]-22}
+              assert row["syntheticMarkerHeight"]==22 and row["markerColorVerified"]
+              assert row["openVerified"] and row["closedVerified"]
+              assert 0<=row["beforeAfterChangedPixels"]<=500
+          assert sum(row["localToggleClicks"] for row in rows)==6
+          assert sum(row["localEnterAndLeaveClicks"] for row in rows)==3
+          print("Verified nine original native meeting dialog PNGs, actual local control clicks, close and full content geometry.")
+          PY
+      - name: Preserve only original synthetic images and manifest
+        if: always() && steps.screenshots.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-collaboration-meeting-dialogs-preview
+          path: |
+            ${{ runner.temp }}/native-meeting-dialogs-preview/*.png
+            ${{ runner.temp }}/native-meeting-dialogs-preview/before/*.png
+            ${{ runner.temp }}/native-meeting-dialogs-preview/after/*.png
+            ${{ runner.temp }}/native-meeting-dialogs-preview/prejoin/*.png
+            ${{ runner.temp }}/native-meeting-dialogs-preview/microphone/*.png
+            ${{ runner.temp }}/native-meeting-dialogs-preview/manifest.jsonl
           if-no-files-found: warn
           retention-days: 7
