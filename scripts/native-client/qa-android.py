@@ -115,7 +115,9 @@ def find(name,labels,seconds):
     raise RuntimeError(name)
 nonce=os.environ['ROUND']
 w,h=im.size
-tap(w*.78,h*.364)
+# Select the participant workspace, even if the personal workspace is listed first.
+_,workspace_y=find("03-workspaces",["成员"],25)
+tap(w*.78,workspace_y)
 time.sleep(5)
 snap("04-workspace")
 assert (w,h)==(1080,2400)
@@ -123,8 +125,9 @@ tap(w*.489,h*.206)
 time.sleep(4)
 snap_image=snap("05-connected")
 # The only enabled invite in the two-member workspace is the synthetic A.
-assert len([1 for y in range(755,814,4) for x in range(800,995,4) if (lambda rgb:rgb[0]>240 and 188<rgb[1]<235 and rgb[2]<105)(snap_image.getpixel((x,y)))])>200
-tap(w*.83,h*.328)
+rows=[y for y in range(605,995,3) if sum(1 for x in range(795,990,4) if (lambda rgb:rgb[0]>240 and 188<rgb[1]<235 and rgb[2]<105)(snap_image.getpixel((x,y))))>22]
+assert len(rows)>10 and max(rows)-min(rows)<100
+tap(w*.83,(max(rows)+min(rows))/2)
 time.sleep(5)
 snap("06-invited")
 if os.getenv("COMPAT_PAIR")=="yes":

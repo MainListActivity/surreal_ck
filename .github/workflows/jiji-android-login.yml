@@ -1,4 +1,4 @@
-name: Android legacy upgrade notice with Linux
+name: Android legacy notice in the participant workspace
 on:
   push:
     branches: [qa/jiji-gui-1227]
