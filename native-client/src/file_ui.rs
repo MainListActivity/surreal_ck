@@ -388,6 +388,7 @@ impl Files {
             .child(
                 view()
                     .flex_row()
+                    .flex_wrap()
                     .gap_2()
                     .child(ui::action(
                         "选择文件",
@@ -497,6 +498,7 @@ impl Files {
                         .child(
                             view()
                                 .flex_row()
+                                .flex_wrap()
                                 .gap_2()
                                 .child(ui::action(
                                     if cfg!(target_os = "android") {

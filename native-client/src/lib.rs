@@ -1104,6 +1104,8 @@ pub fn Collaboration() -> impl IntoElement {
             view()
                 .flex_1()
                 .flex_row()
+                .min_h(px(0.))
+                .pb(|| px((keyboard_height().0 - safe_area().bottom.0).max(0.)))
                 .style_when(onboarding, |style| style.hidden())
                 .child(when(wide, nav))
                 .child(when(
@@ -1128,6 +1130,7 @@ pub fn Collaboration() -> impl IntoElement {
                         .child(
                             scroll()
                                 .test_id("conversation-scroll")
+                                .keyboard_taps(KeyboardTaps::Handled)
                                 .flex_1()
                                 .style_when(
                                     move || !page.get().uses_content_scroll(),
@@ -1184,11 +1187,15 @@ pub fn Collaboration() -> impl IntoElement {
                                 )
                                 .child(
                                     scroll()
+                                        .test_id("team-chat-scroll")
+                                        .keyboard_taps(KeyboardTaps::Handled)
+                                        .flex_1()
+                                        .min_h(px(0.))
                                         .style_when(
                                             move || !team_messages(),
                                             |style| style.hidden(),
                                         )
-                                        .child(chat),
+                                        .child(view().pb_4().child(chat)),
                                 )
                                 .child(messages_page),
                         ),
@@ -1196,7 +1203,7 @@ pub fn Collaboration() -> impl IntoElement {
         )
         .child(meeting_mini_bar)
         .child(account_panel)
-        .child(when(move || !wide() && !onboarding(), nav))
+        .child(when(move || !wide() && !onboarding() && keyboard_height().0 == 0., nav))
 }
 
 fn bubble_fill(mine: bool) -> AdaptiveColor {
