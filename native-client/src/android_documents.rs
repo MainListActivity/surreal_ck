@@ -48,10 +48,9 @@ pub extern "system" fn Java_top_maplayer_collaboration_documents_DocumentInitPro
     }
 }
 
-pub(crate) fn files_dir() -> Option<&'static std::path::Path> {
-    HOST.get()
-        .map(|host| host.files_dir.as_path())
-        .filter(|dir| dir.is_absolute())
+pub(crate) fn files_dir() -> Option<std::path::PathBuf> {
+    // Resolve Android's system user-directory alias only, never an app-owned link.
+    surreal_ck_native_updater_platform::resolve_android_files_dir(&HOST.get()?.files_dir)
 }
 
 pub fn ensure_linked() {
