@@ -74,14 +74,21 @@ pub fn avatar(
         .justify_center()
         .child(when(
             move || source().is_some(),
-            move || image(move || source().unwrap_or_default()).w(px(size)).h(px(size)).rounded(px(radius)),
+            move || {
+                image(move || source().unwrap_or_default())
+                    .w(px(size))
+                    .h(px(size))
+                    .rounded(px(radius))
+            },
         ))
         .child(when(
             move || source().is_none(),
-            move || text(move || value().0.chars().take(1).collect::<String>())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(INK))
-                .text_size(px(size * 0.42)),
+            move || {
+                text(move || value().0.chars().take(1).collect::<String>())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(INK))
+                    .text_size(px(size * 0.42))
+            },
         ))
 }
 
@@ -94,7 +101,12 @@ pub fn badge(value: impl Fn() -> String + 'static) -> impl IntoElement {
         .px_1()
         .rounded_full()
         .bg(rgb(0xfa5c57))
-        .child(text(value).text_color(rgb(0xffffff)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD))
+        .child(
+            text(value)
+                .text_color(rgb(0xffffff))
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
 }
 
 pub fn preview_mark() -> impl IntoElement {

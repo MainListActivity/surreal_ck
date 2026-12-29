@@ -4,11 +4,11 @@ use std::rc::Rc;
 use nsh_base::button;
 use nsh_core::prelude::*;
 
-pub mod model;
 mod directory;
+pub mod model;
 mod parts;
 
-use model::{Destination, Intent, Provenance, ScopedIntent, Scope, ScreenData};
+use model::{Destination, Intent, Provenance, Scope, ScopedIntent, ScreenData};
 use parts::*;
 
 pub type AssetResolver = fn(&str) -> Option<String>;
@@ -22,15 +22,29 @@ pub struct Presentation {
 }
 
 impl Presentation {
-    pub fn new(data: Signal<ScreenData>, dispatch: Rc<dyn Fn(ScopedIntent)>, resolve_asset: AssetResolver) -> Self {
+    pub fn new(
+        data: Signal<ScreenData>,
+        dispatch: Rc<dyn Fn(ScopedIntent)>,
+        resolve_asset: AssetResolver,
+    ) -> Self {
         let scope = data.get_untracked().scope;
-        Self { data, dispatch, resolve_asset, scope }
+        Self {
+            data,
+            dispatch,
+            resolve_asset,
+            scope,
+        }
     }
 
     pub fn intent_dispatch(&self) -> Rc<dyn Fn(Intent)> {
         let send = self.dispatch.clone();
         let scope = self.scope.clone();
-        Rc::new(move |action| send(ScopedIntent { scope: scope.clone(), action }))
+        Rc::new(move |action| {
+            send(ScopedIntent {
+                scope: scope.clone(),
+                action,
+            })
+        })
     }
 }
 
@@ -75,15 +89,23 @@ fn rail(ui: Presentation) -> impl IntoElement {
                         .w(px(24.))
                         .h(px(24.))
                         .style_when(narrow, |s| s.translate_y(px(-3.)))
-                        .child(glyph(symbol, 24., if active { "#202127" } else { "#60636e" })),
+                        .child(glyph(
+                            symbol,
+                            24.,
+                            if active { "#202127" } else { "#60636e" },
+                        )),
                 )
                 .child(
-                    text(name).text_size(px(12.))
+                    text(name)
+                        .text_size(px(12.))
                         .text_color(rgb(if active { 0x202127 } else { 0x60636e }))
                         .style_when(active, |s| s.font_weight(FontWeight::SEMIBOLD)),
                 )
                 .child(when(
-                    move || page == Destination::Messages && data.get().unread_total.is_some_and(|n| n > 0),
+                    move || {
+                        page == Destination::Messages
+                            && data.get().unread_total.is_some_and(|n| n > 0)
+                    },
                     move || {
                         view()
                             .absolute()
@@ -92,7 +114,12 @@ fn rail(ui: Presentation) -> impl IntoElement {
                             .rounded_full()
                             .border_2()
                             .border_color(rgb(SURFACE))
-                            .child(badge(move || data.get().unread_total.map(|n| n.to_string()).unwrap_or_default()))
+                            .child(badge(move || {
+                                data.get()
+                                    .unread_total
+                                    .map(|n| n.to_string())
+                                    .unwrap_or_default()
+                            }))
                     },
                 )),
         );
@@ -146,14 +173,29 @@ fn rail(ui: Presentation) -> impl IntoElement {
                     )
             },
         ))
+        .child(
+            view()
+                .absolute()
+                .top(px(0.))
+                .bottom(px(0.))
+                .right(px(0.))
+                .w(px(1.))
+                .bg(rgb(0xeaeaec)),
+        )
 }
 
 pub fn screen(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
     let scope = ui.scope.clone();
     view().flex_1().child(
-        when(move || data.get().valid_for(&scope), move || screen_inner(ui.clone())).otherwise(|| {
-            text("当前通讯录范围已失效，请重新打开。").text_color(rgb(MUTED)).p_3()
+        when(
+            move || data.get().valid_for(&scope),
+            move || screen_inner(ui.clone()),
+        )
+        .otherwise(|| {
+            text("当前通讯录范围已失效，请重新打开。")
+                .text_color(rgb(MUTED))
+                .p_3()
         }),
     )
 }
@@ -172,7 +214,9 @@ fn screen_inner(ui: Presentation) -> impl IntoElement {
             preview_mark,
         ))
         .child(
-            view().flex_1().flex_row()
+            view()
+                .flex_1()
+                .flex_row()
                 .child(when(|| !narrow(), move || rail(desktop.clone())))
                 .child(directory::directory(ui)),
         )
@@ -182,11 +226,23 @@ fn screen_inner(ui: Presentation) -> impl IntoElement {
             move || {
                 let dismiss = dismiss.clone();
                 view()
-                    .flex_row().items_center().gap_2().p_3().bg(rgb(TINT))
-                    .child(text(move || data.get().notice.unwrap_or_default()).flex_1().text_size(px(13.)))
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .p_3()
+                    .bg(rgb(TINT))
                     .child(
-                        button().on_press(move || dismiss(Intent::DismissNotice))
-                            .px_2().py_1().rounded(px(8.)).bg(rgb(GOLD))
+                        text(move || data.get().notice.unwrap_or_default())
+                            .flex_1()
+                            .text_size(px(13.)),
+                    )
+                    .child(
+                        button()
+                            .on_press(move || dismiss(Intent::DismissNotice))
+                            .px_2()
+                            .py_1()
+                            .rounded(px(8.))
+                            .bg(rgb(GOLD))
                             .child(text("关闭").text_size(px(13.))),
                     )
             },

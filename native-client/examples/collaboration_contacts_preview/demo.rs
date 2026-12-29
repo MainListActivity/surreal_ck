@@ -1,15 +1,39 @@
 use crate::collaboration_contacts::model::*;
 
-const NAMES: [&str; 9] = ["林小满", "陈宇", "许知夏", "陆远", "苏晴", "周子航", "方圆", "沈言", "顾念"];
-const JOBS: [&str; 9] = ["视觉设计师", "产品经理", "交互设计师", "设计负责人", "品牌设计师", "前端工程师", "用户研究员", "研发工程师", "运营经理"];
+const NAMES: [&str; 9] = [
+    "林小满",
+    "陈宇",
+    "许知夏",
+    "陆远",
+    "苏晴",
+    "周子航",
+    "方圆",
+    "沈言",
+    "顾念",
+];
+const JOBS: [&str; 9] = [
+    "视觉设计师",
+    "产品经理",
+    "交互设计师",
+    "设计负责人",
+    "品牌设计师",
+    "前端工程师",
+    "用户研究员",
+    "研发工程师",
+    "运营经理",
+];
 
 pub fn data() -> ScreenData {
-    let contacts: Vec<_> = NAMES.iter().enumerate().map(|(i, name)| Contact {
-        id: MemberId::Example(i as u32),
-        name: (*name).to_owned(),
-        job: Some(JOBS[i].to_owned()),
-        picture: Some(format!("person{i}")),
-    }).collect();
+    let contacts: Vec<_> = NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| Contact {
+            id: MemberId::Example(i as u32),
+            name: (*name).to_owned(),
+            job: Some(JOBS[i].to_owned()),
+            picture: Some(format!("person{i}")),
+        })
+        .collect();
     ScreenData {
         scope: Scope {
             account_id: MemberId::Example(3),
@@ -30,7 +54,10 @@ pub fn data() -> ScreenData {
 
 /// One in-memory synthetic instance; no network or real contact/member action.
 pub fn handle(data: &mut ScreenData, intent: ScopedIntent) {
-    if intent.scope != data.scope || data.scope.provenance != Provenance::Example || !data.valid_for(&intent.scope) {
+    if intent.scope != data.scope
+        || data.scope.provenance != Provenance::Example
+        || !data.valid_for(&intent.scope)
+    {
         return;
     }
     match intent.action {
@@ -38,7 +65,10 @@ pub fn handle(data: &mut ScreenData, intent: ScopedIntent) {
         Intent::ReadAgain => data.notice = Some("示例仅为本地数据，未发起真实读取。".into()),
         Intent::OpenProfile(id) => {
             if let Some(person) = data.contacts.iter().find(|p| p.id == id) {
-                data.notice = Some(format!("示例成员：{}。成员资料弹窗将在独立界面接入。", person.name));
+                data.notice = Some(format!(
+                    "示例成员：{}。成员资料弹窗将在独立界面接入。",
+                    person.name
+                ));
             }
         }
         Intent::Navigate(Destination::Contacts) => {
@@ -59,8 +89,16 @@ fn data_uri(bytes: &[u8]) -> String {
         let c = chunk.get(2).copied().unwrap_or_default() as usize;
         encoded.push(ALPHABET[a >> 2] as char);
         encoded.push(ALPHABET[((a & 3) << 4) | (b >> 4)] as char);
-        encoded.push(if chunk.len() > 1 { ALPHABET[((b & 15) << 2) | (c >> 6)] as char } else { '=' });
-        encoded.push(if chunk.len() > 2 { ALPHABET[c & 63] as char } else { '=' });
+        encoded.push(if chunk.len() > 1 {
+            ALPHABET[((b & 15) << 2) | (c >> 6)] as char
+        } else {
+            '='
+        });
+        encoded.push(if chunk.len() > 2 {
+            ALPHABET[c & 63] as char
+        } else {
+            '='
+        });
     }
     encoded
 }
@@ -91,20 +129,44 @@ mod tests {
         let mut example = data();
         let scope = example.scope.clone();
         example.contacts[1].name = example.contacts[0].name.clone();
-        handle(&mut example, ScopedIntent { scope: scope.clone(), action: Intent::Search(" 林小满 ".into()) });
+        handle(
+            &mut example,
+            ScopedIntent {
+                scope: scope.clone(),
+                action: Intent::Search(" 林小满 ".into()),
+            },
+        );
         let selected = example.visible();
         assert_eq!(selected.len(), 2);
         assert_ne!(selected[0].id, selected[1].id);
-        handle(&mut example, ScopedIntent { scope: scope.clone(), action: Intent::OpenProfile(MemberId::Example(1)) });
+        handle(
+            &mut example,
+            ScopedIntent {
+                scope: scope.clone(),
+                action: Intent::OpenProfile(MemberId::Example(1)),
+            },
+        );
         assert!(example.notice.as_ref().unwrap().starts_with("示例成员"));
         let snapshot = example.clone();
         let mut stale = scope.clone();
         stale.generation += 1;
-        handle(&mut example, ScopedIntent { scope: stale, action: Intent::Search("wrong".into()) });
+        handle(
+            &mut example,
+            ScopedIntent {
+                scope: stale,
+                action: Intent::Search("wrong".into()),
+            },
+        );
         assert_eq!(example, snapshot);
         let mut live = scope;
         live.provenance = Provenance::Live;
-        handle(&mut example, ScopedIntent { scope: live.clone(), action: Intent::Search("wrong".into()) });
+        handle(
+            &mut example,
+            ScopedIntent {
+                scope: live.clone(),
+                action: Intent::Search("wrong".into()),
+            },
+        );
         assert_eq!(example, snapshot);
         assert!(!example.valid_for(&live));
         assert!(asset("person8").is_some());

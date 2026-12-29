@@ -15,7 +15,10 @@ pub enum MemberId {
 
 impl MemberId {
     fn matches(&self, source: Provenance) -> bool {
-        matches!((self, source), (Self::Live(_), Provenance::Live) | (Self::Example(_), Provenance::Example))
+        matches!(
+            (self, source),
+            (Self::Live(_), Provenance::Live) | (Self::Example(_), Provenance::Example)
+        )
     }
 }
 
@@ -68,9 +71,10 @@ impl ScreenData {
         &self.scope == scope
             && self.account.id == scope.account_id
             && scope.account_id.matches(scope.provenance)
-            && self.contacts.iter().all(|member| {
-                member.id.matches(scope.provenance) && seen.insert(&member.id)
-            })
+            && self
+                .contacts
+                .iter()
+                .all(|member| member.id.matches(scope.provenance) && seen.insert(&member.id))
     }
 
     pub fn visible(&self) -> Vec<Contact> {
