@@ -13,6 +13,7 @@ import {
   type ManagedCreditorAnnouncement,
 } from "@surreal-ck/shared/creditor-announcements";
 import { materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
+import { managePaperTasks, paperTasks, requirePaperTask } from "./paper-assignments";
 import { paperToday } from "./paper";
 import { ClaimsPortalService } from "./service";
 import { createClaimsPortalRoutes } from "../routes/claims-portal";
@@ -1780,4 +1781,93 @@ forkTest("121 paper check: legacy continuity, separate reviewer and single-admin
   expect((await admin.query('SELECT VALUE outcome FROM claim_paper_check ORDER BY outcome').collect())[0])
     .toEqual(["exception", "verified"]);
   await expect(admin.query("DELETE claim_paper_check").collect()).rejects.toThrow();
+}, 30000);
+
+forkTest("122 paper assignments: member scope and intake lifecycle", async () => {
+  const { root, login, scripts, apply, service, database } = await fixture(121, true);
+  await root.query(`
+    CREATE bankruptcy_case:current SET case_name="Example";
+    CREATE creditor_roster:one SET name="One", identity_code="ONE", subject_type="enterprise";
+    CREATE creditor_roster:two SET name="Two", identity_code="TWO", subject_type="enterprise";
+  `).collect();
+  const admin = await login("admin");
+  const member = await login("participant");
+  await apply(scripts[121]!);
+  const [rows] = await admin.query("SELECT id FROM creditor_roster").collect();
+  expect(rows).toHaveLength(2);
+  expect((await member.query("SELECT id FROM claim_paper_task").collect())[0]).toEqual([]);
+  const caller = (client: Surreal) => ({query: (sql: string, vars?: Record<string,unknown>) => client.query(sql, vars).collect()});
+  const manager = caller(admin);
+  const clerk = caller(member);
+  const roster = "creditor_roster:one";
+  const { people } = await paperTasks(manager, true);
+  expect(people).toHaveLength(1);
+  const batch = {member:people[0]!.id, rosters:[roster, "creditor_roster:two"]};
+  await managePaperTasks(manager, "admin", batch);
+  const { tasks } = await paperTasks(clerk, false);
+  expect(tasks).toHaveLength(2);
+  const task = tasks.find(t=>t.roster===roster)!.id;
+  expect(await requirePaperTask(clerk, "participant", roster, task)).toBe(task);
+  expect((await member.query("SELECT id FROM creditor_roster").collect())[0]).toEqual([]);
+  await expect(managePaperTasks(manager,"admin",batch)).rejects.toMatchObject({status:409});
+  await managePaperTasks(manager,"admin",{action:"withdraw",task});
+  expect((await paperTasks(clerk,false)).tasks).toHaveLength(1);
+  await expect(requirePaperTask(clerk,"participant",roster,task)).rejects.toMatchObject({status:403});
+  const app = createClaimsPortalRoutes({ service, openCallerSession: () => login("participant"),
+    workspaceScope:{ hasCurrentAdminScope:async()=>false,
+      resolveCollaborationScope:async()=>({kind:"participant",scope:{db:database,ac:"participant"}}) },
+    requireUser:()=>async (c,next)=>{
+      c.set("user",{subject:"participant",rawToken:"",raw:{db:database,ac:"participant"}});
+      await next();
+    },
+  }).onError(handleError);
+  const path = "/api/workspaces/example/claims-portal/paper";
+  const rosterId="creditor_roster:two";
+  let second=tasks.find(t=>t.roster===rosterId)!.id;
+  const post=(action:string,extra:Record<string,unknown>={})=>app.request(path,{method:"POST",
+    headers:{"content-type":"application/json"},body:JSON.stringify({action,task:second,rosterId,...extra})});
+  expect((await post("read",{rosterId:roster})).status).toBe(403);
+  for (const action of ["add","dispose","history","verify","assign","withdraw"]) {
+    expect((await post(action)).status).toBe(403);
+  }
+  const begin={received:"2024-02-01",zone:"Asia/Shanghai",source:"mail",identity:"TWO",creditor:"Two",
+    items:[{title:"Invoice",nature:"ordinary",principal:33}]};
+  expect((await post("begin",begin)).status).toBe(200);
+  const draft = async () => (await (await post("read")).json() as {draft:{id:string;files:{id:string}[]}}).draft;
+  const {id}=await draft();
+  const upload=async (extra="")=>{
+    const form=new FormData();
+    form.set("file",new File(["receipt"],"receipt.txt",{type:"text/plain"}));
+    form.set("attachmentType","other");
+    return app.request(path+"/"+rosterId+"/"+id+"/attachments?task="+encodeURIComponent(second)+extra,{method:"POST",body:form});
+  };
+  expect((await upload("&addition=1")).status).toBe(403);
+  expect((await upload()).status).toBe(200);
+  const files=(await draft()).files.map(f=>f.id);
+  expect(files).toHaveLength(1);
+  await managePaperTasks(manager,"admin",{action:"withdraw",task:second});
+  expect((await post("submit",{id,files})).status).toBe(403);
+  expect((await upload()).status).toBe(403);
+  expect((await member.query("SELECT id FROM creditor_roster").collect())[0]).toEqual([]);
+  await managePaperTasks(manager,"admin",{...batch,rosters:[rosterId]});
+  const old=second;
+  second=(await paperTasks(clerk,false)).tasks[0]!.id;
+  expect(second).not.toBe(old);
+  expect((await post("read",{task:old})).status).toBe(403);
+  expect((await draft()).id).toBe(id);
+  expect((await post("submit",{id,files})).status).toBe(200);
+  expect((await post("read")).status).toBe(403);
+  expect((await upload()).status).toBe(403);
+  expect((await paperTasks(clerk,false)).tasks).toHaveLength(0);
+  expect((await member.query("SELECT id FROM claim_submission; SELECT id FROM claim_attachment").collect())).toEqual([[],[]]);
+  expect((await admin.query("SELECT outcome FROM claim_paper_check").collect())[0]).toEqual([{outcome:"pending"}]);
+  expect((await service.getSubmission({workspaceDb:database,rosterId})).submission?.principal).toBe(33);
+  await expect(managePaperTasks(manager,"admin",batch)).rejects.toMatchObject({status:409});
+  expect((await paperTasks(manager,true)).tasks).toHaveLength(0);
+  await managePaperTasks(manager,"admin",{...batch,rosters:[roster]});
+  await service.paper(database,"admin","Admin",{action:"begin",...begin,rosterId:roster,identity:"ONE",creditor:"One"});
+  expect((await paperTasks(clerk,false)).tasks).toHaveLength(0);
+  const other=await login("participant","other");
+  expect((await other.query("SELECT id FROM claim_submission").collect())[0]).toHaveLength(2);
+  expect((await other.query("SELECT id FROM claim_paper_task").collect())[0]).toEqual([]);
 }, 30000);

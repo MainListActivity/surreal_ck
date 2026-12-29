@@ -7,7 +7,7 @@
   import { claimLabels } from "../lib/i18n/claim-labels";
   import type { ClaimItem, ClaimNature } from "@surreal-ck/shared/claims-portal";
 
-  let { endpoint, row, slug, onsubmitted }: { slug?: string; endpoint: string; row: { id: string; name: string; identity_code: string }; onsubmitted?: () => void } = $props();
+  let { endpoint, row, slug, task, onsubmitted }: { task?:string; slug?: string; endpoint: string; row: { id: string; name: string; identity_code: string }; onsubmitted?: () => void } = $props();
   const t = $derived($claimsTokensCatalog.messages);
   const labels = $derived(claimLabels[$claimsTokensCatalog.language]);
   type Draft = { id: string; received: string; source: string; statement?: string; review: boolean;
@@ -48,9 +48,10 @@
     const headers = new Headers({Authorization: "Bearer " + token});
     if (!(body instanceof FormData)) headers.set("Content-Type", "application/json");
     const response = await fetch(endpoint + path, {method:"POST", headers,
-      body: body instanceof FormData ? body : JSON.stringify({rosterId: row.id, ...body})});
+      body: body instanceof FormData ? body : JSON.stringify({rosterId: row.id, task, ...body})});
     if (!response.ok) {
       const data = await response.json() as {error?: {code?: string}};
+      if (task && response.status === 403) { info=undefined; queue=[]; throw new RequestError(t.taskEnded); }
       throw new RequestError(data.error?.code === "paper-case-required" ? t.paperCase
         : response.status === 409 ? t.paperConflict : path ? t.paperUploadError
         : response.status === 400 ? t.paperInvalid : t.paperError, data.error?.code);
@@ -89,7 +90,7 @@
     if (!info.draft) throw new RequestError(t.paperError);
   }
   async function upload(draft: Draft, batch: UploadItem[]) {
-    const path = "/" + encodeURIComponent(row.id) + "/" + encodeURIComponent(draft.id) + "/attachments";
+    const path = "/" + encodeURIComponent(row.id) + "/" + encodeURIComponent(draft.id) + "/attachments" + (task ? "?task=" + encodeURIComponent(task) : "");
     for (const item of batch) {
       if (info?.draft?.id !== draft.id) throw new RequestError(t.paperConflict);
       item.stage = "paperSending";
@@ -125,7 +126,7 @@
   {#if busy}<p role="status">{t.paperBusy}</p>{/if}
   {#if error}
     <p role="alert">{error}</p>
-    {#if caseRequired || registeringCase}
+    {#if !task && (caseRequired || registeringCase)}
       <button type="button" disabled={busy} aria-expanded={registeringCase}
         onclick={() => { registeringCase = !registeringCase; }}>{registeringCase ? t.paperCloseCase : t.paperRegisterCase}</button>
     {/if}

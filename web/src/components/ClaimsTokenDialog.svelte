@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getWebRuntimeConfig } from "../runtime-config";
+  import PaperAssignments from "./PaperAssignments.svelte";
   import PaperClaim from "./PaperClaim.svelte";
   import { apiNotice, notifyQuota } from "../lib/quota/rejection";
   import { localeTag } from "../lib/i18n/locale";
@@ -315,6 +316,11 @@
       <Download size={14} />{tokenCopy.batchCount(selectedIds.length, 500)}
     </button>
 
+    {#if workspace?.slug && workspace.role==="admin" && layout==="page" && loadedForDb===currentDb}
+      {#key currentDb}
+        <PaperAssignments slug={workspace.slug} selected={selectedIds} onassigned={()=>selectedIds=[]} />
+      {/key}
+    {/if}
     <div class="list" aria-busy={loadingList || busy}>
       {#if isInitialLoading}
         <p class="loading" role="status">{tokenCopy.loadingRoster}</p>

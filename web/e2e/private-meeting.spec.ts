@@ -817,3 +817,48 @@ for (const locale of ["zh", "en"] as const) {
     });
   }
 }
+
+for (const locale of ["zh","en"]) {
+  test("paper assignments " + locale, async ({page})=>{
+    await page.setViewportSize({width:locale==="zh"?360:390,height:800});
+    let active=false;
+    const person={id:"user:member",name:"Member",email:"member@example.test"};
+    const task={id:"claim_paper_task:one",member:person.id,roster:"creditor_roster:one",
+      name:"Synthetic creditor",identity_code:"ONE",assigned:"2026-01-01T04:00:00Z"};
+    const url="/e2e/private-meeting-harness.html?mode=paper-tasks&locale="+locale;
+    await page.route("**/api/workspaces/example/claims-portal/paper",async route=>{
+      const body=route.request().postDataJSON() as {action:string};
+      if(body.action==="tasks") return route.fulfill({json:{people:[person],tasks:active?[task]:[]}});
+      if(body.action==="assign") {
+        expect(body).toMatchObject({member:person.id,rosters:[task.roster,"creditor_roster:two"]});
+        active=true;
+      } else if(body.action==="withdraw") {
+        expect(body).toMatchObject({task:task.id});
+        active=false;
+      } else {
+        expect(body).toMatchObject({action:"read",task:task.id,rosterId:task.roster});
+        return route.fulfill({json:{zone:"Asia/Shanghai",fixed:true}});
+      }
+      return route.fulfill({json:{ok:true}});
+    });
+    await page.goto(url+"&manage");
+    const submit=page.getByRole("button",{name:/委托所选|Assign selected/});
+    await page.getByRole("combobox").selectOption(person.id);
+    await expect(submit).toBeDisabled();
+    await page.getByRole("checkbox").check();
+    await submit.click();
+    const withdraw=page.getByRole("button",{name:/收回委托|Withdraw assignment/});
+    await expect(withdraw).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await page.goto(url);
+    await expect(withdraw).toHaveCount(0);
+    await page.getByRole("button",{name:/代录纸质申报|Record paper filing/}).click();
+    await expect(page.locator('input[type="date"]').first()).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await page.goto(url+"&manage");
+    await withdraw.click();
+    await expect(withdraw).toHaveCount(0);
+    await page.goto(url);
+    await expect(page.getByText(/暂无待办委托|No open assignments/)).toBeVisible();
+  });
+}
