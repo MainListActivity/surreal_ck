@@ -10,7 +10,7 @@ use super::{
 pub fn header(ui: &Presentation) -> impl IntoElement {
     let data = ui.data;
     let members_ui = ui.clone();
-    let open = ui.dispatch.clone();
+    let open = ui.intent_dispatch();
     view()
         .flex_row()
         .items_center()
@@ -156,7 +156,7 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
 
 pub fn announcement(ui: &Presentation) -> impl IntoElement {
     let data = ui.data;
-    let dispatch = ui.dispatch.clone();
+    let dispatch = ui.intent_dispatch();
     when(
         move || data.get().selected().is_some_and(|item| item.announcement.is_some()),
         move || {

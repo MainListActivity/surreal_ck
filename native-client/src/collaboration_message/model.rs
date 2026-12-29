@@ -121,11 +121,18 @@ pub enum Filter {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScreenData {
+pub struct ScreenScope {
     pub provenance: Provenance,
-    /// Actual account/workspace identity is provided by the future host.
-    /// Example IDs never share that namespace or become authorization inputs.
     pub workspace_id: String,
+    pub account_id: String,
+    /// Fresh host generation at account/workspace mount; old callbacks are rejected.
+    pub generation: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScreenData {
+    /// Example IDs never share the live namespace or become authorization inputs.
+    pub scope: ScreenScope,
     pub account: Person,
     pub conversations: Vec<Conversation>,
     pub selected_id: Option<String>,
@@ -217,6 +224,18 @@ pub enum Tool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadTarget {
+    Conversations,
+    Thread(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedIntent {
+    pub scope: ScreenScope,
+    pub action: Intent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     Search(String),
     SelectFilter(Filter),
@@ -230,6 +249,6 @@ pub enum Intent {
         conversation: String,
         id: String,
     },
-    RetryRead,
+    RetryRead(ReadTarget),
     DismissNotice,
 }

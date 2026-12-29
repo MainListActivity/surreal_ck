@@ -109,8 +109,12 @@ pub fn data(mobile_thread: bool) -> ScreenData {
         entry.messages.push(message(0, index + 10, &entry.summary, &entry.time_label));
     }
     ScreenData {
-        provenance: Provenance::Example,
-        workspace_id: "example-workspace".into(),
+        scope: ScreenScope {
+            provenance: Provenance::Example,
+            workspace_id: "example-workspace".into(),
+            account_id: person(3).id,
+            generation: 1,
+        },
         account: person(3),
         selected_id: Some(conversations[0].id.clone()),
         conversations,
@@ -123,12 +127,12 @@ pub fn data(mobile_thread: bool) -> ScreenData {
     }
 }
 
-pub fn handle(data: &mut ScreenData, intent: Intent) {
-    // This controller never services a live model.
-    if data.provenance != Provenance::Example {
+pub fn handle(data: &mut ScreenData, intent: ScopedIntent) {
+    // This controller never services a live model or an old mount/identity.
+    if data.scope != intent.scope || data.scope.provenance != Provenance::Example {
         return;
     }
-    match intent {
+    match intent.action {
         Intent::Search(value) => data.query = value,
         Intent::SelectFilter(value) => data.filter = value,
         Intent::OpenConversation(id) => {
@@ -187,7 +191,7 @@ pub fn handle(data: &mut ScreenData, intent: Intent) {
         Intent::OpenAttachment { .. } => {
             data.notice = Some("示例附件卡，未下载、读取用户文件或传输文件。".into());
         }
-        Intent::RetryRead => data.notice = Some("示例只在本地运行，未发起读取请求。".into()),
+        Intent::RetryRead(_) => data.notice = Some("示例只在本地运行，未发起读取请求。".into()),
         Intent::DismissNotice => data.notice = None,
     }
 }
@@ -245,19 +249,25 @@ mod tests {
     fn local_example_submit_and_scope() {
         let mut example = data(true);
         let id = example.selected_id.clone().unwrap();
-        handle(&mut example, Intent::ChangeDraft { conversation: id.clone(), text: "示例草稿".into() });
-        handle(&mut example, Intent::SubmitDraft { conversation: id.clone() });
-        handle(&mut example, Intent::SubmitDraft { conversation: id });
+        let scope = example.scope.clone();
+        let wrap = |action| ScopedIntent { scope: scope.clone(), action };
+        handle(&mut example, wrap(Intent::ChangeDraft { conversation: id.clone(), text: "示例草稿".into() }));
+        handle(&mut example, wrap(Intent::SubmitDraft { conversation: id.clone() }));
+        handle(&mut example, wrap(Intent::SubmitDraft { conversation: id }));
         let messages = &example.selected().unwrap().messages;
         assert_eq!(messages.len(), 4);
         assert_eq!(messages.last().unwrap().delivery, Delivery::ExampleOnly);
         assert!(messages.last().unwrap().sequence.is_none());
         assert!(example.selected().unwrap().draft.is_empty());
         let mut live = data(true);
-        live.provenance = Provenance::Live;
+        live.scope.provenance = Provenance::Live;
         let before = live.clone();
-        handle(&mut live, Intent::OpenTool(Tool::Video));
+        handle(&mut live, wrap(Intent::OpenTool(Tool::Video)));
         assert_eq!(live, before);
+        example.scope.generation += 1;
+        let stale_before = example.clone();
+        handle(&mut example, wrap(Intent::OpenTool(Tool::Video)));
+        assert_eq!(example, stale_before);
         assert!(asset("not-a-design-asset").is_none());
     }
 }

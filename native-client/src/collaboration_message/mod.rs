@@ -13,7 +13,7 @@ mod message_bubble;
 mod parts;
 mod session_list;
 
-use model::{Intent, Provenance, ScreenData, Tool};
+use model::{Intent, Provenance, ScopedIntent, ScreenData, ScreenScope, Tool};
 use parts::*;
 
 /// Maps an opaque, already-authorized presentation reference to a local source.
@@ -23,8 +23,28 @@ pub type AssetResolver = fn(&str) -> Option<String>;
 #[derive(Clone)]
 pub struct Presentation {
     pub data: Signal<ScreenData>,
-    pub dispatch: Rc<dyn Fn(Intent)>,
+    dispatch: Rc<dyn Fn(ScopedIntent)>,
     pub resolve_asset: AssetResolver,
+    scope: ScreenScope,
+}
+
+impl Presentation {
+    pub fn new(
+        data: Signal<ScreenData>,
+        dispatch: Rc<dyn Fn(ScopedIntent)>,
+        resolve_asset: AssetResolver,
+    ) -> Self {
+        let scope = data.get_untracked().scope;
+        Self { data, dispatch, resolve_asset, scope }
+    }
+
+    /// Bind every UI intent to the mount that created it. The host must reject
+    /// a stale scope/generation before handling either reads or writes.
+    pub fn intent_dispatch(&self) -> Rc<dyn Fn(Intent)> {
+        let dispatch = self.dispatch.clone();
+        let scope = self.scope.clone();
+        Rc::new(move |action| dispatch(ScopedIntent { scope: scope.clone(), action }))
+    }
 }
 
 fn rail(ui: Presentation) -> impl IntoElement {
@@ -44,7 +64,7 @@ fn rail(ui: Presentation) -> impl IntoElement {
         ("通讯录", Icon::Users, Some(Tool::Contacts)),
         ("文件", Icon::Folder, Some(Tool::Files)),
     ] {
-        let dispatch = ui.dispatch.clone();
+        let dispatch = ui.intent_dispatch();
         bar = bar.child(
             button()
                 .on_press(move || {
@@ -84,7 +104,7 @@ fn rail(ui: Presentation) -> impl IntoElement {
                 )),
         );
     }
-    let profile = ui.dispatch.clone();
+    let profile = ui.intent_dispatch();
     let resolver = ui.resolve_asset;
     bar.child(when(|| !narrow(), || view().flex_1()))
         .child(icon_button(
@@ -110,33 +130,68 @@ fn rail(ui: Presentation) -> impl IntoElement {
 
 fn thread(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
-    let history_ui = ui.clone();
+    let selected_ui = ui.clone();
     view()
         .flex_1()
         .min_w(px(0.))
-        .child(chat_header::header(&ui))
-        .child(chat_header::announcement(&ui))
-        .child(message_bubble::history(history_ui))
-        .child(
-            view()
-                .style_when(move || data.get().selected().is_none(), |style| style.hidden())
-                .child(composer::composer(&ui)),
-        )
+        .child(each(
+            move || data.get().selected_id.into_iter().collect::<Vec<_>>(),
+            |id| id.clone(),
+            move |id, _| {
+                let conversation = id.get_untracked();
+                view()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(chat_header::header(&selected_ui))
+                    .child(chat_header::announcement(&selected_ui))
+                    .child(message_bubble::history(selected_ui.clone(), conversation.clone()))
+                    .child(composer::composer(&selected_ui, conversation))
+            },
+        ))
+        .child(when(
+            move || data.get().selected_id.is_none(),
+            move || {
+                view().flex_1()
+                    .child(chat_header::header(&ui))
+                    .child(empty_state::message(
+                        || "选择一段会话".to_owned(),
+                        || false,
+                        model::ReadTarget::Conversations,
+                        &ui,
+                    ))
+            },
+        ))
 }
 
 pub fn screen(ui: Presentation) -> impl IntoElement {
+    let data = ui.data;
+    let scope = ui.scope.clone();
+    view().flex_1().child(
+        when(
+            move || data.get().scope == scope && data.get().account.id == scope.account_id,
+            move || screen_inner(ui.clone()),
+        )
+        .otherwise(|| {
+            text("当前会话范围已失效，请重新打开消息。")
+                .text_color(rgb(MUTED))
+                .p_3()
+        }),
+    )
+}
+
+fn screen_inner(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
     let desktop_rail = ui.clone();
     let directory = ui.clone();
     let chat = ui.clone();
     let mobile_rail = ui.clone();
-    let dismiss = ui.dispatch.clone();
+    let dismiss = ui.intent_dispatch();
     view()
         .flex_1()
         .bg(rgb(0xffffff))
         .text_color(rgb(INK))
         .child(when(
-            move || data.get().provenance == Provenance::Example,
+            move || data.get().scope.provenance == Provenance::Example,
             || {
                 view()
                     .w_full()

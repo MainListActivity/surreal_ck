@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 
 use super::{
     Presentation, empty_state,
-    model::{AttachmentKind, Intent, ReadPhase},
+    model::{AttachmentKind, Intent, ReadPhase, ReadTarget},
     parts::*,
 };
 
@@ -16,11 +16,14 @@ fn art_width() -> Points {
     })
 }
 
-pub fn history(ui: Presentation) -> impl IntoElement {
+pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
     let data = ui.data;
     let resolve = ui.resolve_asset;
-    let asset_dispatch = ui.dispatch.clone();
+    let asset_dispatch = ui.intent_dispatch();
+    let retry_dispatch = ui.intent_dispatch();
     let empty_ui = ui.clone();
+    let empty_target = conversation.clone();
+    let retry_target = conversation;
     view()
         .flex_1()
         .child(when(
@@ -48,6 +51,7 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                             .selected()
                             .is_some_and(|item| item.thread_phase == ReadPhase::Failed)
                     },
+                    ReadTarget::Thread(empty_target.clone()),
                     &empty_ui,
                 )
             },
@@ -60,6 +64,8 @@ pub fn history(ui: Presentation) -> impl IntoElement {
             },
             move || {
                 let asset_dispatch = asset_dispatch.clone();
+                let retry_dispatch = retry_dispatch.clone();
+                let retry_target = retry_target.clone();
                 scroll()
                     .flex_1()
                     .px(gutter)
@@ -74,10 +80,23 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                                         .selected()
                                         .is_some_and(|item| item.thread_phase != ReadPhase::Ready)
                                 },
-                                || {
-                                    text("显示上次读取的消息 · 可能不是最新")
-                                        .text_size(px(12.))
-                                        .text_color(rgb(MUTED))
+                                move || {
+                                    let send = retry_dispatch.clone();
+                                    let thread_id = retry_target.clone();
+                                    view().flex_row().items_center().gap_2()
+                                        .child(text("显示上次读取的消息 · 可能不是最新")
+                                            .flex_1().text_size(px(12.)).text_color(rgb(MUTED)))
+                                        .child(when(
+                                            move || data.get().selected().is_some_and(|item| item.thread_phase == ReadPhase::Failed),
+                                            move || {
+                                                let send = send.clone();
+                                                let target = thread_id.clone();
+                                                button().on_press(move || {
+                                                    send(Intent::RetryRead(ReadTarget::Thread(target.clone())));
+                                                }).px_2().py_1().rounded(px(8.)).bg(rgb(TINT))
+                                                    .child(text("重试").text_size(px(12.)))
+                                            },
+                                        ))
                                 },
                             ))
                             .child(each(

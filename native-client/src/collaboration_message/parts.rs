@@ -105,7 +105,7 @@ pub fn icon_button(
     ui: &Presentation,
     intent: Intent,
 ) -> impl IntoElement {
-    let send = ui.dispatch.clone();
+    let send = ui.intent_dispatch();
     button()
         .accessibility_label(label)
         .on_press(move || send(intent.clone()))

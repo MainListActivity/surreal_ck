@@ -7,15 +7,22 @@ use super::{
     parts::*,
 };
 
-pub fn composer(ui: &Presentation) -> impl IntoElement {
+pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
     let data = ui.data;
-    let change = ui.dispatch.clone();
-    let submit = ui.dispatch.clone();
-    let key_submit = ui.dispatch.clone();
-    let can_submit = move || {
-        data.get()
-            .selected()
-            .is_some_and(|thread| thread.can_compose && !thread.draft.trim().is_empty())
+    let change = ui.intent_dispatch();
+    let submit = ui.intent_dispatch();
+    let key_submit = ui.intent_dispatch();
+    let lens = conversation.clone();
+    let change_target = conversation.clone();
+    let key_target = conversation.clone();
+    let submit_target = conversation.clone();
+    let key_gate = conversation.clone();
+    let submit_gate = conversation.clone();
+    let disabled_gate = conversation;
+    let eligible = move |target: &str| {
+        data.get().selected().is_some_and(|thread| {
+            thread.id == target && thread.can_compose && !thread.draft.trim().is_empty()
+        })
     };
     view()
         .mx(gutter)
@@ -48,24 +55,21 @@ pub fn composer(ui: &Presentation) -> impl IntoElement {
                         .value(move || {
                             data.get()
                                 .selected()
+                                .filter(|thread| thread.id == lens)
                                 .map(|thread| thread.draft.clone())
                                 .unwrap_or_default()
                         })
                         .on_change(move |value: &str| {
-                            if let Some(thread) = data.get_untracked().selected() {
+                            if data.get_untracked().selected_id.as_ref() == Some(&change_target) {
                                 change(Intent::ChangeDraft {
-                                    conversation: thread.id.clone(),
+                                    conversation: change_target.clone(),
                                     text: value.to_owned(),
                                 });
                             }
                         })
                         .on_submit(move |_: &str| {
-                            if can_submit()
-                                && let Some(thread) = data.get_untracked().selected()
-                            {
-                                key_submit(Intent::SubmitDraft {
-                                    conversation: thread.id.clone(),
-                                });
+                            if eligible(&key_gate) {
+                                key_submit(Intent::SubmitDraft { conversation: key_target.clone() });
                             }
                         })
                         .flex_1()
@@ -110,7 +114,7 @@ pub fn composer(ui: &Presentation) -> impl IntoElement {
                 .child(
                     button()
                         .on_press({
-                            let dispatch = ui.dispatch.clone();
+                            let dispatch = ui.intent_dispatch();
                             move || dispatch(Intent::OpenTool(Tool::Ask))
                         })
                         .flex_row()
@@ -134,15 +138,11 @@ pub fn composer(ui: &Presentation) -> impl IntoElement {
                         .child(
                             button()
                                 .on_press(move || {
-                                    if can_submit()
-                                        && let Some(thread) = data.get_untracked().selected()
-                                    {
-                                        submit(Intent::SubmitDraft {
-                                            conversation: thread.id.clone(),
-                                        });
+                                    if eligible(&submit_gate) {
+                                        submit(Intent::SubmitDraft { conversation: submit_target.clone() });
                                     }
                                 })
-                                .disabled(move || !can_submit())
+                                .disabled(move || !eligible(&disabled_gate))
                                 .flex_row()
                                 .items_center()
                                 .gap_1()
@@ -150,7 +150,7 @@ pub fn composer(ui: &Presentation) -> impl IntoElement {
                                 .child(when(|| !narrow(), || glyph(Icon::Send, 16.)))
                                 .child(
                                     text(move || {
-                                        if data.get().provenance == Provenance::Example {
+                                        if data.get().scope.provenance == Provenance::Example {
                                             "示例发送"
                                         } else {
                                             "发送"

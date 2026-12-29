@@ -3,13 +3,13 @@ use nsh_core::prelude::*;
 
 use super::{
     Presentation, empty_state,
-    model::{Filter, Intent, ReadPhase, Tool},
+    model::{Filter, Intent, ReadPhase, ReadTarget, Tool},
     parts::*,
 };
 
 fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl IntoElement {
     let data = ui.data;
-    let dispatch = ui.dispatch.clone();
+    let dispatch = ui.intent_dispatch();
     button()
         .on_press(move || dispatch(Intent::SelectFilter(value)))
         .rounded(px(9.))
@@ -29,8 +29,9 @@ fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl 
 pub fn list(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
     let resolver = ui.resolve_asset;
-    let dispatch = ui.dispatch.clone();
-    let row_dispatch = ui.dispatch.clone();
+    let dispatch = ui.intent_dispatch();
+    let row_dispatch = ui.intent_dispatch();
+    let retry_dispatch = ui.intent_dispatch();
     view()
         .flex_1()
         .bg(rgb(0xffffff))
@@ -95,11 +96,19 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 data.get().list_phase != ReadPhase::Ready && !data.get().visible().is_empty()
             },
             move || {
-                text("显示上次读取的会话 · 可能不是最新")
-                    .px_3()
-                    .py_1()
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                let retry_dispatch = retry_dispatch.clone();
+                view().flex_row().items_center().gap_2().px_3().py_1()
+                    .child(text("显示上次读取的会话 · 可能不是最新")
+                        .flex_1().text_size(px(12.)).text_color(rgb(MUTED)))
+                    .child(when(
+                        move || data.get().list_phase == ReadPhase::Failed,
+                        move || {
+                            let send = retry_dispatch.clone();
+                            button().on_press(move || send(Intent::RetryRead(ReadTarget::Conversations)))
+                                .px_2().py_1().rounded(px(8.)).bg(rgb(TINT))
+                                .child(text("重试").text_size(px(12.)))
+                        },
+                    ))
             },
         ))
         .child(when(
@@ -108,6 +117,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 empty_state::message(
                     move || data.get().list_empty_label().to_owned(),
                     move || data.get().list_phase == ReadPhase::Failed,
+                    ReadTarget::Conversations,
                     &ui,
                 )
             },

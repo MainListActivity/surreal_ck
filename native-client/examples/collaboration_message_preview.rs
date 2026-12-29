@@ -21,11 +21,11 @@ mod preview {
     pub fn Preview() -> impl IntoElement {
         let initial = demo::data(!std::env::args().any(|arg| arg == "--list"));
         let data = signal(initial);
-        collaboration_message::screen(collaboration_message::Presentation {
+        collaboration_message::screen(collaboration_message::Presentation::new(
             data,
-            dispatch: Rc::new(move |intent| data.update(|state| demo::handle(state, intent))),
-            resolve_asset: demo::asset,
-        })
+            Rc::new(move |intent| data.update(|state| demo::handle(state, intent))),
+            demo::asset,
+        ))
     }
 }
 
