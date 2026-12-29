@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PaperAdditions from "./PaperAdditions.svelte";
   import { onMount } from "svelte";
   import BankruptcyCasePanel from "./BankruptcyCasePanel.svelte";
   import { getToken } from "../lib/auth";
@@ -6,12 +7,12 @@
   import { claimLabels } from "../lib/i18n/claim-labels";
   import type { ClaimItem, ClaimNature } from "@surreal-ck/shared/claims-portal";
 
-  let { endpoint, row, onsubmitted }: { endpoint: string; row: { id: string; name: string; identity_code: string }; onsubmitted?: () => void } = $props();
+  let { endpoint, row, slug, onsubmitted }: { slug?: string; endpoint: string; row: { id: string; name: string; identity_code: string }; onsubmitted?: () => void } = $props();
   const t = $derived($claimsTokensCatalog.messages);
   const labels = $derived(claimLabels[$claimsTokensCatalog.language]);
   type Draft = { id: string; received: string; source: string; statement?: string; review: boolean;
     items: ClaimItem[]; files: { id: string; name: string; size: number }[] };
-  type Summary = { zone: string; fixed: boolean; today: string; draft?: Draft };
+  type Summary = { submittedId?: string; zone: string; fixed: boolean; today: string; draft?: Draft };
   type Item = { title: string; nature: ClaimNature; principal?: number; fixed_interest?: number; penalty?: number };
   const emptyItem = (): Item => ({ title: "", nature: "ordinary" });
   const zones = Intl.supportedValuesOf("timeZone");
@@ -68,7 +69,7 @@
     finally { busy = false; }
   }
   async function read(preserveZone = false) {
-    const result = await request<Summary>({action:"read"});
+    const result = await request<Summary>({action:"read",includeHistory:true});
     if (info?.draft?.id !== result.draft?.id) queue = [];
     info = result;
     if (!preserveZone || result.fixed || !zone) zone = result.zone;
@@ -136,6 +137,8 @@
   {/if}
   {#if receipt}
     <p role="status">{t.paperDone} {receipt}</p>
+  {:else if info?.submittedId && slug}
+    <PaperAdditions {slug} roster={row.id} submission={info.submittedId} onupdated={onsubmitted} />
   {:else if info?.draft}
     {@const draft = info.draft}
     <p>{t.paperDate} {draft.received} ({info.zone}) · {draft.source}</p>

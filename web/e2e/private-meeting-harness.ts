@@ -54,7 +54,7 @@ if (params.get("mode") === "paper-intake") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
   setPageLocale(params.get("locale") === "en" ? "en" : "zh");
   const { default: PaperClaim } = await import("../src/components/PaperClaim.svelte");
-  mount(PaperClaim, { target, props: { endpoint: "/api/fixture/paper", row: { id: "creditor_roster:fixture", name: "Fixture", identity_code: "SYNTHETIC" }, onsubmitted: () => { target.dataset.paperSubmitted = String(Number(target.dataset.paperSubmitted ?? 0) + 1); } } });
+  mount(PaperClaim, { target, props: { endpoint: "/api/fixture/paper", slug: "example", row: { id: "creditor_roster:fixture", name: "Fixture", identity_code: "SYNTHETIC" }, onsubmitted: () => { target.dataset.paperSubmitted = String(Number(target.dataset.paperSubmitted ?? 0) + 1); } } });
 } else if (params.get("mode") === "professional-labels") {
   const { setPageLocale } = await import("../src/lib/i18n/locale");
   setPageLocale(params.get("locale") === "en" ? "en" : "zh");

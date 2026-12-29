@@ -347,7 +347,7 @@
           </div>
           {#if paperRow === row.id && workspace?.role === "admin" && loadedForDb === currentDb && layout === "page"}
             {#key currentDb}
-              <PaperClaim {row} endpoint={tokenEndpoint.replace(/tokens$/, "paper")} onsubmitted={onupdated} />
+              <PaperClaim {row} slug={workspace.slug} endpoint={tokenEndpoint.replace(/tokens$/, "paper")} onsubmitted={onupdated} />
             {/key}
           {/if}
         {/each}

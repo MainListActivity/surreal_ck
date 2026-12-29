@@ -718,3 +718,48 @@ test("纸质代录逐件确认，失败只重试所选文件", async ({ page }) 
   await expect(finish).toBeEnabled();
   expect(calls).toEqual(["a.txt", "b.txt", "c.txt", "b.txt"]);
 });
+
+for (const locale of ["zh", "en"]) {
+  test("paper supplement " + locale, async ({page}) => {
+    await page.setViewportSize({width:360,height:800});
+    const history = { submission:"claim_submission:fixture", at:"2026-12-20T00:12:00Z", received:"2026-12-19",
+      staged:[] as {id:string;name:string}[], items:[] as Record<string,unknown>[], decision:1, stage:"decision_published" };
+    const snapshot = {zone:"Asia/Shanghai",today:"2026-12-29",fixed:true,history,submittedId:history.submission};
+    await page.route("**/api/fixture/paper", route => route.fulfill({json:snapshot}));
+    await page.route("**/api/workspaces/example/claims-portal/paper**", async route => {
+      if(route.request().url().includes("/attachments?addition=1")){
+        const attachment = {id:"claim_attachment:fixture",name:"received.txt"};
+        history.staged.push(attachment);
+        return route.fulfill({json:{attachment}});
+      }
+      const body = route.request().postDataJSON();
+      if(body.action==="history") return route.fulfill({json:snapshot});
+      if(body.action==="add"){
+        history.items.unshift({...body, id:"claim_paper_addition:"+body.version,at:history.at,by:"Manager",
+          files:history.staged.map(file=>file.name)});
+        history.staged=[];
+      }
+      if(body.action==="dispose") history.items[0]!.review={...body,at:history.at,by:"Reviewer"};
+      return route.fulfill({json:{}});
+    });
+    await page.goto("/e2e/private-meeting-harness.html?mode=paper-intake&locale="+locale);
+    const panel=page.getByRole("region",{name:/纸质补件与更正|Paper supplements and corrections/});
+    const save=panel.getByRole("button",{name:/保存补件|Save supplement/});
+    await panel.locator("input[type=date]").fill("2026-12-22");
+    await expect(save).toBeDisabled();
+    await panel.locator("textarea").first().fill("Explanation only");
+    await save.click();
+    await expect(panel.getByText("Explanation only")).toBeVisible();
+    await page.setViewportSize({width:390,height:800});
+    await panel.locator("input[type=file]").setInputFiles({name:"received.txt",mimeType:"text/plain",buffer:Buffer.from("test")});
+    await expect(panel.getByRole("checkbox")).toBeChecked();
+    await panel.locator("input[type=date]").fill("2026-12-23");
+    await save.click();
+    await expect(panel.locator("article")).toHaveCount(2);
+    await panel.locator("article").first().getByRole("button").click();
+    await panel.locator("article textarea").fill("Checked independently");
+    await panel.getByRole("button",{name:/确认复核处理|Confirm review/}).click();
+    await expect(panel.getByText(/Checked independently/)).toBeVisible();
+    expect(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  });
+}

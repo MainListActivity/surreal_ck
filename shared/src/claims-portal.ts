@@ -103,7 +103,7 @@ export type ClaimPortalTokenStatus =
     };
 
 export type ClaimPortalSubmission = {
-  paper?: { received: string; zone: string; review: boolean };
+  paper?: { received: string; zone: string; review: boolean; additions?: PaperProgress[] };
   id: string | null;
   rosterId: string | null;
   identityCode: string | null;
@@ -323,3 +323,17 @@ export function claimCsvCell(value: unknown): string {
   const safe = formulaPrefix ? `'${text}` : text;
   return /[",\n\r]/u.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
+
+export type PaperProgress = {
+  version: number; received: string; at: string;
+  status: "received" | "checking" | "requested" | "checked"; request?: string;
+};
+export type PaperAddition = {
+  id: string; version: number; received: string; at: string; by: string;
+  note: string; files: string[]; decision: number; previous?: number; reason?: string;
+  review?: { decision: number; request: string; outcome: "return" | "retain" | "reconsider"; by: string; at: string; reason: string };
+};
+export type PaperHistory = {
+  submission: string; received: string; at: string; decision: number; stage: string;
+  staged: { id: string; name: string }[]; items: PaperAddition[];
+};
