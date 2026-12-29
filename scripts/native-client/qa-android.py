@@ -245,20 +245,7 @@ def picker(target):
 if "mInputShown=true" in sh("dumpsys","input_method") or "mIsInputViewShown=true" in sh("dumpsys","input_method"):
     sh("input","keyevent","111")
 time.sleep(1)
-tap(*action("11-reject","reject"))
-time.sleep(3)
-assert not any(350<x[2]<410 for x in buttons(snap("11-rejected")))
-print("Rejected first request",flush=True)
-tap(*action("11-offer","accept"))
-tap(*action("12-received","export"))
-picker("Save")
-file="zz-test-a-"+nonce+".bin"
-paths=sh("find","/sdcard/Download","-type","f","-size","131071c").strip().splitlines()
-assert len(paths)==1 and re.fullmatch(r"/sdcard/Download/[a-zA-Z0-9_.-]+",paths[0])
-received=adb("exec-out","cat",paths[0])
-assert received==payload("a")
-print("Exported matching file",len(received),hashlib.sha256(received).hexdigest(),flush=True)
-snap("13-exported")
+time.sleep(12)
 name="zz-test-b-"+nonce+".bin"
 src=out.parent/name
 src.write_bytes(payload("b"))

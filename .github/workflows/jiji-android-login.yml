@@ -1,4 +1,4 @@
-name: Android private destination gesture tap Linux messages and bidirectional file verification
+name: Merged Android return file to fresh Linux receiver
 on:
   push:
     branches: [qa/jiji-gui-1227]

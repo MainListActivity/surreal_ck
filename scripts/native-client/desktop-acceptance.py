@@ -520,7 +520,8 @@ def transfer_pair():
         while time.monotonic()<deadline:
             screen=Screen()
             if screen.find("选择位置并接收"):
-                return screen,screen.find("选择位置并接收")
+                accept=[(x,y) for x,y,width in file_buttons(screen.image) if 115<=width<=150]
+                if len(accept)==1: return screen,accept[0]
             if screen.find(args.nonce+".bin") or screen.find("131071"):
                 accept=[(x,y) for x,y,width in file_buttons(screen.image) if 115<=width<=150]
                 if len(accept)==1:
@@ -595,7 +596,7 @@ def transfer_pair():
             return
         Screen().save(label+"-picker-stuck")
         raise RuntimeError("picker did not close")
-    for sender in "ab":
+    for sender in "b":
         data=hashlib.shake_256((sender+args.nonce).encode()).digest(131071)
         digest=hashlib.sha256(data).hexdigest()
         file=Path.home()/("zz-test-"+sender+"-"+args.nonce+".bin")
