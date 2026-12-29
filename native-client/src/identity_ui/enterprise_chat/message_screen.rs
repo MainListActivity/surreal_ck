@@ -198,7 +198,6 @@ fn compact_history_cap() -> Points {
     px(ui::message_list_height(crate::shell::narrow(), available))
 }
 
-
 pub(in crate::identity_ui) fn formal_panel(
     state: Signal<IdentityViewState>,
     commands: async_channel::Sender<Command>,
