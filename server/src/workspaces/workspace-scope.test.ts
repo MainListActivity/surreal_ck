@@ -363,7 +363,7 @@ describe("WorkspaceScopeModule.switchWorkspace consistency & drift", () => {
     expect(db.queries.filter(q => q.sql.includes('kind: "workspace-switch"'))).toHaveLength(1);
   });
 
-  test("Scenario B: finds pending index rows by email and binds the _system subject", async () => {
+  function pendingInvitation() {
     const db = new FilteringFakeDb();
     db.indexRows = [
       {
@@ -384,6 +384,25 @@ describe("WorkspaceScopeModule.switchWorkspace consistency & drift", () => {
       },
     ];
 
+    return db;
+  }
+
+  test("邮箱匹配但未验证时不绑定待接受邀请", async () => {
+    const db = pendingInvitation();
+    const module = createWorkspaceScopeModule(db);
+    const rejected = await module.switchWorkspace({
+      subject: "user-123",
+      email: "ada@example.test",
+      workspaceSlug: "abc",
+      emailVerified: false,
+    });
+    expect(rejected.kind).not.toBe("switched");
+    expect(db.workspaceUserRows.ws_abc![0].subject).toBeNull();
+    expect(db.indexRows[0].subject).toBeNull();
+  });
+
+  test("Scenario B: finds pending index rows by email and binds the _system subject", async () => {
+    const db = pendingInvitation();
     const module = createWorkspaceScopeModule(db);
     const result = await module.switchWorkspace({
       subject: "user-123",
