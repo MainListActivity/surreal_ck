@@ -129,7 +129,12 @@ pub async fn receive_destination(id: &str, name: &str) -> Result<Option<PathBuf>
     }
     let root = crate::android_documents::files_dir().ok_or("无法访问应用私有文件区")?;
     let folder = root.join("received").join(id);
-    std::fs::create_dir_all(&folder).map_err(|_| "无法创建接收目录")?;
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)
+        .map_err(|_| "无法创建接收目录")?;
     Ok(Some(folder.join(name)))
 }
 #[cfg(all(target_os = "android", feature = "android-documents"))]

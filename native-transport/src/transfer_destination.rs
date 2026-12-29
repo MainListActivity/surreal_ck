@@ -1,4 +1,4 @@
-//! Linux/Android接收目标：固定父目录、匿名inode、从同一FD原子无覆盖发布。
+//! Linux 使用匿名 inode。Android 在应用私有目录内原子无覆盖重命名。
 //! 不信任可被另一个有目录写权限的本地进程替换的临时文件路径。
 use std::{
     ffi::CString,
@@ -13,6 +13,8 @@ use std::{
 };
 
 pub(super) struct Destination {
+    #[cfg(target_os = "android")]
+    stage: PrivateStage,
     directory: OwnedFd,
     name: CString,
     path: PathBuf,
@@ -60,6 +62,96 @@ fn identity(fd: RawFd) -> Result<(libc::dev_t, libc::ino_t), String> {
     Ok((stat.st_dev, stat.st_ino))
 }
 
+// Android 应用沙箱可能允许 O_TMPFILE，但禁止 linkat。仅在本 UID 独占写入的
+// 目录中创建随机的 0600 文件，校验完成后用同一目录 FD 原子发布。
+#[cfg(any(target_os = "android", test))]
+struct PrivateStage {
+    dir: OwnedFd,
+    name: CString,
+    inode: (libc::dev_t, libc::ino_t),
+}
+
+#[cfg(any(target_os = "android", test))]
+impl PrivateStage {
+    fn create(dir: &OwnedFd) -> Result<(Self, OwnedFd), String> {
+        let dir = dir.try_clone().map_err(|e| e.to_string())?;
+        let mut stat = MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: FD 存活，成功后读初始化的目录元数据。
+        if unsafe { libc::fstat(dir.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        let stat = unsafe { stat.assume_init() };
+        if stat.st_uid != unsafe { libc::geteuid() } || stat.st_mode & 0o022 != 0 {
+            return Err("private receiving directory required".into());
+        }
+        let name =
+            CString::new(format!(".incoming-{}", super::id_string(super::new_id()))).unwrap();
+        // SAFETY: 目录已固定，随机名称只有单个分量，不跟随链接，不复用现有文件。
+        let fd = owned(unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_RDWR | libc::O_CLOEXEC,
+                0o600 as libc::mode_t,
+            )
+        })?;
+        let inode = identity(fd.as_raw_fd())?;
+        Ok((Self { dir, name, inode }, fd))
+    }
+
+    fn matches(&self, name: &CString) -> bool {
+        // SAFETY: 名称与目录在调用期间有效，拒绝跟随链接。
+        owned(unsafe {
+            libc::openat(
+                self.dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        })
+        .and_then(|fd| identity(fd.as_raw_fd()))
+        .ok()
+            == Some(self.inode)
+    }
+
+    fn publish(&self, file: &File, name: &CString, published: &mut bool) -> Result<(), String> {
+        if identity(file.as_raw_fd())? != self.inode || !self.matches(&self.name) {
+            return Err("private staging file changed".into());
+        }
+        let dir = self.dir.as_raw_fd();
+        // SAFETY: 两个名称均为有效单分量，禁止覆盖，不降级为 rename。
+        if unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                dir,
+                self.name.as_ptr(),
+                dir,
+                name.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        *published = true;
+        if !self.matches(name) {
+            return Err("published file changed".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Drop for PrivateStage {
+    fn drop(&mut self) {
+        if self.matches(&self.name) {
+            // SAFETY: 只清理固定私有目录中仍与原 inode 匹配的临时项。
+            unsafe {
+                libc::unlinkat(self.dir.as_raw_fd(), self.name.as_ptr(), 0);
+            }
+        }
+    }
+}
+
 impl Destination {
     pub(super) fn prepare(path: PathBuf) -> Result<(Self, File), String> {
         if !matches!(path.components().next_back(), Some(Component::Normal(_))) {
@@ -91,8 +183,11 @@ impl Destination {
         if error.raw_os_error() != Some(libc::ENOENT) {
             return Err(error.to_string());
         }
+        #[cfg(target_os = "android")]
+        let (stage, file) = PrivateStage::create(&directory)?;
         // SAFETY: 固定目录中创建无目录项的0600普通文件，不使用可替换的.part名称。
         // 不支持O_TMPFILE时明确失败，不降级为命名临时文件或可覆盖的rename。
+        #[cfg(target_os = "linux")]
         let file = owned(unsafe {
             libc::openat(
                 directory.as_raw_fd(),
@@ -106,6 +201,8 @@ impl Destination {
         })?;
         Ok((
             Self {
+                #[cfg(target_os = "android")]
+                stage,
                 directory,
                 name,
                 path,
@@ -123,6 +220,7 @@ impl Destination {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     fn publish_via_proc(&self, file: &File) -> Result<(), String> {
         // 仅使用固定的内核本进程FD目录；不接受调用者提供proc路径。
         // SAFETY: 静态NUL结尾路径；O_PATH不要求目录读取权限。
@@ -169,24 +267,29 @@ impl Destination {
         published: &mut bool,
     ) -> Result<PathBuf, String> {
         self.check_directory()?;
-        // SAFETY: 直接从仍持有的已校验FD链接到固定目录，无临时路径替换窗口。
-        let linked = unsafe {
-            libc::linkat(
-                file.as_raw_fd(),
-                c"".as_ptr(),
-                self.directory.as_raw_fd(),
-                self.name.as_ptr(),
-                libc::AT_EMPTY_PATH,
-            )
-        };
-        if linked != 0 {
-            let error = io::Error::last_os_error();
-            // 无CAP_DAC_READ_SEARCH时Linux可返回ENOENT/EPERM。标准procfs同FD链接
-            // 不需要扩权；其他错误（含目标已存在）直接失败，不做可覆盖的降级。
-            if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::EPERM)) {
-                self.publish_via_proc(file)?;
-            } else {
-                return Err(error.to_string());
+        #[cfg(target_os = "android")]
+        self.stage.publish(file, &self.name, published)?;
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: 直接从仍持有的已校验FD链接到固定目录，无临时路径替换窗口。
+            let linked = unsafe {
+                libc::linkat(
+                    file.as_raw_fd(),
+                    c"".as_ptr(),
+                    self.directory.as_raw_fd(),
+                    self.name.as_ptr(),
+                    libc::AT_EMPTY_PATH,
+                )
+            };
+            if linked != 0 {
+                let error = io::Error::last_os_error();
+                // 无CAP_DAC_READ_SEARCH时Linux可返回ENOENT/EPERM。标准procfs同FD链接
+                // 不需要扩权；其他错误（含目标已存在）直接失败，不做可覆盖的降级。
+                if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::EPERM)) {
+                    self.publish_via_proc(file)?;
+                } else {
+                    return Err(error.to_string());
+                }
             }
         }
         // link已成功；其后的路径核验失败也不能声称文件没有发布。
@@ -205,7 +308,7 @@ mod tests {
     use super::*;
     use std::{
         io::Write,
-        os::unix::fs::{symlink, MetadataExt, PermissionsExt},
+        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     };
 
     struct TestDir(PathBuf);
@@ -229,6 +332,31 @@ mod tests {
     }
 
     #[test]
+    fn private_stage_preserves_inode_rejects_collision_and_cleans_cancel() {
+        let dir = TestDir::new();
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let parent = directory(&dir.0).unwrap();
+        let name = CString::new("verified").unwrap();
+        let (stage, fd) = PrivateStage::create(&parent).unwrap();
+        let mut file = File::from(fd);
+        file.write_all(b"verified").unwrap();
+        let mut published = false;
+        stage.publish(&file, &name, &mut published).unwrap();
+        assert!(published);
+        assert_eq!(
+            file.metadata().unwrap().ino(),
+            std::fs::metadata(dir.path("verified")).unwrap().ino()
+        );
+        let (other, fd) = PrivateStage::create(&parent).unwrap();
+        assert!(other.publish(&File::from(fd), &name, &mut false).is_err());
+        drop(other);
+        drop(PrivateStage::create(&parent).unwrap());
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+        assert_eq!(std::fs::read(dir.path("verified")).unwrap(), b"verified");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn staging_is_anonymous_and_publishes_the_same_private_inode() {
         let dir = TestDir::new();
         let path = dir.path("received.bin");
