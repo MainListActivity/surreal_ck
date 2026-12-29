@@ -1,6 +1,10 @@
 import type { ClaimsTokensMessages } from "./claims-tokens.zh";
 
 export const claimsTokensEn = {
+  enteredBy: "Entered by",
+  reviewedBy: "Reviewed by",
+  exceptionBy: "Exception confirmed by",
+  removedMember: "Removed member",
   initialCheck: "Independent review of paper filing",
   legacy: "No second review recorded",
   pending: "Awaiting a second reviewer",

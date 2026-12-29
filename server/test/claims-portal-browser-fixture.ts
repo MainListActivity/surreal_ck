@@ -81,7 +81,7 @@ await db.connect(dbUrl, { namespace: "main", database: workspaceDb, authenticati
 for (const { sql } of await loadTemplateScripts({ oidcJwksUrl: `${issuer}/jwks` })) await db.query(sql).collect();
 await db.query(`
   CREATE bankruptcy_case:current SET case_name = "浏览器回归案件";
-  CREATE user:admin SET kind = "human", subject = "admin", email = "admin@fixture.test", is_admin = true;
+  CREATE user:admin SET kind = "human", subject = "admin", email = "admin@fixture.test", display_name = "PrivateWorkspaceName", is_admin = true;
 `).collect();
 
 const adminToken = await new SignJWT({
@@ -284,6 +284,9 @@ app.post("/__claims_fixture/paper/:stage", async c => {
       await caller.paper(workspaceDb, actor, "PrivatePaperOperator", { rosterId, action: "add", id, received: "2024-02-02", note: "InternalPaperNote", version: 1, decision: 1, files: [] });
       const result = await paper({ action: "history" });
       if (!("history" in result) || !result.history?.items[0]) throw Error("Missing supplement");
+      if (result.history.members?.find(member => member.subject === actor)?.label !== "PrivateWorkspaceName") {
+        throw Error("Missing workspace name in admin history");
+      }
       await caller.paper(workspaceDb, actor, "PrivateReviewer", {
         action: "dispose", rosterId, id, addition: result.history.items[0].id, decision: 1,
         outcome: "return", reason: "InternalReviewReason", request: "请补交收据",

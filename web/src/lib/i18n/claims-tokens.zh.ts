@@ -1,4 +1,8 @@
 export const claimsTokensZh = {
+  enteredBy: "录入人",
+  reviewedBy: "复核人",
+  exceptionBy: "例外确认人",
+  removedMember: "已移出的成员",
   initialCheck: "代录内容独立复核",
   legacy: "未记录第二人复核",
   pending: "待第二人复核",

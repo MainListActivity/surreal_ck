@@ -329,9 +329,10 @@ export type PaperProgress = {
   status: "received" | "checking" | "requested" | "checked"; request?: string;
 };
 export type PaperAddition = {
+  actor?: string;
   id: string; version: number; received: string; at: string; by: string;
   note: string; files: string[]; decision: number; previous?: number; reason?: string;
-  review?: { decision: number; request: string; outcome: "return" | "retain" | "reconsider"; by: string; at: string; reason: string };
+  review?: { actor?: string; decision: number; request: string; outcome: "return" | "retain" | "reconsider"; by: string; at: string; reason: string };
 };
 export type PaperCheckOutcome = "legacy" | "pending" | "verified" | "exception";
 export type PaperCheck = {
@@ -344,6 +345,8 @@ export type PaperCheck = {
 };
 
 export type PaperHistory = {
+  enteredBy?: string;
+  members?: { subject: string; label: string }[];
   check?: PaperCheck;
   submission: string; received: string; at: string; decision: number; stage: string;
   staged: { id: string; name: string }[]; items: PaperAddition[];
