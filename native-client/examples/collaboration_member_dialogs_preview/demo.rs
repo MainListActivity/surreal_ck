@@ -1,9 +1,7 @@
 //! Separate, memory-only example adapter, joining sample scopes explicitly.
 use crate::{
-    collaboration_contacts::model as directory,
-    collaboration_member_dialogs::model as dialog,
-    collaboration_message::model as message,
-    contacts_demo, message_demo,
+    collaboration_contacts::model as directory, collaboration_member_dialogs::model as dialog,
+    collaboration_message::model as message, contacts_demo, message_demo,
 };
 
 pub fn initial(mobile_thread: bool) -> (message::ScreenData, directory::ScreenData) {
@@ -27,7 +25,9 @@ fn same_sample(messages: &message::ScreenData, people: &directory::ScreenData) -
     }
     // Known fixture indices only; do not derive actual account IDs from names.
     match people.scope.account_id {
-        directory::MemberId::Example(index) => messages.account.id == format!("example-person-{index}"),
+        directory::MemberId::Example(index) => {
+            messages.account.id == format!("example-person-{index}")
+        }
         directory::MemberId::Live(_) => false,
     }
 }
@@ -62,10 +62,12 @@ pub fn route_contact(
         return;
     }
     match intent.action {
-        directory::Intent::OpenProfile(id) if people.phase == directory::ReadPhase::Ready
-            && people.contacts.iter().any(|person| person.id == id) => {
-                *current = open(messages, people, dialog::Page::Profile(id));
-            }
+        directory::Intent::OpenProfile(id)
+            if people.phase == directory::ReadPhase::Ready
+                && people.contacts.iter().any(|person| person.id == id) =>
+        {
+            *current = open(messages, people, dialog::Page::Profile(id));
+        }
         _ => contacts_demo::handle(people, intent),
     }
 }
@@ -107,7 +109,9 @@ pub fn handle(
     if !same_sample(messages, people)
         || messages.scope != intent.scope
         || people.scope != intent.directory_scope
-        || !current.as_ref().is_some_and(|d| d.valid_for(&intent.scope, &intent.directory_scope))
+        || !current
+            .as_ref()
+            .is_some_and(|d| d.valid_for(&intent.scope, &intent.directory_scope))
     {
         return;
     }
@@ -117,22 +121,32 @@ pub fn handle(
     }
     let Some(data) = current.as_mut() else { return };
     match intent.action {
-        dialog::Intent::Search(query) if data.page == dialog::Page::NewConversation
-            && data.phase == directory::ReadPhase::Ready => data.query = query,
-        dialog::Intent::OpenDirect(ref member) if data.phase == directory::ReadPhase::Ready
-            && !data.is_self(member)
-            && (data.profile().is_some_and(|person| &person.id == member)
-                || data.matches().iter().any(|person| &person.id == member))
-        => {
+        dialog::Intent::Search(query)
+            if data.page == dialog::Page::NewConversation
+                && data.phase == directory::ReadPhase::Ready =>
+        {
+            data.query = query
+        }
+        dialog::Intent::OpenDirect(ref member)
+            if data.phase == directory::ReadPhase::Ready
+                && !data.is_self(member)
+                && (data.profile().is_some_and(|person| &person.id == member)
+                    || data.matches().iter().any(|person| &person.id == member)) =>
+        {
             data.notice = Some("仅为示例 · 已选择成员，未新建或发送真实会话。".into());
         }
-        dialog::Intent::PreviewCall(ref member) if data.phase == directory::ReadPhase::Ready
-            && !data.is_self(member)
-            && data.profile().is_some_and(|person| &person.id == member)
-        => {
+        dialog::Intent::PreviewCall(ref member)
+            if data.phase == directory::ReadPhase::Ready
+                && !data.is_self(member)
+                && data.profile().is_some_and(|person| &person.id == member) =>
+        {
             data.notice = Some("仅为示例 · 未发起会议、邀请或启用设备。".into());
         }
-        dialog::Intent::PersonalSettings if data.profile().is_some_and(|person| data.is_self(&person.id)) => {
+        dialog::Intent::PersonalSettings
+            if data
+                .profile()
+                .is_some_and(|person| data.is_self(&person.id)) =>
+        {
             data.notice = Some("仅为示例 · 未修改真实账户设置。".into());
         }
         dialog::Intent::ReadAgain => data.notice = Some("仅为示例 · 未发起真实读取。".into()),
@@ -145,7 +159,10 @@ pub fn handle(
 mod tests {
     use super::*;
 
-    fn member_action(people: &directory::ScreenData, id: directory::MemberId) -> directory::ScopedIntent {
+    fn member_action(
+        people: &directory::ScreenData,
+        id: directory::MemberId,
+    ) -> directory::ScopedIntent {
         directory::ScopedIntent {
             scope: people.scope.clone(),
             action: directory::Intent::OpenProfile(id),
@@ -170,12 +187,26 @@ mod tests {
         let view = current.as_ref().unwrap();
         assert_eq!(view.profile().unwrap().id, directory::MemberId::Example(0));
         assert!(!view.is_self(&view.profile().unwrap().id));
-        let intent = action(view, dialog::Intent::OpenDirect(directory::MemberId::Example(1)));
+        let intent = action(
+            view,
+            dialog::Intent::OpenDirect(directory::MemberId::Example(1)),
+        );
         handle(&messages, &people, &mut current, intent);
         assert!(current.as_ref().unwrap().notice.is_none());
-        let intent = action(current.as_ref().unwrap(), dialog::Intent::PreviewCall(directory::MemberId::Example(0)));
+        let intent = action(
+            current.as_ref().unwrap(),
+            dialog::Intent::PreviewCall(directory::MemberId::Example(0)),
+        );
         handle(&messages, &people, &mut current, intent);
-        assert!(current.as_ref().unwrap().notice.as_deref().unwrap().contains("未发起"));
+        assert!(
+            current
+                .as_ref()
+                .unwrap()
+                .notice
+                .as_deref()
+                .unwrap()
+                .contains("未发起")
+        );
         let intent = action(current.as_ref().unwrap(), dialog::Intent::Close);
         handle(&messages, &people, &mut current, intent);
         let intent = member_action(&people, directory::MemberId::Example(3));
@@ -184,7 +215,15 @@ mod tests {
         assert!(view.is_self(&view.profile().unwrap().id));
         let intent = action(view, dialog::Intent::PersonalSettings);
         handle(&messages, &people, &mut current, intent);
-        assert!(current.as_ref().unwrap().notice.as_deref().unwrap().contains("未修改"));
+        assert!(
+            current
+                .as_ref()
+                .unwrap()
+                .notice
+                .as_deref()
+                .unwrap()
+                .contains("未修改")
+        );
         assert_eq!((messages, people), before);
     }
 
@@ -193,24 +232,48 @@ mod tests {
         let (mut messages, people) = initial(false);
         let before = messages.clone();
         let mut current = None;
-        let intent = message::ScopedIntent { scope: messages.scope.clone(), action: message::Intent::OpenTool(message::Tool::NewConversation) };
+        let intent = message::ScopedIntent {
+            scope: messages.scope.clone(),
+            action: message::Intent::OpenTool(message::Tool::NewConversation),
+        };
         route_message(&mut messages, &people, &mut current, intent, None);
         let data = current.as_ref().unwrap();
         assert_eq!(data.matches().len(), 8);
-        assert!(data.matches().iter().all(|person| !data.is_self(&person.id)));
+        assert!(
+            data.matches()
+                .iter()
+                .all(|person| !data.is_self(&person.id))
+        );
         let intent = action(data, dialog::Intent::Search("不存在的示例成员".into()));
         handle(&messages, &people, &mut current, intent);
         assert!(current.as_ref().unwrap().matches().is_empty());
         assert_eq!(current.as_ref().unwrap().status_text(), None);
-        let intent = action(current.as_ref().unwrap(), dialog::Intent::OpenDirect(directory::MemberId::Example(0)));
+        let intent = action(
+            current.as_ref().unwrap(),
+            dialog::Intent::OpenDirect(directory::MemberId::Example(0)),
+        );
         handle(&messages, &people, &mut current, intent);
         assert!(current.as_ref().unwrap().notice.is_none());
-        let intent = action(current.as_ref().unwrap(), dialog::Intent::Search("林小满".into()));
+        let intent = action(
+            current.as_ref().unwrap(),
+            dialog::Intent::Search("林小满".into()),
+        );
         handle(&messages, &people, &mut current, intent);
         assert_eq!(current.as_ref().unwrap().matches().len(), 1);
-        let intent = action(current.as_ref().unwrap(), dialog::Intent::OpenDirect(directory::MemberId::Example(0)));
+        let intent = action(
+            current.as_ref().unwrap(),
+            dialog::Intent::OpenDirect(directory::MemberId::Example(0)),
+        );
         handle(&messages, &people, &mut current, intent);
-        assert!(current.as_ref().unwrap().notice.as_deref().unwrap().contains("未新建"));
+        assert!(
+            current
+                .as_ref()
+                .unwrap()
+                .notice
+                .as_deref()
+                .unwrap()
+                .contains("未新建")
+        );
         assert_eq!(messages, before);
     }
 
@@ -223,10 +286,16 @@ mod tests {
         route_contact(&messages, &mut people, &mut current, intent);
         assert!(current.is_none());
         people.phase = directory::ReadPhase::Failed;
-        let intent = message::ScopedIntent { scope: messages.scope.clone(), action: message::Intent::OpenTool(message::Tool::NewConversation) };
+        let intent = message::ScopedIntent {
+            scope: messages.scope.clone(),
+            action: message::Intent::OpenTool(message::Tool::NewConversation),
+        };
         route_message(&mut messages, &people, &mut current, intent, None);
         assert!(current.as_ref().unwrap().matches().is_empty());
-        assert_eq!(current.as_ref().unwrap().status_text(), Some("读取成员失败，请重试。"));
+        assert_eq!(
+            current.as_ref().unwrap().status_text(),
+            Some("读取成员失败，请重试。")
+        );
         let mut stale = action(current.as_ref().unwrap(), dialog::Intent::Close);
         stale.directory_scope.generation += 1;
         let before = current.clone();

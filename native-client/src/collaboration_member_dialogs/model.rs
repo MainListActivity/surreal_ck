@@ -1,7 +1,9 @@
 //! Scoped directory data for member information and starting a conversation.
 //! No member lookup, permission check, transport, or persistence is implemented here.
 use crate::{
-    collaboration_contacts::model::{Contact, MemberId, Provenance as ContactSource, ReadPhase, Scope},
+    collaboration_contacts::model::{
+        Contact, MemberId, Provenance as ContactSource, ReadPhase, Scope,
+    },
     collaboration_message::model::{Provenance, ScreenScope},
 };
 
@@ -40,14 +42,16 @@ impl DialogData {
             && scope.generation == directory.generation
             && matches!(
                 (scope.provenance, directory.provenance),
-                (Provenance::Example, ContactSource::Example) | (Provenance::Live, ContactSource::Live)
+                (Provenance::Example, ContactSource::Example)
+                    | (Provenance::Live, ContactSource::Live)
             )
             && {
                 let mut seen = std::collections::HashSet::new();
                 self.contacts.iter().all(|person| {
                     matches!(
                         (&person.id, directory.provenance),
-                        (MemberId::Example(_), ContactSource::Example) | (MemberId::Live(_), ContactSource::Live)
+                        (MemberId::Example(_), ContactSource::Example)
+                            | (MemberId::Live(_), ContactSource::Live)
                     ) && seen.insert(&person.id)
                 })
             }
@@ -57,7 +61,9 @@ impl DialogData {
         if self.phase != ReadPhase::Ready {
             return None;
         }
-        let Page::Profile(id) = &self.page else { return None };
+        let Page::Profile(id) = &self.page else {
+            return None;
+        };
         self.contacts.iter().find(|person| &person.id == id)
     }
 
@@ -70,9 +76,13 @@ impl DialogData {
             return Vec::new();
         }
         let query = self.query.trim().to_lowercase();
-        self.contacts.iter().filter(|person| {
-            !self.is_self(&person.id) && person.name.to_lowercase().contains(&query)
-        }).cloned().collect()
+        self.contacts
+            .iter()
+            .filter(|person| {
+                !self.is_self(&person.id) && person.name.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect()
     }
 
     pub fn status_text(&self) -> Option<&'static str> {
@@ -81,7 +91,11 @@ impl DialogData {
             ReadPhase::Failed => Some("读取成员失败，请重试。"),
             ReadPhase::Offline => Some("连接已断开，请在恢复后重试。"),
             ReadPhase::Unavailable => Some("成员资料暂未开通。"),
-            ReadPhase::Ready if matches!(self.page, Page::Profile(_)) && self.profile().is_none() => Some("未找到可查看的成员资料。"),
+            ReadPhase::Ready
+                if matches!(self.page, Page::Profile(_)) && self.profile().is_none() =>
+            {
+                Some("未找到可查看的成员资料。")
+            }
             ReadPhase::Ready => None,
         }
     }

@@ -26,8 +26,7 @@ pub fn search_icon() -> impl IntoElement {
 
 pub fn chat_icon() -> impl IntoElement {
     image(ImageSrc::svg_markup(
-        &include_str!("../../assets/icons/message-circle-more.svg")
-            .replace("#484c55", "#202127"),
+        &include_str!("../../assets/icons/message-circle-more.svg").replace("#484c55", "#202127"),
     ))
     .w(px(18.))
     .h(px(18.))
@@ -49,12 +48,19 @@ pub fn avatar(
         .bg(rgb(0xfff6d3))
         .child(when(
             move || source().is_some(),
-            move || image(move || source().unwrap_or_default())
-                .w(px(size)).h(px(size)).rounded(px(radius)),
+            move || {
+                image(move || source().unwrap_or_default())
+                    .w(px(size))
+                    .h(px(size))
+                    .rounded(px(radius))
+            },
         ))
         .child(when(
             move || source().is_none(),
-            move || text(move || person().0.chars().take(1).collect::<String>())
-                .text_size(px(size * 0.42)).font_weight(FontWeight::SEMIBOLD),
+            move || {
+                text(move || person().0.chars().take(1).collect::<String>())
+                    .text_size(px(size * 0.42))
+                    .font_weight(FontWeight::SEMIBOLD)
+            },
         ))
 }
