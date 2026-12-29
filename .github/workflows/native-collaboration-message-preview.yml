@@ -2228,6 +2228,11 @@ jobs:
           }
           click() { xdotool mousemove --window "$window" "$1" "$2" click 1; }
           move_away() { xdotool mousemove --window "$window" 2 2; sleep 1; }
+          show_local_example() {
+            xdotool mousemove --window "$window" "$history_x" "$history_y"
+            xdotool click --repeat 15 --delay 40 5
+            sleep 1
+          }
           get_trace() { grep '^SYNTHETIC_MENU_OBSERVATION' "$app_home/app.log" | tail -n 1 || true; }
           expect_trace() {
             local want="$1" current
@@ -2248,13 +2253,13 @@ jobs:
           case "$width" in
             1440) face_x=496; mention_x=536; mode_x=1369; toolbar_y=866; menu_left_x=540;
                   face_choice_y=606; mention_choice_y=546; mode_choice_x=1286; mode_choice_y=810;
-                  editor_x=510; editor_y=800; search_x=150; search_y=119 ;;
+                  editor_x=510; editor_y=800; search_x=150; search_y=119; history_x=1000; history_y=550 ;;
             1024) face_x=419; mention_x=453; mode_x=972; toolbar_y=743; menu_left_x=460;
                   face_choice_y=482; mention_choice_y=437; mode_choice_x=884; mode_choice_y=686;
-                  editor_x=445; editor_y=690; search_x=150; search_y=107 ;;
+                  editor_x=445; editor_y=690; search_x=150; search_y=107; history_x=850; history_y=450 ;;
             360) face_x=36; mention_x=65; mode_x=316; toolbar_y=776; menu_left_x=120;
                   face_choice_y=515; mention_choice_y=459; mode_choice_x=220; mode_choice_y=720;
-                  editor_x=80; editor_y=718; search_x=120; search_y=107 ;;
+                  editor_x=80; editor_y=718; search_x=120; search_y=107; history_x=200; history_y=500 ;;
             *) exit 1 ;;
           esac
           if [[ "$mode" == default-keys ]]; then
@@ -2270,13 +2275,13 @@ jobs:
             expect_trace "state=closed mode=enter history=3 draft_bytes=13 newlines=1 example_only=0"
             xdotool key --clearmodifiers Return
             expect_trace "state=closed mode=enter history=4 draft_bytes=0 newlines=0 example_only=1"
-            move_away; capture "$after"
+            show_local_example; move_away; capture "$after"
             python3 - "$output/keyboard.jsonl" "$scene" "$before" "$after" "$window" "$pid" "$width" "$height" "$content_height" <<'PYDEFAULT'
           import hashlib,json,os,pathlib,sys
           manifest,scene,before,after,window,pid,w,h,content=sys.argv[1:]
           row={"scene":scene,"sourceCommit":os.environ["SCREENSHOT_REVISION"],"windowId":window,"pid":int(pid),
                "width":int(w),"height":int(h),"contentRect":{"x":0,"y":22,"width":int(w),"height":int(content)},
-               "mode":"enter","shiftEnterNewlineVerified":True,"enterOnlyLocalExampleVerified":True,"historyBefore":3,"historyAfter":4,"exampleOnly":1}
+               "mode":"enter","historyScrolledForEvidence":True,"shiftEnterNewlineVerified":True,"enterOnlyLocalExampleVerified":True,"historyBefore":3,"historyAfter":4,"exampleOnly":1}
           for name,file in [("before",before),("after",after)]:
               row[name+"File"]="keyboard/"+pathlib.Path(file).name
               row[name+"Sha256"]=hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest()
@@ -2341,7 +2346,7 @@ jobs:
               click "$editor_x" "$editor_y"
               xdotool key --clearmodifiers ctrl+Return
               expect_trace "state=closed mode=chord history=4 draft_bytes=0 newlines=0 example_only=1"
-              move_away; capture "$after"
+              show_local_example; move_away; capture "$after"
               ;;
           esac
           python3 - "$output/manifest.jsonl" "$scene" "$main" "$before" "$after" "$window" "$pid" "$width" "$height" "$content_height" "$mode" <<'PY'
@@ -2360,7 +2365,7 @@ jobs:
               for kind,name in [("alternate","alternate/"+image.name),("searchNegative","keyboard/"+scene+"-search-negative.png")]:
                   row[kind+"File"]=name;row[kind+"Sha256"]=digest(root/name)
               row.update({"sendModeChoiceVerified":True,"escapeClosedVerified":True,"plainEnterNewlineVerified":True,
-                          "searchChordDidNotSend":True,"chordOnlyLocalExampleVerified":True,"historyBefore":3,"historyAfter":4,"exampleOnly":1})
+                          "searchChordDidNotSend":True,"chordOnlyLocalExampleVerified":True,"historyScrolledForEvidence":True,"historyBefore":3,"historyAfter":4,"exampleOnly":1})
           with open(manifest,"a",encoding="utf8") as f:f.write(json.dumps(row)+"\n")
           PY
           CAPTURE
