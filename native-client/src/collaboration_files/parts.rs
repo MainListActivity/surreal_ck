@@ -48,7 +48,7 @@ pub fn glyph(icon: Icon, size: f32, color: &str) -> impl IntoElement + use<> {
         Icon::Settings => include_str!("../../assets/icons/settings.svg").into(),
         Icon::Search => include_str!("../../assets/icons/search.svg").into(),
         Icon::Image => r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#484c55" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m4 18 6-6 4 4 3-3 4 4"/></svg>"##.to_owned(),
-        Icon::Paper => r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#484c55" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6ZM14 3v5h4M9 12h6M9 15h6"/></svg>"##.to_owned(),
+        Icon::Paper => r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#484c55" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6M8 9h2m-2 4h8m-8 4h8"/></svg>"##.to_owned(),
         Icon::Download => r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#484c55" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>"##.to_owned(),
     };
     image(ImageSrc::svg_markup(&source.replace("#484c55", color)))

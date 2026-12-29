@@ -34,8 +34,18 @@ pub fn data() -> ScreenData {
         phase: ReadPhase::Ready,
         has_snapshot: true,
         entries: vec![
-            design(example_ref(0, 0), "吉吉协作主视觉.webp", "940 × 529", FileKind::Image),
-            design(example_ref(2, 1), "吉吉协作 · 视觉设计方案.pdf", "196 KB", FileKind::Pdf),
+            design(
+                example_ref(0, 0),
+                "吉吉协作主视觉.webp",
+                "940 × 529",
+                FileKind::Image,
+            ),
+            design(
+                example_ref(2, 1),
+                "吉吉协作 · 视觉设计方案.pdf",
+                "196 KB",
+                FileKind::Pdf,
+            ),
         ],
         query: String::new(),
         unread_total: Some(6),
@@ -46,7 +56,10 @@ pub fn data() -> ScreenData {
 
 /// In-memory example only: no actual file content, read, save, chooser, or network.
 pub fn handle(data: &mut ScreenData, intent: ScopedIntent) {
-    if intent.scope != data.scope || data.scope.provenance != Provenance::Example || !data.valid_for(&intent.scope) {
+    if intent.scope != data.scope
+        || data.scope.provenance != Provenance::Example
+        || !data.valid_for(&intent.scope)
+    {
         return;
     }
     match intent.action {
@@ -90,8 +103,16 @@ pub fn asset(key: &str) -> Option<String> {
         let c = chunk.get(2).copied().unwrap_or_default() as usize;
         encoded.push(ALPHABET[a >> 2] as char);
         encoded.push(ALPHABET[((a & 3) << 4) | (b >> 4)] as char);
-        encoded.push(if chunk.len() > 1 { ALPHABET[((b & 15) << 2) | (c >> 6)] as char } else { '=' });
-        encoded.push(if chunk.len() > 2 { ALPHABET[c & 63] as char } else { '=' });
+        encoded.push(if chunk.len() > 1 {
+            ALPHABET[((b & 15) << 2) | (c >> 6)] as char
+        } else {
+            '='
+        });
+        encoded.push(if chunk.len() > 2 {
+            ALPHABET[c & 63] as char
+        } else {
+            '='
+        });
     }
     Some(encoded)
 }
@@ -105,7 +126,10 @@ mod tests {
         let mut sample = data();
         let scope = sample.scope.clone();
         sample.entries[1].file_name = sample.entries[0].file_name.clone();
-        let wrap = |action| ScopedIntent { scope: scope.clone(), action };
+        let wrap = |action| ScopedIntent {
+            scope: scope.clone(),
+            action,
+        };
         handle(&mut sample, wrap(Intent::Search(" WEBP ".into())));
         let visible = sample.visible();
         assert_eq!(visible.len(), 2);
@@ -117,7 +141,13 @@ mod tests {
         let before = sample.clone();
         let mut old = scope.clone();
         old.generation += 1;
-        handle(&mut sample, ScopedIntent { scope: old, action: Intent::Search("wrong".into()) });
+        handle(
+            &mut sample,
+            ScopedIntent {
+                scope: old,
+                action: Intent::Search("wrong".into()),
+            },
+        );
         assert_eq!(sample, before);
         assert!(asset("person3").is_some());
         assert!(asset("design.pdf").is_none());
@@ -135,7 +165,13 @@ mod tests {
         assert!(!sample.can_open(&target, true));
         let before = sample.clone();
         let scope = sample.scope.clone();
-        handle(&mut sample, ScopedIntent { scope, action: Intent::Download(target) });
+        handle(
+            &mut sample,
+            ScopedIntent {
+                scope,
+                action: Intent::Download(target),
+            },
+        );
         assert_eq!(sample, before);
         sample.phase = ReadPhase::Failed;
         sample.has_snapshot = false;

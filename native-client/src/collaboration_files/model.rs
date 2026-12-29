@@ -124,9 +124,10 @@ impl ScreenData {
         &self.scope == scope
             && self.account.id == scope.account_id
             && scope.account_id.matches(scope.provenance)
-            && self.entries.iter().all(|entry| {
-                entry.id.matches(scope.provenance) && seen.insert(&entry.id)
-            })
+            && self
+                .entries
+                .iter()
+                .all(|entry| entry.id.matches(scope.provenance) && seen.insert(&entry.id))
     }
 
     pub fn visible(&self) -> Vec<FileEntry> {
@@ -144,7 +145,12 @@ impl ScreenData {
     pub fn can_open(&self, target: &FileRef, download: bool) -> bool {
         self.phase == ReadPhase::Ready
             && self.entries.iter().any(|entry| {
-                &entry.id == target && if download { entry.download_enabled() } else { entry.preview_enabled() }
+                &entry.id == target
+                    && if download {
+                        entry.download_enabled()
+                    } else {
+                        entry.preview_enabled()
+                    }
             })
     }
 
@@ -158,7 +164,11 @@ impl ScreenData {
 
     pub fn empty_label(&self) -> &'static str {
         if self.phase == ReadPhase::Ready {
-            if self.query.trim().is_empty() { "暂无文件" } else { "没有相关文件" }
+            if self.query.trim().is_empty() {
+                "暂无文件"
+            } else {
+                "没有相关文件"
+            }
         } else if self.has_snapshot {
             "上次读取未找到文件 · 可能不是最新"
         } else {
