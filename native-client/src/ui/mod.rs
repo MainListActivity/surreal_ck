@@ -107,6 +107,7 @@ pub fn brand_mark(size: f32) -> impl IntoElement {
 }
 
 /// 窄屏优先给会话操作、编辑器、文件确认和底栏留空间。内容较长时由外层滚动。
+#[cfg(any(test, feature = "experimental-enterprise-signaling"))]
 pub(crate) fn message_list_height(narrow: bool, available: f32) -> f32 {
     if narrow {
         (available - 720.).clamp(72., 245.)
