@@ -6,17 +6,17 @@ pub mod collaboration_meeting;
 #[path = "../src/collaboration_meeting_dialogs/mod.rs"]
 pub mod collaboration_meeting_dialogs;
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-#[path = "collaboration_meeting_preview/demo.rs"]
-mod meeting_demo;
-#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[path = "collaboration_meeting_dialogs_preview/demo.rs"]
 mod demo;
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+#[path = "collaboration_meeting_preview/demo.rs"]
+mod meeting_demo;
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 mod preview {
-    use std::rc::Rc;
-    use nsh_core::prelude::*;
     use crate::{collaboration_meeting, collaboration_meeting_dialogs, demo, meeting_demo};
+    use nsh_core::prelude::*;
+    use std::rc::Rc;
 
     #[component]
     pub fn Preview() -> impl IntoElement {
@@ -30,18 +30,31 @@ mod preview {
             let mut next_meeting = before_meeting.clone();
             let mut next_preview = before_preview.clone();
             demo::route(&mut next_meeting, &mut next_preview, intent);
-            if before_meeting != next_meeting { meeting.set(next_meeting); }
-            if before_preview != next_preview { preview.set(next_preview); }
+            if before_meeting != next_meeting {
+                meeting.set(next_meeting);
+            }
+            if before_preview != next_preview {
+                preview.set(next_preview);
+            }
         });
         let dispatch_preview = Rc::new(move |intent| {
             let before = preview.get_untracked();
             let mut next = before.clone();
             demo::handle(&meeting.get_untracked(), &mut next, intent);
-            if before != next { preview.set(next); }
+            if before != next {
+                preview.set(next);
+            }
         });
-        let meeting_ui = collaboration_meeting::Presentation::new(meeting, dispatch_entry, meeting_demo::asset);
-        let preview_ui = collaboration_meeting_dialogs::Presentation::new(preview, scope, dispatch_preview, meeting_demo::asset);
-        view().flex_1()
+        let meeting_ui =
+            collaboration_meeting::Presentation::new(meeting, dispatch_entry, meeting_demo::asset);
+        let preview_ui = collaboration_meeting_dialogs::Presentation::new(
+            preview,
+            scope,
+            dispatch_preview,
+            meeting_demo::asset,
+        );
+        view()
+            .flex_1()
             .child(collaboration_meeting::screen(meeting_ui))
             .child(collaboration_meeting_dialogs::screen(preview_ui))
     }
