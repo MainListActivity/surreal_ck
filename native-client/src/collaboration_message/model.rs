@@ -141,6 +141,9 @@ pub struct ScreenData {
     pub filter: Filter,
     pub mobile_thread: bool,
     pub expanded_composer: bool,
+    /// A preference is known only when explicitly supplied by the owning host.
+    pub compact_sessions: Option<bool>,
+    pub send_on_enter: Option<bool>,
     pub notice: Option<String>,
 }
 
