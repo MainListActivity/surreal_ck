@@ -3830,6 +3830,11 @@ for (const language of ["zh", "en"] as const) {
     await expect(chips.first()).toHaveText(/\b1$/u);
     await expect(panel.getByText(copy.reconcileUnconfirmed, { exact: true })).toHaveCount(0);
     await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toHaveCount(0);
+    for (const width of [390, 360]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect.poll(() => panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await expect.poll(() => panel.evaluate(el => el.getBoundingClientRect().right)).toBeLessThanOrEqual(width);
+    }
     const oldChips = await chips.allInnerTexts();
     expect(reads).toBe(3);
 
