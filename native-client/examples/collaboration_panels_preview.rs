@@ -24,21 +24,56 @@ mod preview {
 
     use crate::{collaboration_message, collaboration_panels, demo, message_demo};
 
+    // Resolve the change on ordinary in-memory snapshots before notifying either
+    // presentation. Nested reactive writes can rebuild the shell while its
+    // outer snapshot is still being mutated.
+    fn transition(
+        messages: Signal<collaboration_message::model::ScreenData>,
+        panel: Signal<collaboration_panels::model::PanelData>,
+        change: impl FnOnce(
+            &mut collaboration_message::model::ScreenData,
+            &mut collaboration_panels::model::PanelData,
+        ),
+    ) {
+        let before_messages = messages.get_untracked();
+        let before_panel = panel.get_untracked();
+        let mut next_messages = before_messages.clone();
+        let mut next_panel = before_panel.clone();
+        change(&mut next_messages, &mut next_panel);
+        if before_messages != next_messages {
+            messages.set(next_messages);
+        }
+        if before_panel != next_panel {
+            panel.set(next_panel);
+        }
+    }
+
     #[component]
     pub fn Preview() -> impl IntoElement {
         let args: Vec<String> = std::env::args().collect();
-        let scene = args.windows(2).find(|pair| pair[0] == "--scene").map(|p| p[1].as_str()).unwrap_or("details");
+        let scene = args
+            .windows(2)
+            .find(|pair| pair[0] == "--scene")
+            .map(|p| p[1].as_str())
+            .unwrap_or("details");
         let (messages, panel) = demo::initial(scene);
         let messages = signal(messages);
         let panel = signal(panel);
         let dispatch_message = Rc::new(move |intent| {
-            messages.update(|messages| panel.update(|panel| demo::route_message(messages, panel, intent)));
+            transition(messages, panel, |messages, panel| {
+                demo::route_message(messages, panel, intent)
+            });
         });
-        let dispatch_panel: Rc<dyn Fn(collaboration_panels::model::ScopedIntent)> = Rc::new(move |intent| {
-            messages.update(|messages| panel.update(|panel| demo::handle(messages, panel, intent)));
-        });
+        let dispatch_panel: Rc<dyn Fn(collaboration_panels::model::ScopedIntent)> =
+            Rc::new(move |intent| {
+                transition(messages, panel, |messages, panel| {
+                    demo::handle(messages, panel, intent)
+                });
+            });
         let message_ui = collaboration_message::Presentation::new(
-            messages, dispatch_message, message_demo::asset,
+            messages,
+            dispatch_message,
+            message_demo::asset,
         );
         collaboration_message::screen_with_panel_slot(
             message_ui,
@@ -52,7 +87,9 @@ mod preview {
             },
             move || {
                 collaboration_panels::screen(collaboration_panels::Presentation::new(
-                    panel, dispatch_panel.clone(), message_demo::asset,
+                    panel,
+                    dispatch_panel.clone(),
+                    message_demo::asset,
                 ))
             },
         )

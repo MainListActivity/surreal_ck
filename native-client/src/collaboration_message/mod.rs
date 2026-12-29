@@ -334,7 +334,6 @@ where
         ))
 }
 
-
 /// Optional side-panel slot. This is an independent display composition, not
 /// a service, authorization, identity change or formal application entrypoint.
 /// With no open panel the original message renderer is used.
@@ -419,24 +418,25 @@ where
                                             })
                                         },
                                         move || {
-                                            view()
-                                                .flex_1()
-                                                .items_center()
-                                                .pt(px(36.))
-                                                .child(
-                                                    text(move || {
-                                                        data.get().selected().map_or_else(
-                                                            String::new,
-                                                            |entry| format!("和{}打个招呼吧", entry.title),
-                                                        )
-                                                    })
-                                                    .text_size(px(14.))
-                                                    .text_color(rgb(MUTED)),
-                                                )
+                                            view().flex_1().items_center().pt(px(36.)).child(
+                                                text(move || {
+                                                    data.get().selected().map_or_else(
+                                                        String::new,
+                                                        |entry| {
+                                                            format!("和{}打个招呼吧", entry.title)
+                                                        },
+                                                    )
+                                                })
+                                                .text_size(px(14.))
+                                                .text_color(rgb(MUTED)),
+                                            )
                                         },
                                     )
                                     .otherwise(move || {
-                                        message_bubble::history(history_ui.clone(), history_target.clone())
+                                        message_bubble::history(
+                                            history_ui.clone(),
+                                            history_target.clone(),
+                                        )
                                     }),
                                 )
                                 .child(composer::composer(&composer_ui, conversation)),
@@ -446,12 +446,7 @@ where
                         // panel above the thread without resizing the header.
                         .child(when(
                             || window().width.0 > 1140.,
-                            move || {
-                                view()
-                                    .w(px(320.))
-                                    .flex_shrink_0()
-                                    .child(wide())
-                            },
+                            move || view().w(px(320.)).flex_shrink_0().child(wide()),
                         ))
                         .child(when(
                             || window().width.0 <= 1140.,

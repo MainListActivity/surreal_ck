@@ -1,20 +1,26 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 
-use crate::collaboration_message::model::{AttachmentKind, Provenance, ReadPhase};
 use super::{Presentation, model::Intent, parts::*};
+use crate::collaboration_message::model::{AttachmentKind, Provenance, ReadPhase};
 
 pub fn files(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
     let preview = ui.intent_dispatch();
     let download = ui.intent_dispatch();
-    view().gap(px(6.))
+    view()
+        .gap(px(6.))
         .child(when(
             move || {
                 let state = data.get();
                 state.files.phase == ReadPhase::Ready && state.display_files().is_empty()
             },
-            || view().items_center().pt(px(36.)).child(text("暂无文件").text_size(px(14.)).text_color(rgb(MUTED))),
+            || {
+                view()
+                    .items_center()
+                    .pt(px(36.))
+                    .child(text("暂无文件").text_size(px(14.)).text_color(rgb(MUTED)))
+            },
         ))
         .child(each(
             move || data.get().display_files(),
@@ -24,7 +30,12 @@ pub fn files(ui: Presentation) -> impl IntoElement {
                 let save = download.clone();
                 let fresh = move || data.get().files.phase == ReadPhase::Ready;
                 let compact = move || {
-                    let height = window().height.0 - if data.get().scope.provenance == Provenance::Example {22.} else {0.};
+                    let height = window().height.0
+                        - if data.get().scope.provenance == Provenance::Example {
+                            22.
+                        } else {
+                            0.
+                        };
                     height <= 850.
                 };
                 view()
@@ -33,7 +44,7 @@ pub fn files(ui: Presentation) -> impl IntoElement {
                     .gap(|| px(if narrow() { 5. } else { 14. }))
                     .pl(|| px(if narrow() { 9. } else { 15. }))
                     .pr(|| px(if narrow() { 9. } else { 12. }))
-                    .h(move || px(if compact() { 63. } else {71. }))
+                    .h(move || px(if compact() { 63. } else { 71. }))
                     .w_full()
                     .rounded(px(13.))
                     .border_1()
@@ -61,26 +72,63 @@ pub fn files(ui: Presentation) -> impl IntoElement {
                                     .items_center()
                                     .justify_center()
                                     .rounded(px(8.))
-                                    .bg(move || rgb(if row.get().kind == AttachmentKind::Image { 0x5295ee } else { 0xff6260 }))
+                                    .bg(move || {
+                                        rgb(if row.get().kind == AttachmentKind::Image {
+                                            0x5295ee
+                                        } else {
+                                            0xff6260
+                                        })
+                                    })
                                     .child(
                                         when(
                                             move || row.get().kind == AttachmentKind::Image,
                                             || glyph(Icon::Image, 24., "#ffffff"),
-                                        ).otherwise(|| glyph(Icon::Paper, 24., "#ffffff")),
+                                        )
+                                        .otherwise(|| glyph(Icon::Paper, 24., "#ffffff")),
                                     )
                                     .child(when(
                                         move || row.get().kind == AttachmentKind::Pdf,
                                         || {
-                                            view().absolute().bottom(px(6.)).left(px(0.)).right(px(0.)).items_center()
-                                                .child(view().bg(rgb(0xff6260))
-                                                    .child(text("PDF").text_size(px(10.)).line_height(px(11.)).font_weight(FontWeight::BOLD).text_color(rgb(0xffffff))))
+                                            view()
+                                                .absolute()
+                                                .bottom(px(6.))
+                                                .left(px(0.))
+                                                .right(px(0.))
+                                                .items_center()
+                                                .child(
+                                                    view().bg(rgb(0xff6260)).child(
+                                                        text("PDF")
+                                                            .text_size(px(10.))
+                                                            .line_height(px(11.))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(rgb(0xffffff)),
+                                                    ),
+                                                )
                                         },
                                     )),
                             )
                             .child(
-                                view().flex_1().min_w(px(0.)).gap(px(3.))
-                                    .child(text(move || row.get().name).truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).line_height(px(21.)))
-                                    .child(text(move || row.get().size_label.unwrap_or_else(|| "大小未提供".into())).text_size(px(12.)).line_height(px(18.)).text_color(rgb(0x888c96))),
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(3.))
+                                    .child(
+                                        text(move || row.get().name)
+                                            .truncate()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .line_height(px(21.)),
+                                    )
+                                    .child(
+                                        text(move || {
+                                            row.get()
+                                                .size_label
+                                                .unwrap_or_else(|| "大小未提供".into())
+                                        })
+                                        .text_size(px(12.))
+                                        .line_height(px(18.))
+                                        .text_color(rgb(0x888c96)),
+                                    ),
                             ),
                     )
                     .child(
@@ -93,7 +141,12 @@ pub fn files(ui: Presentation) -> impl IntoElement {
                                 }
                             })
                             .disabled(move || !fresh() || !row.get().can_download)
-                            .items_center().justify_center().w(px(32.)).h(px(32.)).rounded_full().bg(rgb(SURFACE))
+                            .items_center()
+                            .justify_center()
+                            .w(px(32.))
+                            .h(px(32.))
+                            .rounded_full()
+                            .bg(rgb(SURFACE))
                             .hover(|s| s.bg(rgb(0xffec9b)))
                             .child(glyph(Icon::Download, 17., "#484c55")),
                     )

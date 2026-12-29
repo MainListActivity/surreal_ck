@@ -1,5 +1,7 @@
 //! Side-panel presentation only. All data and actions belong to a scoped host.
-use crate::collaboration_message::model::{AttachmentKind, MessageId, Person, ReadPhase, ScreenScope};
+use crate::collaboration_message::model::{
+    AttachmentKind, MessageId, Person, ReadPhase, ScreenScope,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelKind {
@@ -107,7 +109,10 @@ impl PanelData {
             Some(PanelKind::Details) => self.details,
             Some(PanelKind::Files) => self.files,
             Some(PanelKind::History) => self.history,
-            None => Snapshot { phase: ReadPhase::Unavailable, has_snapshot: false },
+            None => Snapshot {
+                phase: ReadPhase::Unavailable,
+                has_snapshot: false,
+            },
         }
     }
 
@@ -116,11 +121,19 @@ impl PanelData {
     }
 
     pub fn display_members(&self) -> Vec<Member> {
-        if self.details.readable() { self.members.clone() } else { Vec::new() }
+        if self.details.readable() {
+            self.members.clone()
+        } else {
+            Vec::new()
+        }
     }
 
     pub fn display_files(&self) -> Vec<FileRow> {
-        if self.files.readable() { self.file_rows.clone() } else { Vec::new() }
+        if self.files.readable() {
+            self.file_rows.clone()
+        } else {
+            Vec::new()
+        }
     }
 
     pub fn display_history(&self) -> Vec<HistoryRow> {
@@ -128,10 +141,16 @@ impl PanelData {
             return Vec::new();
         }
         let query = self.query.trim().to_lowercase();
-        self.history_rows.iter().filter(|m| {
-            m.body.to_lowercase().contains(&query)
-                || m.file_name.as_ref().is_some_and(|name| name.to_lowercase().contains(&query))
-        }).cloned().collect()
+        self.history_rows
+            .iter()
+            .filter(|m| {
+                m.body.to_lowercase().contains(&query)
+                    || m.file_name
+                        .as_ref()
+                        .is_some_and(|name| name.to_lowercase().contains(&query))
+            })
+            .cloned()
+            .collect()
     }
 
     pub fn preferences_editable(&self) -> bool {

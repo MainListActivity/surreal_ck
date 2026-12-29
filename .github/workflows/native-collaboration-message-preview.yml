@@ -789,9 +789,16 @@ jobs:
           # separate strip, and that row 22 starts actual design content.
           read -r top left_edge right_edge content_left content_right <<< "$(identify -format "%[hex:p{0,0}] %[hex:p{0,21}] %[hex:p{$((width-1)),21}] %[hex:p{0,22}] %[hex:p{$((width-1)),22}]" "$png")"
           for edge in "$top" "$left_edge" "$right_edge"; do
-            [[ "$edge" == FFE7A2* ]] || { echo "22px synthetic marker not verified: $scene" >&2; exit 1; }
+            [[ "$edge" == FFE7A2* ]] || { echo "22px synthetic marker not verified: $scene" >&2; cat "$app_home/app.log" >&2; exit 1; }
           done
           [[ "$content_left" != FFE7A2* && "$content_right" != FFE7A2* ]] || { echo "Content region starts at wrong offset: $scene" >&2; exit 1; }
+          # The muted capture must show both the real clicked preference and
+          # the intact sample marker. A screenshot of only the initial state
+          # is not proof of a successful interaction.
+          if [[ "$scene" == *P01-muted-pinned* ]]; then
+            mute_fill=$(identify -format "%[hex:p{$((width-63)),$mute_y}]" "$png")
+            [[ "$mute_fill" == FFDA46* ]] || { echo "Native synthetic mute state not verified: $scene" >&2; cat "$app_home/app.log" >&2; exit 1; }
+          fi
           # A blank/uniform surface is not a useful rendering receipt.
           deviation=$(identify -format '%[fx:standard_deviation]' "$png")
           awk -v value="$deviation" 'BEGIN { exit !(value > 0.02) }'
