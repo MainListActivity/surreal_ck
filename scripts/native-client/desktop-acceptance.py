@@ -524,6 +524,8 @@ def transfer_pair():
 
 def scenario(exe, account, profile):
     def launch():
+        if PLATFORM=="windows":
+            return subprocess.Popen([str(exe)], stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         return subprocess.Popen(["bash","-ec",'echo $$ | sudo tee /sys/fs/cgroup/jiji-test/cgroup.procs >/dev/null; exec "$1"', "launch", exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     global stage
@@ -692,6 +694,12 @@ def scenario(exe, account, profile):
                             require(screen.find("合成验证a") or screen.find("1228i-a") or screen.find("合成测试a") or screen.find("1228r-a") or screen.find("a@qa.maplayer.top"), "unexpected invitation")
                         screen.click("接受已选邀请")
                 stage = "exchange"
+                if os.getenv("COMPAT_PAIR")=="yes":
+                    screen=wait("请升级",100,True)
+                    screen.save("04-upgrade")
+                    print("Visible upgrade prompt",args.role,flush=True)
+                    time.sleep(18)
+                    return
                 outgoing = (("62" if turn else "32") if args.role=="a" else ("74" if turn else "84")) + args.nonce
                 incoming = (("74" if turn else "84") if args.role=="a" else ("62" if turn else "32")) + args.nonce
 
@@ -779,7 +787,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as temp:
             exe = install(args.source, Path(temp), args.sha256)
             scenario(exe, {"email": account["email"], "password": account["pass"]}, profile)
-        stage = "signed-in-only" if os.environ.get("LOGIN_PROBE") == "1" else ("invitation-accepted" if os.getenv("INVITE_ONLY")=="yes" else "verified-reconnect")
+        stage = "signed-in-only" if os.environ.get("LOGIN_PROBE") == "1" else ("invitation-accepted" if os.getenv("INVITE_ONLY")=="yes" else "verified-"+next((k for k in ["COMPAT_PAIR","MEETING_PAIR","FILE_PAIR"] if os.getenv(k)=="yes"),"reconnect"))
     except Exception as exc:
         import traceback
         print("Stopped at", stage, type(exc).__name__, [f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename == __file__], file=sys.stderr)
