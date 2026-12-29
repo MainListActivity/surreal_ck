@@ -44,10 +44,12 @@ try:
                 sh("input","tap",str((x+X)//2),str((y+Y)//2))
                 break
     stage="launch"
+    sh("wm","size","1080x3200")
+    time.sleep(3)
     sh("am","start","-W","-n",pkg+"/com.longbridge.nsh.AppActivity")
     time.sleep(4)
     im=snap("01-start")
-    pts=[(x,y) for y in range(im.height//6,im.height//2,3) for x in range(0,im.width//2,3) if im.getpixel((x,y))[0]>240 and 190<im.getpixel((x,y))[1]<235 and im.getpixel((x,y))[2]<105]
+    pts=[(x,y) for y in range(300,1450,3) for x in range(0,im.width//2,3) if im.getpixel((x,y))[0]>240 and 190<im.getpixel((x,y))[1]<235 and im.getpixel((x,y))[2]<105]
     assert len(pts)>50
     adb("logcat","-c")
     sh("input","tap",*(str(sum(a)//len(a)) for a in zip(*pts)))
@@ -96,8 +98,10 @@ def find(name,labels,seconds):
     while time.monotonic()<deadline:
         im=snap(name)
         for mode,scale in (("6",.65),("11",.65),("6",1),("11",.45)):
+            offset=1650 if name.startswith(("11-offer","12-","14-","15-","16-")) else 0
+            area=im.crop((0,offset,im.width,im.height-235))
             tmp=out.parent/"current.png"
-            im.resize((int(im.width*scale),int(im.height*scale))).save(tmp)
+            area.resize((int(area.width*scale),int(area.height*scale))).save(tmp)
             rows=subprocess.run(["tesseract",str(tmp),"stdout","-l","chi_sim+eng","--psm",mode,"tsv"],capture_output=True,check=True)
             groups={}
             for r in csv.DictReader(io.StringIO(rows.stdout.decode()),delimiter="\t",quoting=csv.QUOTE_NONE):
@@ -110,16 +114,18 @@ def find(name,labels,seconds):
                     start=line.find(label)
                     if start>=0:
                         a,b=chars[start][1],chars[start+len(label)-1][1]
-                        return ((int(a["left"])+int(b["left"])+int(b["width"]))/(2*scale),(int(a["top"])+int(a["height"])/2)/scale)
+                        return ((int(a["left"])+int(b["left"])+int(b["width"]))/(2*scale),offset+(int(a["top"])+int(a["height"])/2)/scale)
         time.sleep(4)
     raise RuntimeError(name)
 nonce=os.environ['ROUND']
 w,h=im.size
 # Select the participant workspace, even if the personal workspace is listed first.
-assert (w,h)==(1080,2400)
+assert (w,h)==(1080,3200)
 workspace=snap("03-workspaces")
 matches=[]
-for y in (875,960):
+ys=[y for y in range(650,1600) if workspace.getpixel((715,y))[0]>240 and workspace.getpixel((715,y))[2]<105]
+assert ys
+for y in (max(ys)-62,max(ys)-147):
     tmp=out.parent/"row.png"
     workspace.crop((65,y-40,655,y+40)).save(tmp)
     label=subprocess.run(["tesseract",str(tmp),"stdout","-l","chi_sim+eng","--psm","7"],capture_output=True,check=True).stdout.decode()
@@ -129,7 +135,7 @@ assert len(matches)==1
 tap(810,matches[0])
 time.sleep(6)
 snap("04-workspace")
-tap(w*.489,h*.206)
+tap(w*.489,494)
 time.sleep(4)
 snap_image=snap("05-connected")
 # The only enabled invite in the two-member workspace is the synthetic A.

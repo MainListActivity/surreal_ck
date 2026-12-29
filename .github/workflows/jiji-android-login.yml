@@ -1,4 +1,4 @@
-name: Android Linux messages and bidirectional file verification
+name: Android tall viewport Linux messages and bidirectional file verification
 on:
   push:
     branches: [qa/jiji-gui-1227]
