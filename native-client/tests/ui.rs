@@ -298,7 +298,9 @@ fn folding_enterprise_settings_keeps_unconfigured_login_offline() -> Result<(), 
 fn meeting_page_is_reachable_and_does_not_claim_a_live_session() -> Result<(), String> {
     let mut app = collaboration(1100.0, 760.0)?;
     app.press("会议")?;
-    app.wait_for("立即开会")?;
+    app.wait_for("在浏览器打开工作区会议")?;
+    assert!(app.press("在浏览器打开工作区会议").is_err());
+    #[cfg(feature = "experimental-enterprise-meeting")]
     app.wait_for("当前没有进行中的会议")?;
     #[cfg(not(feature = "experimental-enterprise-meeting"))]
     app.wait_for("企业会议暂不可用。")?;
