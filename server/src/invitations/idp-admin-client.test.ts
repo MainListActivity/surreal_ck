@@ -122,6 +122,8 @@ describe("G2 HttpIdpAdminClient (provision token)", () => {
     expect(reissuePosts).toHaveLength(2);
     expect(reissuePosts[0]?.body).toEqual({ send_invitation: true });
     expect(reissuePosts[1]?.body).toBeUndefined();
+    await expect(client.reissueActivation("u-1", { sendInvitation: true, requireEmail: true })).rejects.toThrow("Invitation email unavailable");
+    expect(log.filter(r => r.url.endsWith("/reissue-activation"))).toHaveLength(3);
   });
 
   test("带撤销证明的建号与撤销分别限定等待时长", async () => {

@@ -71,6 +71,16 @@ export function createMemberRoutes(
     return c.json({ ok: true });
   });
 
+  routes.post("/api/workspaces/:slug/members/:userId/resend-activation", requireUser(), async (c) => {
+    const result = await memberManager.resendActivation({
+      callerSubject: c.var.user.subject, slug: c.req.param("slug"), userId: c.req.param("userId"),
+    });
+    c.header("Cache-Control", "no-store");
+    if (result.kind === "forbidden" || result.kind === "workspace-not-found") throw workspaceErrorToHttp(result.kind);
+    if (result.kind === "unavailable") throw new HttpError(503, "member-mail-unavailable", "Invitation service unavailable");
+    return c.json({ accepted: true }, 202);
+  });
+
   routes.patch("/api/workspaces/:slug/members/:userId", requireUser(), async (c) => {
     const slug = c.req.param("slug");
     const userId = c.req.param("userId");

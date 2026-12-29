@@ -34,6 +34,9 @@ type HonoMemberRouteClient = {
         members: {
           $post(input: { param: { slug: string }; json: AddMemberInput }): Promise<MemberEndpointResponse>;
           ":userId": {
+            "resend-activation": {
+              $post(input: { param: { slug: string; userId: string } }): Promise<MemberEndpointResponse>;
+            };
             $patch(input: {
               param: { slug: string; userId: string };
               json: { isAdmin: boolean };
@@ -134,6 +137,18 @@ async function normalizeWrite(run: () => Promise<MemberEndpointResponse>): Promi
 function recordIdToPathId(recordId: string): string {
   const prefix = "user:";
   return recordId.startsWith(prefix) ? recordId.slice(prefix.length) : recordId;
+}
+
+export async function resendActivation(slug: string, id: string): Promise<boolean> {
+  try {
+    const client = defaultApi as unknown as HonoMemberRouteClient;
+    const result = await client.api.workspaces[":slug"].members[":userId"]["resend-activation"].$post({
+      param: { slug, userId: recordIdToPathId(id) },
+    });
+    return result.status === 202;
+  } catch {
+    return false;
+  }
 }
 
 export async function addMember(

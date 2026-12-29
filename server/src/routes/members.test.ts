@@ -40,6 +40,7 @@ function stubManager(handlers: {
   return {
     calls,
     manager: {
+      async resendActivation() { return { kind: "accepted" }; },
       async addMember(input) {
         calls.add.push(input);
         return handlers.add?.(input) ?? { kind: "added" };
@@ -61,6 +62,7 @@ function appWith(manager: MemberManager, requireUser = () => useTestUser) {
 }
 
 test.each([
+  { method: "POST", path: "/member-id/resend-activation", body: undefined },
   { method: "POST", path: "", body: { email: "newbie@example.test", isAdmin: true } },
   { method: "PATCH", path: "/member-id", body: { isAdmin: true } },
   { method: "DELETE", path: "/member-id", body: undefined },
@@ -293,4 +295,15 @@ describe("DELETE /api/workspaces/:slug/members/:userId", () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ error: { code: "member-admin-forbidden" } });
   });
+});
+
+test("重发只接受当前成员编号，不返回激活链接，也不触发增删或角色写入", async () => {
+  const { manager, calls } = stubManager({});
+  const path = "/api/workspaces/acme/members/pending/resend-activation";
+  expect((await createApp({ memberManager: manager }).request(path, { method: "POST" })).status).toBe(401);
+  const response = await appWith(manager).request(path, { method: "POST" });
+  expect(response.status).toBe(202);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(await response.json()).toEqual({ accepted: true });
+  expect(calls).toEqual({ add: [], update: [], remove: [] });
 });

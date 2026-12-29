@@ -6,7 +6,7 @@ export const getCurrentWorkspace = () => ({
 export const getCurrentUser = () => null;
 export const getConnectionState = () => "open";
 export const setCurrentWorkspaceName = () => {};
-export const canWriteSharedStructure = () => false;
+export const canWriteSharedStructure = () => location.search === "?admin" && isWorkspaceAdmin();
 export const getToken = () => sessionStorage.getItem("oidc.access_token");
 export const parseUserFromToken = (token: string) => ({
   emailVerified: token === "renewed",

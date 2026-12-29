@@ -81,6 +81,23 @@ for (const lang of ["en", "zh"]) for (const width of [375, 768]) {
           const main = await page.locator(".app-main").boundingBox();
           expect(launcher!.y).toBeGreaterThanOrEqual(main!.y + main!.height);
         }
+        if (screen === "admin" && width === 375) {
+          let requests = 0;
+          await page.route("**/members/pending/resend-activation", route => {
+            expect(route.request().method()).toBe("POST");
+            requests++;
+            return route.fulfill({ status: 202, json: { accepted: true } });
+          });
+          const resend = page.getByRole("button", { name: lang === "zh" ? "重发激活邮件" : "Resend activation" });
+          await expect(resend).toHaveCount(1);
+          for (const size of [360, 390]) {
+            await page.setViewportSize({ width: size, height: 800 });
+            await resend.tap();
+            await expect(page.locator(".action-msg.ok")).toContainText(lang === "zh" ? "最新链接" : "latest link");
+            await layout(page, ".member-list");
+          }
+          expect(requests).toBe(2);
+        }
         if (screen === "billing") {
           for (const size of [360, 390]) {
             await page.setViewportSize({ width: size, height: 800 });
