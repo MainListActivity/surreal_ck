@@ -12,6 +12,7 @@ import {
   type CreditorAnnouncementInput,
   type ManagedCreditorAnnouncement,
 } from "@surreal-ck/shared/creditor-announcements";
+import { materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
 import { paperToday } from "./paper";
 import { ClaimsPortalService } from "./service";
 import { createClaimsPortalRoutes } from "../routes/claims-portal";
@@ -25,6 +26,8 @@ import type { AppBindings } from "../hono-types";
 import type { GetObjectResult } from "./storage";
 import {
   loadReconciliation,
+  advanceClaimProgress,
+  publishClaimDecision,
   reviewClaimDecisionDraft,
   sameRecordActor,
   submitClaimDecisionDraft,
@@ -41,7 +44,7 @@ afterEach(async () => {
   for (const stop of cleanup.splice(0)) stop();
 });
 
-async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
+async function fixture(maxVersion = Number.POSITIVE_INFINITY, runtimeMigrations = false) {
   const { publicKey, privateKey } = await generateKeyPair("ES256");
   const key = await exportJWK(publicKey);
   const jwks = Bun.serve({
@@ -80,9 +83,14 @@ async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
   openClients.push(root);
   await root.connect(url, { authentication: { username: "fixture", password }, namespace, database });
   const scripts = await loadTemplateScripts({ oidcJwksUrl: `${issuer}/jwks` });
-  for (const script of scripts.filter((entry) => entry.version <= maxVersion)) {
-    await root.query(script.sql).collect();
-  }
+  const query = (sql: string, vars?: Record<string, unknown>) => root.query(sql, vars).collect();
+  const apply = async (script: (typeof scripts)[number]) => {
+    await query(runtimeMigrations ? await materializeWorkspaceMigrationSql({query}, script) : script.sql);
+    if (runtimeMigrations && script.version >= 2) {
+      await query("UPSERT schema_version:current CONTENT {version:$version, applied_at:time::now()}", {version:script.version});
+    }
+  };
+  for (const script of scripts.filter((entry) => entry.version <= maxVersion)) await apply(script);
   function sign(access: "admin" | "participant", subject: string = access) {
     return new SignJWT({
       ns: namespace,
@@ -119,7 +127,7 @@ async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
     checkDiskSpace: async () => Number.MAX_SAFE_INTEGER,
   });
   const verify = (token: string) => jwtVerify(token, publicKey, { issuer });
-  return { root, database, login, service, scripts, objects, sign, verify, url, namespace };
+  return { root, database, login, service, scripts, objects, sign, verify, url, namespace, apply };
 }
 
 forkTest("076：公告发布及更正隔离私有数据，申报门户返回置顶公告摘要", async () => {
@@ -1664,3 +1672,40 @@ test("paper receipt day uses the case timezone even across a UTC day boundary", 
   expect(paperToday("America/Phoenix", now)).toBe("2026-12-21");
   expect(() => paperToday("Invalid/Zone", now)).toThrow();
 });
+
+for (const initial of [119, 120]) {
+  forkTest(`120 paper compatibility: ${initial === 119 ? "upgrade with open draft" : "fresh database"} and legacy review`, async () => {
+    const { root, service, scripts, database, login, apply } = await fixture(initial, true);
+    expect(scripts.slice(0,120).map(s=>s.version)).toEqual(Array.from({length:120},(_,i)=>i+1));
+    const version = async () => (await root.query("SELECT VALUE version FROM ONLY schema_version:current").collect())[0];
+    expect(await version()).toBe(initial);
+    await root.query(`
+      CREATE bankruptcy_case:current SET case_name="Compatibility";
+      CREATE creditor_roster:compat SET name="Fixture", identity_code="LEGACY", subject_type="enterprise";
+    `).collect();
+    const rosterId = "creditor_roster:compat";
+    const paper = (body: Record<string,unknown>) => service.paper(database, "admin", "Fixture", {rosterId, ...body});
+    const admin = await login("admin");
+    const conn = {
+      query: async <T>(sql:string, vars?:Record<string,unknown>) => (await admin.query<[T[]]>(sql,vars).collect())[0],
+    } as SurrealConn;
+    await paper({action:"begin", zone:"Asia/Shanghai", received:"2024-02-01", source:"mail",
+      identity:"LEGACY",creditor:"Fixture",items:[{title:"Invoice",nature:"ordinary",principal:33}]});
+    const before = await paper({action:"read"});
+    if (!("draft" in before) || !before.draft) throw new Error("Missing legacy draft");
+    const id = before.draft.id;
+    if (initial === 119) await apply(scripts[119]!);
+    expect(await version()).toBe(120);
+    const file = await service.uploadBytes({workspaceDb:database,rosterId,paper:{actor:"admin",submission:id},
+      attachmentType:"other",fileName:"original.txt",contentType:"text/plain",bytes:new TextEncoder().encode("scan"),byteSize:4});
+    expect(await paper({action:"submit",id,files:[file.id]})).toMatchObject({receipt:expect.any(String)});
+    for (const stage of ["accepted","under_review"] as const) {
+      await advanceClaimProgress(conn,{submissionId:id,stage,actor:"admin"});
+    }
+    await publishClaimDecision(conn,id,{confirmedPrincipal:33,confirmedInterest:0,confirmedPenalty:0,unconfirmedAmount:0,reason:"Confirmed"});
+    const result = await service.getSubmission({workspaceDb:database,rosterId});
+    expect(result.progress.stage).toBe("decision_published");
+    expect(result.decisions).toMatchObject([{version:1,confirmedPrincipal:33}]);
+    expect(result.attachments[0]?.id).toBe(file.id);
+  },30000);
+}
