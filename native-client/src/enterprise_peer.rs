@@ -519,6 +519,13 @@ impl EnterprisePeer {
     pub(crate) fn take_media_events(&mut self) -> Option<async_channel::Receiver<Notice>> {
         self.media_events.take()
     }
+    pub(crate) async fn invitation_id(&self) -> Option<String> {
+        self.signaling
+            .lock()
+            .await
+            .invitation_id()
+            .map(str::to_owned)
+    }
     pub fn lease_observer(&self) -> LeaseObserver {
         self.lease.clone()
     }
