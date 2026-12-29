@@ -1130,6 +1130,7 @@ pub fn Collaboration() -> impl IntoElement {
                         .child(
                             scroll()
                                 .test_id("conversation-scroll")
+                                .keyboard_taps(KeyboardTaps::Handled)
                                 .flex_1()
                                 .style_when(
                                     move || !page.get().uses_content_scroll(),
@@ -1187,6 +1188,7 @@ pub fn Collaboration() -> impl IntoElement {
                                 .child(
                                     scroll()
                                         .test_id("team-chat-scroll")
+                                        .keyboard_taps(KeyboardTaps::Handled)
                                         .flex_1()
                                         .min_h(px(0.))
                                         .style_when(
