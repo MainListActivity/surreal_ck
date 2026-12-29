@@ -106,6 +106,7 @@ export const shellZh = {
   dashboard: "仪表盘",
   office: "办公室",
   meetings: "会议",
+  contacts: "通讯录",
   documents: "我的文档",
   content: "内容库",
   templates: "模板库",

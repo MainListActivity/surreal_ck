@@ -233,3 +233,9 @@ describe("workspacePath", () => {
     });
   });
 });
+
+
+test("contacts stays inside the authenticated workspace route", () => {
+  expect(parseRoute(workspacePath("my space", "contacts"))).toEqual({ kind: "workspace", slug: "my space", page: "contacts" });
+  expect(isPublicRoute(parseRoute("/w/example/contacts"))).toBe(false);
+});

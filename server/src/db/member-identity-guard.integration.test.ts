@@ -201,3 +201,22 @@ describe("061 member identity defensive regression", () => {
     await expect(jwtSession(f, {sub:"owner-sub",ac:"admin"})).rejects.toThrow();
   }, 30000);
 });
+
+
+// Read-only directory positive control on two normally authenticated roles.
+// This is the exact existing loadMembers query used by workspace UI.
+test("workspace contacts reads existing active human members for admin and ordinary member", async () => {
+  const f = await setupFixture();
+  const member = await jwtSession(f, { sub: "directory-member", ac: "participant" });
+  const admin = await jwtSession(f, { sub: "owner-sub", ac: "admin" });
+  const sql = "SELECT id, display_name, email, is_admin, subject FROM user WHERE kind = 'human' AND disabled_at = NONE";
+  type DirectoryRow = { email: string; is_admin: boolean; subject?: string };
+  for (const session of [admin, member]) {
+    const [rows] = await session.query<[DirectoryRow[]]>(sql);
+    expect(rows.map(row => ({ email: row.email, is_admin: row.is_admin, subject: row.subject }))
+      .sort((a, b) => a.email.localeCompare(b.email))).toEqual([
+      { email: "directory-member@example.test", is_admin: false, subject: "directory-member" },
+      { email: "owner@example.test", is_admin: true, subject: "owner-sub" },
+    ]);
+  }
+}, 30000);

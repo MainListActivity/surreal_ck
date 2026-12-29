@@ -5,7 +5,7 @@
   import QuotaNotificationMenu from "./quota/QuotaNotificationMenu.svelte";
   import WorkspaceLanguagePicker from "./WorkspaceLanguagePicker.svelte";
   import WorkspaceSwitcherPanel from "./WorkspaceSwitcherPanel.svelte";
-  import { Plus, House, Coins, Folder, Tag, Settings, Hash, Trash2, Search, BookOpen, Pin, Building2, Video, Scale } from "@lucide/svelte";
+  import { Plus, House, Coins, Folder, Tag, Settings, Hash, Trash2, Search, BookOpen, Pin, Building2, Video, Scale, Users } from "@lucide/svelte";
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
   import { currentUserDisplayName } from "../lib/display-name";
   import { localeTag } from "../lib/i18n/locale";
@@ -146,6 +146,9 @@
       </button>
       <button class:active={page === "templates"} onclick={() => go("templates")}>
         <Tag size={16} />{copy.templates}
+      </button>
+      <button class:active={page === "contacts"} onclick={() => go("contacts")}>
+        <Users size={16} />{copy.contacts}
       </button>
     </nav>
 

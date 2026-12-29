@@ -3979,3 +3979,152 @@ for (const language of ["zh", "en"] as const) {
     });
   });
 }
+
+
+// The actual workspace shell and production directory component run in
+// Chromium. Only existing isolated OIDC/API and SDK peer fixtures are used.
+const directoryText = {
+  zh: { title: "通讯录", nav: "导航", search: "搜索团队成员", refresh: "刷新通讯录", retry: "重试", empty: "暂无成员",
+    noMatches: "没有匹配的成员", failed: "未能读取通讯录，请重试。", previous: "显示上次读取的通讯录，可能不是最新。",
+    profile: "成员资料", pending: "待激活", admin: "管理员", member: "普通成员", close: "关闭" },
+  en: { title: "Contacts", nav: "Navigation", search: "Search team members", refresh: "Refresh contacts", retry: "Retry", empty: "No members yet",
+    noMatches: "No matching members", failed: "Could not load contacts. Try again.", previous: "Showing the last loaded contacts. They may be out of date.",
+    profile: "Member details", pending: "Awaiting activation", admin: "Administrator", member: "Member", close: "Close" },
+} as const;
+const directoryQuery = /^\s*SELECT id, display_name, email, is_admin, subject FROM user WHERE kind = 'human' AND disabled_at = NONE\s*$/iu;
+const directoryRows = [
+  { id: new RecordId("user", "directory-first"), display_name: "Example contact", email: "first@example.invalid", is_admin: true, subject: "example-first" },
+  { id: new RecordId("user", "directory-second"), display_name: "Example contact", email: "second@example.invalid", is_admin: false },
+  { id: new RecordId("user", "directory-fallback"), email: "unnamed@example.invalid", is_admin: false, subject: "example-third" },
+];
+
+async function openWorkspaceContacts(page: Page, language: "zh" | "en") {
+  const copy = directoryText[language];
+  const entry = page.locator(".sidebar-nav").getByRole("button", { name: copy.title, exact: true });
+  if (!await entry.isVisible()) await page.locator(".mobile-bar").getByRole("button", { name: copy.nav, exact: true }).click();
+  await entry.click();
+  await expect(page.locator(".contacts-page")).toBeVisible();
+  return page.locator(".contacts-page");
+}
+
+for (const language of ["zh", "en"] as const) {
+  for (const role of ["participant", "admin"] as const) {
+    test(`workspace contacts use the ordinary member read (${language}, ${role})`, async ({ page, context, baseURL }, info) => {
+      const copy = directoryText[language];
+      const origin = baseURL!;
+      await page.setViewportSize({ width: role === "participant" ? 360 : 1400, height: 800 });
+      await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+      await prepareSessionTab(page, origin, { ...alpha, role }, "directory-reader");
+      let mode: "failed" | "positive" | "empty" = "failed";
+      const counts = { failed: 0, positive: 0, empty: 0 };
+      await prepareLoginTimingSocket(context, false, {
+        businessRead(statement) {
+          if (/^\s*SELECT is_admin, disabled_at FROM user WHERE id = fn::current_user\(\) AND kind = 'human' LIMIT 1\s*$/iu.test(statement)) {
+            return { rows: [{ is_admin: role === "admin", disabled_at: null }] };
+          }
+          if (!directoryQuery.test(statement)) return undefined;
+          counts[mode]++;
+          if (mode === "failed") return { reject: true };
+          return { rows: mode === "empty" ? [] : directoryRows };
+        },
+      });
+      await page.route(origin + "/api/health", route => route.fulfill({ json: { status: "ok", surrealdb: "up" } }));
+      await page.route(origin + "/api/workspaces/" + alpha.slug + "/pro-trial/reminder", route => route.fulfill({ body: "null", contentType: "application/json" }));
+      await enterSessionTab(page);
+      const directory = await openWorkspaceContacts(page, language);
+      await expect(page).toHaveURL(origin + "/w/" + alpha.slug + "/contacts");
+      await expect(directory.getByRole("alert")).toContainText(copy.failed);
+      await expect(directory.getByText(copy.empty, { exact: true })).toHaveCount(0);
+      expect(counts.failed).toBeGreaterThan(0);
+      mode = "positive";
+      await directory.getByRole("button", { name: copy.retry, exact: true }).click();
+      await expect(directory.locator(".entry")).toHaveCount(3);
+      expect(counts.positive).toBeGreaterThan(0);
+      await expect(directory.getByRole("alert")).toHaveCount(0);
+      await snapshotPageReadObservation(page, info, `contacts-${role}`, language);
+      const search = directory.getByRole("searchbox", { name: copy.search });
+      await search.fill("EXAMPLE CONTACT");
+      await expect(directory.locator(".entry")).toHaveCount(2);
+      await search.fill("SECOND@EXAMPLE.INVALID");
+      await expect(directory.locator(".entry")).toHaveCount(1);
+      await directory.locator(".entry").click();
+      const profile = page.getByRole("dialog", { name: copy.profile });
+      await expect(profile).toBeVisible();
+      await expect(profile.getByRole("heading", { name: "Example contact", exact: true })).toBeVisible();
+      await expect(profile.getByText("second@example.invalid", { exact: true })).toBeVisible();
+      await expect(profile.getByText(copy.member + " · " + copy.pending, { exact: true })).toBeVisible();
+      await expect(profile.getByText("first@example.invalid", { exact: true })).toHaveCount(0);
+      await snapshotPageReadObservation(page, info, `contacts-profile-${role}`, language);
+      await profile.getByRole("button", { name: copy.close, exact: true }).last().click();
+      await expect(profile).toHaveCount(0);
+      await search.fill("not in the directory");
+      await expect(directory.getByText(copy.noMatches, { exact: true })).toBeVisible();
+      await search.fill("");
+      const refresh = directory.getByRole("button", { name: copy.refresh, exact: true });
+      mode = "failed";
+      await refresh.click();
+      await expect(directory.getByRole("alert")).toContainText(copy.failed);
+      await expect(directory.getByText(copy.previous, { exact: true })).toBeVisible();
+      await expect(directory.locator(".entry")).toHaveCount(3);
+      await expect(directory.getByText(copy.empty, { exact: true })).toHaveCount(0);
+      await snapshotPageReadObservation(page, info, `contacts-previous-${role}`, language);
+      mode = "empty";
+      await refresh.click();
+      await expect(directory.getByText(copy.empty, { exact: true })).toBeVisible();
+      await expect(directory.locator(".entry")).toHaveCount(0);
+      await expect(directory.getByRole("alert")).toHaveCount(0);
+      await expect(directory.getByText(copy.previous, { exact: true })).toHaveCount(0);
+      expect(counts.empty).toBeGreaterThan(0);
+      const fits = await directory.evaluate(node => node.scrollWidth <= node.clientWidth);
+      expect(fits).toBe(true);
+      console.log("CONTACTS_DIRECTORY_WITNESS " + JSON.stringify({ language, role, counts, profile: true, responsive: fits }));
+    });
+  }
+}
+
+test("workspace directory does not carry a previous workspace's members or search", async ({ page, context, baseURL }) => {
+  const origin = baseURL!;
+  await context.addCookies([{ name: "mp_lang", value: "en", url: origin }]);
+  const identity = await prepareCallback(page, origin, true, "directory-scope@example.invalid");
+  let target = alpha;
+  let selections = 0;
+  await page.route(origin + "/api/session/startup-workspace", route => route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }));
+  await page.route(origin + "/api/session/workspaces", route => route.fulfill({ json: { workspaces: [alpha, beta], canCreate: false } }));
+  await page.route(origin + "/api/session/workspace-selection-receipts/v1/status", route => route.fulfill({ status: 404 }));
+  await page.route(origin + "/api/session/switch-workspace", route => {
+    expect(route.request().postDataJSON()).toEqual({ workspaceSlug: beta.slug });
+    selections++;
+    target = beta;
+    const claims = JSON.parse(Buffer.from(identity.accessToken.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
+    return route.fulfill({ json: { ok: true, accessToken: jwt({ ...claims, ns: "main", db: beta.dbName, ac: beta.role, RL: ["Editor"] }), expiresIn: 3600 } });
+  });
+  await page.route(origin + "/api/session/workspace-membership", route => route.fulfill({ json: { state: target.role } }));
+  await page.route(origin + "/api/health", route => route.fulfill({ json: { status: "ok", surrealdb: "up" } }));
+  let alphaReads = 0;
+  let betaReads = 0;
+  await prepareLoginTimingSocket(context, false, {
+    businessRead(statement) {
+      if (/^\s*SELECT is_admin, disabled_at FROM user WHERE id = fn::current_user\(\) AND kind = 'human' LIMIT 1\s*$/iu.test(statement)) {
+        return { rows: [{ is_admin: target.role === "admin", disabled_at: null }] };
+      }
+      if (!directoryQuery.test(statement)) return undefined;
+      if (target.slug === alpha.slug) { alphaReads++; return { rows: [directoryRows[0]] }; }
+      betaReads++;
+      return { rows: [{ ...directoryRows[1], display_name: "Beta member" }] };
+    },
+  });
+  await enterSessionTab(page);
+  const directory = await openWorkspaceContacts(page, "en");
+  await expect(directory.getByText("Example contact", { exact: true })).toBeVisible();
+  await directory.getByRole("searchbox").fill("Example contact");
+  await page.locator("button.workspace-name").click();
+  await page.locator(`[data-workspace-choice="${beta.slug}"]`).click();
+  await expect(page.locator("button.workspace-name")).toHaveText(beta.name);
+  const betaDirectory = await openWorkspaceContacts(page, "en");
+  await expect(betaDirectory.getByText("Beta member", { exact: true })).toBeVisible();
+  await expect(betaDirectory.getByText("Example contact", { exact: true })).toHaveCount(0);
+  await expect(betaDirectory.getByRole("searchbox")).toHaveValue("");
+  expect(alphaReads).toBeGreaterThan(0);
+  expect(betaReads).toBeGreaterThan(0);
+  expect(selections).toBe(1);
+});

@@ -107,6 +107,7 @@ export const shellEn = {
   dashboard: "Dashboard",
   office: "Office",
   meetings: "Meetings",
+  contacts: "Contacts",
   documents: "My documents",
   content: "Content library",
   templates: "Template library",

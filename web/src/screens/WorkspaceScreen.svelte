@@ -15,7 +15,7 @@
   } from "../lib/permissions.svelte";
   import type { WorkspacePage } from "../lib/route";
   import { Lock, Menu, Activity, X } from "@lucide/svelte";
-  import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
+  import { getCurrentWorkspace, getCurrentUser } from "../lib/workspace-store.svelte";
   import { pinWorkbook, readPinnedWorkbooks } from "../lib/workbook-home";
   import type { WorkbookRow } from "../lib/workbooks";
   import type { RiskNotification } from "../lib/risk-notifications";
@@ -197,6 +197,16 @@
           <MeetingScreen />
         {/snippet}
       </LazyScreen>
+    {:else if page === "contacts"}
+      {#if currentWorkspace?.slug === slug && dbName && getCurrentUser()?.subject}
+        {#key JSON.stringify([dbName, getCurrentUser()?.subject])}
+          <LazyScreen load={() => import("../features/collaboration/ContactsScreen.svelte")}>
+            {#snippet children(ContactsScreen)}
+              <ContactsScreen />
+            {/snippet}
+          </LazyScreen>
+        {/key}
+      {/if}
     {:else if page === "case"}
       <LazyScreen load={() => import("../features/case/CaseWorkbenchScreen.svelte")}>
         {#snippet children(CaseWorkbenchScreen)}

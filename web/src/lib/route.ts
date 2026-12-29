@@ -29,6 +29,7 @@ export type WorkspacePage =
   | "dashboard"
   | "office"
   | "meeting"
+  | "contacts"
   | "case"
   | "admin"
   | "admin-console"
@@ -80,6 +81,7 @@ const WORKSPACE_PAGES: readonly WorkspacePage[] = [
   "dashboard",
   "office",
   "meeting",
+  "contacts",
   "case",
   "admin",
   "admin-console",

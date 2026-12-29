@@ -9,6 +9,7 @@ const WORKSPACE_PAGE_TITLE_KEYS = {
   dashboard: "dashboard",
   office: "office",
   meeting: "meetings",
+  contacts: "contacts",
   case: "cases",
   admin: "workspaceSettings",
   "admin-console": "sqlConsole",
