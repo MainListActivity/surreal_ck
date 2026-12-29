@@ -26,7 +26,7 @@ jobs:
     if: ${{ !cancelled() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
     runs-on: ubuntu-24.04
     environment: jiji-gui-1227
-    timeout-minutes: 45
+    timeout-minutes: 95
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -44,6 +44,20 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr-chi-sim tesseract-ocr-eng
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Coordinate both peers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..6}; do
+            peers=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|.steps[]|select(.name=="Coordinate both peers" and .started_at!=null and .status=="in_progress")|.started_at|fromdateiso8601]')
+            if [[ "$(jq length <<< "$peers")" == 2 ]]; then
+              start=$(jq max <<< "$peers")
+              sleep "$((start+650-$(date +%s)))"
+              exit 0
+            fi
+            sleep 600
+          done
+          exit 1
       - name: Run paired synthetic desktops
         env:
           ROUND: ${{ needs.round.outputs.nonce }}
@@ -70,7 +84,7 @@ jobs:
     environment: jiji-gui-1227
     if: github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 95
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -104,6 +118,20 @@ jobs:
           else:
               raise SystemExit("No matching Google DAL statement")
           PYDAL
+      - name: Coordinate both peers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..6}; do
+            peers=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|.steps[]|select(.name=="Coordinate both peers" and .started_at!=null and .status=="in_progress")|.started_at|fromdateiso8601]')
+            if [[ "$(jq length <<< "$peers")" == 2 ]]; then
+              start=$(jq max <<< "$peers")
+              sleep "$((start+650-$(date +%s)))"
+              exit 0
+            fi
+            sleep 600
+          done
+          exit 1
       - name: Verify signed app and callback without approving domains manually
         env:
           ROUND: ${{ needs.round.outputs.nonce }}
