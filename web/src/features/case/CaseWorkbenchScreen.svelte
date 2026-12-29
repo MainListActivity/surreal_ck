@@ -9,6 +9,8 @@
   import ClaimsImportDialog from "../../components/ClaimsImportDialog.svelte";
   import ClaimsInterestDialog from "../../components/ClaimsInterestDialog.svelte";
   import ClaimsReconcileDialog from "../../components/ClaimsReconcileDialog.svelte";
+  import PaperAssignments from "../../components/PaperAssignments.svelte";
+  import { claimsTokensCatalog } from "../../lib/i18n/claims-tokens";
   import ClaimsTokenDialog from "../../components/ClaimsTokenDialog.svelte";
   import DistributionExecutionPanel from "../../components/DistributionExecutionPanel.svelte";
   import EstateAssetsPanel from "../../components/EstateAssetsPanel.svelte";
@@ -25,7 +27,7 @@
   } from "../../lib/case-workflow";
   import { readCaseLocationParams, resolveCaseWriteGate } from "../../lib/case-workbench-gate";
   import { createCreditorAnnouncementsApi } from "../../lib/creditor-announcements-api";
-  import { canWriteSharedStructure as canWriteSharedStructureFn } from "../../lib/permissions.svelte";
+  import { canWriteEntityData, canWriteSharedStructure as canWriteSharedStructureFn } from "../../lib/permissions.svelte";
   import { isReorgApproval, isReorgProcedure } from "../../lib/reorg-execution";
   import { workspacePath } from "../../lib/route";
   import { getSurreal } from "../../lib/surreal";
@@ -415,7 +417,7 @@
             {#if caseRecord}
               <div class="view-tabs" role="tablist" aria-label="{caseCopy.announceTabs}">
                 <button type="button" role="tab" aria-selected={!showTokens && !showObservers} onclick={() => go("announce")}>{caseCopy.acceptanceNotice}</button>
-                <button type="button" role="tab" aria-selected={showTokens} onclick={() => go("announce", "tokens")}>{caseCopy.filingLinks}</button>
+                <button type="button" role="tab" aria-selected={showTokens} onclick={() => go("announce", "tokens")}>{isAdmin ? caseCopy.filingLinks : $claimsTokensCatalog.messages.tasks}</button>
                 {#if isAdmin && canWrite}
                   <button type="button" role="tab" aria-selected={showObservers} onclick={() => go("announce", "observers")}>{$observerCatalog.messages.management}</button>
                 {/if}
@@ -426,6 +428,8 @@
             {:else if showTokens}
               {#if writeGate === "ready"}
                 <ClaimsTokenDialog layout="page" onupdated={() => reloadTick++} />
+              {:else if workspace.role==="participant" && canWriteEntityData()}
+                <PaperAssignments slug={workspace.slug} />
               {:else}
                 {@render writeBlocked(caseCopy.issueLinksAdmin)}
               {/if}

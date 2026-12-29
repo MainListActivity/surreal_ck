@@ -1290,8 +1290,8 @@ export class ClaimsPortalService {
     return existing;
   }
 
-  async paper(workspaceDb: string, actor: string, name: string, body: Record<string, unknown>) {
-    return this.withPinnedSession(workspaceDb, db => paperIntake(db, actor, name, body, this.now()));
+  async paper(workspaceDb: string, actor: string, name: string, body: Record<string, unknown>, task?: string) {
+    return this.withPinnedSession(workspaceDb, db => paperIntake(db, actor, name, body, this.now(), task));
   }
 
   private async writeSubmission(

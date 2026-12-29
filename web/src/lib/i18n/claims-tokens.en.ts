@@ -1,6 +1,19 @@
 import type { ClaimsTokensMessages } from "./claims-tokens.zh";
 
 export const claimsTokensEn = {
+  tasks: "Assigned paper filings",
+  taskRefresh: "Refresh assignments",
+  taskError: "Refresh assignments and check for existing filings or assignments.",
+  taskSaved: "Assignments updated",
+  taskMember: "Assigned member",
+  chooseMember: "Select a member",
+  taskScope: "Limit this member to initial entry for assigned creditors. Withdrawal will not restore case-wide access.",
+  noMembers: "No members have signed in yet.",
+  intakeOnly: "Enter first filings only for the creditors below. An administrator will review each submission.",
+  withdrawTask: "Withdraw assignment",
+  noTasks: "No open assignments",
+  taskEnded: "This assignment has changed. Refresh the list.",
+  assignCount: (n:number) => "Assign selected creditors ("+n+"/500)",
   enteredBy: "Entered by",
   reviewedBy: "Reviewed by",
   exceptionBy: "Exception confirmed by",

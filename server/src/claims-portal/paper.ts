@@ -27,7 +27,7 @@ async function query(db: ClaimsQueryable, sql: string, vars: Row): Promise<Row[]
   return result[0];
 }
 
-export async function paperIntake(db: ClaimsQueryable, actor: string, name: string, body: Row, now: number) {
+export async function paperIntake(db: ClaimsQueryable, actor: string, name: string, body: Row, now: number, task?: string) {
   const roster = rosterRef(body.rosterId);
   const [info] = await query(db, `SELECT case_name, paper_zone, filing_deadline, acceptance_date,
     fn::paper_intake_ready() AS ready FROM bankruptcy_case:current`, {});
@@ -87,10 +87,10 @@ export async function paperIntake(db: ClaimsQueryable, actor: string, name: stri
         OR $roster.transfer_identity_pending=true OR $roster.employee_claim_id!=NONE
         OR $roster.identity_code!=$identity OR $roster.name!=$creditor { THROW "paper-conflict"; };
       CREATE claim_submission SET roster_id=$roster, identity_code=$identity, status="draft",
-        paper_actor=$actor, paper_name=$name, paper_received=$received, paper_source=$source,
+        ${task ? "paper_task=$task," : ""} paper_actor=$actor, paper_name=$name, paper_received=$received, paper_source=$source,
         paper_zone=$zone, paper_review=$review, principal=$principal, fixed_interest=$interest,
         penalty=$penalty, claim_items=$items, statement=$statement;
-      COMMIT TRANSACTION; /* redact */`, { actor, name, roster, zone, received, source: source.trim(), review,
+      COMMIT TRANSACTION; /* redact */`, { actor, name, roster, zone, received, ...(task ? {task:new StringRecordId(task)} : {}), source: source.trim(), review,
         identity: body.identity, creditor: body.creditor, principal: toSurrealNone(draft.principal),
         interest: toSurrealNone(draft.fixed_interest), penalty: toSurrealNone(draft.penalty),
         items: draft.claim_items, statement: toSurrealNone(draft.statement) });
