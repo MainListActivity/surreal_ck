@@ -3858,34 +3858,28 @@ for (const language of ["zh", "en"] as const) {
 }
 
 
-// Secondary read diagnostics need the existing, private normal full-app
+// Secondary read regressions need the existing, private normal full-app
 // session/SDK fixture above. Append only; do not copy or alter auth helpers.
-async function observeSecondaryRead(page: Page, info: TestInfo, scenario: string, language: "zh" | "en",
-  run: () => Promise<{ reproduced: boolean; detail: Record<string, unknown> }>) {
-  try {
-    const { reproduced, detail } = await run();
-    const observation = { scenario, language, result: reproduced ? "REPRODUCED" : "NOT_REPRODUCED", ...detail };
-    console.log("SECONDARY_READ_WITNESS " + JSON.stringify(observation));
-    await info.attach(scenario + "-" + language, { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
-  } catch (cause) {
-    const observation = { scenario, language, result: "INVALID", reason: ordinaryObservationError(cause) };
-    console.log("SECONDARY_READ_WITNESS " + JSON.stringify(observation));
-    await info.attach(scenario + "-" + language, { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
-  }
+async function verifySecondaryRead(info: TestInfo, scenario: string, language: "zh" | "en",
+  run: () => Promise<Record<string, unknown>>) {
+  const detail = await run();
+  const observation = { scenario, language, result: "PASS", ...detail };
+  console.log("SECONDARY_READ_REGRESSION " + JSON.stringify(observation));
+  await info.attach(scenario + "-" + language, { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
 }
 
 for (const language of ["zh", "en"] as const) {
   const copy = language === "zh" ? {
-    notFound: "无法定位当前用户", notesError: "无法读取会议记录，请稍后重试。", notesEmpty: "还没有会议记录。在私有大会或债权人会议中由主持人开启实时转写即可开始记录。",
+    notFound: "无法定位当前用户", readFailed: "暂时无法读取账户资料", notesPrior: "以下为上次读取的会议记录，可能不是最新。", notesError: "无法读取会议记录，请稍后重试。", notesEmpty: "还没有会议记录。在私有大会或债权人会议中由主持人开启实时转写即可开始记录。",
     refresh: "刷新", retry: /^(?:刷新|重试)$/u,
   } : {
-    notFound: "Can’t find your account", notesError: "Could not load meeting records. Try again later.", notesEmpty: "No meeting records yet. The host can start a record by enabling live transcription in a private meeting or creditors’ meeting.",
+    notFound: "Can’t find your account", readFailed: "Could not load your account details", notesPrior: "Showing the last loaded meeting records; they may not be up to date.", notesError: "Could not load meeting records. Try again later.", notesEmpty: "No meeting records yet. The host can start a record by enabling live transcription in a private meeting or creditors’ meeting.",
     refresh: "Refresh", retry: /^(?:Refresh|Retry)$/u,
   };
 
   test(`ordinary profile read failure (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
     await page.setViewportSize({ width: 360, height: 800 });
-    await observeSecondaryRead(page, info, "profile-read", language, async () => {
+    await verifySecondaryRead(info, "profile-read", language, async () => {
       const origin = baseURL!;
       let mode: "failed" | "positive" | "empty" = "failed";
       const counts = { failed: 0, positive: 0, empty: 0 };
@@ -3906,13 +3900,16 @@ for (const language of ["zh", "en"] as const) {
       const missing = profile.locator(".empty-state");
       await expect(profile).toBeVisible();
       await expect.poll(() => counts.failed).toBeGreaterThan(0);
-      await expect(missing.getByText(copy.notFound, { exact: true })).toBeVisible();
+      await expect(missing.getByText(copy.readFailed, { exact: true })).toBeVisible();
+      await expect(missing.getByText(copy.notFound, { exact: true })).toHaveCount(0);
       const failedText = await missing.innerText();
-      const retryAvailable = await missing.getByRole("button", { name: copy.retry }).count() > 0;
+      const retry = missing.getByRole("button", { name: copy.retry });
+      await expect(retry).toBeVisible();
+      await expect(retry).toBeEnabled();
       await snapshotPageReadObservation(page, info, "secondary-profile-failed", language);
 
       mode = "positive";
-      await page.reload();
+      await retry.click();
       await expect(profile.locator("input[type=text]")).toHaveValue("Example profile");
       await expect(profile.getByText("profile-read@example.test", { exact: true })).toBeVisible();
       await expect(missing).toHaveCount(0);
@@ -3922,14 +3919,15 @@ for (const language of ["zh", "en"] as const) {
       await expect(missing.getByText(copy.notFound, { exact: true })).toBeVisible();
       expect(counts.empty).toBeGreaterThan(0);
       const confirmedMissingText = await missing.innerText();
-      return { reproduced: failedText === confirmedMissingText && !retryAvailable, detail: { failedText, confirmedMissingText,
-        retryAvailable, counts, populated: "Example profile" } };
+      expect(failedText).not.toBe(confirmedMissingText);
+      await expect(missing.getByText(copy.readFailed, { exact: true })).toHaveCount(0);
+      return { failedText, confirmedMissingText, counts, recovered: "Example profile" };
     });
   });
 
   test(`ordinary meeting records read failure (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
     await page.setViewportSize({ width: 360, height: 800 });
-    await observeSecondaryRead(page, info, "meeting-records", language, async () => {
+    await verifySecondaryRead(info, "meeting-records", language, async () => {
       const origin = baseURL!;
       let mode: "failed" | "positive" | "empty" = "failed";
       const counts = { failed: 0, positive: 0, empty: 0 };
@@ -3952,10 +3950,10 @@ for (const language of ["zh", "en"] as const) {
       await expect(notes).toBeVisible();
       await expect.poll(() => counts.failed).toBeGreaterThan(0);
       await expect(notes.getByRole("alert")).toHaveText(copy.notesError);
-      const falseEmpty = await notes.getByText(copy.notesEmpty, { exact: true }).isVisible();
-      const retryAvailable = await refresh.isVisible() && await refresh.isEnabled();
+      await expect(notes.getByText(copy.notesEmpty, { exact: true })).toHaveCount(0);
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toBeEnabled();
       await snapshotPageReadObservation(page, info, "secondary-meeting-notes-failed", language);
-      expect(retryAvailable).toBe(true);
 
       mode = "positive";
       await refresh.click();
@@ -3966,7 +3964,8 @@ for (const language of ["zh", "en"] as const) {
       await refresh.click();
       await expect(notes.getByRole("alert")).toHaveText(copy.notesError);
       await expect(notes.getByText("Example meeting record", { exact: true })).toBeVisible();
-      const previousDataVisible = await notes.getByText("Example meeting record", { exact: true }).isVisible();
+      await expect(notes.getByText(copy.notesPrior, { exact: true })).toBeVisible();
+      await expect(notes.getByText(copy.notesEmpty, { exact: true })).toHaveCount(0);
       await snapshotPageReadObservation(page, info, "secondary-meeting-notes-prior-failure", language);
       mode = "empty";
       await refresh.click();
@@ -3974,8 +3973,9 @@ for (const language of ["zh", "en"] as const) {
       await expect(notes.getByText("Example meeting record", { exact: true })).toHaveCount(0);
       await expect(notes.getByRole("alert")).toHaveCount(0);
       expect(counts.empty).toBeGreaterThan(0);
-      return { reproduced: falseEmpty, detail: { pageText: copy.notesError, falseEmpty, retryAvailable, previousDataVisible,
-        populated: "Example meeting record", confirmedEmpty: copy.notesEmpty, counts } };
+      await expect(notes.getByText(copy.notesPrior, { exact: true })).toHaveCount(0);
+      return { pageText: copy.notesError, previousData: copy.notesPrior,
+        recovered: "Example meeting record", confirmedEmpty: copy.notesEmpty, counts };
     });
   });
 }

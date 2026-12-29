@@ -1,5 +1,6 @@
 <script lang="ts">
   import { AlertCircle } from "@lucide/svelte";
+  import { onDestroy, untrack } from "svelte";
   import ExitIntake from "../components/ExitIntake.svelte";
   import AccountActions from "../components/AccountActions.svelte";
   import Avatar from "../components/Avatar.svelte";
@@ -21,7 +22,13 @@
 
   let profile = $state<CurrentUserProfile | null>(null);
   let loading = $state(true);
-  let loadFailed = $state(false);
+  let loadIssue = $state<"missing" | "unavailable" | null>(null);
+  // Display-only last successful read. Never used for the current permission
+  // or the existing account/workspace action gates.
+  let lastProfile = $state<CurrentUserProfile | null>(null);
+  let lastProfileScope = $state("");
+  let loadRevision = 0;
+  const readScope = $derived(JSON.stringify([getCurrentWorkspace()?.dbName, currentUser?.subject]));
   let nameDraft = $state("");
   let saving = $state(false);
   let saveError = $state<SettingsIssue | null>(null);
@@ -37,27 +44,40 @@
   const dirty = $derived(profile !== null && nameDraft.trim() !== editableDisplayName(profile.displayName));
 
   $effect(() => {
+    const scope = readScope;
     if (connectionState !== "open") return;
-    void load();
+    untrack(() => void load(scope));
   });
+  onDestroy(() => { loadRevision++; });
 
-  async function load() {
+  async function load(scope = readScope) {
+    const revision = ++loadRevision;
+    const current = () => revision === loadRevision && scope === readScope && connectionState === "open";
+    if (lastProfileScope !== scope) {
+      lastProfile = null;
+      profile = null;
+    }
     loading = true;
-    loadFailed = false;
+    loadIssue = null;
     try {
       const next = await loadCurrentUser(getSurreal());
+      if (!current()) return;
       if (!next) {
-        loadFailed = true;
+        loadIssue = "missing";
         profile = null;
+        lastProfile = null;
         return;
       }
       profile = next;
+      lastProfile = next;
+      lastProfileScope = scope;
       nameDraft = editableDisplayName(next.displayName);
     } catch {
-      loadFailed = true;
+      if (!current()) return;
+      loadIssue = "unavailable";
       profile = null;
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
 
@@ -89,7 +109,7 @@
 
 <section class="profile" lang={localeTag(language)}>
   <header class="profile-head">
-    {#if profile && !loading && !loadFailed}
+    {#if profile && !loading && !loadIssue}
       <div class="identity">
         <Avatar name={avatarName} size={64} />
         <div class="head-meta">
@@ -101,12 +121,28 @@
     <AccountActions />
   </header>
 
-  {#if loadFailed}
+  {#if loadIssue === "missing"}
     <EmptyState
       icon={AlertCircle}
       title={copy.profile.notFoundTitle}
       desc={copy.profile.notFoundDesc}
     />
+  {:else if loadIssue === "unavailable"}
+    <EmptyState
+      icon={AlertCircle}
+      title={copy.profile.readFailedTitle}
+      desc={copy.profile.readFailedDesc}
+      action={copy.retry}
+      onAction={() => void load()}
+    />
+    {#if lastProfile && lastProfileScope === readScope}
+      <div class="card">
+        <p role="status">{copy.profile.lastRead}</p>
+        <div class="readonly-value">{lastProfile.displayName || copy.profile.defaultName}</div>
+        <div class="readonly-value">{lastProfile.email}</div>
+        <div class="readonly-value">{settingsRoleLabel(lastProfile.isAdmin ? "admin" : "participant", copy)}</div>
+      </div>
+    {/if}
   {:else if loading || !profile}
     <div class="loading">{copy.loading}</div>
   {:else}

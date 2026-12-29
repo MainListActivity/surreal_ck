@@ -1,23 +1,12 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 type Language = "zh" | "en";
-type Observation = { reproduced: boolean; detail: Record<string, unknown> };
-
-// The existing local browser harnesses mount the real display components.
-// These diagnostics observe ordinary reads only; invalid prerequisites are not defects.
-async function observe(page: Page, info: TestInfo, scenario: string, language: Language, run: () => Promise<Observation>) {
-  try {
-    const { reproduced, detail } = await run();
-    const result = { scenario, language, result: reproduced ? "REPRODUCED" : "NOT_REPRODUCED", ...detail };
-    console.log("SECONDARY_READ_WITNESS " + JSON.stringify(result));
-    await info.attach(scenario + "-" + language, { body: Buffer.from(JSON.stringify(result)), contentType: "application/json" });
-  } catch (cause) {
-    const error = cause instanceof Error ? cause.name + ": " + cause.message.split("\n")[0] : "Unknown fixture error";
-    const result = { scenario, language, result: "INVALID",
-      reason: error.replace(/https?:\/\/\S+/gu, "[url]").replace(/\b[A-Za-z0-9_-]{32,}\b/gu, "[redacted]").slice(0, 200) };
-    console.log("SECONDARY_READ_WITNESS " + JSON.stringify(result));
-    await info.attach(scenario + "-" + language, { body: Buffer.from(JSON.stringify(result)), contentType: "application/json" });
-  }
+// Strict normal read recovery in the existing local browser harnesses.
+async function regression(info: TestInfo, scenario: string, language: Language, run: () => Promise<Record<string, unknown>>) {
+  const detail = await run();
+  const result = { scenario, language, result: "PASS", ...detail };
+  console.log("SECONDARY_READ_REGRESSION " + JSON.stringify(result));
+  await info.attach(scenario + "-" + language, { body: Buffer.from(JSON.stringify(result)), contentType: "application/json" });
 }
 
 async function capture(page: Page, info: TestInfo, stage: string) {
@@ -31,17 +20,19 @@ async function capture(page: Page, info: TestInfo, stage: string) {
 const copy = {
   zh: {
     sharedUsage: "共享额度", trialError: "试用状态暂不可确认，请刷新；未知不代表可用。",
+    usageError: "部分使用信息读取失败，请重试。", usageLastRead: "上次读取（可能不是最新）：",
     transcription: "已用 1.25 小时 / 共 45 小时", positiveAi: "可用 42", zeroAi: "可用 0",
     savedError: "工作区引用卡片暂不可用。", noSaved: "暂无引用卡片。",
-    noMatching: "无匹配记录", searchRecords: "搜索…",
+    noMatching: "无匹配记录", searchRecords: "搜索…", pickerError: "暂时无法读取候选记录，请重试。",
     overviewError: "覆盖统计暂不可用。", overviewPositive: "共 17 条已发布条目。", overviewEmpty: "共 0 条已发布条目。",
     retry: /^(?:重试|刷新)$/u,
   },
   en: {
     sharedUsage: "Shared usage", trialError: "Trial status is unconfirmed. Refresh to check availability.",
+    usageError: "Some usage details could not be loaded. Try again.", usageLastRead: "Last loaded (may not be up to date):",
     transcription: "1.25 hours used / 45 hours total", positiveAi: "42 available", zeroAi: "0 available",
     savedError: "Workspace reference cards are temporarily unavailable.", noSaved: "There are no saved references yet.",
-    noMatching: "No matching records", searchRecords: "Search…",
+    noMatching: "No matching records", searchRecords: "Search…", pickerError: "Could not load candidate records. Try again.",
     overviewError: "Coverage statistics are temporarily unavailable.", overviewPositive: "17 published items.", overviewEmpty: "0 published items.",
     retry: /^(?:Retry|Refresh)$/u,
   },
@@ -53,7 +44,7 @@ for (const language of ["zh", "en"] as const) {
   test(`ordinary shared-usage summary read failure (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
     await page.setViewportSize({ width: 360, height: 800 });
     await context.addCookies([{ name: "mp_lang", value: language, url: baseURL! }]);
-    await observe(page, info, "billing-usage", language, async () => {
+    await regression(info, "billing-usage", language, async () => {
       type Mode = "failed" | "positive" | "empty";
       let mode: Mode = "failed";
       const counts = { failed: [0, 0, 0], positive: [0, 0, 0], empty: [0, 0, 0] };
@@ -78,34 +69,54 @@ for (const language of ["zh", "en"] as const) {
       await expect(panel.getByRole("heading", { name: t.sharedUsage, exact: true })).toBeVisible();
       await expect.poll(() => counts.failed.every(n => n > 0)).toBe(true);
       await expect(panel.getByText(t.trialError, { exact: true })).toBeVisible();
-      const hiddenUsage = await panel.locator(".card.summary").count() === 0;
-      const retryAvailable = await panel.getByRole("button", { name: t.retry }).count() > 0;
+      const status = panel.locator(".usage-read-state");
+      const retry = status.getByRole("button", { name: t.retry });
+      await expect(status.getByRole("alert")).toHaveText(t.usageError);
+      await expect(panel.locator(".card.summary")).toBeVisible();
+      await expect(panel.getByText(t.zeroAi, { exact: true })).toHaveCount(0);
+      await expect(retry).toBeVisible();
+      await expect(retry).toBeEnabled();
       await capture(page, info, "billing-usage-failed-" + language);
 
       mode = "positive";
-      await page.reload();
+      await retry.click();
       await expect(panel.getByText(t.positiveAi, { exact: true })).toBeVisible();
       await expect(panel.getByText(t.transcription, { exact: true })).toBeVisible();
       await expect(panel.getByText(t.trialError, { exact: true })).toHaveCount(0);
-      await expect.poll(() => counts.positive.every(n => n > 0)).toBe(true);
+      await expect(status).toHaveCount(0);
+      await expect.poll(() => counts.positive).toEqual([1, 1, 1]);
+
+      // Use the page's existing foreground reread path, not a checkout or
+      // simulated business action.
+      mode = "failed";
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await expect(status.getByRole("alert")).toHaveText(t.usageError);
+      await expect(retry).toBeEnabled();
+      await expect(panel.getByText(t.usageLastRead + " " + t.positiveAi, { exact: true })).toBeVisible();
+      await expect(panel.getByText(t.usageLastRead + " " + t.transcription, { exact: true })).toBeVisible();
+      await expect(panel.getByText(t.zeroAi, { exact: true })).toHaveCount(0);
+      await capture(page, info, "billing-usage-previous-" + language);
 
       mode = "empty";
-      await page.reload();
+      await retry.click();
       await expect(panel.getByText(t.zeroAi, { exact: true })).toBeVisible();
       await expect(panel.getByText(t.trialError, { exact: true })).toHaveCount(0);
       await expect(panel.getByText(t.transcription, { exact: true })).toHaveCount(0);
-      await expect.poll(() => counts.empty.every(n => n > 0)).toBe(true);
+      await expect(status).toHaveCount(0);
+      await expect(panel.getByText(t.usageLastRead + " " + t.positiveAi, { exact: true })).toHaveCount(0);
+      await expect.poll(() => counts.empty).toEqual([1, 1, 1]);
+      expect(counts.failed).toEqual([2, 2, 2]);
       expect(billingRequests).toBe(0);
       expect(unexpectedActions).toBe(0);
-      return { reproduced: hiddenUsage && !retryAvailable, detail: { hiddenUsage, retryAvailable, pageText: t.trialError,
-        controls: { populated: t.positiveAi, confirmedEmpty: t.zeroAi }, counts, billingRequests, unexpectedActions } };
+      return { pageText: t.trialError, failure: t.usageError, prior: t.usageLastRead,
+        recovered: t.positiveAi, confirmedEmpty: t.zeroAi, counts, billingRequests, unexpectedActions };
     });
   });
 
   test(`ordinary saved-reference read failure (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
     await page.setViewportSize({ width: 360, height: 800 });
     await context.addCookies([{ name: "mp_lang", value: language, url: baseURL! }]);
-    await observe(page, info, "saved-references", language, async () => {
+    await regression(info, "saved-references", language, async () => {
       // This is the existing test-only ordinary query mock, not a production database.
       await page.addInitScript(() => {
         const mode = sessionStorage.getItem("secondary-reference-mode") ?? "failed";
@@ -125,32 +136,35 @@ for (const language of ["zh", "en"] as const) {
       await expect.poll(reads).toBeGreaterThan(0);
       await expect(saved.getByText(t.savedError, { exact: true })).toBeVisible();
       const errorText = await saved.getByRole("alert").innerText();
-      const retryAvailable = await saved.getByRole("button", { name: t.retry }).count() > 0;
+      const retry = saved.getByRole("button", { name: t.retry });
+      await expect(retry).toBeVisible();
+      await expect(retry).toBeEnabled();
+      await expect(saved.getByText(t.noSaved, { exact: true })).toHaveCount(0);
       const failedReads = await reads();
       await capture(page, info, "saved-references-failed-" + language);
 
-      async function navigateControl(mode: "positive" | "empty") {
-        await page.evaluate(next => sessionStorage.setItem("secondary-reference-mode", next), mode);
-        await page.reload();
-        await expect.poll(reads).toBeGreaterThan(0);
-      }
-      await navigateControl("positive");
+      await page.evaluate(() => {
+        (window as unknown as { __secondaryReferenceRead: { mode: string } }).__secondaryReferenceRead.mode = "positive";
+      });
+      await retry.click();
+      await expect.poll(reads).toBe(failedReads + 1);
       await expect(saved.getByText("Example reference", { exact: true })).toBeVisible();
       await expect(saved.getByText(t.savedError, { exact: true })).toHaveCount(0);
       const positiveReads = await reads();
-      await navigateControl("empty");
+      await page.evaluate(() => sessionStorage.setItem("secondary-reference-mode", "empty"));
+      await page.reload();
       await expect(saved.getByText(t.noSaved, { exact: true })).toBeVisible();
       await expect(saved.getByText(t.savedError, { exact: true })).toHaveCount(0);
       await expect(saved.getByText("Example reference", { exact: true })).toHaveCount(0);
-      return { reproduced: !retryAvailable, detail: { errorText, retryAvailable, failedReads, positiveReads,
-        emptyReads: await reads(), populated: "Example reference", confirmedEmpty: t.noSaved } };
+      return { errorText, failedReads, positiveReads,
+        emptyReads: await reads(), recovered: "Example reference", confirmedEmpty: t.noSaved };
     });
   });
 
   test(`ordinary record picker search read failure (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
     await page.setViewportSize({ width: 360, height: 800 });
     await context.addCookies([{ name: "mp_lang", value: language, url: baseURL! }]);
-    await observe(page, info, "record-picker", language, async () => {
+    await regression(info, "record-picker", language, async () => {
       await page.goto("/e2e/shadcn-harness.html");
       const host = page.getByTestId("picker-host");
       await expect(host).toBeVisible();
@@ -174,32 +188,37 @@ for (const language of ["zh", "en"] as const) {
       const input = popup.getByPlaceholder(t.searchRecords, { exact: true });
       await expect(input).toBeVisible();
       await expect.poll(reads).toBeGreaterThan(0);
-      await expect(popup.getByText(t.noMatching, { exact: true })).toBeVisible();
-      const falseEmpty = await popup.getByText(t.noMatching, { exact: true }).isVisible();
-      const retryAvailable = await popup.getByRole("button", { name: t.retry }).count() > 0;
+      await expect(popup.getByText(t.pickerError, { exact: true })).toBeVisible();
+      await expect(popup.getByText(t.noMatching, { exact: true })).toHaveCount(0);
+      const retry = popup.getByRole("button", { name: t.retry });
+      await expect(retry).toBeVisible();
+      await expect(retry).toBeEnabled();
       const first = await reads();
+      expect(first).toBe(1);
       await capture(page, info, "record-picker-failed-" + language);
 
       await next("positive");
-      await input.fill("Example");
+      await retry.click();
       await expect(popup.getByText("Example creditor", { exact: true })).toBeVisible();
-      await expect.poll(reads).toBeGreaterThan(first);
+      await expect(popup.getByText(t.pickerError, { exact: true })).toHaveCount(0);
+      await expect.poll(reads).toBe(first + 1);
       const second = await reads();
       await next("empty");
       await input.fill("unmatched");
       await expect(popup.getByText(t.noMatching, { exact: true })).toBeVisible();
       await expect(popup.getByText("Example creditor", { exact: true })).toHaveCount(0);
-      await expect.poll(reads).toBeGreaterThan(second);
+      await expect.poll(reads).toBe(second + 1);
+      await expect(popup.getByText(t.pickerError, { exact: true })).toHaveCount(0);
       await expect(page.getByTestId("picker-result")).toHaveText("none");
-      return { reproduced: falseEmpty && !retryAvailable, detail: { pageText: t.noMatching, falseEmpty, retryAvailable,
-        firstReads: first, populatedReads: second, finalReads: await reads(), populated: "Example creditor", confirmedEmpty: t.noMatching, selected: false } };
+      return { pageText: t.pickerError, firstReads: first, populatedReads: second, finalReads: await reads(),
+        recovered: "Example creditor", confirmedEmpty: t.noMatching, selected: false };
     });
   });
 
   test(`ordinary discover coverage read failure (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
     await page.setViewportSize({ width: 360, height: 800 });
     await context.addCookies([{ name: "mp_lang", value: language, url: baseURL! }]);
-    await observe(page, info, "discover-overview", language, async () => {
+    await regression(info, "discover-overview", language, async () => {
       let mode: "failed" | "positive" | "empty" = "failed";
       const counts = { failed: 0, positive: 0, empty: 0 };
       let nonGet = 0;
@@ -216,22 +235,24 @@ for (const language of ["zh", "en"] as const) {
       const section = page.locator(".discover .aggregates");
       await expect(section.getByText(t.overviewError, { exact: true })).toBeVisible();
       expect(counts.failed).toBeGreaterThan(0);
-      const retryAvailable = await section.getByRole("button", { name: t.retry }).count() > 0;
+      const retry = section.getByRole("button", { name: t.retry });
+      await expect(retry).toBeVisible();
+      await expect(retry).toBeEnabled();
+      await expect(section.getByText(t.overviewEmpty, { exact: true })).toHaveCount(0);
       await capture(page, info, "discover-overview-failed-" + language);
 
       mode = "positive";
-      await page.goto("/e2e/en-sweep.html?discover");
+      await retry.click();
       await expect(section.getByText(t.overviewPositive, { exact: true })).toBeVisible();
       await expect(section.getByText(t.overviewError, { exact: true })).toHaveCount(0);
       mode = "empty";
       await page.goto("/e2e/en-sweep.html?discover");
       await expect(section.getByText(t.overviewEmpty, { exact: true })).toBeVisible();
       await expect(section.getByText(t.overviewError, { exact: true })).toHaveCount(0);
-      expect(counts.positive).toBeGreaterThan(0);
-      expect(counts.empty).toBeGreaterThan(0);
+      expect(counts).toEqual({ failed: 1, positive: 1, empty: 1 });
       expect(nonGet).toBe(0);
-      return { reproduced: !retryAvailable, detail: { pageText: t.overviewError, retryAvailable, counts, nonGet,
-        populated: t.overviewPositive, confirmedEmpty: t.overviewEmpty } };
+      return { pageText: t.overviewError, counts, nonGet,
+        recovered: t.overviewPositive, confirmedEmpty: t.overviewEmpty };
     });
   });
 }
