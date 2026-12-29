@@ -120,6 +120,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                 |entry| (entry.0.clone(), entry.1.id.clone()),
                                 move |entry, _| {
                                     let dispatch = asset_dispatch.clone();
+                                    let open_picture = dispatch.clone();
                                     let mine = move || data.get().own_message(&entry.get().1);
                                     let clip = move || entry.get().1.attachment;
                                     let open_file = button()
@@ -268,14 +269,35 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                 })
                                                             },
                                                             move || {
-                                                                image(move || {
-                                                                    clip().and_then(|file| file.picture)
-                                                                        .and_then(|key| resolve(&key))
-                                                                        .unwrap_or_default()
-                                                                })
+                                                                let open_picture = open_picture.clone();
+                                                                button()
+                                                                    .accessibility_label("预览图片")
+                                                                    .on_press(move || {
+                                                                        let (conversation, message, _) = entry.get_untracked();
+                                                                        if let Some(attachment) = message.attachment
+                                                                            && attachment.can_open
+                                                                            && attachment.kind == AttachmentKind::Image
+                                                                        {
+                                                                            open_picture(Intent::OpenAttachment {
+                                                                                conversation,
+                                                                                id: attachment.id,
+                                                                            });
+                                                                        }
+                                                                    })
+                                                                    .disabled(move || !clip().is_some_and(|file| file.can_open))
                                                                     .w(move || art_width(data))
                                                                     .h(move || px(art_width(data).0 * 529. / 940.))
                                                                     .rounded(px(13.))
+                                                                    .child(
+                                                                        image(move || {
+                                                                            clip().and_then(|file| file.picture)
+                                                                                .and_then(|key| resolve(&key))
+                                                                                .unwrap_or_default()
+                                                                        })
+                                                                        .w(move || art_width(data))
+                                                                        .h(move || px(art_width(data).0 * 529. / 940.))
+                                                                        .rounded(px(13.)),
+                                                                    )
                                                             },
                                                         ))
                                                         .child(
