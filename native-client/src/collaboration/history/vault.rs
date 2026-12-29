@@ -1,0 +1,242 @@
+//! Persist only a platform reference or an OS-wrapped key. No plaintext fallback.
+use super::invalid;
+use ring::{
+    aead,
+    rand::{SecureRandom, SystemRandom},
+};
+use std::{fs, io, path::Path};
+use zeroize::Zeroizing;
+
+pub(super) fn unavailable() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "系统密钥库不可用或本机聊天密钥丢失，请解锁密钥库或恢复密钥。原记录已保留，无法恢复时可清除本机记录。",
+    )
+}
+
+pub(super) struct Vault(aead::LessSafeKey);
+impl Vault {
+    #[cfg(test)]
+    pub(super) fn fixture() -> Self {
+        Self(aead::LessSafeKey::new(
+            aead::UnboundKey::new(&aead::AES_256_GCM, &random().unwrap()).unwrap(),
+        ))
+    }
+    pub(super) fn load(root: &Path) -> io::Result<Self> {
+        let path = root.join(".vault");
+        let reference = match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && meta.len() > 0 && meta.len() <= 4096 => {
+                Some(fs::read(&path)?)
+            }
+            Ok(_) => return Err(unavailable()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if reference.is_none() && has_sealed(root)? {
+            return Err(unavailable());
+        }
+        // An OS unlock prompt must not retain the archive lock indefinitely.
+        // Only the caller may commit key references and change history files.
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let create = reference.is_none();
+        std::thread::Builder::new()
+            .name("chat-vault".into())
+            .spawn(move || {
+                let _ = send.send(platform(reference.as_deref()));
+            })?;
+        let (secret, wrapped) = receive
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
+        let key = aead::UnboundKey::new(&aead::AES_256_GCM, &secret).map_err(|_| unavailable())?;
+        if create {
+            let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+            std::io::Write::write_all(&mut tmp, &wrapped)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist_noclobber(path)?;
+        }
+        Ok(Self(aead::LessSafeKey::new(key)))
+    }
+    pub(super) fn seal(&self, aad: &str, mut value: Vec<u8>) -> io::Result<Vec<u8>> {
+        let mut nonce = [0; 12];
+        SystemRandom::new()
+            .fill(&mut nonce)
+            .map_err(|_| unavailable())?;
+        self.0
+            .seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(aad.as_bytes()),
+                &mut value,
+            )
+            .map_err(|_| invalid())?;
+        let mut result = b"JJH2".to_vec();
+        result.extend(nonce);
+        result.extend(value);
+        Ok(result)
+    }
+    pub(super) fn open<'a>(&self, aad: &str, value: &'a mut [u8]) -> io::Result<&'a [u8]> {
+        let nonce = aead::Nonce::try_assume_unique_for_key(value.get(4..16).ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        self.0
+            .open_in_place(nonce, aead::Aad::from(aad.as_bytes()), &mut value[16..])
+            .map(|v| &*v)
+            .map_err(|_| unavailable())
+    }
+}
+fn has_sealed(root: &Path) -> io::Result<bool> {
+    for entry in fs::read_dir(root)? {
+        let file = entry?;
+        if file.file_type()?.is_dir() && super::digest(&file.path()) && has_sealed(&file.path())? {
+            return Ok(true);
+        }
+        if file.file_name() == ".v2" {
+            return Ok(true);
+        }
+        if file.file_type()?.is_file() && file.path().extension().is_some_and(|s| s == "json") {
+            let mut b = [0; 4];
+            std::io::Read::read_exact(&mut fs::File::open(file.path())?, &mut b)?;
+            if &b == b"JJH2" {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+type Secret = Zeroizing<Vec<u8>>;
+type Material = io::Result<(Secret, Vec<u8>)>;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn random() -> io::Result<Secret> {
+    let mut v = Zeroizing::new(vec![0; 32]);
+    SystemRandom::new()
+        .fill(&mut v)
+        .map_err(|_| unavailable())?;
+    Ok(v)
+}
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn reference_id(data: Option<&[u8]>) -> io::Result<String> {
+    match data {
+        None => Ok(super::key(&["vault", &format!("{:x?}", *random()?)])),
+        Some(v) if v.len() == 64 && v.iter().all(u8::is_ascii_hexdigit) => {
+            String::from_utf8(v.to_vec()).map_err(|_| invalid())
+        }
+        _ => Err(invalid()),
+    }
+}
+#[cfg(target_os = "macos")]
+fn platform(data: Option<&[u8]>) -> Material {
+    use security_framework::passwords::{get_generic_password, set_generic_password};
+    const SERVICE: &str = "top.maplayer.collaboration.history";
+    let id = reference_id(data)?;
+    if data.is_none() {
+        set_generic_password(SERVICE, &id, &random()?).map_err(|_| unavailable())?
+    }
+    Ok((
+        Zeroizing::new(get_generic_password(SERVICE, &id).map_err(|_| unavailable())?),
+        id.into_bytes(),
+    ))
+}
+#[cfg(target_os = "linux")]
+fn platform(data: Option<&[u8]>) -> Material {
+    use std::process::{Command, Stdio};
+    let id = reference_id(data)?;
+    let args = ["application", "top.maplayer.collaboration", "vault", &id];
+    if data.is_none() {
+        let mut child = Command::new("/usr/bin/secret-tool")
+            .args(["store", "--label=吉吉本机聊天记录"])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let raw = random()?;
+        let value = Zeroizing::new(raw.iter().map(|x| format!("{x:02x}")).collect::<String>());
+        std::io::Write::write_all(
+            &mut child.stdin.take().ok_or_else(unavailable)?,
+            value.as_bytes(),
+        )?;
+        if !child.wait()?.success() {
+            return Err(unavailable());
+        }
+    }
+    let output = Command::new("/usr/bin/secret-tool")
+        .arg("lookup")
+        .args(args)
+        .output()?;
+    let bytes = Zeroizing::new(output.stdout);
+    let value = std::str::from_utf8(&bytes)
+        .map_err(|_| invalid())?
+        .trim_end();
+    if !output.status.success()
+        || value.len() != 64
+        || !value.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err(unavailable());
+    }
+    let mut secret = Zeroizing::new(Vec::new());
+    for i in (0..64).step_by(2) {
+        secret.push(u8::from_str_radix(&value[i..i + 2], 16).map_err(|_| invalid())?)
+    }
+    Ok((secret, id.into_bytes()))
+}
+#[cfg(target_os = "windows")]
+pub(super) fn powershell(script: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+    );
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    cmd
+}
+#[cfg(target_os = "windows")]
+fn platform(data: Option<&[u8]>) -> Material {
+    let out = powershell(
+        r#"
+    $ErrorActionPreference='Stop'
+    Add-Type -AssemblyName System.Security
+    $scope=[Security.Cryptography.DataProtectionScope]::CurrentUser
+    if ($env:JJ_WRAPPED) {
+      $wrapped=[Convert]::FromBase64String($env:JJ_WRAPPED)
+      $key=[Security.Cryptography.ProtectedData]::Unprotect($wrapped,$null,$scope)
+    } else {
+      $key=New-Object byte[] 32
+      [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($key)
+      $wrapped=[Security.Cryptography.ProtectedData]::Protect($key,$null,$scope)
+    }
+    $stdout=[Console]::OpenStandardOutput()
+    $stdout.Write($key,0,32)
+    $ref=[Text.Encoding]::ASCII.GetBytes([Convert]::ToBase64String($wrapped))
+    $stdout.Write($ref,0,$ref.Length)
+    "#,
+    )
+    .env(
+        "JJ_WRAPPED",
+        std::str::from_utf8(data.unwrap_or_default()).map_err(|_| invalid())?,
+    )
+    .output()?;
+    let mut bytes = Zeroizing::new(out.stdout);
+    if !out.status.success() || bytes.len() <= 32 {
+        return Err(unavailable());
+    }
+    let wrapped = bytes.split_off(32);
+    Ok((bytes, wrapped))
+}
+#[cfg(all(target_os = "android", feature = "android-documents"))]
+fn platform(data: Option<&[u8]>) -> Material {
+    let mut bytes = Zeroizing::new(
+        crate::android_documents::history_key(data.unwrap_or_default()).ok_or_else(unavailable)?,
+    );
+    if bytes.len() <= 32 {
+        return Err(unavailable());
+    }
+    let wrapped = bytes.split_off(32);
+    Ok((bytes, wrapped))
+}
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows",
+    all(target_os = "android", feature = "android-documents")
+)))]
+fn platform(_: Option<&[u8]>) -> Material {
+    Err(unavailable())
+}

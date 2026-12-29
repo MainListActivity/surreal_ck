@@ -2,6 +2,7 @@
 //! A crash can leave a temp file, never a partly overwritten conversation.
 use super::{Direct, key};
 use crate::first_screen::{Delivery, MESSAGE_LIMIT, Message};
+use std::sync::{Arc, OnceLock};
 use std::{
     collections::HashSet,
     fs,
@@ -9,11 +10,112 @@ use std::{
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
+mod vault;
+use vault::Vault;
+
+#[derive(Clone)]
+#[allow(dead_code)]
+pub(crate) enum ClearTarget {
+    Conversation(super::ConversationId, String),
+    Device,
+}
+fn scope(owner: &str, local: &str) -> String {
+    key(&[
+        "owner/1",
+        option_env!("SURREAL_CK_OIDC_ISSUER").unwrap_or_default(),
+        owner,
+        local,
+    ])
+}
+fn digest(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+fn private(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    if let Err(e) = builder.create(dir)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(e);
+    }
+    if !fs::symlink_metadata(dir)?.is_dir() {
+        return Err(invalid());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(windows)]
+    {
+        let result=vault::powershell(r#"
+        $ErrorActionPreference='Stop'
+        $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl=New-Object Security.AccessControl.DirectorySecurity
+        $acl.SetAccessRuleProtection($true,$false)
+        $acl.SetOwner($sid)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+        Set-Acl -LiteralPath $env:JJ_HISTORY -AclObject $acl
+        "#).env("JJ_HISTORY",dir).output()?;
+        if !result.status.success() {
+            return Err(vault::unavailable());
+        }
+    }
+    Ok(())
+}
+fn lock(root: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(root)?;
+    let mut options = fs::OpenOptions::new();
+    options.create(true).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let f = options.open(root.join(".chat-lock"))?;
+    f.lock()?;
+    Ok(f)
+}
+pub(crate) fn clear(root: &Path, owner: &str, target: ClearTarget) -> io::Result<()> {
+    let _lock = lock(root)?;
+    let chat = root.join("chat");
+    if !chat.try_exists()? {
+        return Ok(());
+    }
+    private(&chat)?;
+    let path = match target {
+        ClearTarget::Device => chat,
+        ClearTarget::Conversation(id, local) => {
+            let base = chat.join(scope(owner, &local));
+            if !base.try_exists()? {
+                return Ok(());
+            }
+            private(&base)?;
+            if id.as_str().len() != 64 || !id.as_str().bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(invalid());
+            }
+            base.join(id.as_str())
+        }
+    };
+    if path.try_exists()? {
+        fs::remove_dir_all(path)?
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 pub(crate) struct Archive {
     pub direct: Direct,
     dir: PathBuf,
+    root: PathBuf,
+    vault: Arc<OnceLock<Vault>>,
+    generation: Arc<OnceLock<Vec<u8>>>,
 }
 
 fn invalid() -> io::Error {
@@ -22,35 +124,88 @@ fn invalid() -> io::Error {
 
 impl Archive {
     pub fn new(root: &Path, owner: &str, direct: Direct) -> Self {
-        let scope = key(&[
-            "owner/1",
-            option_env!("SURREAL_CK_OIDC_ISSUER").unwrap_or_default(),
-            owner,
-            &direct.local,
-        ]);
         let dir = root
             .join("chat")
-            .join(scope)
+            .join(scope(owner, &direct.local))
             .join(direct.conversation.as_str());
-        Self { direct, dir }
+        Self {
+            direct,
+            dir,
+            root: root.to_owned(),
+            vault: Arc::default(),
+            generation: Arc::default(),
+        }
     }
-
     pub async fn restore(&self) -> io::Result<Vec<Message>> {
-        let dir = self.dir.clone();
-        tokio::task::spawn_blocking(move || read_window(&dir)).await?
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lock = lock(&store.root)?;
+            let chat = store.root.join("chat");
+            private(&chat)?;
+            private(store.dir.parent().ok_or_else(invalid)?)?;
+            private(&store.dir)?;
+            if store.vault.get().is_none() {
+                let _ = store.vault.set(Vault::load(&chat)?);
+            }
+            let vault = store.vault.get().ok_or_else(invalid)?;
+            let rows = read_window(&store.dir, vault)?;
+            let marker = fs::read(store.dir.join(".v2"))?;
+            if store.generation.get_or_init(|| marker.clone()) != &marker {
+                return Err(invalid());
+            }
+            Ok(rows)
+        })
+        .await?
     }
     pub async fn save(&self, row: Message) -> io::Result<Message> {
-        let dir = self.dir.clone();
-        tokio::task::spawn_blocking(move || persist(&dir, row)).await?
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lock = lock(&store.root)?;
+            let vault = store.vault.get().ok_or_else(invalid)?;
+            if store.generation.get() != Some(&fs::read(store.dir.join(".v2"))?) {
+                return Err(invalid());
+            }
+            persist(&store.dir, row, vault)
+        })
+        .await?
     }
 }
-
-fn read(path: &Path) -> io::Result<Message> {
+fn aad(path: &Path) -> io::Result<String> {
+    let mut parts = path.iter().rev().take(3);
+    let mut value = String::from("JJH2");
+    for part in &mut parts {
+        value.push('/');
+        value.push_str(part.to_str().ok_or_else(invalid)?);
+    }
+    Ok(value)
+}
+fn encrypted(path: &Path, row: &Message, vault: &Vault) -> io::Result<NamedTempFile> {
+    let bytes = vault.seal(&aad(path)?, serde_json::to_vec(&(1, row))?)?;
+    let mut tmp = NamedTempFile::new_in(path.parent().ok_or_else(invalid)?)?;
+    tmp.write_all(&bytes)?;
+    tmp.as_file().sync_all()?;
+    Ok(tmp)
+}
+fn read(path: &Path, vault: &Vault, legacy: bool) -> io::Result<Message> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() || meta.len() > 128 * 1024 {
         return Err(invalid());
     }
-    let (version, row): (u32, Message) = serde_json::from_reader(fs::File::open(path)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    let mut bytes = zeroize::Zeroizing::new(fs::read(path)?);
+    let plain = !bytes.starts_with(b"JJH2");
+    let value = if plain && legacy {
+        &bytes[..]
+    } else if plain {
+        return Err(invalid());
+    } else {
+        vault.open(&aad(path)?, &mut bytes)?
+    };
+    let (version, row): (u32, Message) = serde_json::from_slice(value)?;
     if version != 1
         || row.delivery != Delivery::Sent
         || row.text.len() > 16384
@@ -58,26 +213,34 @@ fn read(path: &Path) -> io::Result<Message> {
     {
         return Err(invalid());
     }
+    if plain {
+        encrypted(path, &row, vault)?.persist(path)?;
+    }
     Ok(row)
 }
-fn read_window(dir: &Path) -> io::Result<Vec<Message>> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir)?;
+fn read_window(dir: &Path, vault: &Vault) -> io::Result<Vec<Message>> {
+    let marker = dir.join(".v2");
+    let legacy = !marker.try_exists()?;
     let mut rows = Vec::new();
     for entry in fs::read_dir(dir)? {
         let file = entry?.path();
         if file.extension().is_some_and(|s| s == "json") {
-            rows.push(read(&file)?);
+            rows.push(read(&file, vault, legacy)?);
             if rows.len() >= 2 * MESSAGE_LIMIT {
                 trim(&mut rows);
             }
         }
+    }
+    if legacy {
+        use ring::rand::{SecureRandom, SystemRandom};
+        let mut bytes = [0u8; 16];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| invalid())?;
+        let mut tmp = NamedTempFile::new_in(dir)?;
+        tmp.write_all(&bytes)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist_noclobber(marker)?;
     }
     trim(&mut rows);
     Ok(rows)
@@ -96,7 +259,7 @@ pub(crate) fn merge(current: &mut Vec<Message>, mut restored: Vec<Message>) {
     *current = restored;
 }
 
-fn persist(dir: &Path, row: Message) -> io::Result<Message> {
+fn persist(dir: &Path, row: Message, vault: &Vault) -> io::Result<Message> {
     let id = row.id.as_str();
     if id.len() != 64
         || !id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -105,14 +268,11 @@ fn persist(dir: &Path, row: Message) -> io::Result<Message> {
         return Err(invalid());
     }
     let path = dir.join(format!("{id}.json"));
-    let mut tmp = NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(&mut tmp, &(1, &row))?;
-    tmp.flush()?;
-    tmp.as_file().sync_all()?;
+    let tmp = encrypted(&path, &row, vault)?;
     match tmp.persist_noclobber(&path) {
         Ok(_) => Ok(row),
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-            let previous = read(&path)?;
+            let previous = read(&path, vault, false)?;
             if previous.mine != row.mine || previous.text != row.text {
                 return Err(invalid());
             }
@@ -127,6 +287,75 @@ mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
 
+    fn fixture(root: &Path, owner: &str, direct: Direct) -> Archive {
+        let store = Archive::new(root, owner, direct);
+        assert!(store.vault.set(Vault::fixture()).is_ok());
+        store
+    }
+    #[tokio::test]
+    async fn migrate_protect_clear_and_reject_missing_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Direct::new("db", "a", "b", "inv").unwrap();
+        let b = Direct::new("db", "a", "c", "inv").unwrap();
+        let store = fixture(dir.path(), "first", a.clone());
+        let other = fixture(dir.path(), "first", b);
+        let row = message(&a, 1);
+        let path = store.dir.join(format!("{}.json", row.id.as_str()));
+        fs::create_dir_all(&store.dir).unwrap();
+        let plain = serde_json::to_vec(&(1, &row)).unwrap();
+        fs::write(&path, &plain).unwrap();
+        assert_eq!(store.restore().await.unwrap(), vec![row.clone()]);
+        let bytes = fs::read(&path).unwrap();
+        assert!(
+            bytes.starts_with(b"JJH2")
+                && !bytes
+                    .windows(row.text.len())
+                    .any(|s| s == row.text.as_bytes())
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                fs::metadata(&store.dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        assert!(Vault::load(&dir.path().join("chat")).is_err());
+        assert!(
+            fixture(dir.path(), "first", a.clone())
+                .restore()
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::write(&path, &plain).unwrap();
+        assert!(store.restore().await.is_err());
+        fs::write(&path, &bytes).unwrap();
+        other.restore().await.unwrap();
+        other.save(message(&other.direct, 2)).await.unwrap();
+        clear(
+            dir.path(),
+            "other",
+            ClearTarget::Conversation(a.conversation.clone(), a.local.clone()),
+        )
+        .unwrap();
+        assert!(path.exists());
+        clear(
+            dir.path(),
+            "first",
+            ClearTarget::Conversation(a.conversation, a.local),
+        )
+        .unwrap();
+        assert!(!path.exists());
+        assert!(store.save(row).await.is_err());
+        assert_eq!(other.restore().await.unwrap().len(), 1);
+        clear(dir.path(), "first", ClearTarget::Device).unwrap();
+        assert!(!dir.path().join("chat").exists());
+    }
     fn message(direct: &Direct, seq: u64) -> Message {
         Message {
             id: direct.message_id(false, seq),
@@ -159,7 +388,7 @@ mod tests {
     async fn restart_reinvite_duplicate_replay_and_owner_isolation() {
         let dir = tempfile::tempdir().unwrap();
         let a = Direct::new("db", "a", "b", "inv").unwrap();
-        let store = Archive::new(dir.path(), "first", a.clone());
+        let store = fixture(dir.path(), "first", a.clone());
         assert!(store.restore().await.unwrap().is_empty());
         let one = message(&a, 1);
         let two = message(&a, 2);
@@ -171,10 +400,11 @@ mod tests {
         replay.text = "different".into();
         assert!(store.save(replay).await.is_err());
         let next = Direct::new("db", "a", "b", "new").unwrap();
-        let reopened = Archive::new(dir.path(), "first", next);
+        let mut reopened = Archive::new(dir.path(), "first", next);
+        reopened.vault = store.vault.clone();
         assert_eq!(reopened.restore().await.unwrap(), vec![one, two]);
         assert!(
-            Archive::new(dir.path(), "other", a)
+            fixture(dir.path(), "other", a)
                 .restore()
                 .await
                 .unwrap()

@@ -861,9 +861,12 @@ pub(crate) fn enterprise_identity(
                         Event::Cleared(_) if state.get_untracked().epoch == id => {
                             files.invalidate()
                         }
-                        Event::Chat(generation, enterprise_chat::Update::Stopped(_, _))
-                            if state.get_untracked().epoch == id
-                                && state.get_untracked().chat.generation == *generation =>
+                        Event::Chat(
+                            generation,
+                            enterprise_chat::Update::Stopped(_, _)
+                            | enterprise_chat::Update::Cleared,
+                        ) if state.get_untracked().epoch == id
+                            && state.get_untracked().chat.generation == *generation =>
                         {
                             files.invalidate();
                             let current = state.get_untracked();
@@ -909,9 +912,12 @@ pub(crate) fn enterprise_identity(
                         Event::Cleared(_) if state.get_untracked().epoch == id => {
                             media.invalidate()
                         }
-                        Event::Chat(generation, enterprise_chat::Update::Stopped(_, _))
-                            if state.get_untracked().epoch == id
-                                && state.get_untracked().chat.generation == *generation =>
+                        Event::Chat(
+                            generation,
+                            enterprise_chat::Update::Stopped(_, _)
+                            | enterprise_chat::Update::Cleared,
+                        ) if state.get_untracked().epoch == id
+                            && state.get_untracked().chat.generation == *generation =>
                         {
                             media.invalidate()
                         }
@@ -1508,7 +1514,10 @@ mod enterprise_chat {
         sender: String,
         name: String,
     }
+    // Constructed by the account settings UI once its confirmation dialog is wired.
     pub(super) enum Action {
+        #[allow(dead_code)]
+        ClearLocal(history::ClearTarget),
         Enable,
         EnableRelay,
         Invite(String),
@@ -1518,6 +1527,7 @@ mod enterprise_chat {
         Stop,
     }
     pub(crate) enum Update {
+        Cleared,
         Listening(String),
         Inbox(Vec<Invitation>),
         Negotiating(String),
@@ -1603,6 +1613,12 @@ mod enterprise_chat {
                 ChatPhase::Off | ChatPhase::Stopping | ChatPhase::CloseFailed
             )
         }
+        #[allow(dead_code)]
+        pub(super) fn clear_conversation_target(&self) -> Option<history::ClearTarget> {
+            self.direct.as_ref().map(|d| {
+                history::ClearTarget::Conversation(d.conversation.clone(), d.local.clone())
+            })
+        }
         pub(super) fn conversation_id(&self) -> Option<&ConversationId> {
             self.direct.as_ref().map(|d| &d.conversation)
         }
@@ -1684,6 +1700,10 @@ mod enterprise_chat {
                     self.direct = None;
                     self.peer = None;
                     self.status = "成员有效性已失效，正在等待聊天关闭确认…".into();
+                }
+                Update::Cleared => {
+                    self.invalidate();
+                    self.status = "所选本机聊天记录已清除。".into();
                 }
                 Update::Listening(id) if self.phase == ChatPhase::Starting => {
                     self.member_id = id;
@@ -1839,6 +1859,39 @@ mod enterprise_chat {
         slot: &mut Slot,
         out: &async_channel::Sender<(u64, Event)>,
     ) {
+        if let Action::ClearLocal(target) = action {
+            let Some(directory) = directory.filter(|d| d.session.ensure_current().is_ok()) else {
+                let _ = out
+                    .send((
+                        epoch,
+                        Event::Chat(
+                            generation,
+                            Update::Stopped("登录已过期，未清除。".into(), false),
+                        ),
+                    ))
+                    .await;
+                return;
+            };
+            let owner = directory.session.subject().to_owned();
+            let update = match shutdown(slot).await {
+                Err(_) => Update::Stopped("聊天关闭未确认，未清除。".into(), false),
+                Ok(_) => {
+                    let result = tokio::task::spawn_blocking(move || {
+                        let root = crate::startup::private_data_dir()
+                            .ok_or(std::io::ErrorKind::NotFound)?;
+                        history::clear(&root, &owner, target)
+                    })
+                    .await;
+                    if matches!(result, Ok(Ok(()))) {
+                        Update::Cleared
+                    } else {
+                        Update::Stopped("本机记录清除未完成，请重试。".into(), true)
+                    }
+                }
+            };
+            let _ = out.send((epoch, Event::Chat(generation, update))).await;
+            return;
+        }
         if matches!(action, Action::Stop) {
             let result = shutdown(slot).await;
             let confirmed = result.is_ok();
@@ -2287,7 +2340,11 @@ mod enterprise_chat {
                                         let Some(direct) = Direct::new(inbox.database(), &member_id, &link.target, &invitation) else { break "无法核对会话成员".into() };
                                         let Some(root) = crate::startup::private_data_dir() else { break "本机聊天记录目录不可用".into() };
                                         let store = Archive::new(&root, session.subject(), direct.clone());
-                                        let Ok(rows) = store.restore().await else { break "本机聊天记录无法读取，原文件已保留".into() };
+                                        let rows=match store.restore().await{
+                                            Ok(rows)=>rows,
+                                            Err(e) if e.kind()==std::io::ErrorKind::PermissionDenied=>break "系统密钥库不可用、密钥丢失或记录验证失败。请解锁密钥库或恢复密钥，原文件已保留。无法恢复时可清除本机记录。".into(),
+                                            Err(_)=>break "本机聊天记录无法读取，原文件已保留".into()
+                                        };
                                         if !active.lease_active() || session.ensure_current().is_err() { break "成员会话已失效".into() }
                                         if !emit(&out,epoch,generation,Update::Bound(direct,rows,active.lease_observer())){break "聊天界面已关闭".into()}
                                         archive=Some(store);
@@ -2474,7 +2531,7 @@ mod enterprise_chat {
                 Some(value) => value,
                 None => return,
             },
-            Action::Stop => next.chat.stop(),
+            Action::Stop | Action::ClearLocal(_) => next.chat.stop(),
             Action::Send(_, _) => {
                 if next.chat.phase != ChatPhase::Connected || next.chat.busy {
                     return;

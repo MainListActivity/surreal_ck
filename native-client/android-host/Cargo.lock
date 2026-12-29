@@ -2964,6 +2964,8 @@ dependencies = [
  "livekit",
  "nsh-base",
  "nsh-core",
+ "ring",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2",
