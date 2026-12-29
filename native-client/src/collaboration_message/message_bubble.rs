@@ -52,7 +52,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                             .is_some_and(|item| item.thread_phase == ReadPhase::Failed)
                     },
                     ReadTarget::Thread(empty_target.clone()),
-                    &empty_ui,
+                    empty_ui.clone(),
                 )
             },
         ))

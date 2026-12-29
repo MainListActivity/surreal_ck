@@ -68,9 +68,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 .child(
                     input()
                         .value(move || data.get().query)
-                        .on_change(move |value: &str| {
-                            dispatch(Intent::Search(value.to_owned()))
-                        })
+                        .on_change(move |value: &str| dispatch(Intent::Search(value.to_owned())))
                         .placeholder("搜索")
                         .flex_1()
                         .text_size(px(14.)),
@@ -92,20 +90,33 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 .child(filter_button(&ui, Filter::Group, "群聊")),
         )
         .child(when(
-            move || {
-                data.get().list_phase != ReadPhase::Ready && !data.get().visible().is_empty()
-            },
+            move || data.get().list_phase != ReadPhase::Ready && !data.get().visible().is_empty(),
             move || {
                 let retry_dispatch = retry_dispatch.clone();
-                view().flex_row().items_center().gap_2().px_3().py_1()
-                    .child(text("显示上次读取的会话 · 可能不是最新")
-                        .flex_1().text_size(px(12.)).text_color(rgb(MUTED)))
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        text("显示上次读取的会话 · 可能不是最新")
+                            .flex_1()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED)),
+                    )
                     .child(when(
                         move || data.get().list_phase == ReadPhase::Failed,
                         move || {
                             let send = retry_dispatch.clone();
-                            button().on_press(move || send(Intent::RetryRead(ReadTarget::Conversations)))
-                                .px_2().py_1().rounded(px(8.)).bg(rgb(TINT))
+                            button()
+                                .on_press(move || {
+                                    send(Intent::RetryRead(ReadTarget::Conversations))
+                                })
+                                .px_2()
+                                .py_1()
+                                .rounded(px(8.))
+                                .bg(rgb(TINT))
                                 .child(text("重试").text_size(px(12.)))
                         },
                     ))
@@ -118,118 +129,106 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     move || data.get().list_empty_label().to_owned(),
                     move || data.get().list_phase == ReadPhase::Failed,
                     ReadTarget::Conversations,
-                    &ui,
+                    ui.clone(),
                 )
             },
         ))
-        .child(
-            scroll()
-                .flex_1()
-                .px(px(11.))
-                .child(each(
-                    move || data.get().visible(),
-                    |entry| entry.id.clone(),
-                    move |entry, _| {
-                        let send = row_dispatch.clone();
-                        button()
-                            .on_press(move || {
-                                send(Intent::OpenConversation(entry.get_untracked().id))
-                            })
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .px_3()
-                            .py(|| px(if compact() { 10. } else { 14. }))
-                            .mb(px(3.))
-                            .rounded(px(13.))
-                            .bg(move || {
-                                if data.get().selected_id.as_ref() == Some(&entry.get().id) {
-                                    rgb(TINT)
-                                } else {
-                                    rgb(0xffffff)
-                                }
-                            })
-                            .hover(|s| s.bg(rgb(SURFACE)))
-                            .child(avatar(
-                                move || {
-                                    let item = entry.get();
-                                    (item.title, item.picture)
-                                },
-                                resolver,
-                                46.,
-                            ))
+        .child(scroll().flex_1().px(px(11.)).child(each(
+            move || data.get().visible(),
+            |entry| entry.id.clone(),
+            move |entry, _| {
+                let send = row_dispatch.clone();
+                button()
+                    .on_press(move || send(Intent::OpenConversation(entry.get_untracked().id)))
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py(|| px(if compact() { 10. } else { 14. }))
+                    .mb(px(3.))
+                    .rounded(px(13.))
+                    .bg(move || {
+                        if data.get().selected_id.as_ref() == Some(&entry.get().id) {
+                            rgb(TINT)
+                        } else {
+                            rgb(0xffffff)
+                        }
+                    })
+                    .hover(|s| s.bg(rgb(SURFACE)))
+                    .child(avatar(
+                        move || {
+                            let item = entry.get();
+                            (item.title, item.picture)
+                        },
+                        resolver,
+                        46.,
+                    ))
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap_1()
                             .child(
                                 view()
-                                    .flex_1()
-                                    .min_w(px(0.))
+                                    .flex_row()
+                                    .items_center()
                                     .gap_1()
                                     .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(
-                                                text(move || entry.get().title)
-                                                    .text_size(px(15.))
-                                                    .font_weight(FontWeight::SEMIBOLD),
-                                            )
-                                            .child(when(
-                                                move || entry.get().pinned == Some(true),
-                                                || glyph(Icon::Pin, 13.),
-                                            ))
-                                            .child(view().flex_1())
-                                            .child(
-                                                text(move || entry.get().time_label)
-                                                    .text_size(px(11.))
-                                                    .text_color(rgb(MUTED)),
-                                            ),
+                                        text(move || entry.get().title)
+                                            .text_size(px(15.))
+                                            .font_weight(FontWeight::SEMIBOLD),
                                     )
+                                    .child(when(
+                                        move || entry.get().pinned == Some(true),
+                                        || glyph(Icon::Pin, 13.),
+                                    ))
+                                    .child(view().flex_1())
                                     .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(
-                                                text(move || {
-                                                    let row = entry.get();
-                                                    let full = if row.draft.is_empty() {
-                                                        row.summary
-                                                    } else {
-                                                        format!("[草稿] {}", row.draft)
-                                                    };
-                                                    let mut short: String =
-                                                        full.chars().take(18).collect();
-                                                    if full.chars().count() > 18 {
-                                                        short.push('…');
-                                                    }
-                                                    short
-                                                })
-                                                .flex_1()
-                                                .text_size(px(13.))
-                                                .text_color(rgb(MUTED)),
-                                            )
-                                            .child(when(
-                                                move || entry.get().muted == Some(true),
-                                                || glyph(Icon::Mute, 14.),
-                                            ))
-                                            .child(when(
-                                                move || {
-                                                    entry.get().muted != Some(true)
-                                                        && entry.get().unread.is_some_and(|n| n > 0)
-                                                },
-                                                move || {
-                                                    badge(move || {
-                                                        entry
-                                                            .get()
-                                                            .unread
-                                                            .unwrap_or_default()
-                                                            .to_string()
-                                                    })
-                                                },
-                                            )),
+                                        text(move || entry.get().time_label)
+                                            .text_size(px(11.))
+                                            .text_color(rgb(MUTED)),
                                     ),
                             )
-                    },
-                )),
-        )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        text(move || {
+                                            let row = entry.get();
+                                            let full = if row.draft.is_empty() {
+                                                row.summary
+                                            } else {
+                                                format!("[草稿] {}", row.draft)
+                                            };
+                                            let mut short: String = full.chars().take(18).collect();
+                                            if full.chars().count() > 18 {
+                                                short.push('…');
+                                            }
+                                            short
+                                        })
+                                        .flex_1()
+                                        .text_size(px(13.))
+                                        .text_color(rgb(MUTED)),
+                                    )
+                                    .child(when(
+                                        move || entry.get().muted == Some(true),
+                                        || glyph(Icon::Mute, 14.),
+                                    ))
+                                    .child(when(
+                                        move || {
+                                            entry.get().muted != Some(true)
+                                                && entry.get().unread.is_some_and(|n| n > 0)
+                                        },
+                                        move || {
+                                            badge(move || {
+                                                entry.get().unread.unwrap_or_default().to_string()
+                                            })
+                                        },
+                                    )),
+                            ),
+                    )
+            },
+        )))
 }

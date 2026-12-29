@@ -16,7 +16,15 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
         .items_center()
         .gap_2()
         .px(gutter)
-        .h(|| px(if narrow() { 62. } else if compact() { 65. } else { 78. }))
+        .h(|| {
+            px(if narrow() {
+                62.
+            } else if compact() {
+                65.
+            } else {
+                78.
+            })
+        })
         .border_b_1()
         .border_color(rgb(LINE))
         .child(
@@ -90,7 +98,7 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                                 .map(|item| item.members.iter().take(3).cloned().collect())
                                 .unwrap_or_default()
                         },
-                        |person| person.id.clone(),
+                        |person: &super::model::Person| person.id.clone(),
                         move |person, _| {
                             avatar(
                                 move || {
@@ -130,16 +138,12 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
             ui,
             Intent::OpenTool(Tool::SearchHistory),
         ))
-        .child(
-            view()
-                .style_when(narrow, |s| s.hidden())
-                .child(icon_button(
-                    "发起语音通话",
-                    Icon::Phone,
-                    ui,
-                    Intent::OpenTool(Tool::Phone),
-                )),
-        )
+        .child(view().style_when(narrow, |s| s.hidden()).child(icon_button(
+            "发起语音通话",
+            Icon::Phone,
+            ui,
+            Intent::OpenTool(Tool::Phone),
+        )))
         .child(icon_button(
             "发起视频会议",
             Icon::Video,
@@ -158,7 +162,11 @@ pub fn announcement(ui: &Presentation) -> impl IntoElement {
     let data = ui.data;
     let dispatch = ui.intent_dispatch();
     when(
-        move || data.get().selected().is_some_and(|item| item.announcement.is_some()),
+        move || {
+            data.get()
+                .selected()
+                .is_some_and(|item| item.announcement.is_some())
+        },
         move || {
             let dispatch = dispatch.clone();
             button()

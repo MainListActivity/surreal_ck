@@ -69,7 +69,9 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                         })
                         .on_submit(move |_: &str| {
                             if eligible(&key_gate) {
-                                key_submit(Intent::SubmitDraft { conversation: key_target.clone() });
+                                key_submit(Intent::SubmitDraft {
+                                    conversation: key_target.clone(),
+                                });
                             }
                         })
                         .flex_1()
@@ -139,7 +141,9 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                             button()
                                 .on_press(move || {
                                     if eligible(&submit_gate) {
-                                        submit(Intent::SubmitDraft { conversation: submit_target.clone() });
+                                        submit(Intent::SubmitDraft {
+                                            conversation: submit_target.clone(),
+                                        });
                                     }
                                 })
                                 .disabled(move || !eligible(&disabled_gate))

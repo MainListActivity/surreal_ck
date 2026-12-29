@@ -3,7 +3,15 @@
 use crate::collaboration_message::model::*;
 
 const NAMES: [&str; 9] = [
-    "林小满", "陈宇", "许知夏", "陆远", "苏晴", "周子航", "方圆", "沈言", "顾念",
+    "林小满",
+    "陈宇",
+    "许知夏",
+    "陆远",
+    "苏晴",
+    "周子航",
+    "方圆",
+    "沈言",
+    "顾念",
 ];
 
 fn person(index: usize) -> Person {
@@ -67,21 +75,88 @@ fn conversation(
 
 pub fn data(mobile_thread: bool) -> ScreenData {
     let mut conversations = vec![
-        conversation(0, "产品设计组", "group0", true, "陈宇：[文件] 吉吉协作 · 视觉设计方案.pdf", "10:28", 0),
-        conversation(1, "吉吉全员群", "group1", true, "林小满：下午三点全员会，记得准时参加", "10:20", 3),
-        conversation(2, "林小满", "person0", false, "好的，等我整理好发你～", "10:12", 2),
-        conversation(3, "陈宇", "person1", false, "需求文档我更新好了", "09:56", 0),
-        conversation(4, "研发协作群", "group2", true, "林小满：新版本已经部署到测试环境", "09:41", 0),
-        conversation(5, "许知夏", "person2", false, "这个配色我也很喜欢", "09:25", 1),
-        conversation(6, "增长项目组", "group3", true, "林小满：本周的数据报告已同步", "昨天", 0),
-        conversation(7, "周子航", "person5", false, "明天一起过一下细节吧", "昨天", 0),
+        conversation(
+            0,
+            "产品设计组",
+            "group0",
+            true,
+            "陈宇：[文件] 吉吉协作 · 视觉设计方案.pdf",
+            "10:28",
+            0,
+        ),
+        conversation(
+            1,
+            "吉吉全员群",
+            "group1",
+            true,
+            "林小满：下午三点全员会，记得准时参加",
+            "10:20",
+            3,
+        ),
+        conversation(
+            2,
+            "林小满",
+            "person0",
+            false,
+            "好的，等我整理好发你～",
+            "10:12",
+            2,
+        ),
+        conversation(
+            3,
+            "陈宇",
+            "person1",
+            false,
+            "需求文档我更新好了",
+            "09:56",
+            0,
+        ),
+        conversation(
+            4,
+            "研发协作群",
+            "group2",
+            true,
+            "林小满：新版本已经部署到测试环境",
+            "09:41",
+            0,
+        ),
+        conversation(
+            5,
+            "许知夏",
+            "person2",
+            false,
+            "这个配色我也很喜欢",
+            "09:25",
+            1,
+        ),
+        conversation(
+            6,
+            "增长项目组",
+            "group3",
+            true,
+            "林小满：本周的数据报告已同步",
+            "昨天",
+            0,
+        ),
+        conversation(
+            7,
+            "周子航",
+            "person5",
+            false,
+            "明天一起过一下细节吧",
+            "昨天",
+            0,
+        ),
         conversation(8, "苏晴", "person4", false, "收到，谢谢！", "周一", 0),
         conversation(9, "方圆", "person6", false, "调研的时间定下来了", "周一", 0),
     ];
     conversations[0].announcement =
         Some("本周五 15:00 进行新版设计评审，请大家提前准备好设计稿。".into());
     let mut first = message(
-        0, 0, "新版的品牌主视觉出炉啦，大家看看感觉怎么样？", "10:24",
+        0,
+        0,
+        "新版的品牌主视觉出炉啦，大家看看感觉怎么样？",
+        "10:24",
     );
     first.reactions = Some(3);
     first.attachment = Some(Attachment {
@@ -94,7 +169,10 @@ pub fn data(mobile_thread: bool) -> ScreenData {
     });
     let second = message(3, 1, "好喜欢这只小黑猫！黄色也很有活力。", "10:26");
     let mut third = message(
-        1, 2, "整体感觉很棒，我把完整的设计方案也发到群里了。", "10:28",
+        1,
+        2,
+        "整体感觉很棒，我把完整的设计方案也发到群里了。",
+        "10:28",
     );
     third.attachment = Some(Attachment {
         id: "example-pdf".into(),
@@ -106,7 +184,9 @@ pub fn data(mobile_thread: bool) -> ScreenData {
     });
     conversations[0].messages = vec![first, second, third];
     for (index, entry) in conversations.iter_mut().enumerate().skip(1) {
-        entry.messages.push(message(0, index + 10, &entry.summary, &entry.time_label));
+        entry
+            .messages
+            .push(message(0, index + 10, &entry.summary, &entry.time_label));
     }
     ScreenData {
         scope: ScreenScope {
@@ -143,13 +223,20 @@ pub fn handle(data: &mut ScreenData, intent: ScopedIntent) {
         }
         Intent::BackToList => data.mobile_thread = false,
         Intent::ChangeDraft { conversation, text } => {
-            if let Some(entry) = data.conversations.iter_mut().find(|item| item.id == conversation) {
+            if let Some(entry) = data
+                .conversations
+                .iter_mut()
+                .find(|item| item.id == conversation)
+            {
                 entry.draft = text;
             }
         }
         Intent::SubmitDraft { conversation } => {
             let sender = data.account.clone();
-            if let Some(entry) = data.conversations.iter_mut().find(|item| item.id == conversation)
+            if let Some(entry) = data
+                .conversations
+                .iter_mut()
+                .find(|item| item.id == conversation)
                 && !entry.draft.trim().is_empty()
             {
                 let body = std::mem::take(&mut entry.draft);
@@ -250,9 +337,23 @@ mod tests {
         let mut example = data(true);
         let id = example.selected_id.clone().unwrap();
         let scope = example.scope.clone();
-        let wrap = |action| ScopedIntent { scope: scope.clone(), action };
-        handle(&mut example, wrap(Intent::ChangeDraft { conversation: id.clone(), text: "示例草稿".into() }));
-        handle(&mut example, wrap(Intent::SubmitDraft { conversation: id.clone() }));
+        let wrap = |action| ScopedIntent {
+            scope: scope.clone(),
+            action,
+        };
+        handle(
+            &mut example,
+            wrap(Intent::ChangeDraft {
+                conversation: id.clone(),
+                text: "示例草稿".into(),
+            }),
+        );
+        handle(
+            &mut example,
+            wrap(Intent::SubmitDraft {
+                conversation: id.clone(),
+            }),
+        );
         handle(&mut example, wrap(Intent::SubmitDraft { conversation: id }));
         let messages = &example.selected().unwrap().messages;
         assert_eq!(messages.len(), 4);

@@ -35,7 +35,12 @@ impl Presentation {
         resolve_asset: AssetResolver,
     ) -> Self {
         let scope = data.get_untracked().scope;
-        Self { data, dispatch, resolve_asset, scope }
+        Self {
+            data,
+            dispatch,
+            resolve_asset,
+            scope,
+        }
     }
 
     /// Bind every UI intent to the mount that created it. The host must reject
@@ -43,7 +48,12 @@ impl Presentation {
     pub fn intent_dispatch(&self) -> Rc<dyn Fn(Intent)> {
         let dispatch = self.dispatch.clone();
         let scope = self.scope.clone();
-        Rc::new(move |action| dispatch(ScopedIntent { scope: scope.clone(), action }))
+        Rc::new(move |action| {
+            dispatch(ScopedIntent {
+                scope: scope.clone(),
+                action,
+            })
+        })
     }
 }
 
@@ -55,7 +65,9 @@ fn rail(ui: Presentation) -> impl IntoElement {
         .pt(px(18.))
         .pb(px(24.))
         .w(|| px(if compact() { 72. } else { 84. }))
-        .style_when(narrow, |s| s.flex_row().w_full().justify_around().py_1().gap(px(0.)))
+        .style_when(narrow, |s| {
+            s.flex_row().w_full().justify_around().py_1().gap(px(0.))
+        })
         .bg(rgb(SURFACE))
         .child(when(|| !narrow(), || view().mb_4().child(brand(46.))));
     for (name, symbol, tool) in [
@@ -81,14 +93,16 @@ fn rail(ui: Presentation) -> impl IntoElement {
                 .justify_center()
                 .gap_1()
                 .rounded(px(16.))
-                .bg(if tool.is_none() { rgb(GOLD) } else { rgb(SURFACE) })
+                .bg(if tool.is_none() {
+                    rgb(GOLD)
+                } else {
+                    rgb(SURFACE)
+                })
                 .hover(|s| s.opacity(0.9))
                 .child(glyph(symbol, 24.))
                 .child(text(name).text_size(px(12.)))
                 .child(when(
-                    move || {
-                        tool.is_none() && data.get().unread_total().is_some_and(|n| n > 0)
-                    },
+                    move || tool.is_none() && data.get().unread_total().is_some_and(|n| n > 0),
                     move || {
                         view()
                             .absolute()
@@ -144,20 +158,24 @@ fn thread(ui: Presentation) -> impl IntoElement {
                     .min_w(px(0.))
                     .child(chat_header::header(&selected_ui))
                     .child(chat_header::announcement(&selected_ui))
-                    .child(message_bubble::history(selected_ui.clone(), conversation.clone()))
+                    .child(message_bubble::history(
+                        selected_ui.clone(),
+                        conversation.clone(),
+                    ))
                     .child(composer::composer(&selected_ui, conversation))
             },
         ))
         .child(when(
             move || data.get().selected_id.is_none(),
             move || {
-                view().flex_1()
+                view()
+                    .flex_1()
                     .child(chat_header::header(&ui))
                     .child(empty_state::message(
                         || "选择一段会话".to_owned(),
                         || false,
                         model::ReadTarget::Conversations,
-                        &ui,
+                        ui.clone(),
                     ))
             },
         ))

@@ -67,18 +67,30 @@ fn icon_markup(icon: Icon) -> String {
         Icon::Expand => return include_str!("../../assets/icons/maximize-2.svg").into(),
         Icon::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
         Icon::Back => r#"<path d="m12 5-7 7 7 7M5 12h14"/>"#,
-        Icon::Phone => r#"<path d="M7 3H4c-1 0-2 1-2 2 0 9 8 17 17 17 1 0 2-1 2-2v-3l-5-2-2 3c-4-1-7-4-8-8l3-2Z"/>"#,
-        Icon::More => r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#,
+        Icon::Phone => {
+            r#"<path d="M7 3H4c-1 0-2 1-2 2 0 9 8 17 17 17 1 0 2-1 2-2v-3l-5-2-2 3c-4-1-7-4-8-8l3-2Z"/>"#
+        }
+        Icon::More => {
+            r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#
+        }
         Icon::Pin => r#"<path d="m15 4 5 5-4 2-2 5-2 2-6-6 2-2 5-2 2-4ZM9 15l-5 5"/>"#,
         Icon::Mute => r#"<path d="M18 11V8a6 6 0 0 0-6-6M6 8v5l-2 3h12M10 20h4M3 3l18 18"/>"#,
         Icon::Notice => r#"<path d="m3 10 5-2 11-4v14L8 14l-5-2Zm5 4 2 6h3l-2-5"/>"#,
         Icon::Chevron => r#"<path d="m9 6 6 6-6 6"/>"#,
         Icon::Download => r#"<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>"#,
         Icon::Paper => r#"<path d="M6 3h8l4 4v14H6ZM14 3v5h4M9 12h6M9 15h6"/>"#,
-        Icon::Picture => r#"<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m4 18 6-6 4 4 3-3 4 4"/>"#,
-        Icon::Attach => r#"<path d="m16 5-9 9a3 3 0 0 0 4 4l9-9a5 5 0 0 0-7-7L3 12a7 7 0 0 0 10 10l8-8"/>"#,
-        Icon::Smile => r#"<circle cx="12" cy="12" r="9"/><path d="M8 14c2 3 6 3 8 0M9 9h.1M15 9h.1"/>"#,
-        Icon::Mention => r#"<circle cx="12" cy="12" r="4"/><path d="M16 8v7a2 2 0 0 0 4 0v-3a8 8 0 1 0-4 7"/>"#,
+        Icon::Picture => {
+            r#"<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m4 18 6-6 4 4 3-3 4 4"/>"#
+        }
+        Icon::Attach => {
+            r#"<path d="m16 5-9 9a3 3 0 0 0 4 4l9-9a5 5 0 0 0-7-7L3 12a7 7 0 0 0 10 10l8-8"/>"#
+        }
+        Icon::Smile => {
+            r#"<circle cx="12" cy="12" r="9"/><path d="M8 14c2 3 6 3 8 0M9 9h.1M15 9h.1"/>"#
+        }
+        Icon::Mention => {
+            r#"<circle cx="12" cy="12" r="4"/><path d="M16 8v7a2 2 0 0 0 4 0v-3a8 8 0 1 0-4 7"/>"#
+        }
         Icon::Send => r#"<path d="m3 10 18-7-7 18-3-8-8-3Z M11 13l10-10"/>"#,
         Icon::Down => r#"<path d="m6 9 6 6 6-6"/>"#,
     };
@@ -150,16 +162,22 @@ pub fn avatar(
         .bg(rgb(TINT))
         .items_center()
         .justify_center()
-        .child(when(move || source().is_some(), move || {
-            image(move || source().unwrap_or_default())
-                .w(px(size))
-                .h(px(size))
-                .rounded(px(size * 0.32))
-        }))
-        .child(when(move || source().is_none(), move || {
-            text(move || value().0.chars().take(1).collect::<String>())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(INK))
-                .text_size(px(size * 0.42))
-        }))
+        .child(when(
+            move || source().is_some(),
+            move || {
+                image(move || source().unwrap_or_default())
+                    .w(px(size))
+                    .h(px(size))
+                    .rounded(px(size * 0.32))
+            },
+        ))
+        .child(when(
+            move || source().is_none(),
+            move || {
+                text(move || value().0.chars().take(1).collect::<String>())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(INK))
+                    .text_size(px(size * 0.42))
+            },
+        ))
 }

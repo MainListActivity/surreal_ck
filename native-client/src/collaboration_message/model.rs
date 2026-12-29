@@ -175,9 +175,7 @@ impl ScreenData {
         }
         self.conversations
             .iter()
-            .try_fold(0u32, |total, entry| {
-                total.checked_add(entry.unread?)
-            })
+            .try_fold(0u32, |total, entry| total.checked_add(entry.unread?))
     }
 
     pub fn list_empty_label(&self) -> &'static str {
@@ -189,7 +187,10 @@ impl ScreenData {
             ReadPhase::Ready if !self.query.trim().is_empty() => "未找到相关消息",
             ReadPhase::Ready
                 if self.filter == Filter::Unread
-                    && self.conversations.iter().any(|entry| entry.unread.is_none()) =>
+                    && self
+                        .conversations
+                        .iter()
+                        .any(|entry| entry.unread.is_none()) =>
             {
                 "部分未读数量尚未确认"
             }
@@ -245,10 +246,7 @@ pub enum Intent {
     SubmitDraft { conversation: String },
     ToggleComposer,
     OpenTool(Tool),
-    OpenAttachment {
-        conversation: String,
-        id: String,
-    },
+    OpenAttachment { conversation: String, id: String },
     RetryRead(ReadTarget),
     DismissNotice,
 }

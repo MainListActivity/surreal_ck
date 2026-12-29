@@ -1,13 +1,17 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 
-use super::{Presentation, model::{Intent, ReadTarget}, parts::*};
+use super::{
+    Presentation,
+    model::{Intent, ReadTarget},
+    parts::*,
+};
 
 pub fn message(
     label: impl Fn() -> String + 'static,
     retry: impl Fn() -> bool + 'static,
     target: ReadTarget,
-    ui: &Presentation,
+    ui: Presentation,
 ) -> impl IntoElement {
     let dispatch = ui.intent_dispatch();
     view()
