@@ -105,7 +105,7 @@ pub fn private_data_dir() -> Option<PathBuf> {
             .map(|p| PathBuf::from(p).join("SurrealCollaboration"))
             .filter(|p| p.is_absolute())
     }
-    #[cfg(all(target_os = "android", feature = "android-auto-update"))]
+    #[cfg(all(target_os = "android", feature = "android-documents"))]
     {
         surreal_ck_native_updater_platform::android::private_data_dir()
     }
@@ -113,7 +113,7 @@ pub fn private_data_dir() -> Option<PathBuf> {
         target_os = "linux",
         target_os = "macos",
         target_os = "windows",
-        all(target_os = "android", feature = "android-auto-update")
+        all(target_os = "android", feature = "android-documents")
     )))]
     {
         None

@@ -1,0 +1,56 @@
+name: Compile native collaboration
+on:
+  pull_request:
+    paths:
+      - 'native-client/src/collaboration*'
+      - 'native-client/src/collaboration/**'
+      - 'native-client/src/reliable.rs'
+      - '.github/workflows/collaboration-compile.yml'
+permissions:
+  contents: read
+concurrency:
+  group: collaboration-compile-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux }
+          - { os: windows-2022, target: windows }
+          - { os: macos-15, target: macos }
+          - { os: ubuntu-24.04, target: android }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUST_MIN_STACK: '268435456'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - if: matrix.target == 'linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Compile desktop with enterprise transport
+        if: matrix.target != 'android'
+        run: cargo build --locked --manifest-path native-client/Cargo.toml --bin surreal-collaboration --features desktop,experimental-enterprise-media,experimental-enterprise-files
+      - name: Compile Android enterprise host (both ABIs)
+        if: matrix.target == 'android'
+        run: |
+          sdkmanager "ndk;29.0.14206865"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for target in aarch64-linux-android x86_64-linux-android; do
+            rustup target add "$target"
+            key=${target//-/_}
+            export "CC_$key=$bin/${target}28-clang" "CXX_$key=$bin/${target}28-clang++" "AR_$key=$bin/llvm-ar"
+            export "CARGO_TARGET_${key^^}_LINKER=$bin/${target}28-clang"
+            cargo build --locked --manifest-path native-client/android-host/Cargo.toml --features enterprise-collaboration --target "$target"
+          done

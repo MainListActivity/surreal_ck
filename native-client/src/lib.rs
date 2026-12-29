@@ -10,6 +10,7 @@ pub mod android_roster_sfu;
 mod bridge;
 mod call_bridge;
 mod call_ui;
+pub mod collaboration;
 #[cfg(feature = "experimental-enterprise-files")]
 mod enterprise_file_tools;
 #[cfg(feature = "experimental-enterprise-files")]
