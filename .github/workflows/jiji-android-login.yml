@@ -1,10 +1,10 @@
-name: Android native gesture tap Linux messages and bidirectional file verification
+name: Android native three-button tap Linux messages and bidirectional file verification
 on:
   push:
     branches: [qa/jiji-gui-1227]
     paths: ['.github/workflows/jiji-android-login.yml']
 env:
-  NAV_PROFILE: gesture
+  NAV_PROFILE: three
   FILE_PAIR: "yes"
   ANDROID_INVITES: "1"
   USE_RELAY: "1"
