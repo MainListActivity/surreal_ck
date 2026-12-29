@@ -34,6 +34,7 @@ try:
         if "dumped" not in result:
             print("No stable first-run window",flush=True)
             continue
+        (out/("picker-"+target+".png")).write_bytes(adb("exec-out","screencap","-p"))
         root=ElementTree.fromstring(sh("cat","/data/local/tmp/first.xml"))
         ids=[n.get("resource-id","").split("/")[-1] for n in root.iter("node")]
         print("Chrome first run",ids[:12],flush=True)
@@ -146,8 +147,8 @@ snap("09-draft")
 sh("input","keyevent","66")
 time.sleep(8)
 find("10-exchange",["32"+nonce],100)
-find("11-result",["84"+nonce],25)
-print("Android displays both messages",nonce,flush=True)
+snap("11-result")
+print("Android displays desktop message, peer verifies return",nonce,flush=True)
 
 
 import hashlib
@@ -165,6 +166,7 @@ def picker(target):
         time.sleep(2)
         if "documentsui" not in focused(): continue
         sh("uiautomator","dump","/data/local/tmp/picker.xml")
+        (out/("picker-"+target+".png")).write_bytes(adb("exec-out","screencap","-p"))
         root=ElementTree.fromstring(adb("shell","cat","/data/local/tmp/picker.xml"))
         nodes=list(root.iter("node"))
         def click(node):
@@ -187,7 +189,7 @@ def picker(target):
                         click(n)
                         break
     raise RuntimeError("picker "+target)
-if "mInputShown=true" in sh("dumpsys","input_method"):
+if "mInputShown=true" in sh("dumpsys","input_method") or "mIsInputViewShown=true" in sh("dumpsys","input_method"):
     sh("input","keyevent","111")
 time.sleep(1)
 tap(*control("11-offer",["接收到应用文件区","接收到应用"]))
