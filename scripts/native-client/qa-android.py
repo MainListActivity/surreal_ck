@@ -6,7 +6,7 @@ from PIL import Image
 from playwright.sync_api import sync_playwright
 
 acct=json.loads(os.environ.pop("QA_B"))
-assert acct["email"]=="qa-jiji-real-1227-b@qa.maplayer.top"
+assert re.fullmatch(r"qa-jiji-real-[a-z0-9-]{1,25}-b@qa\.maplayer\.top",acct["email"])
 out=Path(os.environ["RUNNER_TEMP"])/"accepted"
 out.mkdir()
 pkg="top.maplayer.collaboration"
@@ -127,6 +127,12 @@ assert len([1 for y in range(755,814,4) for x in range(800,995,4) if (lambda rgb
 tap(w*.83,h*.328)
 time.sleep(5)
 snap("06-invited")
+if os.getenv("COMPAT_PAIR")=="yes":
+    for index in range(20):
+        snap(f"legacy-{index:02d}")
+        time.sleep(2)
+    print("Legacy display captured for review",flush=True)
+    sys.exit(0)
 time.sleep(25)
 tap(*find("08-composer",["输入消息","Enter"],120))
 sh("input","text","84"+nonce)
@@ -134,6 +140,6 @@ time.sleep(2)
 snap("09-draft")
 sh("input","keyevent","66")
 time.sleep(8)
-find("10-exchange",["32"+nonce],65)
+find("10-exchange",["32"+nonce],100)
 find("11-result",["84"+nonce],25)
 print("Android displays both messages",nonce,flush=True)

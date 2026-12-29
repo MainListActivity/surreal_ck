@@ -1,15 +1,17 @@
-name: Android Linux relay exchange
+name: Android legacy upgrade notice with Linux
 on:
   push:
     branches: [qa/jiji-gui-1227]
     paths: ['.github/workflows/jiji-android-login.yml']
 env:
+  COMPAT_PAIR: "yes"
   ANDROID_INVITES: "1"
   USE_RELAY: "1"
   OMP_THREAD_LIMIT: "1"
 permissions:
   contents: read
   actions: read
+concurrency: jiji-compat
 jobs:
   round:
     if: ${{ !cancelled() }}
@@ -32,23 +34,25 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-linux
-          run-id: 52230672337
+          run-id: 52448918044
           github-token: ${{ github.token }}
           path: packages
       - name: Prepare disposable desktops
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11
+          sudo apt-get install -y -qq xdotool xclip zenity xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11
           sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr-chi-sim tesseract-ocr-eng
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
       - name: Run paired synthetic desktops
         env:
           ROUND: ${{ needs.round.outputs.nonce }}
-          QA_A: ${{ secrets.JIJI_QA_A }}
+          QA_A: ${{ secrets.JIJI_ACCEPT_A }}
         run: |
           set -eu
           umask 077
+          (cd packages && sha256sum -c SHA256SUMS.txt)
+          sudo mkdir /sys/fs/cgroup/jiji-test
           export JIJI_FIXTURE_FILE="$RUNNER_TEMP/peer.json"
           trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
           printf '%s' "$QA_A" > "$JIJI_FIXTURE_FILE"
@@ -71,16 +75,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          artifact-ids: '18025366236'
-          merge-multiple: true
-          run-id: 52230672335
-          github-token: ${{ github.token }}
-          path: candidate
+      - name: Download the public v0.1.3 package
+        run: |
+          mkdir candidate
+          curl -fsSL --retry 3 https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.3/Jiji-android.apk -o candidate/Jiji-android.apk
+          echo '553be472654ae0c917ac7620252c3cfaa465dce93625c494889f0e3585e07c45  Jiji-android.apk' > candidate/SHA256SUMS.txt
       - name: Verify original APK and live association
         run: |
-          echo '553be472654ae0c917ac7620252c3cfaa465dce93625c494889f0e3585e07c45  candidate/Jiji-android.apk' | sha256sum -c -
+          (cd candidate && sha256sum -c SHA256SUMS.txt && sha256sum Jiji-android.apk)
           tools="$ANDROID_HOME/build-tools/35.0.1"
           test -x "$tools/apksigner" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.1'
           python3 scripts/native-client/app-links.py --apksigner "$tools/apksigner" --verify-apk candidate/Jiji-android.apk
@@ -105,7 +107,7 @@ jobs:
       - name: Verify signed app and callback without approving domains manually
         env:
           ROUND: ${{ needs.round.outputs.nonce }}
-          QA_B: ${{ secrets.JIJI_QA_B }}
+          QA_B: ${{ secrets.JIJI_ACCEPT_B }}
           ANDROID_SMOKE_PROFILE: google-api35
           JIJI_VERIFY_LINK: '1'
         run: |
@@ -126,4 +128,5 @@ jobs:
         if: always()
         with:
           name: android-login
+          retention-days: 1
           path: ${{ runner.temp }}/accepted/*.png

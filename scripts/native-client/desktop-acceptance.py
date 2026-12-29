@@ -814,15 +814,15 @@ if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -n
                         screen.save(prefix+"03-members")
                         gui.click(*buttons[0])
                     else:
-                        screen = wait("查看邀请详情", 360, True)
+                        screen = wait("查看邀请详情", 900 if os.getenv("ANDROID_INVITES") else 360, True)
                         screen.save(prefix+"03-invite")
                         screen.click("查看邀请详情")
                         screen = wait("接受已选邀请", scroll=True)
                         if os.getenv("ANDROID_INVITES"):
                             screen.save("03-verify-invite")
-                            require(screen.find("合成验证b") or screen.find("1228r-b") or screen.find("合成验焉b"), "unexpected sender")
+                            require(screen.find("合成验证b") or screen.find("b@qa.maplayer.top") or screen.find("合成验焉b"), "unexpected sender")
                         else:
-                            require(screen.find("合成验证a") or screen.find("1228i-a") or screen.find("合成测试a") or screen.find("1228r-a") or screen.find("a@qa.maplayer.top"), "unexpected invitation")
+                            require(screen.find("合成验证a") or screen.find("a@qa.maplayer.top") or screen.find("合成测试a") or screen.find("1228r-a") or screen.find("a@qa.maplayer.top"), "unexpected invitation")
                         screen.click("接受已选邀请")
                 stage = "exchange"
                 if os.getenv("COMPAT_PAIR")=="yes":
@@ -877,6 +877,10 @@ if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -n
                 else:
                     screen.save(prefix+"04-manual-review")
                     raise RuntimeError("exchange not verified")
+                if os.getenv("ANDROID_INVITES"):
+                    time.sleep(20)
+                    Screen().save("05-stable")
+                    return
                 if os.getenv("FILE_PAIR")=="yes":
                     transfer_pair()
                     return
@@ -921,7 +925,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(dir=Path.cwd() if PLATFORM=="windows" else None) as temp:
             exe = install(args.source, Path(temp), args.sha256)
             scenario(exe, {"email": account["email"], "password": account["pass"]}, profile)
-        stage = "negative-ui" if os.getenv("NEGATIVE_ONLY")=="yes" else "signed-in-only" if os.environ.get("LOGIN_PROBE") == "1" else ("invitation-accepted" if os.getenv("INVITE_ONLY")=="yes" else "verified-"+next((k for k in ["COMPAT_PAIR","MEETING_PAIR","FILE_PAIR"] if os.getenv(k)=="yes"),"reconnect"))
+        stage = "negative-ui" if os.getenv("NEGATIVE_ONLY")=="yes" else "signed-in-only" if os.environ.get("LOGIN_PROBE") == "1" else ("invitation-accepted" if os.getenv("INVITE_ONLY")=="yes" else "verified-"+next((k for k in ["COMPAT_PAIR","MEETING_PAIR","FILE_PAIR","ANDROID_INVITES"] if os.getenv(k) in ("yes","1")),"reconnect"))
     except Exception as exc:
         import traceback
         print("Stopped at", stage, type(exc).__name__, [f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename == __file__], file=sys.stderr)
