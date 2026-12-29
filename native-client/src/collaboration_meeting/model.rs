@@ -120,7 +120,9 @@ pub enum Intent {
     ChangeCode(String),
     /// Request the normal prejoin flow, not room creation or media access.
     RequestCreatePrejoin,
-    RequestJoinPrejoin { draft: String },
+    RequestJoinPrejoin {
+        draft: String,
+    },
     OpenProfile(Id),
     Navigate(Destination),
     DismissNotice,

@@ -108,7 +108,6 @@ pub fn asset(key: &str) -> Option<String> {
     Some(encoded)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,26 +116,59 @@ mod tests {
     fn example_code_formats_and_entry_actions_stay_local() {
         let mut sample = data();
         let scope = sample.scope.clone();
-        let wrap = |action| ScopedIntent { scope: scope.clone(), action };
+        let wrap = |action| ScopedIntent {
+            scope: scope.clone(),
+            action,
+        };
         assert!(!sample.can_join());
         handle(&mut sample, wrap(Intent::ChangeCode("123".into())));
         assert_eq!(sample.draft, "123");
         assert!(sample.code_editing);
         assert!(!sample.can_join());
-        handle(&mut sample, wrap(Intent::RequestJoinPrejoin { draft: "123".into() }));
+        handle(
+            &mut sample,
+            wrap(Intent::RequestJoinPrejoin {
+                draft: "123".into(),
+            }),
+        );
         assert!(sample.notice.is_none());
-        handle(&mut sample, wrap(Intent::ChangeCode("１２３４５６７８９".into())));
+        handle(
+            &mut sample,
+            wrap(Intent::ChangeCode("１２３４５６７８９".into())),
+        );
         assert!(!sample.can_join());
         handle(&mut sample, wrap(Intent::ChangeCode("12345678A".into())));
         assert!(!sample.can_join());
         handle(&mut sample, wrap(Intent::ChangeCode("123456789".into())));
         assert!(sample.can_join());
-        handle(&mut sample, wrap(Intent::RequestJoinPrejoin { draft: "999999999".into() }));
+        handle(
+            &mut sample,
+            wrap(Intent::RequestJoinPrejoin {
+                draft: "999999999".into(),
+            }),
+        );
         assert!(sample.notice.is_none());
-        handle(&mut sample, wrap(Intent::RequestJoinPrejoin { draft: "123456789".into() }));
-        assert!(sample.notice.as_ref().unwrap().contains("未加入任何真实会议"));
+        handle(
+            &mut sample,
+            wrap(Intent::RequestJoinPrejoin {
+                draft: "123456789".into(),
+            }),
+        );
+        assert!(
+            sample
+                .notice
+                .as_ref()
+                .unwrap()
+                .contains("未加入任何真实会议")
+        );
         handle(&mut sample, wrap(Intent::RequestCreatePrejoin));
-        assert!(sample.notice.as_ref().unwrap().contains("未启用麦克风或摄像头"));
+        assert!(
+            sample
+                .notice
+                .as_ref()
+                .unwrap()
+                .contains("未启用麦克风或摄像头")
+        );
         assert!(asset("person3").is_some());
         assert!(asset("outside_whitelist").is_none());
     }
@@ -147,7 +179,13 @@ mod tests {
         let mut stale = sample.scope.clone();
         stale.generation += 1;
         let before = sample.clone();
-        handle(&mut sample, ScopedIntent { scope: stale, action: Intent::ChangeCode("123456789".into()) });
+        handle(
+            &mut sample,
+            ScopedIntent {
+                scope: stale,
+                action: Intent::ChangeCode("123456789".into()),
+            },
+        );
         assert_eq!(sample, before);
         sample.validation = sample_validation("123456789");
         sample.draft = "987654321".into();

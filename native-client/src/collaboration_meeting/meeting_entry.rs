@@ -72,17 +72,15 @@ pub fn meeting_entry(ui: Presentation) -> impl IntoElement {
                                     .bg(rgb(GOLD))
                                     .items_center()
                                     .justify_center()
-                                    .child(
-                                        text("发起会议")
-                                            .text_size(px(14.))
-                                            .text_color(move || {
-                                                rgb(if data.get().can_start() {
-                                                    INK
-                                                } else {
-                                                    0x909093
-                                                })
-                                            }),
-                                    ),
+                                    .child(text("发起会议").text_size(px(14.)).text_color(
+                                        move || {
+                                            rgb(if data.get().can_start() {
+                                                INK
+                                            } else {
+                                                0x909093
+                                            })
+                                        },
+                                    )),
                             ),
                     )
                     .child(
@@ -150,21 +148,17 @@ pub fn meeting_entry(ui: Presentation) -> impl IntoElement {
                                     .h(px(41.))
                                     .rounded(px(10.))
                                     .bg(move || {
-                                        rgb(if data.get().can_join() { GOLD } else { 0xffeca1 })
+                                        rgb(if data.get().can_join() {
+                                            GOLD
+                                        } else {
+                                            0xffeca1
+                                        })
                                     })
                                     .items_center()
                                     .justify_center()
-                                    .child(
-                                        text("加入")
-                                            .text_size(px(14.))
-                                            .text_color(move || {
-                                                rgb(if data.get().can_join() {
-                                                    INK
-                                                } else {
-                                                    0x909093
-                                                })
-                                            }),
-                                    ),
+                                    .child(text("加入").text_size(px(14.)).text_color(move || {
+                                        rgb(if data.get().can_join() { INK } else { 0x909093 })
+                                    })),
                             ),
                     )
                     .child(when(
