@@ -44,6 +44,7 @@ const reactive = $state<Omit<EditorSnapshot, "rows">>({
   loading: false,
   saving: false,
   error: null,
+  confirmedNoSheets: false,
   saveError: null,
   saveIssue: null,
   saveReadback: false,
@@ -68,6 +69,7 @@ const store = createEditorStore({
     reactive.loading = snapshot.loading;
     reactive.saving = snapshot.saving;
     reactive.error = snapshot.error;
+    reactive.confirmedNoSheets = snapshot.confirmedNoSheets;
     reactive.saveError = snapshot.saveError;
     reactive.saveIssue = snapshot.saveIssue;
     reactive.saveReadback = snapshot.saveReadback;
@@ -118,6 +120,7 @@ export const editorStore = {
   get loading(): boolean { return reactive.loading; },
   get saving(): boolean { return reactive.saving; },
   get error(): string | null { return reactive.error; },
+  get confirmedNoSheets(): boolean { return reactive.confirmedNoSheets; },
   get saveError(): string | null { return reactive.saveError; },
   get saveIssue() { return reactive.saveIssue; },
   get saveReadback(): boolean { return reactive.saveReadback; },
@@ -137,6 +140,7 @@ export const editorStore = {
   get draftPersistenceFailed(): boolean { return Boolean(reactive.draftPersistenceFailed); },
 
   loadWorkbook: (workbookId: string, sheetId?: string) => store.loadWorkbook(workbookId, sheetId),
+  retryWorkbookRead: (workbookId: string, sheetId?: string) => store.retryWorkbookRead(workbookId, sheetId),
   reloadRows: () => store.reloadRows(),
   watchLegacyCreditorPresence: (listener: (value: LegacyCreditorPresence) => void) => store.watchLegacyCreditorPresence(listener),
   switchSheet: (sheetId: string) => store.switchSheet(sheetId),

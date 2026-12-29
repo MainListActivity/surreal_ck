@@ -141,7 +141,11 @@
   {/if}
 
   {#if dashboardStore.error}
-    <div class="state error">{$dashboardCatalog.language === "zh" ? dashboardStore.error : copy.loadError}</div>
+    <div class="state error" role="alert">
+      <span>{copy.loadError}</span>
+      {#if dashboardStore.pages.length > 0}<span>{copy.lastPageData}</span>{/if}
+      <button class="secondary-btn" disabled={dashboardStore.loading} onclick={() => void dashboardStore.retryRead()}>{copy.retryRead}</button>
+    </div>
   {:else if dashboardStore.loading && !activePage}
     <div class="state">{copy.loadingDashboard}</div>
   {:else if !activePage}

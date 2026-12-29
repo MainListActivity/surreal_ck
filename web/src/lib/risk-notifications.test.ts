@@ -43,7 +43,8 @@ describe("OIP-18 风险提醒收件箱", () => {
     } satisfies Pick<SurrealConn, "query" | "liveTable">;
     const inbox = await Bun.file(new URL("../components/RiskNotificationInbox.svelte", import.meta.url)).text();
     expect(inbox).toContain("async function load(includeSettings = false)");
-    expect(inbox).toContain("includeSettings ? loadClaimsReminderSettings(conn) : undefined");
+    expect(inbox).toContain("includeSettings ? loadClaimsReminderSettings(conn, signal) : undefined");
+    expect(inbox).toContain("loadRiskNotifications(conn, signal)");
     expect(inbox).toContain("void load(true)");
     expect(inbox).toContain("watchNotificationInbox(getSurreal(), () => void load())");
     const stop = watchNotificationInbox(conn, () => void loadRiskNotifications(conn));

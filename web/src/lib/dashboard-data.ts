@@ -43,12 +43,13 @@ export type DashboardPageScope = {
 export async function listDashboardPages(
   conn: SurrealConn,
   scope: DashboardPageScope,
+  signal?: AbortSignal,
 ): Promise<DashboardPageSummary[]> {
   const where = scope.workbookId ? "workbook = $wb" : "workbook IS NONE";
   const bindings = scope.workbookId ? { wb: toRecordId(scope.workbookId) } : {};
   const records = await conn.query<Record<string, unknown>>(
     `SELECT * FROM dashboard_page WHERE ${where} ORDER BY updated_at DESC`,
-    bindings,
+    bindings, { signal },
   );
   return records.map(toSummary);
 }
@@ -65,10 +66,11 @@ export type DashboardPage = DashboardPageSummary & {
 export async function loadDashboardPage(
   conn: SurrealConn,
   pageId: string,
+  signal?: AbortSignal,
 ): Promise<DashboardPage | null> {
   const records = await conn.query<Record<string, unknown>>("SELECT * FROM $page", {
     page: toRecordId(pageId),
-  });
+  }, { signal });
   const record = records[0];
   return record ? toPage(record) : null;
 }

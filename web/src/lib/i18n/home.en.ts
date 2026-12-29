@@ -21,6 +21,9 @@ export const homeEn = {
   caseSummary: (submitted, meetings) =>
     `${submitted} ${plural(submitted, "creditor has", "creditors have")} submitted claims · ${meetings} formal ${plural(meetings, "meeting", "meetings")} not closed`,
   caseLoading: "Loading case progress…",
+  caseLoadFailed: "Couldn’t load the latest case progress. Try again.",
+  workbookCountUnknown: "Workbook count not confirmed",
+  lastRead: "(last read)",
   creating: "Creating…",
   blank: "Blank workbook",
   customWorkbook: "Custom workbook",

@@ -10,6 +10,13 @@
   let { slug, subject, database, admin }: { slug: string; subject: string; database: string; admin: boolean } = $props();
   let snapshot = $state<{ endsAt: string; band: TrialReminderBand } | null>(null);
   let eligible = $state(false);
+  let readUnconfirmed = $state(false);
+  let reading = $state(false);
+  // Initial read plus at most three failed-read retries per round. Normal
+  // successful reminder-boundary checks retain their own existing schedule.
+  const failureDelays = [15_000, 30_000, 60_000] as const;
+  let failedAttempts = 0;
+  let retryDue: number | undefined;
   let controller: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const key = $derived(trialReminderKey(subject, database));
@@ -24,28 +31,60 @@
     controller?.abort();
   }
 
-  async function refresh() {
-    if (document.visibilityState !== "visible") return;
+  function scheduleFailureRetry() {
+    const delay = failureDelays[failedAttempts - 1];
+    if (delay === undefined) {
+      retryDue = undefined;
+      return;
+    }
+    retryDue = performance.now() + delay;
+    timer = setTimeout(() => void refresh(), delay);
+  }
+
+  async function refresh(manual = false) {
+    if (document.visibilityState !== "visible" || reading) return;
+    // Visibility events cannot restart a failed round, increase its budget or
+    // trigger fresh requests before its due time. An explicit click may.
+    if (manual) {
+      failedAttempts = 0;
+      retryDue = undefined;
+    } else if (readUnconfirmed && (retryDue === undefined || performance.now() < retryDue)) return;
     cancel();
     controller = new AbortController();
     const { signal } = controller;
+    reading = true;
     eligible = false;
     try {
-      const data = await loadTrialReminder(slug, signal);
+      const data = await loadTrialReminder(slug, AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
       if (signal.aborted) return;
-      if (!data || !Number.isFinite(Date.parse(data.endsAt)) || !Number.isFinite(data.remainingMs) || data.remainingMs <= 0) {
+      if (data && (!Number.isFinite(Date.parse(data.endsAt)) || !Number.isFinite(data.remainingMs))) {
+        throw new Error("trial-status-unconfirmed");
+      }
+      readUnconfirmed = false;
+      failedAttempts = 0;
+      retryDue = undefined;
+      if (!data || data.remainingMs <= 0) {
         snapshot = null;
         return;
       }
       timer = setTimeout(() => void refresh(), nextTrialCheck(data.remainingMs));
       const band = trialReminderBand(data.remainingMs);
       snapshot = band && !trialReminderDismissed(storage(), key, data.endsAt, band) ? { endsAt: data.endsAt, band } : null;
+      // Eligibility is an independent, optional normal read. Its failure must
+      // not hide the verified trial status or spend the status retry budget.
       if (snapshot && admin) {
-        const available = await canUpgradeWorkspace(slug, signal).catch(() => false);
-        if (!signal.aborted) eligible = available;
+        void canUpgradeWorkspace(slug, AbortSignal.any([signal, AbortSignal.timeout(20_000)])).then((available) => {
+          if (!signal.aborted) eligible = available;
+        }, () => { /* keep the ordinary contact-billing instruction */ });
       }
     } catch {
-      if (!signal.aborted) snapshot = null;
+      if (!signal.aborted) {
+        readUnconfirmed = true;
+        failedAttempts += 1;
+        scheduleFailureRetry();
+      }
+    } finally {
+      if (!signal.aborted) reading = false;
     }
   }
 
@@ -74,17 +113,27 @@
     .format(new Date(snapshot.endsAt)) : "");
 </script>
 
-{#if snapshot}
+{#if readUnconfirmed}
+  <aside class="trial-expiry-reminder" aria-label={copy.title} lang={localeTag($locale)}>
+    <p role="alert">{copy.unconfirmed}{#if snapshot}<span>{copy.lastConfirmedDate(date)}</span>{/if}{#if reading}<span>{copy.reading}</span>{/if}</p>
+    <button type="button" disabled={reading} onclick={() => void refresh(true)}>{copy.retry}</button>
+  </aside>
+{:else if snapshot}
   <aside class="trial-expiry-reminder" aria-label={copy.title} data-reminder-band={snapshot.band} lang={localeTag($locale)}>
     <p role="status"><strong>{copy.headline(snapshot.band)}</strong>
       <span>{copy.date(date)}</span>
       <span>{copy.noCharge}</span>
+      {#if reading}<span>{copy.reading}</span>{/if}
       {#if !admin}<span>{copy.contactAdmin}</span>{:else if !eligible}<span>{copy.contactBilling}</span>{/if}
     </p>
     {#if admin && eligible}
       <a href={workspacePath(slug, "admin")} target="_blank" rel="noopener noreferrer">{copy.upgrade}</a>
     {/if}
     <button type="button" onclick={hide} aria-label={copy.dismiss}>{copy.hide}</button>
+  </aside>
+{:else if reading}
+  <aside class="trial-expiry-reminder" aria-label={copy.title} lang={localeTag($locale)}>
+    <p role="status">{copy.reading}</p>
   </aside>
 {/if}
 

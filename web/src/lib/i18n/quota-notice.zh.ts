@@ -48,6 +48,10 @@ export const quotaNoticeZh = {
   unobserved: "尚未观测",
   invalidDate: "时间未知",
   trialExpiry: {
+    unconfirmed: "试用到期状态暂不可确认，请重试。",
+    reading: "正在核实试用状态…",
+    lastConfirmedDate: (date: string) => `上次核实的到期时间：${date}（尚未更新）`,
+    retry: "重试",
     title: "试用到期提醒",
     headline: (days: number) => `试用将在 ${days} 天内到期。`,
     date: (date: string) => `到期时间：${date}。`,

@@ -11,6 +11,8 @@ export const claimsPortalCaseZh = {
   lateFee: "逾期审查费状态",
   scheduleFilename: "债权表.csv",
   scheduleFailed: "未能读取债权表，请重试",
+  retrySchedule: "重试",
+  lastSchedule: "显示上次读取的债权表，当前数据尚未核实。",
   objectionSubmitted: "异议已提交 · 回执编号 ",
   objectionFailed: "提交异议失败，请刷新后核对记录",
   payoutFailed: "收款账户未能保存，请重试",

@@ -43,10 +43,11 @@ export type ActivityFeedItem = {
 export async function loadActivityRows(
   conn: Pick<SurrealConn, "query">,
   limit = 50,
+  signal?: AbortSignal,
 ): Promise<ActivityEventRow[]> {
   const rows = await conn.query<Record<string, unknown>>(
     "SELECT id, actor, verb, target_kind, target_name, target, created_at FROM activity_event ORDER BY created_at DESC LIMIT $limit",
-    { limit },
+    { limit }, { signal },
   );
   return rows.map(normalizeRow);
 }

@@ -2675,7 +2675,7 @@ async function requirePageReadFixture(page: Page, info: TestInfo, scenario: stri
 
 for (const language of ["zh", "en"] as const) {
   const copy = pageReadCopy[language];
-  pageReadDiagnostic(`observe home case progress read failure (${language})`, async ({ page, context, baseURL }, info) => {
+  test(`observe home case progress read failure (${language})`, async ({ page, context, baseURL }, info) => {
     await page.setViewportSize({ width: 360, height: 800 });
     const origin = baseURL!;
     const peer = await preparePageReadObservation(page, context, origin, language, { caseTemplate: true });
@@ -2714,9 +2714,12 @@ for (const language of ["zh", "en"] as const) {
     await recordPageReadObservation(page, info, "case-progress", language,
       failureVisible && !observation.loading && retryAvailable && recovered ? "PASS" : "FAIL",
       { ...observation, recovered, finalReads: reads });
+    expect(observation).toMatchObject({ reads: 2, loading: false, failureVisible: true, retryAvailable: true });
+    expect(recovered).toBe(true);
+    expect(reads).toBe(3);
   });
 
-  pageReadDiagnostic(`observe workbooks count after an ordinary read failure (${language})`, async ({ page, context, baseURL }, info) => {
+  test(`observe workbooks count after an ordinary read failure (${language})`, async ({ page, context, baseURL }, info) => {
     await page.setViewportSize({ width: 360, height: 800 });
     const origin = baseURL!;
     let fail = true;
@@ -2751,9 +2754,28 @@ for (const language of ["zh", "en"] as const) {
     await recordPageReadObservation(page, info, "workbooks-count", language,
       failureResult && recovered ? "PASS" : "FAIL",
       { header, countText, errorVisible, pageText, retryAvailable, rejected, recovered, finalCount: await count.count() ? (await count.innerText()).trim() : null });
+    expect(countText).toBe("—");
+    expect(errorVisible).toBe(true);
+    expect(retryAvailable).toBe(true);
+    expect(rejected).toBeGreaterThan(0);
+    expect(recovered).toBe(true);
+    await expect(count).toHaveText("1");
   });
 
-  pageReadDiagnostic(`observe trial reminder on a failed boundary read (${language})`, async ({ page, context, baseURL }, info) => {
+  test(`confirmed zero home workbooks and case progress (${language}, 360px)`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const origin = baseURL!;
+    const peer = await preparePageReadObservation(page, context, origin, language, { caseTemplate: true, populated: false });
+    await enterSessionTab(page);
+    await expect.poll(() => peer.caseTemplateReads()).toBeGreaterThan(0);
+    await expect(page.locator(".home .stats .stat strong").first()).toHaveText("0");
+    await expect(page.locator(".home .workbook-section .empty")).toBeVisible();
+    const zeroCase = language === "zh" ? "已提交申报 0 户 · 未关闭正式会议 0 场" : "0 creditors have submitted claims · 0 formal meetings not closed";
+    await expect(page.locator(".case-flow").getByText(zeroCase, { exact: true })).toBeVisible();
+    await expect(page.locator(".case-flow [role=alert]")).toHaveCount(0);
+  });
+
+  test(`observe trial reminder on a failed boundary read (${language})`, async ({ page, context, baseURL }, info) => {
     await page.setViewportSize({ width: 360, height: 800 });
     const origin = baseURL!;
     await preparePageReadObservation(page, context, origin, language);
@@ -2786,6 +2808,8 @@ for (const language of ["zh", "en"] as const) {
     const retry = reminder.getByRole("button", { name: copy.retry, exact: true });
     const retryAvailable = await retry.count() === 1 && await retry.isEnabled();
     const failedReads = reads;
+    const unknownBand = await reminder.getAttribute("data-reminder-band");
+    const retainedDate = pageText.includes(language === "zh" ? "上次核实的到期时间" : "Last confirmed end time");
     await snapshotPageReadObservation(page, info, "trial-reminder", language);
     heal = true;
     await page.waitForTimeout(5_000);
@@ -2798,14 +2822,190 @@ for (const language of ["zh", "en"] as const) {
     } else if (await reminder.count() && await reminder.getAttribute("data-reminder-band") === "3") recovered = true;
     await recordPageReadObservation(page, info, "trial-reminder", language,
       visible && errorVisible && retryAvailable && recovered ? "PASS" : "FAIL",
-      { firstText, visibleAfterFailure: visible, pageText, errorVisible, retryAvailable, failedReads, additionalReadsInFiveSeconds: additionalReads, recovered, finalReads: reads });
+      { firstText, visibleAfterFailure: visible, pageText, errorVisible, retryAvailable, failedReads, unknownBand, retainedDate, additionalReadsInFiveSeconds: additionalReads, recovered, finalReads: reads });
+    expect(visible).toBe(true);
+    expect(errorVisible).toBe(true);
+    expect(retryAvailable).toBe(true);
+    expect(unknownBand).toBeNull();
+    expect(retainedDate).toBe(true);
+    expect(failedReads).toBe(2);
+    expect(additionalReads).toBe(0);
+    expect(reads).toBe(3);
+    expect(recovered).toBe(true);
+  });
+
+  test(`trial failed-read retry budget and confirmed empty (${language}, 360px)`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.clock.install();
+    const origin = baseURL!;
+    await preparePageReadObservation(page, context, origin, language);
+    let reads = 0;
+    let fail = true;
+    await page.route(origin + "/api/workspaces/" + alpha.slug + "/pro-trial/reminder", route => {
+      expect(route.request().method()).toBe("GET");
+      reads++;
+      return fail ? route.fulfill({ status: 503, body: "fixture unavailable" })
+        : route.fulfill({ body: "null", contentType: "application/json" });
+    });
+    await enterSessionTab(page);
+    const reminder = page.locator(".trial-expiry-reminder");
+    const retry = reminder.getByRole("button", { name: copy.retry, exact: true });
+    await expect(reminder.getByRole("alert")).toBeVisible();
+    await expect(retry).toBeEnabled();
+    expect(reads).toBe(1);
+    // Visible events are ordinary notifications; they must not restart an
+    // exhausted or pending failed-read round. The clock is test-only.
+    const foreground = () => page.evaluate(() => {
+      for (let i = 0; i < 4; i++) document.dispatchEvent(new Event("visibilitychange"));
+    });
+    for (const [before, after, expected] of [[10_000, 6_000, 2], [20_000, 11_000, 3], [45_000, 16_000, 4]] as const) {
+      await page.clock.fastForward(before);
+      await foreground();
+      expect(reads).toBe(expected - 1);
+      await page.clock.fastForward(after);
+      await expect.poll(() => reads).toBe(expected);
+      await expect(retry).toBeEnabled();
+    }
+    await page.clock.fastForward(300_000);
+    await foreground();
+    expect(reads).toBe(4);
+    await expect(reminder.getByRole("alert")).toBeVisible();
+    fail = false;
+    await retry.click();
+    await expect.poll(() => reads).toBe(5);
+    await expect(reminder).toHaveCount(0);
+    await page.clock.fastForward(120_000);
+    expect(reads).toBe(5);
+  });
+
+  test(`trial reminder remains confirmed if optional eligibility read fails (${language}, 360px)`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const origin = baseURL!;
+    await preparePageReadObservation(page, context, origin, language);
+    let reads = 0;
+    let eligibilityReads = 0;
+    const endsAt = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    await page.route(origin + "/api/workspaces/" + alpha.slug + "/pro-trial/reminder", route => {
+      expect(route.request().method()).toBe("GET"); reads++;
+      return route.fulfill({ json: { endsAt, remainingMs: 2 * 86_400_000 } });
+    });
+    await page.route(origin + "/api/workspaces/" + alpha.slug + "/billing/checkout", route => {
+      expect(route.request().method()).toBe("GET"); eligibilityReads++;
+      return route.fulfill({ status: 503, body: "fixture unavailable" });
+    });
+    await enterSessionTab(page);
+    const reminder = page.locator(".trial-expiry-reminder");
+    await expect(reminder).toHaveAttribute("data-reminder-band", "3");
+    await expect.poll(() => eligibilityReads).toBe(1);
+    await expect(reminder.getByRole("status")).toBeVisible();
+    await expect(reminder.getByRole("alert")).toHaveCount(0);
+    await expect(reminder.getByRole("link")).toHaveCount(0);
+    expect(reads).toBe(1);
   });
 }
 
 
+// A normal ordinary GET that does not produce a response is cancelled at
+// its actual read deadline. The following normal retry is not a write.
+test("home case progress recovers after an unanswered ordinary read", async ({ page, context, baseURL }) => {
+  test.setTimeout(45_000);
+  await page.setViewportSize({ width: 360, height: 800 });
+  const origin = baseURL!;
+  await preparePageReadObservation(page, context, origin, "en", { caseTemplate: true });
+  const pending = barrier();
+  let reads = 0;
+  let firstAt = 0;
+  let secondAt = 0;
+  await page.route(origin + "/api/workspaces/" + alpha.slug + "/creditor-announcements/progress", async route => {
+    expect(route.request().method()).toBe("GET"); reads++;
+    if (reads === 1) {
+      firstAt = Date.now();
+      await pending.promise;
+      // The response deliberately arrives after the timed-out operation.
+      // Browser cancellation may make delivery impossible; either way that
+      // replaced result must not replace the next confirmed result.
+      await route.fulfill({ json: { progress: ordinaryEmptyProgress } }).catch(() => {});
+    } else {
+      secondAt = Date.now();
+      await route.fulfill({ json: { progress: ordinaryFilledProgress } });
+    }
+  });
+  try {
+    await enterSessionTab(page);
+    const card = page.locator(".case-flow");
+    await expect.poll(() => reads).toBe(1);
+    await expect(card.getByText(pageReadCopy.en.caseLoading, { exact: true })).toBeVisible();
+    await expect(card.getByText(pageReadCopy.en.caseSummary, { exact: true })).toBeVisible({ timeout: 32_000 });
+    expect(reads).toBe(2);
+    expect(secondAt - firstAt).toBeGreaterThanOrEqual(20_000);
+    expect(secondAt - firstAt).toBeLessThan(32_000);
+    pending.resolve();
+    await page.waitForTimeout(300);
+    await expect(card.getByText(pageReadCopy.en.caseSummary, { exact: true })).toBeVisible();
+    await expect(card.getByRole("alert")).toHaveCount(0);
+    console.log("PAGE_READ_DEADLINE " + JSON.stringify({ scenario: "case-progress", firstToRetryMs: secondAt - firstAt, reads }));
+  } finally { pending.resolve(); }
+});
+
+test("trial reminder is scoped to the normally selected workspace", async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.clock.install();
+  const origin = baseURL!;
+  await context.addCookies([{ name: "mp_lang", value: "en", url: origin }]);
+  const identity = await prepareCallback(page, origin, true, "synthetic-reader@example.test");
+  let selectedRole = alpha.role;
+  await page.route(origin + "/api/session/startup-workspace", route => route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }));
+  await page.route(origin + "/api/session/workspaces", route => route.fulfill({ json: { workspaces: [alpha, beta], canCreate: false } }));
+  await page.route(origin + "/api/session/workspace-selection-receipts/v1/status", route => route.fulfill({ status: 404 }));
+  let selections = 0;
+  await page.route(origin + "/api/session/switch-workspace", route => {
+    selections++;
+    expect(route.request().postDataJSON()).toEqual({ workspaceSlug: beta.slug });
+    selectedRole = beta.role;
+    // The existing standard loopback fixture's ordinary second listed choice.
+    const claims = JSON.parse(Buffer.from(identity.accessToken.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
+    return route.fulfill({ json: { ok: true, accessToken: jwt({ ...claims, ns: "main", db: beta.dbName, ac: beta.role, RL: ["Editor"] }), expiresIn: 3600 } });
+  });
+  await page.route(origin + "/api/session/workspace-membership", route => route.fulfill({ json: { state: selectedRole } }));
+  await prepareLoginTimingSocket(context, false);
+  await page.route(origin + "/api/health", route => route.fulfill({ json: { status: "ok", surrealdb: "up" } }));
+  for (const slug of [alpha.slug, beta.slug]) await page.route(origin + "/api/workspaces/" + slug + "/creditor-announcements/progress", route => {
+    expect(route.request().method()).toBe("GET"); return route.fulfill({ json: { progress: ordinaryEmptyProgress } });
+  });
+  let alphaReads = 0;
+  let betaReads = 0;
+  const old = barrier();
+  await page.route(origin + "/api/workspaces/" + alpha.slug + "/pro-trial/reminder", async route => {
+    expect(route.request().method()).toBe("GET"); alphaReads++;
+    if (alphaReads === 1) return route.fulfill({ status: 503, body: "fixture unavailable" });
+    await old.promise;
+    await route.fulfill({ json: { endsAt: new Date(Date.now() + 6 * 86_400_000).toISOString(), remainingMs: 6 * 86_400_000 } }).catch(() => {});
+  });
+  await page.route(origin + "/api/workspaces/" + beta.slug + "/pro-trial/reminder", route => {
+    expect(route.request().method()).toBe("GET"); betaReads++;
+    return route.fulfill({ json: { endsAt: new Date(Date.now() + 12 * 3_600_000).toISOString(), remainingMs: 12 * 3_600_000 } });
+  });
+  try {
+    await enterSessionTab(page);
+    const reminder = page.locator(".trial-expiry-reminder");
+    await expect(reminder.getByRole("alert")).toBeVisible();
+    await reminder.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect.poll(() => alphaReads).toBe(2);
+    await page.locator("button.workspace-name").click();
+    await page.locator(`[data-workspace-choice="${beta.slug}"]`).click();
+    await expect(page.locator("button.workspace-name")).toHaveText(beta.name);
+    await expect(reminder).toHaveAttribute("data-reminder-band", "1");
+    old.resolve();
+    await page.clock.fastForward(180_000);
+    await expect(reminder).toHaveAttribute("data-reminder-band", "1");
+    await expect(reminder.getByRole("alert")).toHaveCount(0);
+    expect(alphaReads).toBe(2); expect(betaReads).toBe(1); expect(selections).toBe(1);
+  } finally { old.resolve(); }
+});
+
 for (const network of ["normal", "weak"] as const) {
   for (const repetition of [1, 2, 3]) {
-    pageReadDiagnostic(`normal home reads to visible content (${network}, sample ${repetition})`, async ({ page, context, baseURL }) => {
+    test(`normal home reads to visible content (${network}, sample ${repetition})`, async ({ page, context, baseURL }) => {
       test.setTimeout(110_000);
       await page.setViewportSize({ width: 360, height: 800 });
       const origin = baseURL!;
@@ -3011,7 +3211,8 @@ for (const language of ["zh", "en"] as const) {
       { pageText, incorrectEmpty, chips, zeroCounts, retryAvailable, recovered, finalReads: reads, normalVisibleMs });
   });
 
-  pageReadDiagnostic(`observe AI allowance read failure without submitting a chat (${language})`, async ({ page, context, baseURL }, info) => {
+  for (const prior of [false, true]) {
+  test(`AI allowance read failure with ${prior ? "previous" : "no previous"} data (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
     await page.setViewportSize({ width: 360, height: 800 });
     const origin = baseURL!;
     const now = Date.now();
@@ -3029,7 +3230,7 @@ for (const language of ["zh", "en"] as const) {
         return undefined;
       },
     });
-    let failed = true;
+    let healed = false;
     let reads = 0;
     let lastRead = 0;
     let chatWrites = 0;
@@ -3041,7 +3242,7 @@ for (const language of ["zh", "en"] as const) {
     await page.route(origin + "/api/workspaces/" + alpha.slug + "/product-entitlement", route => {
       expect(route.request().method()).toBe("GET");
       reads++; lastRead = Date.now();
-      return failed ? route.fulfill({ status: 503, body: "fixture unavailable" })
+      return !healed && (!prior || reads >= 2) ? route.fulfill({ status: 503, body: "fixture unavailable" })
         : route.fulfill({ json: { workspaceSlug: alpha.slug,
           baseSource: { kind: "subscription", sourceId: "quota_subscription:example" },
           effectiveFrom: from, effectiveUntil: until } });
@@ -3055,35 +3256,41 @@ for (const language of ["zh", "en"] as const) {
       await expect(drawer).toBeVisible();
       await expect.poll(() => reads).toBeGreaterThan(beforeOpen);
     });
-    await page.waitForTimeout(1100);
-    const allowanceVisible = await drawer.locator(".allowance-line").isVisible();
-    const allowanceArea = drawer.locator(".allowance-line,.allowance-ledger,.allowance-error,.allowance-status");
+    await expect(drawer.locator(".allowance-error[role=alert]")).toBeVisible();
+    await page.waitForTimeout(900);
+    const amountLine = drawer.locator(".allowance-line:not(.allowance-error):not(.allowance-status)");
+    const allowanceVisible = await amountLine.isVisible();
+    const errorLine = drawer.locator(".allowance-error[role=alert]");
     const alerts = (await drawer.getByRole("alert").allInnerTexts()).map(text => text.trim().slice(0, 150));
-    const allowanceAlert = alerts.some(text => text.includes(copy.quotaFailure)) || await allowanceArea.getByRole("alert").count() > 0;
-    const retry = allowanceArea.getByRole("button", { name: pageReadCopy[language].retry, exact: true });
+    const allowanceAlert = await errorLine.isVisible();
+    const retry = errorLine.getByRole("button", { name: pageReadCopy[language].retry, exact: true });
     const retryAvailable = await retry.count() === 1 && await retry.isEnabled();
     const failedReads = reads;
+    const staleShown = prior && await amountLine.getByText(language === "zh" ? "上次读取（尚未更新）" : "Last read (not updated)", { exact: true }).isVisible();
+    if (prior) await expect(amountLine).toContainText(copy.allowance);
     await snapshotPageReadObservation(page, info, "ai-allowance", language);
-    failed = false;
+    healed = true;
     let recovered = false;
     let normalVisibleMs: number | null = null;
     if (retryAvailable) await retry.click();
-    else {
-      // A normal close/reopen is a positive read control, not evidence that
-      // a retry button was available in the failed state.
-      await drawer.locator("header button.icon-btn").click();
-      await expect(drawer).toHaveCount(0);
-      await openAi.click();
-    }
     try {
-      await expect(drawer.locator(".allowance-line")).toContainText(copy.allowance, { timeout: 5_000 });
+      await expect(amountLine).toContainText(copy.allowance, { timeout: 5_000 });
       recovered = true; normalVisibleMs = Date.now() - lastRead;
     } catch { /* retain observation */ }
     expect(chatWrites).toBe(0);
     await recordPageReadObservation(page, info, "ai-allowance", language,
-      !allowanceVisible && allowanceAlert && retryAvailable && recovered ? "PASS" : "FAIL",
-      { allowanceVisible, alerts, allowanceAlert, retryAvailable, failedReads, recovered, finalReads: reads, normalVisibleMs, chatWrites });
+      allowanceVisible === prior && (!prior || staleShown) && allowanceAlert && retryAvailable && recovered ? "PASS" : "FAIL",
+      { prior, allowanceVisible, staleShown, alerts, allowanceAlert, retryAvailable, failedReads, recovered, finalReads: reads, normalVisibleMs, chatWrites });
+    expect(allowanceVisible).toBe(prior);
+    if (prior) expect(staleShown).toBe(true);
+    expect(allowanceAlert).toBe(true);
+    expect(retryAvailable).toBe(true);
+    expect(recovered).toBe(true);
+    expect(reads).toBe(failedReads + 1);
+    await expect(errorLine).toHaveCount(0);
+    await expect(amountLine.getByText(language === "zh" ? "上次读取（尚未更新）" : "Last read (not updated)", { exact: true })).toHaveCount(0);
   });
+  }
 }
 
 // Additional ordinary page-read observations. They exercise only the existing

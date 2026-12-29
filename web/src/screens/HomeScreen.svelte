@@ -117,10 +117,15 @@
   let xlsxParseTask = $state<ReturnType<typeof createXlsxParseTask> | null>(null);
   let inviteOpen = $state(false);
   let memberMetric = $state<HomeWorkspaceMetric | null>(null);
-  let caseProgress = $state<{ slug: string; progress: CreditorCaseProgress } | null>(null);
+  let caseProgress = $state.raw<{ scope: string; connection: ReturnType<typeof getSurreal>; progress: CreditorCaseProgress } | null>(null);
   let caseProgressRetry = $state(0);
-  let caseProgressSlug = "";
-  let workbooksLoadedForDb = $state("");
+  let caseProgressAttempt = $state(0);
+  let caseProgressFailure = $state("");
+  let caseProgressPending = $state(false);
+  let caseProgressScope = "";
+  let workbooksLoadedScope = $state("");
+  let workbooksLoadedConnection = $state.raw<ReturnType<typeof getSurreal> | undefined>();
+  let workbookReadGeneration = 0;
   let usedFirstBooks = false;
 
   const greeting = $derived(homeGreetingForDate(new Date(), copy));
@@ -139,16 +144,29 @@
       ? [...filteredWorkbooks].sort((a, b) => a.name.localeCompare(b.name, localeTag(language)))
       : filteredWorkbooks,
   );
-  const totalCount = $derived(workbooksStore.workbooks.length);
+  // Older valid workspace sessions can omit the subject claim. Keep their
+  // ordinary reads available; cached values without a known identity may be
+  // reused only on the same live connection.
+  const knownHomeIdentity = $derived(currentUser?.subject || currentUser?.email || "");
+  const homeScope = $derived(workspace?.dbName ? JSON.stringify([knownHomeIdentity, workspace.dbName, workspace.slug]) : "");
+  function currentReadConnection() {
+    if (connectionState !== "open") return undefined;
+    try { return getSurreal(); } catch { return undefined; }
+  }
+  const countConfirmed = $derived(!!homeScope && workbooksLoadedScope === homeScope &&
+    (!!knownHomeIdentity || (!!workbooksLoadedConnection && currentReadConnection() === workbooksLoadedConnection)));
+  const totalCount = $derived(countConfirmed ? workbooksStore.workbooks.length : null);
+  const countStale = $derived(countConfirmed && (!!workbooksStore.error || workbooksStore.loading || connectionState !== "open"));
   const hasBankruptcyTemplate = $derived(workbookTemplatesStore.templates.some(({ key }) => key === "bankruptcy-claims"));
   const caseOverview = $derived.by(() => {
-    if (!caseProgress || caseProgress.slug !== workspace?.slug) return null;
+    if (!caseProgress || caseProgress.scope !== homeScope || (!knownHomeIdentity && caseProgress.connection !== currentReadConnection())) return null;
     const { progress } = caseProgress;
     const hasCaseData = progress.publishedAnnouncements > 0 || progress.rosterSize > 0 || progress.externalSubmitted > 0
       || progress.publishedDecisions > 0 || progress.rosterMeetingCount > 0;
     return hasCaseData || hasBankruptcyTemplate ? progress : null;
   });
-  const showCaseWorkflow = $derived(!!workspace?.slug && (!!caseOverview || hasBankruptcyTemplate));
+  const caseProgressFailed = $derived(!!homeScope && caseProgressFailure === homeScope);
+  const showCaseWorkflow = $derived(!!workspace?.slug && (!!caseOverview || hasBankruptcyTemplate || caseProgressFailed));
   // templateRef → 模板的解析：类型语义只活在 workbook_template 数据里，这里按引用查回模板，
   // 卡片展示（图标 / 强调色 / 类型名）全部由模板派生，前端不硬编码类型。
   const templateById = $derived(
@@ -164,18 +182,29 @@
     view = readWorkbookViewMode(window.localStorage);
   });
 
+  async function loadHomeWorkbooks(initial?: InitialWorkbooks) {
+    const scope = homeScope;
+    if (!scope || connectionState !== "open") return;
+    const generation = ++workbookReadGeneration;
+    let conn: ReturnType<typeof getSurreal> | undefined;
+    try { conn = getSurreal(); } catch { /* the existing list loader reports the connection error */ }
+    await workbooksStore.load(initial);
+    if (generation !== workbookReadGeneration || scope !== homeScope || workbooksStore.error || !conn) return;
+    try {
+      if (conn === getSurreal()) { workbooksLoadedScope = scope; workbooksLoadedConnection = conn; }
+    } catch { /* connection changed before publication */ }
+  }
+
   $effect(() => {
-    const db = workspace?.dbName;
+    const scope = homeScope;
     const connected = connectionState === "open";
-    if (!db || !connected) return;
+    if (!scope || !connected) return;
     untrack(() => {
       void workbookTemplatesStore.ensureLoaded();
-      if (workbooksLoadedForDb !== db || workbooksStore.error) {
+      if (workbooksLoadedScope !== scope || workbooksStore.error || workbooksLoadedConnection !== currentReadConnection()) {
         const initial = !usedFirstBooks ? firstBooks : undefined;
         usedFirstBooks = true;
-        void workbooksStore.load(initial).then(() => {
-          if (workspace?.dbName === db && !workbooksStore.error) workbooksLoadedForDb = db;
-        });
+        void loadHomeWorkbooks(initial);
       }
     });
   });
@@ -202,21 +231,44 @@
 
   $effect(() => {
     const slug = workspace?.slug;
-    if (!slug || connectionState !== "open") return;
-    if (caseProgressSlug !== slug) {
-      caseProgressSlug = slug;
-      untrack(() => { caseProgressRetry = 0; });
+    const scope = homeScope;
+    if (!slug || !scope || connectionState !== "open") {
+      caseProgressPending = false;
+      return;
+    }
+    if (caseProgressScope !== scope) {
+      caseProgressScope = scope;
+      untrack(() => { caseProgressRetry = 0; caseProgressFailure = ""; });
     }
     const retryCount = caseProgressRetry;
+    void caseProgressAttempt;
+    caseProgressPending = true;
     const request = new AbortController();
+    const connection = currentReadConnection();
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    void waitUntilVisible(request.signal).then(() => createCreditorAnnouncementsApi(slug).progress(request.signal)).then((progress) => {
-      if (!request.signal.aborted) caseProgress = { slug, progress };
+    // Only the actual GET, including the body, has a read deadline. Waiting for
+    // the visible tab is not counted. The existing initial+one retry budget remains.
+    void waitUntilVisible(request.signal).then(() => createCreditorAnnouncementsApi(slug).progress(
+      AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]),
+    )).then((progress) => {
+      if (request.signal.aborted || homeScope !== scope) return;
+      if (!connection || connection !== currentReadConnection()) {
+        caseProgressFailure = scope;
+        caseProgressPending = false;
+        return;
+      }
+      caseProgress = { scope, connection, progress };
+      caseProgressFailure = "";
+      caseProgressPending = false;
     }, () => {
-      if (!request.signal.aborted && retryCount < 1) {
+      if (request.signal.aborted || homeScope !== scope) return;
+      if (retryCount < 1) {
         retryTimer = setTimeout(() => {
           if (!request.signal.aborted && connectionState === "open") caseProgressRetry += 1;
         }, 1500);
+      } else {
+        caseProgressFailure = scope;
+        caseProgressPending = false;
       }
     });
     return () => {
@@ -224,6 +276,12 @@
       request.abort();
     };
   });
+
+  function retryCaseProgress() {
+    if (connectionState !== "open" || caseProgressPending) return;
+    caseProgressRetry = 0;
+    caseProgressAttempt += 1;
+  }
 
   async function handleCreateBlank() {
     if (creating || !canWriteSharedStructure) return;
@@ -325,7 +383,10 @@
             {copy.database(connectionDot.label)}
           </span>
           <span class="divider"></span>
-          <span class="stat"><strong>{totalCount}</strong> {copy.workbookUnit(totalCount)}</span>
+          <span class="stat" aria-live="polite">
+            {#if totalCount !== null}<strong>{totalCount}</strong> {copy.workbookUnit(totalCount)}{#if countStale} <small>{copy.lastRead}</small>{/if}
+            {:else}<strong>—</strong> {copy.workbookCountUnknown}{/if}
+          </span>
           {#if memberMetric}
             <span class="divider"></span>
             <span class="stat"><strong>{memberMetric.value}</strong> {copy.memberUnit(memberMetric.value)}</span>
@@ -358,8 +419,12 @@
                 onclick={(event) => { event.preventDefault(); if (workspace?.slug) navigateInApp(workspacePath(workspace.slug, "case")); }}>{copy.openCase}</a>
             {/if}
             {#if caseOverview}
-              <p>{copy.caseSummary(caseOverview.externalSubmitted, caseOverview.openRosterMeetingCount)}</p>
-            {:else}
+              <p>{copy.caseSummary(caseOverview.externalSubmitted, caseOverview.openRosterMeetingCount)}{#if caseProgressFailed || caseProgressPending || connectionState !== "open"} <small>{copy.lastRead}</small>{/if}</p>
+            {/if}
+            {#if caseProgressFailed || connectionState !== "open"}
+              <p role="alert">{copy.caseLoadFailed}</p>
+              <button type="button" class="retry-btn" disabled={caseProgressPending || connectionState !== "open"} onclick={retryCaseProgress}>{copy.retry}</button>
+            {:else if !caseOverview || caseProgressPending}
               <p>{copy.caseLoading}</p>
             {/if}
           </header>
@@ -444,7 +509,7 @@
       <div class="toolbar">
         <div class="section-title">
           <h2>{copy.workbooks}</h2>
-          <span class="count">{copy.visibleCount(visibleWorkbooks.length)}</span>
+          <span class="count">{countConfirmed ? copy.visibleCount(visibleWorkbooks.length) : "—"}{#if countStale} <small>{copy.lastRead}</small>{/if}</span>
         </div>
         <div class="controls">
           <div class="segment" role="tablist" aria-label={copy.filter}>
@@ -495,8 +560,10 @@
       {:else if workbooksStore.error}
         <div class="state-msg error" role="alert">
           {homeIssueText({ key: "loadFailed", detail: workbooksStore.error ?? undefined }, language, copy)}
-          <button type="button" class="retry-btn" onclick={() => void workbooksStore.load()}>{copy.retry}</button>
+          <button type="button" class="retry-btn" onclick={() => void loadHomeWorkbooks()}>{copy.retry}</button>
         </div>
+      {:else if !countConfirmed}
+        <div class="state-msg" role="status">{copy.loading}</div>
       {:else if visibleWorkbooks.length === 0}
         <div class="empty">
           <span class="empty-icon"><LayoutTemplate size={26} color="var(--primary)" /></span>

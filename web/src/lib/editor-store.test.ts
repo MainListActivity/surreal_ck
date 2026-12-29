@@ -42,11 +42,13 @@ function setup(opts: {
   updateThrows?: unknown;
   rowDraftPersistence?: RowDraftPersistence;
   persistCreates?: boolean;
+  failFirstSheetList?: boolean;
 } = {}) {
   const rec: Recorder = { queries: [], updates: [], creates: [], deletes: [], transactions: 0, live: null };
   const sheets = opts.sheets ?? [sheetRecord()];
   const rows = opts.rows ?? [];
   let createSeq = 0;
+  let failFirstSheetList = !!opts.failFirstSheetList;
 
   const conn: SurrealConn = {
     status: "connected",
@@ -57,6 +59,10 @@ function setup(opts: {
     subscribe: () => () => {},
     query: (async (sql: string, bindings?: Record<string, unknown>) => {
       rec.queries.push({ sql, bindings });
+      if (/FROM sheet WHERE workbook/i.test(sql) && failFirstSheetList) {
+        failFirstSheetList = false;
+        throw new Error("Synthetic ordinary read unavailable");
+      }
       if (/FROM sheet/i.test(sql)) return sheets;
       if (/SELECT name(?:, template)? FROM/i.test(sql)) return [{
         name: opts.workbookName ?? "项目台账",
@@ -182,6 +188,29 @@ describe("loadWorkbook — 直连读 sheet 列表 + 首个 sheet 的行", () => 
     await store.loadWorkbook("workbook:empty");
     expect(store.error).not.toBeNull();
     expect(store.rows).toEqual([]);
+    expect(store.confirmedNoSheets).toBe(true);
+  });
+
+  test("first failed sheet read is not a confirmed empty workbook; repeated full read recovers", async () => {
+    const { store, rec } = setup({ failFirstSheetList: true, rows: [{ id: "ent_items:a", name: "Fixture", amount: 12 }] });
+    await store.loadWorkbook("workbook:wb1");
+    expect(store.error).toContain("Synthetic ordinary read unavailable");
+    expect(store.confirmedNoSheets).toBe(false);
+    expect(store.loading).toBe(false);
+    expect(rec.live).toBeNull();
+    const before = rec.queries.length;
+    await store.reloadRows();
+    expect(rec.queries).toHaveLength(before); // row refresh alone cannot retry the missing runtime
+    await store.loadWorkbook("workbook:wb1");
+    expect(store.error).toBeNull();
+    expect(store.activeSheetId).toBe("sheet:s1");
+    expect(store.rows).toHaveLength(1);
+    expect(store.confirmedNoSheets).toBe(false);
+    expect(rec.live).not.toBeNull();
+    expect(rec.creates).toHaveLength(0);
+    expect(rec.updates).toHaveLength(0);
+    expect(rec.deletes).toHaveLength(0);
+    expect(rec.transactions).toBe(0);
   });
 
   test("sheet 列表派生进 store.sheets 并随快照发出（供 nav/topbar 消费）", async () => {

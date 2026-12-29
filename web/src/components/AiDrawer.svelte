@@ -6,7 +6,7 @@
   import { dashboardCatalog, dashboardDraftCopy } from "../lib/i18n/dashboard";
   import { aiCatalog, aiNoticeText, aiProgressMessage, aiReplyText, aiRuntimeMessage, aiTemplateTask } from "../lib/i18n/ai";
   import { locale, localeTag } from "../lib/i18n/locale";
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { marked } from "marked";
   import { X, Sheet, Search, Coins, Sparkles, Send } from "@lucide/svelte";
   import JijiAssistant, { type JijiState } from "./JijiAssistant.svelte";
@@ -28,7 +28,7 @@
   import { referenceCache } from "../lib/reference-cache.svelte";
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
   import { templateSheetKeyForInstance } from "../lib/workbook-templates";
-  import { getCurrentWorkspace, isWorkspaceWriteLocked } from "../lib/workspace-store.svelte";
+  import { getConnectionState, getCurrentUser, getCurrentWorkspace, isWorkspaceWriteLocked } from "../lib/workspace-store.svelte";
   import { editorUi } from "../features/editor/lib/editor-ui.svelte";
   import {
     createAiDrawerSession,
@@ -328,37 +328,88 @@
 
   // LCA05：共享 AI 额度只读快照——打开抽屉/切换工作区时加载，run 终态后刷新。
   let allowance = $state<DrawerAllowance | null>(null);
+  let allowanceLoading = $state(false);
+  let allowanceError = $state(false);
   let allowanceTimer: ReturnType<typeof setTimeout> | null = null;
   let allowanceGeneration = 0;
-  async function refreshAllowance() {
-    const generation = ++allowanceGeneration;
+  let allowanceRequest: AbortController | undefined;
+  let allowanceScope = "";
+  let allowanceConnection: ReturnType<typeof getSurreal> | undefined;
+  const allowanceIdentity = $derived(getCurrentUser()?.subject || getCurrentUser()?.email || "");
+  const currentAllowanceScope = $derived(workspaceSlug && getCurrentWorkspace()?.dbName &&
+    (!getCurrentWorkspace()?.slug || getCurrentWorkspace()?.slug === workspaceSlug)
+    ? JSON.stringify([allowanceIdentity, getCurrentWorkspace()?.dbName, workspaceSlug]) : "");
+
+  function resetAllowance() {
+    allowanceGeneration += 1;
+    allowanceRequest?.abort();
+    allowanceRequest = undefined;
+    allowanceScope = "";
+    allowanceConnection = undefined;
     allowance = null;
-    if (!open || !workspaceSlug) {
-      allowance = null;
-      return;
-    }
+    allowanceLoading = false;
+    allowanceError = false;
+  }
+
+  async function refreshAllowance() {
+    const scope = currentAllowanceScope;
     const slug = workspaceSlug;
-    const conn = getSurreal();
+    if (!open || !scope || !slug) { resetAllowance(); return; }
+    if (scope !== allowanceScope) {
+      resetAllowance();
+      allowanceScope = scope;
+    }
+    if (allowanceLoading) return;
+    const generation = ++allowanceGeneration;
+    allowanceRequest = new AbortController();
+    const { signal } = allowanceRequest;
+    allowanceLoading = true;
+    let conn: ReturnType<typeof getSurreal> | undefined;
+    const current = () => {
+      if (signal.aborted || generation !== allowanceGeneration || !open || currentAllowanceScope !== scope) return false;
+      try { return !conn || conn === getSurreal(); } catch { return false; }
+    };
     try {
-      const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug } });
+      conn = getSurreal();
+      if (!allowanceIdentity && allowanceConnection && conn !== allowanceConnection) allowance = null;
+      allowanceConnection = conn;
+      const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug } }, {
+        init: { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) },
+      });
       if (!response.ok) throw new Error(copy.quotaSourceFailed);
       const product = await response.json() as CustomerProductEntitlementView;
       if (product.workspaceSlug !== slug) throw new Error(copy.quotaWorkspaceMismatch);
+      if (!current()) return;
       const next = await loadAiAllowanceSnapshot(conn, { ...product.baseSource,
-        effectiveFrom: product.effectiveFrom, effectiveUntil: product.effectiveUntil });
-      if (generation === allowanceGeneration && open && workspaceSlug === slug && conn === getSurreal()) allowance = next;
+        effectiveFrom: product.effectiveFrom, effectiveUntil: product.effectiveUntil }, AbortSignal.any([signal, AbortSignal.timeout(30_000)]));
+      if (current()) { allowance = next; allowanceError = false; }
     } catch {
-      if (generation === allowanceGeneration && workspaceSlug === slug) allowance = null;
+      if (current()) allowanceError = true;
+    } finally {
+      // Never change UI from a replaced read or another workspace.
+      if (generation === allowanceGeneration && !signal.aborted && currentAllowanceScope === scope) {
+        try { if (conn && conn !== getSurreal()) allowanceError = true; } catch { allowanceError = true; }
+        allowanceLoading = false;
+      }
     }
   }
   $effect(() => {
-    if (!open || !workspaceSlug) {
-      allowanceGeneration += 1;
-      allowance = null;
+    const scope = currentAllowanceScope;
+    const connected = getConnectionState() === "open";
+    if (!open || !scope) { untrack(resetAllowance); return; }
+    if (!connected) {
+      untrack(() => {
+        if (allowanceScope !== scope) { resetAllowance(); allowanceScope = scope; }
+        allowanceGeneration += 1;
+        allowanceRequest?.abort();
+        allowanceLoading = false;
+        allowanceError = true;
+      });
       return;
     }
-    void refreshAllowance();
+    untrack(() => void refreshAllowance());
   });
+
   $effect(() => {
     // run 到达终态（activeRun 清空、sending 归位）后延迟刷新一次账本。
     if (drawerState.sending || drawerState.activeRun) return;
@@ -367,6 +418,7 @@
   });
   onDestroy(() => {
     if (allowanceTimer) clearTimeout(allowanceTimer);
+    allowanceRequest?.abort();
     if (sleepTimer) clearTimeout(sleepTimer);
     if (completedTimer) clearTimeout(completedTimer);
   });
@@ -775,8 +827,17 @@
       {/if}
     </div>
 
+    {#if allowanceError}
+      <div class="allowance-line allowance-error" role="alert">
+        <span>{copy.allowanceReadFailed}</span>
+        <button type="button" class="feedback-link" disabled={allowanceLoading} onclick={() => void refreshAllowance()}>{copy.allowanceRetry}</button>
+      </div>
+    {:else if allowanceLoading && !allowance}
+      <div class="allowance-line allowance-status" role="status">{copy.allowanceReading}</div>
+    {/if}
     {#if allowance?.quote}
       <div class="allowance-line" role="status">
+        {#if allowanceError || allowanceLoading}<span>{copy.allowanceLastRead}</span>{/if}
         <Coins size={12} />
         {copy.estimatedAllowance(allowance.quote.amount, allowance.available)}
         {#if allowance.reserved > 0}{copy.reserved(allowance.reserved)}{/if}

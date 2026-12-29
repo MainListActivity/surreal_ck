@@ -53,6 +53,8 @@ export const editorZh = {
   saveReadback: "已核对，当前数据与本次提交一致",
   saveFailed: "保存失败",
   loadFailed: "加载失败",
+  retryWorkbookRead: "重试",
+  workbookReadFailed: "无法读取工作簿，请重试。",
   readOnly: "只读",
   workbookInTrash: "此工作簿已移入回收站",
   restoreWorkbook: "恢复工作簿",
