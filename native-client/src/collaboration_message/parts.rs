@@ -73,7 +73,7 @@ fn icon_markup(icon: Icon) -> String {
         Icon::More => {
             r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#
         }
-        Icon::Pin => r#"<path d="m15 4 5 5-4 2-2 5-2 2-6-6 2-2 5-2 2-4Z" fill="#484c55"/><path d="M9 15l-5 5"/>"#,
+        Icon::Pin => r##"<path d="m15 4 5 5-4 2-2 5-2 2-6-6 2-2 5-2 2-4Z" fill="#484c55"/><path d="M9 15l-5 5"/>"##,
         Icon::Mute => r#"<path d="M18 11V8a6 6 0 0 0-6-6M6 8v5l-2 3h12M10 20h4M3 3l18 18"/>"#,
         Icon::Notice => r#"<path d="m3 10 5-2 11-4v14L8 14l-5-2Zm5 4 2 6h3l-2-5"/>"#,
         Icon::Chevron => r#"<path d="m9 6 6 6-6 6"/>"#,
