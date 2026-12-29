@@ -167,7 +167,7 @@ def gold(rgb):
     return rgb[0]>240 and 185<rgb[1]<235 and rgb[2]<105
 rows=[y for y in range(320,h-350) if sum(gold(draft.getpixel((x,y))) for x in range(843,990,3))>32]
 assert len(rows)>65 and max(rows)-min(rows)<115
-tap(920,(min(rows)+max(rows))/2)
+sh("input","keyevent","66")
 time.sleep(2)
 snap("09-tapped")
 if "mInputShown=true" in sh("dumpsys","input_method"):
