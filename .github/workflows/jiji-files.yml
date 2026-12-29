@@ -1,4 +1,4 @@
-name: Explicit file exchange across desktops
+name: Verify bidirectional files on two isolated desktops
 on:
   push:
     branches: [qa/jiji-gui-1227]

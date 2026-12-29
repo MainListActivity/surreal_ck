@@ -497,18 +497,18 @@ def transfer_pair():
         require(active and ("文件" in active or "Open" in active or "Save" in active), "file dialog")
         window=subprocess.check_output(["xdotool","getactivewindow"]).strip()
         if path.exists():
-            # Select the sole synthetic binary by its unique label in the GTK list.
-            hit=Screen().find(args.nonce+".bin")
-            if hit:
-                gui.doubleClick(*hit,interval=.12)
-            else:
-                subprocess.run(["xdotool","key","ctrl+l","sleep","0.5","type","--delay","60",str(path)],check=True)
-                time.sleep(1)
-                gui.press("enter")
+            # The isolated GTK home lists folders first, then files by name.
+            # The outgoing fixture sorts after the peer's previously saved file.
+            gui.press("end")
+            time.sleep(.6)
+            selected=Screen()
+            selected.save(label+"-selection")
+            gui.press("enter")
         else:
+            # The save dialog already suggests the transmitted basename in HOME.
             gui.hotkey("ctrl","a")
-            subprocess.run(["xdotool","type","--delay","50",str(path)],check=True)
-            time.sleep(1)
+            gui.write(path.name,interval=.06)
+            time.sleep(.6)
             gui.press("enter")
         for _ in range(15):
             time.sleep(.6)
@@ -520,7 +520,7 @@ def transfer_pair():
     for sender in "ab":
         data=hashlib.shake_256((sender+args.nonce).encode()).digest(131071)
         digest=hashlib.sha256(data).hexdigest()
-        file=Path.home()/("test-"+sender+"-"+args.nonce+".bin")
+        file=Path.home()/("zz-test-"+sender+"-"+args.nonce+".bin")
         require(not file.exists(),"destination collision")
         if args.role==sender:
             file.write_bytes(data)
@@ -531,6 +531,7 @@ def transfer_pair():
             select_path(file,sender)
             screen=wait("待发送",40,True)
             screen.save(sender+"-source")
+            require(screen.find("zz-test-"+sender) or screen.find(args.nonce+".bin"),"source label")
             row=screen.find("选择文件")
             require(row,"file control row")
             screen.click("确认发送","选择文件")
