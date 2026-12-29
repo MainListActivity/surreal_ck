@@ -101,3 +101,24 @@ describe("browser-local session lifecycle", () => {
     expect(local.getItem("oidc.access_token")).toBe("new-fixture");
   });
 });
+
+test("local draft revision is read only, stable through ordinary refresh/renewal, and absent after a normal session ending", () => {
+  const shared = storage(), local = mockSession();
+  const manager = tab(shared, local);
+  expect(manager.draftRevision()).toBe("initial");
+  const before = shared.snapshot();
+  // Normal refreshed document and silent token renewal do not advance revision.
+  expect(tab(shared, local).draftRevision()).toBe("initial");
+  local.setItem("oidc.access_token", "renewed-fixture");
+  expect(manager.draftRevision()).toBe("initial");
+  expect(shared.snapshot()).toEqual(before);
+  manager.endHere();
+  expect(manager.draftRevision()).toBeNull();
+  expect(manager.beginLogin(true)).toBe(true);
+  const next = manager.captureCallback()!;
+  expect(next).not.toBe("initial");
+  expect(manager.commitLogin(next)).toBe(true);
+  local.setItem("oidc.access_token", "new-session-fixture");
+  expect(manager.finishLogin(next)).toBe(true);
+  expect(manager.draftRevision()).toBe(next);
+});

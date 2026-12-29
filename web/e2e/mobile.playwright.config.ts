@@ -6,6 +6,7 @@ const baseURL = `http://127.0.0.1:${port}`;
 export default defineConfig({
   testDir: ".",
   testMatch: "mobile.spec.ts",
+  outputDir: "../test-results/mobile",
   workers: 1,
   forbidOnly: !!process.env.CI,
   use: { baseURL, browserName: "chromium", isMobile: true, hasTouch: true, serviceWorkers: "block" },

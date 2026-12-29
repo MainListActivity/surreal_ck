@@ -74,6 +74,15 @@ export function createBrowserTabSession(env: TabEnvironment) {
     hasSession,
     requiresExplicitLogin,
     locallyEnded,
+    /** Read-only local draft scope. This is the pre-existing random browser
+     * revision, not an identity or credential; it never ends or starts a session. */
+    draftRevision(): string | null {
+      const current = revision();
+      const bound = read(env.tab, boundKey);
+      if (current === undefined || bound === undefined || remoteEnded || locallyEnded() || !hasSession()) return null;
+      const expected = bound ?? initialRevision;
+      return current === expected ? expected : null;
+    },
     subscribe(handler: () => void, options?: { beforeCleanup: true }): () => void {
       const group = options?.beforeCleanup ? beforeCleanup : handlers;
       group.add(handler);

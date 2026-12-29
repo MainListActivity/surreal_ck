@@ -42,10 +42,28 @@ export function watchRelease(sha: string | undefined, doc: Document, read: () =>
   return stop;
 }
 
+/** A common check for mounted surfaces, using only the public release manifest. */
+export function watchRuntimeRelease(sha: string | undefined, notify: () => void) {
+  return watchRelease(sha, document, async () => {
+    const response = await fetch("/runtime-version.json", { cache: "no-store", signal: AbortSignal.timeout(8000) });
+    return response.ok ? response.json() : null;
+  }, notify);
+}
+
+export function warnUnconfirmedDraftPreservation() {
+  const en = document.documentElement.lang.startsWith("en");
+  window.alert(en ? "Draft preservation could not be confirmed. Finish or copy your changes before refreshing."
+    : "无法确认当前草稿已保留。请先完成或复制内容后再刷新。");
+}
+
 export function requestRefresh() {
   const en = document.documentElement.lang.startsWith("en");
   if (document.querySelector('[data-refresh-busy="true"]')) {
     window.alert(en ? "Wait for the import or save to finish." : "正在导入或保存，请完成后再刷新。");
+    return;
+  }
+  if (document.querySelector('[data-refresh-unsafe="true"]')) {
+    warnUnconfirmedDraftPreservation();
     return;
   }
   // 分散在各个页面的本地草稿没有统一的 dirty 标志，始终请用户核实。
@@ -92,10 +110,7 @@ export function installUpdateNotice(sha: string | undefined) {
   window.addEventListener("unhandledrejection", ({ reason }) => {
     if (/failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module/i.test(String(reason))) show(true);
   });
-  const start = () => watchRelease(sha, document, async () => {
-    const response = await fetch("/runtime-version.json", { cache: "no-store", signal: AbortSignal.timeout(8000) });
-    return response.ok ? response.json() : null;
-  }, () => show(false));
+  const start = () => watchRuntimeRelease(sha, () => show(false));
   if (window.location.pathname === "/auth/callback") {
     // 保持分包错误监听立即生效，首次版本探测不占用换票和选择器的连接。
     window.addEventListener("ck:mounted", start, { once: true });
