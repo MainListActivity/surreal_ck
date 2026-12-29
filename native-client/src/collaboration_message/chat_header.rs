@@ -95,7 +95,9 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                         move || {
                             data.get()
                                 .selected()
-                                .map(|item| item.members.iter().take(3).cloned().collect())
+                                .map(|item| {
+                                    item.members.iter().take(3).cloned().collect::<Vec<_>>()
+                                })
                                 .unwrap_or_default()
                         },
                         |person: &super::model::Person| person.id.clone(),
