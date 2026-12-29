@@ -3727,7 +3727,9 @@ for (const language of ["zh", "en"] as const) {
     await expect(panel.getByText(copy.assetEmpty, { exact: true })).toHaveCount(0);
     await snapshotPageReadObservation(page, info, "asset-expenses-unconfirmed", language);
     const initialReads = reads;
-    expect(initialReads).toBeGreaterThan(0);
+    // Before the first stream frame, the locked SDK may fall back to a buffered
+    // query on ServerError. A rejected read sends two RPCs; a successful read sends one.
+    expect(initialReads).toBe(2);
 
     async function refreshTo(next: ReadMode, count: number) {
       await expect(refresh).toBeVisible();
@@ -3737,7 +3739,7 @@ for (const language of ["zh", "en"] as const) {
       await expect.poll(() => reads).toBe(count);
       await expect(refresh).toBeEnabled();
     }
-    await refreshTo("populated", initialReads + 1);
+    await refreshTo("populated", 3);
     await expect(panel.getByText("Example expense", { exact: true })).toBeVisible();
     await expect(total).toContainText(copy.expenseTotal);
     await expect(total).toContainText(/\b125[.,]00\b/u);
@@ -3746,18 +3748,18 @@ for (const language of ["zh", "en"] as const) {
     await expect(panel.getByText(copy.lastRead, { exact: true })).toHaveCount(0);
     const previousTotal = await total.innerText();
     const previousFee = await feeFacts.innerText();
-    expect(reads).toBe(initialReads + 1);
+    expect(reads).toBe(3);
 
-    await refreshTo("failed", initialReads + 2);
+    await refreshTo("failed", 5);
     await expect(panel.getByText(copy.lastRead, { exact: true })).toBeVisible();
     await expect(panel.getByText("Example expense", { exact: true })).toBeVisible();
     await expect(total).toHaveText(previousTotal);
     await expect(feeFacts).toHaveText(previousFee);
     await expect(panel.getByText(copy.expenseEmpty, { exact: true })).toHaveCount(0);
     await snapshotPageReadObservation(page, info, "asset-expenses-last-read", language);
-    expect(reads).toBe(initialReads + 2);
+    expect(reads).toBe(5);
 
-    await refreshTo("empty", initialReads + 3);
+    await refreshTo("empty", 6);
     await expect(panel.getByText(copy.lastRead, { exact: true })).toHaveCount(0);
     await expect(panel.getByText(copy.assetReadUnconfirmed, { exact: true })).toHaveCount(0);
     await expect(panel.getByText("Example expense", { exact: true })).toHaveCount(0);
@@ -3765,7 +3767,7 @@ for (const language of ["zh", "en"] as const) {
     await expect(total).toContainText(copy.expenseTotal);
     await expect(total).toContainText(/\b0[.,]00\b/u);
     await expect(feeFacts).toBeVisible();
-    expect(reads).toBe(initialReads + 3);
+    expect(reads).toBe(6);
     expect(ledgerWrites).toBe(0);
     await recordPageReadObservation(page, info, "asset-expenses", language, "PASS", {
       unconfirmed: copy.assetReadUnconfirmed, lastRead: copy.lastRead, previousTotal,
@@ -3810,7 +3812,9 @@ for (const language of ["zh", "en"] as const) {
     await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toHaveCount(0);
     await snapshotPageReadObservation(page, info, "creditor-reconciliation-unconfirmed", language);
     const initialReads = reads;
-    expect(initialReads).toBeGreaterThan(0);
+    // Before the first stream frame, the locked SDK may fall back to a buffered
+    // query on ServerError. A rejected read sends two RPCs; a successful read sends one.
+    expect(initialReads).toBe(2);
 
     async function refreshTo(next: ReadMode, count: number) {
       await expect(refresh).toBeVisible();
@@ -3820,31 +3824,31 @@ for (const language of ["zh", "en"] as const) {
       await expect.poll(() => reads).toBe(count);
       await expect(refresh).toBeEnabled();
     }
-    await refreshTo("populated", initialReads + 1);
+    await refreshTo("populated", 3);
     await expect(panel.getByText("Example creditor", { exact: true })).toBeVisible();
     await expect(chips).toHaveCount(5);
     await expect(chips.first()).toHaveText(/\b1$/u);
     await expect(panel.getByText(copy.reconcileUnconfirmed, { exact: true })).toHaveCount(0);
     await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toHaveCount(0);
     const oldChips = await chips.allInnerTexts();
-    expect(reads).toBe(initialReads + 1);
+    expect(reads).toBe(3);
 
-    await refreshTo("failed", initialReads + 2);
+    await refreshTo("failed", 5);
     await expect(panel.getByText(copy.lastRead, { exact: true })).toBeVisible();
     await expect(panel.getByText("Example creditor", { exact: true })).toBeVisible();
     await expect(chips).toHaveText(oldChips);
     await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toHaveCount(0);
     await snapshotPageReadObservation(page, info, "creditor-reconciliation-last-read", language);
-    expect(reads).toBe(initialReads + 2);
+    expect(reads).toBe(5);
 
-    await refreshTo("empty", initialReads + 3);
+    await refreshTo("empty", 6);
     await expect(panel.getByText(copy.lastRead, { exact: true })).toHaveCount(0);
     await expect(panel.getByText(copy.reconcileUnconfirmed, { exact: true })).toHaveCount(0);
     await expect(panel.getByText("Example creditor", { exact: true })).toHaveCount(0);
     await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toBeVisible();
     await expect(chips).toHaveCount(5);
     for (const chip of await chips.all()) await expect(chip).toHaveText(/\b0$/u);
-    expect(reads).toBe(initialReads + 3);
+    expect(reads).toBe(6);
     expect(reconciliationWrites).toBe(0);
     await recordPageReadObservation(page, info, "creditor-reconciliation", language, "PASS", {
       unconfirmed: copy.reconcileUnconfirmed, lastRead: copy.lastRead, previousCounts: oldChips,
