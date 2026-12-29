@@ -9,7 +9,7 @@ env:
 permissions:
   actions: read
   contents: read
-concurrency: jiji-files
+concurrency: jiji-compat
 jobs:
   round:
     environment: jiji-gui-1227
@@ -23,7 +23,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for attempt in {1..12}; do
-            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52380401158/jobs" --jq '.jobs[]|select(.name|startswith("build (linux"))|(.conclusion // .status)')
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52418303967/jobs" --jq '.jobs[]|select(.name|startswith("build (linux"))|(.conclusion // .status)')
             case "$state" in
               success) exit 0 ;;
               queued|in_progress|waiting|pending) sleep 310 ;;
@@ -50,7 +50,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-linux
-          run-id: 52380401158
+          run-id: 52418303967
           github-token: ${{ github.token }}
           path: packages
       - name: Prepare disposable desktops
