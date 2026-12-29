@@ -1,4 +1,4 @@
-name: Windows network restoration with Linux peer
+name: Windows client network restoration with Linux peer
 on:
   push:
     branches: [qa/jiji-gui-1227]

@@ -15,6 +15,6 @@ try {
   python scripts/native-client/desktop-acceptance.py --source packages --role a --nonce $env:ROUND --sha256 ((Get-Content packages/SHA256SUMS.txt).Split(" ")[0].ToLower()) --evidence evidence/a
   if ($LASTEXITCODE -ne 0) { throw 'Windows acceptance incomplete' }
 } finally {
-  Remove-NetFirewallRule -Name JijiQaOffline -ErrorAction SilentlyContinue
+  Remove-NetFirewallRule -DisplayName JijiQaOffline -ErrorAction SilentlyContinue
   Remove-Item -Force -ErrorAction SilentlyContinue $env:JIJI_FIXTURE_FILE
 }

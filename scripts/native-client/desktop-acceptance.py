@@ -691,9 +691,14 @@ def scenario(exe, account, profile):
                         if PLATFORM=="windows":
                             subprocess.run(["powershell","-NoProfile","-Command", """$ErrorActionPreference='Stop'
 if (!(Get-NetFirewallProfile | Where-Object Enabled)) {throw 'firewall unavailable'}
-New-NetFirewallRule -Name JijiQaOffline -DisplayName JijiQaOffline -Program $env:JIJI_QA_EXE -Direction Outbound -Action Block | Out-Null
-Get-NetFirewallRule -Name JijiQaOffline -PolicyStore ActiveStore | Format-Table Name,Enabled,Action,Direction
-if ((Get-NetFirewallRule -Name JijiQaOffline -PolicyStore ActiveStore).Action -ne 'Block') { throw 'missing deny rule' }"""],env={**os.environ,"JIJI_QA_EXE":str(exe)},check=True)
+$program=(Get-Process -Id $env:JIJI_QA_PID -ErrorAction Stop).Path
+if (!$program -or $program -ne $env:JIJI_QA_EXE) {throw 'unexpected client executable'}
+netsh.exe advfirewall firewall add rule name=JijiQaOffline dir=out action=block "program=$program" enable=yes profile=any
+if ($LASTEXITCODE -ne 0) {throw 'client isolation failed'}
+$rule=Get-NetFirewallRule -DisplayName JijiQaOffline -PolicyStore ActiveStore
+if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -ne 'Outbound' -or
+    ($rule | Get-NetFirewallApplicationFilter).Program -ne $program) {throw 'client isolation mismatch'}
+Write-Output 'Outbound client block active'"""],env={**os.environ,"JIJI_QA_EXE":str(exe.resolve(strict=True)),"JIJI_QA_PID":str(proc.pid)},check=True)
                         else:
                             for tool in ["iptables","ip6tables"]:
                                 subprocess.run(["sudo",tool,"-I","OUTPUT","-m","cgroup","--path","jiji-test","!","-o","lo","-j","DROP"],check=True)
@@ -767,7 +772,7 @@ if ((Get-NetFirewallRule -Name JijiQaOffline -PolicyStore ActiveStore).Action -n
                     time.sleep(max(1,36-(time.monotonic()-blocked)))
                     Screen().save("auto-queued")
                     if PLATFORM=="windows":
-                        subprocess.run(["powershell","-NoProfile","-Command","Remove-NetFirewallRule -Name JijiQaOffline -ErrorAction Stop"],check=True)
+                        subprocess.run(["powershell","-NoProfile","-Command","Remove-NetFirewallRule -DisplayName JijiQaOffline -ErrorAction Stop; if (Get-NetFirewallRule -DisplayName JijiQaOffline -ErrorAction SilentlyContinue) {throw 'client still offline'}"],check=True)
                     else:
                         subprocess.run(["sudo","iptables","-nvL","OUTPUT","--line-numbers"],check=True)
                         for tool in ["iptables","ip6tables"]:
