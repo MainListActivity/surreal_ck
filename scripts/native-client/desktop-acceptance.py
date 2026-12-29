@@ -487,6 +487,27 @@ def check_workspace(screen):
             "wrong workspace")
 
 
+def file_buttons(image):
+    from PIL import ImageChops
+    r,g,b=image.convert("RGB").split()
+    mask=ImageChops.multiply(r.point(lambda v:255 if v>240 else 0), b.point(lambda v:255 if v<105 else 0))
+    mask=ImageChops.multiply(mask,g.point(lambda v:255 if 185<v<235 else 0))
+    def spans(flags):
+        start=None
+        for i,flag in enumerate(flags+[0]):
+            if flag and start is None:
+                start=i
+            if not flag and start is not None:
+                yield start,i
+                start=None
+    panel=mask.crop((180,620,650,970))
+    for top,bottom in spans(panel.getprojection()[1]):
+        if 26<=bottom-top<=42:
+            for left,right in spans(panel.crop((0,top,panel.width,bottom)).getprojection()[0]):
+                if 50<=right-left<=160:
+                    yield (180+(left+right)//2,620+(top+bottom)//2,right-left)
+
+
 def transfer_pair():
     import hashlib
     from pathlib import Path
@@ -499,7 +520,11 @@ def transfer_pair():
         while time.monotonic()<deadline:
             screen=Screen()
             if screen.find("选择位置并接收"):
-                return screen
+                return screen,screen.find("选择位置并接收")
+            if screen.find(args.nonce+".bin") or screen.find("131071"):
+                accept=[(x,y) for x,y,width in file_buttons(screen.image) if 115<=width<=150]
+                if len(accept)==1:
+                    return screen,accept[0]
             if not captured and (screen.find("对方请求发送文件") or screen.find("接收请求")):
                 screen.save(sender+"-pending")
                 captured=True
@@ -584,14 +609,17 @@ def transfer_pair():
             require(screen.find("zz-test-"+sender) or screen.find(args.nonce+".bin"),"source label")
             row=screen.find("选择文件")
             require(row,"file control row")
-            screen.click("确认发送","选择文件")
+            # The explanatory note repeats the button text. Check both enabled buttons on the same row.
+            controls=[(x,y) for x,y,width in file_buttons(screen.image) if abs(y-row[1])<16 and 78<=width<=98]
+            require(len(controls)==2 and 87<controls[1][0]-controls[0][0]<106,"file actions")
+            gui.click(*controls[1])
             screen=wait("对方已校验",150,True)
             screen.save(sender+"-ack")
             print("Confirmed by recipient",sender,flush=True)
         else:
-            screen=wait_offer(sender)
+            screen,accept=wait_offer(sender)
             screen.save(sender+"-offer")
-            screen.click("选择位置并接收")
+            gui.click(*accept)
             select_path(file,sender)
             screen=wait("已校验并保存",50,True)
             screen.save(sender+"-saved")

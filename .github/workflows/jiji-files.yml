@@ -1,4 +1,4 @@
-name: Verify bidirectional transfers with standard session and file views
+name: Verify bidirectional transfers with distinct file action targets
 on:
   push:
     branches: [qa/jiji-gui-1227]
