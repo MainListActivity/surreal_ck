@@ -3753,8 +3753,8 @@ for (const language of ["zh", "en"] as const) {
     await refreshTo("failed", 5);
     await expect(panel.getByText(copy.lastRead, { exact: true })).toBeVisible();
     await expect(panel.getByText("Example expense", { exact: true })).toBeVisible();
-    await expect(total).toHaveText(previousTotal);
-    await expect(feeFacts).toHaveText(previousFee);
+    await expect.poll(() => total.innerText()).toBe(previousTotal);
+    await expect.poll(() => feeFacts.innerText()).toBe(previousFee);
     await expect(panel.getByText(copy.expenseEmpty, { exact: true })).toHaveCount(0);
     await snapshotPageReadObservation(page, info, "asset-expenses-last-read", language);
     expect(reads).toBe(5);
@@ -3836,7 +3836,7 @@ for (const language of ["zh", "en"] as const) {
     await refreshTo("failed", 5);
     await expect(panel.getByText(copy.lastRead, { exact: true })).toBeVisible();
     await expect(panel.getByText("Example creditor", { exact: true })).toBeVisible();
-    await expect(chips).toHaveText(oldChips);
+    await expect.poll(() => chips.allInnerTexts()).toEqual(oldChips);
     await expect(panel.getByText(copy.reconcileEmpty, { exact: true })).toHaveCount(0);
     await snapshotPageReadObservation(page, info, "creditor-reconciliation-last-read", language);
     expect(reads).toBe(5);
