@@ -1629,6 +1629,13 @@ forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribu
   expect((await post(verify)).status).toBe(409);
   actor = "operator";
   expect((await history()).check).toMatchObject({ outcome: "verified", reviewer: "admin" });
+  await root.query('UPDATE user SET display_name="林录入" WHERE subject="operator"').collect();
+  const named = await history();
+  expect(named.enteredBy).toBe("operator");
+  expect(named.members).toContainEqual({ subject: "operator", label: "林录入" });
+  expect(named.members).toContainEqual({ subject: "admin", label: "admin@example.test" });
+  expect(named.items[0]?.actor).toBe("operator");
+  expect(JSON.stringify(await service.getSubmission(account))).not.toMatch(/林录入|admin@example\.test|operator@example\.test/);
   await root.query('UPDATE $s SET portal_stage="under_review",portal_stage_by="admin"', {s:new StringRecordId(draft.id)}).collect();
   const decide = (version:number) => admin.query(`CREATE claim_decision SET submission_id=$s, version=$version,
     confirmed_principal=33,confirmed_interest=0,confirmed_penalty=0,unconfirmed_amount=0,reason="决定";`,
@@ -1676,6 +1683,10 @@ forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribu
   expect((await participant.query("SELECT * FROM claim_paper_disposition").collect())[0]).toEqual([]);
   await participant.query("DELETE claim_paper_addition").collect().catch(()=>{});
   expect((await history()).items).toHaveLength(6);
+  await root.query('UPDATE user:fixture_admin SET disabled_at=time::now()').collect();
+  const removed = await history();
+  expect(removed.check?.reviewer).toBe("admin");
+  expect(removed.members?.some(member => member.subject === "admin")).toBe(false);
   await expect(root.query("DELETE claim_paper_addition").collect()).rejects.toThrow();
   await expect(root.query("UPDATE claim_paper_disposition SET reason='edited'").collect()).rejects.toThrow();
 },30000);

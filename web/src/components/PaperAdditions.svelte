@@ -32,6 +32,11 @@
   let attachmentType = $state("other");
   let input = $state<HTMLInputElement>();
   const replaced = $derived(new Set(history?.items.map(item => item.previous)));
+  const memberNames = $derived(new Map(history?.members?.map(member => [member.subject, member.label])));
+  function memberName(subject: string | undefined, fallback = "") {
+    if (!subject || !history?.members) return fallback || subject;
+    return memberNames.get(subject) ?? `${t.removedMember} (${subject})`;
+  }
   const local = (iso:string) => paperTime(iso,lang);
 
   async function post(body: Record<string,unknown>) {
@@ -114,12 +119,13 @@
   <button type="button" disabled={busy} onclick={()=>void run(refresh)}>{t.paperReload}</button>
   {#if history}
     <p>{t.original} · {t.paperDate} {history.received} ({zone}) · {t.recorded} {local(history.at)}</p>
+    {#if history.enteredBy}<p>{t.enteredBy} · {memberName(history.enteredBy)}</p>{/if}
     {#if history.check}
       {@const check = history.check}
       <fieldset disabled={busy}>
         <legend>{t.initialCheck}</legend>
         <strong>{t[check.outcome]}</strong>
-        {#if check.at}<p>{check.reviewer} · {local(check.at)}</p>{/if}
+        {#if check.at}<p>{check.outcome === "exception" ? t.exceptionBy : t.reviewedBy} · {memberName(check.reviewer)} · {local(check.at)}</p>{/if}
         {#if check.reason}<p>{check.reason}</p>{/if}
         {#if check.outcome === "pending" && allowVerification}
           {#if check.canVerify || check.canExcept}
@@ -162,14 +168,14 @@
     {#each history.items as item (item.id)}
       <article>
         <strong>{t.version} {item.version}{replaced.has(item.version)?" · "+t.replaced:""}</strong>
-        <p>{t.paperDate} {item.received} ({zone}) · {t.recorded} {local(item.at)} · {item.by}</p>
+        <p>{t.paperDate} {item.received} ({zone}) · {t.recorded} {local(item.at)} · {memberName(item.actor, item.by)}</p>
         {#if item.previous}<p>{t.correct} {item.previous} · {item.reason}</p>{/if}
         {#if item.note}<p>{item.note}</p>{/if}
         {#each item.files as file}<p>{file}</p>{/each}
         {#if item.decision}
           <p>{t.baseDecision} {item.decision}</p>
           {#if item.review}
-            <p>{t[item.review.outcome]} · {item.review.by} · {local(item.review.at)} · {item.review.reason}</p>
+            <p>{t[item.review.outcome]} · {memberName(item.review.actor, item.review.by)} · {local(item.review.at)} · {item.review.reason}</p>
             {#if item.review.request}<p>{t.publicRequest} · {item.review.request}</p>{/if}
             {#if item.review.outcome==="reconsider" && history.decision===item.review.decision}<p>{t.reconsiderHint}</p>{/if}
           {:else if !replaced.has(item.version)}

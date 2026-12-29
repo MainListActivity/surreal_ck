@@ -770,6 +770,7 @@ for (const locale of ["zh", "en"] as const) {
       await page.setViewportSize({ width: solo ? 360 : 390, height: 800 });
       const outcome = solo ? "exception" : "verified";
       const reason = solo ? "Only administrator" : "";
+      let removed = false;
       let saved = false;
       await page.route("**/api/workspaces/example/claims-portal/paper", async route => {
         const body = route.request().postDataJSON() as { action: string };
@@ -778,9 +779,12 @@ for (const locale of ["zh", "en"] as const) {
           saved = true;
           return route.fulfill({ json: { saved } });
         }
-        const check = saved ? { outcome, reason, reviewer: "Reviewer", at: "2026-12-25T12:00:00Z" }
+        const check = saved ? { outcome, reason, reviewer: solo ? "operator-id" : "reviewer-id", at: "2026-12-25T12:00:00Z" }
           : { outcome: "pending", canVerify: !solo, canExcept: solo };
         return route.fulfill({ json: { today: "2026-12-26", zone: "Asia/Shanghai", history: {
+          enteredBy: "operator-id", members: removed ? [] : [
+            { subject: "operator-id", label: "林录入" }, { subject: "reviewer-id", label: "review@example.test" },
+          ],
           check, submission: "claim_submission:example", received: "2026-12-23", at: "2026-12-24T12:00:00Z",
           stage: "submitted", items: [], staged: [], decision: 0,
         } } });
@@ -801,6 +805,14 @@ for (const locale of ["zh", "en"] as const) {
       await expect(group.locator("strong")).toHaveText(status);
       await expect(submit).toHaveCount(0);
       if (solo) await expect(group).toContainText(reason);
+      await expect(page.getByText(/录入人 · 林录入|Entered by · 林录入/)).toBeVisible();
+      await expect(group).toContainText(solo ? /例外确认人 · 林录入|Exception confirmed by · 林录入/
+        : /复核人 · review@example.test|Reviewed by · review@example.test/);
+      removed = true;
+      await page.reload();
+      await expect(group).toContainText(locale === "zh" ? "已移出的成员" : "Removed member");
+      await expect(group).toContainText(solo ? "operator-id" : "reviewer-id");
+      await expect(group).not.toContainText(/林录入|review@example/);
       expect(await group.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     });
   }

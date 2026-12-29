@@ -71,17 +71,32 @@ export async function paperHistory(db: ClaimsQueryable, existing: Row, actor: st
     rows(db, "SELECT version FROM claim_decision WHERE submission_id=$submission ORDER BY version DESC LIMIT 1", { submission }),
     readPaperCheck(db, existing, actor),
   ]);
-  return { check, submission: String(submission), received: String(existing.paper_received), at: toIsoDateTimeString(existing.submitted_at)!,
+  // Resolve only participants in this admin history. The portal uses paperProgress separately.
+  const enteredBy = String(existing.paper_actor);
+  const subjects = new Set([enteredBy]);
+  if (check.reviewer) subjects.add(check.reviewer);
+  for (const item of items) {
+    subjects.add(String(item.actor));
+    const review = item.disposition as Row | undefined;
+    if (review) subjects.add(String(review.actor));
+  }
+  const active = await rows(db, `SELECT subject, display_name, email FROM user
+    WHERE kind="human" AND disabled_at=NONE AND subject IN $subjects`, { subjects: [...subjects] });
+  const members = active.map(member => ({
+    subject: String(member.subject),
+    label: String(member.display_name ?? "").trim() || String(member.email),
+  }));
+  return { enteredBy, members, check, submission: String(submission), received: String(existing.paper_received), at: toIsoDateTimeString(existing.submitted_at)!,
     decision: Number(decisions[0]?.version ?? 0), stage: String(existing.portal_stage),
     staged: staged.map(file => ({ id: String(file.attachment_id), name: String(file.file_name) })),
     items: items.map((item): PaperAddition => {
       const review = item.disposition as Row | undefined;
       return { id: String(item.id), version: Number(item.sequence_no), received: String(item.received),
-        at: toIsoDateTimeString(item.created_at)!, by: String(item.actor_name), note: String(item.note),
+        at: toIsoDateTimeString(item.created_at)!, actor: String(item.actor), by: String(item.actor_name), note: String(item.note),
         files: (item.names as string[] | undefined) ?? [], decision: Number(item.decision_version),
         ...(item.previous ? { previous: Number(item.previous), reason: String(item.reason) } : {}),
         ...(review ? { review: { outcome: review.outcome as NonNullable<PaperAddition["review"]>["outcome"],
-          decision: Number(review.decision_version), request: String(review.request_text), by: String(review.actor_name), reason: String(review.reason), at: toIsoDateTimeString(review.created_at)! } } : {}) };
+          decision: Number(review.decision_version), request: String(review.request_text), actor: String(review.actor), by: String(review.actor_name), reason: String(review.reason), at: toIsoDateTimeString(review.created_at)! } } : {}) };
     }) };
 }
 

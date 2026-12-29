@@ -1360,7 +1360,7 @@ for (const locale of ["zh", "en"] as const) {
     const response = await page.request.get(portal.apiPath + "/submission", { headers: { authorization } });
     await expect(response).toBeOK();
     const body: unknown = await response.json();
-    const privateFields = /PrivatePaperOperator|PrivateExceptionReason|PrivateReviewer|InternalReviewReason|InternalPaperNote|fixture-admin|fixture-reviewer/u;
+    const privateFields = /PrivateWorkspaceName|admin@fixture\.test|PrivatePaperOperator|PrivateExceptionReason|PrivateReviewer|InternalReviewReason|InternalPaperNote|fixture-admin|fixture-reviewer/u;
     expect(JSON.stringify(body)).not.toMatch(privateFields);
     const additions = (body as { submission?: { paper?: { additions?: unknown } } }).submission?.paper?.additions;
     expect(additions).toEqual([
