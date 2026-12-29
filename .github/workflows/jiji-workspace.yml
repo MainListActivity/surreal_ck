@@ -12,6 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: 8a05d711a9261736c1c13c34530ba91db5737872
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
@@ -36,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: 8a05d711a9261736c1c13c34530ba91db5737872
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
@@ -82,9 +84,13 @@ jobs:
             macos)
               rustup target add x86_64-apple-darwin
               build_client --target x86_64-apple-darwin
+              cp native-client/target/x86_64-apple-darwin/release/surreal-collaboration intel-client
+              cargo clean --manifest-path native-client/Cargo.toml --release --target x86_64-apple-darwin
               build_client --target aarch64-apple-darwin
-              lipo -create native-client/target/{x86_64,aarch64}-apple-darwin/release/surreal-collaboration -output universal
+              lipo -create intel-client native-client/target/aarch64-apple-darwin/release/surreal-collaboration -output universal
               lipo universal -verify_arch arm64 x86_64
+              cargo clean --manifest-path native-client/Cargo.toml
+              df -h .
               python scripts/native-client/bundle-workspace.py universal dmg/吉吉.app
               codesign --force --sign - dmg/吉吉.app
               codesign --verify --deep --strict dmg/吉吉.app
