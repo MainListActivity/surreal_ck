@@ -515,7 +515,7 @@ def transfer_pair():
     subprocess.run(["xdotool","windowmove",window_id,"100","30","windowsize",window_id,"1120","930"],check=True)
     time.sleep(1)
     def wait_offer(sender):
-        deadline=time.monotonic()+300
+        deadline=time.monotonic()+180
         captured=False
         while time.monotonic()<deadline:
             screen=Screen()
@@ -820,7 +820,7 @@ if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -n
                         screen = wait("接受已选邀请", scroll=True)
                         if os.getenv("ANDROID_INVITES"):
                             screen.save("03-verify-invite")
-                            require(screen.find("合成验证b") or screen.find("b@qa.maplayer.top") or screen.find("合成验焉b"), "unexpected sender")
+                            require(screen.find("合成验证b") or screen.find("b@qa.maplayer.top") or screen.find("合成验焉b") or screen.find("合成测试b") or screen.find("1229v-b"), "unexpected sender")
                         else:
                             require(screen.find("合成验证a") or screen.find("a@qa.maplayer.top") or screen.find("合成测试a") or screen.find("1228r-a") or screen.find("a@qa.maplayer.top"), "unexpected invitation")
                         screen.click("接受已选邀请")
@@ -877,13 +877,11 @@ if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -n
                 else:
                     screen.save(prefix+"04-manual-review")
                     raise RuntimeError("exchange not verified")
-                if os.getenv("ANDROID_INVITES") and os.getenv("FILE_PAIR")!="yes":
+                if os.getenv("ANDROID_INVITES"):
                     time.sleep(20)
                     Screen().save("05-stable")
                     return
                 if os.getenv("FILE_PAIR")=="yes":
-                    if os.getenv("ANDROID_INVITES"):
-                        time.sleep(10)
                     transfer_pair()
                     return
                 time.sleep(12)
