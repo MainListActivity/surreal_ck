@@ -758,6 +758,11 @@ fn summary_of(state: &IdentityViewState, available: bool) -> crate::first_screen
         } else {
             0
         },
+        workspace_slug: state
+            .directory
+            .selected_slug
+            .clone()
+            .filter(|_| state.signed_in),
         workspace: if state.signed_in { workspace } else { None },
     }
 }
