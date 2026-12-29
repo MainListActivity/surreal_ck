@@ -99,11 +99,17 @@ fn rail(ui: Presentation) -> impl IntoElement {
                     rgb(SURFACE)
                 })
                 .hover(|s| s.opacity(0.9))
-                .child(glyph_tint(
-                    symbol,
-                    24.,
-                    if tool.is_none() { "#202127" } else { "#60636e" },
-                ))
+                .child(
+                    view()
+                        .w(px(24.))
+                        .h(px(24.))
+                        .style_when(narrow, |s| s.translate_y(px(-3.)))
+                        .child(glyph_tint(
+                            symbol,
+                            24.,
+                            if tool.is_none() { "#202127" } else { "#60636e" },
+                        )),
+                )
                 .child(
                     text(name)
                         .text_size(px(12.))
