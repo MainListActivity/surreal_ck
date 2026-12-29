@@ -515,7 +515,7 @@ def transfer_pair():
     subprocess.run(["xdotool","windowmove",window_id,"100","30","windowsize",window_id,"1120","930"],check=True)
     time.sleep(1)
     def wait_offer(sender):
-        deadline=time.monotonic()+180
+        deadline=time.monotonic()+300
         captured=False
         while time.monotonic()<deadline:
             screen=Screen()
@@ -877,11 +877,13 @@ if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -n
                 else:
                     screen.save(prefix+"04-manual-review")
                     raise RuntimeError("exchange not verified")
-                if os.getenv("ANDROID_INVITES"):
+                if os.getenv("ANDROID_INVITES") and os.getenv("FILE_PAIR")!="yes":
                     time.sleep(20)
                     Screen().save("05-stable")
                     return
                 if os.getenv("FILE_PAIR")=="yes":
+                    if os.getenv("ANDROID_INVITES"):
+                        time.sleep(10)
                     transfer_pair()
                     return
                 time.sleep(12)

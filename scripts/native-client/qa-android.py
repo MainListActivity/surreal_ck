@@ -138,12 +138,6 @@ assert len(rows)>10 and max(rows)-min(rows)<100
 tap(w*.83,(max(rows)+min(rows))/2)
 time.sleep(5)
 snap("06-invited")
-if os.getenv("COMPAT_PAIR")=="yes":
-    for index in range(20):
-        snap(f"legacy-{index:02d}")
-        time.sleep(2)
-    print("Legacy display captured for review",flush=True)
-    sys.exit(0)
 time.sleep(25)
 tap(*find("08-composer",["输入消息","Enter"],120))
 sh("input","text","84"+nonce)
@@ -154,3 +148,81 @@ time.sleep(8)
 find("10-exchange",["32"+nonce],100)
 find("11-result",["84"+nonce],25)
 print("Android displays both messages",nonce,flush=True)
+
+
+import hashlib
+def payload(sender):
+    return hashlib.shake_256((sender+nonce).encode()).digest(131071)
+def control(tag,labels):
+    for _ in range(14):
+        try: return find(tag,labels,3)
+        except RuntimeError:
+            sh("input","swipe","930","1950","930","1110","600")
+            time.sleep(1)
+    raise RuntimeError(tag)
+def picker(target):
+    for _ in range(6):
+        time.sleep(2)
+        if "documentsui" not in focused(): continue
+        sh("uiautomator","dump","/data/local/tmp/picker.xml")
+        root=ElementTree.fromstring(adb("shell","cat","/data/local/tmp/picker.xml"))
+        nodes=list(root.iter("node"))
+        def click(node):
+            l,t,r,b=map(int,re.findall(r"\d+",node.attrib["bounds"]))
+            assert "documentsui" in focused()
+            sh("input","tap",str((l+r)//2),str((t+b)//2))
+        for n in nodes:
+            if n.get("text","").lower()==target.lower() and n.get("enabled")=="true":
+                click(n)
+                time.sleep(3)
+                return
+        if target!="Save":
+            for n in nodes:
+                if n.get("text")=="Downloads" and n.get("class")=="android.widget.TextView":
+                    click(n)
+                    break
+            else:
+                for n in nodes:
+                    if n.get("content-desc") in ["Show roots","Open navigation drawer"]:
+                        click(n)
+                        break
+    raise RuntimeError("picker "+target)
+if "mInputShown=true" in sh("dumpsys","input_method"):
+    sh("input","keyevent","111")
+time.sleep(1)
+tap(*control("11-offer",["接收到应用文件区","接收到应用"]))
+tap(*control("12-received",["导出已接收文件","导出已接收"]))
+picker("Save")
+file="zz-test-a-"+nonce+".bin"
+paths=sh("find","/sdcard/Download","-name",file).strip().splitlines()
+assert len(paths)==1 and paths[0]=="/sdcard/Download/"+file
+received=adb("exec-out","cat",paths[0])
+assert received==payload("a")
+print("Exported matching file",len(received),hashlib.sha256(received).hexdigest(),flush=True)
+snap("13-exported")
+name="zz-test-b-"+nonce+".bin"
+src=out.parent/name
+src.write_bytes(payload("b"))
+adb("push",str(src),"/sdcard/Download/"+name)
+sh("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file:///sdcard/Download/"+name)
+tap(*control("14-send",["选择文件"]))
+picker(name)
+control("15-source",["待发送","取消选择"])
+x,y=control("15-actions",["选择文件"])
+# The confirmation button sits directly beside the source picker.
+im=snap("15-confirm")
+runs=[]
+start=None
+for xx in range(im.width):
+    yellow=sum(1 for yy in range(max(0,int(y)-20),min(im.height,int(y)+20),3)
+               if (lambda rgb: rgb[0]>240 and 180<rgb[1]<240 and rgb[2]<120)(im.getpixel((xx,yy))))>2
+    if yellow and start is None: start=xx
+    if not yellow and start is not None:
+        if xx-start>90: runs.append((start+xx)//2)
+        start=None
+if len(runs)==2:
+    tap(runs[1],y)
+else:
+    tap(*control("15-action",["确认发送"]))
+control("16-confirmed",["对方已校验","对方已确认"])
+print("Confirmed by desktop",hashlib.sha256(payload("b")).hexdigest(),flush=True)
