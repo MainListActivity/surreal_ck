@@ -128,6 +128,24 @@ for (const lang of ["en", "zh"]) for (const width of [375, 768]) {
             await grid.evaluate(el => { el.scrollTop = el.scrollHeight; el.scrollLeft = el.scrollWidth; });
             await expect(page.locator(".footer-add-label")).toBeInViewport({ ratio: 1, timeout: 2000 });
           }
+          const toggle = page.getByRole("button", { name: lang === "zh" ? "固定首列" : "Freeze first column", exact: true });
+          for (const size of [360, 390]) {
+            await page.setViewportSize({ width: size, height: 800 });
+            await grid.evaluate(el => { el.scrollTop = 0; el.scrollLeft = 0; });
+            await toggle.tap();
+            const first = grid.locator(".colPinStart .rgCell").first();
+            await expect(first).toContainText("Column 0 / 0");
+            await grid.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+            await expect(grid.locator(".colPinStart .rgHeaderCell")).toBeInViewport({ ratio: 1 });
+            await expect(first).toBeInViewport({ ratio: 1 });
+            await first.tap({ trial: true });
+            const last = grid.locator(".rgCol .rgHeaderCell").last();
+            await expect.poll(async () => (await last.boundingBox())!.x - (await first.boundingBox())!.x - (await first.boundingBox())!.width).toBeGreaterThanOrEqual(-1);
+            await last.tap({ trial: true });
+            await page.locator(".freeze-bar button").last().tap({ trial: true });
+            await page.locator(".freeze-bar button[aria-pressed]").tap();
+            await expect(grid.locator(".colPinStart .rgCell")).toHaveCount(0);
+          }
           await page.setViewportSize({ width, height: width === 375 ? 812 : 1024 });
           await page.locator('[data-editor-tool="fields"]').tap();
           await expect(page.locator(".tool-overlay")).toBeInViewport({ ratio: 1 });

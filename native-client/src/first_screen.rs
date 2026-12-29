@@ -18,8 +18,6 @@ pub const DIAGNOSTICS_NOTICE: &str = "仅供开发与排障：手动 P2P 连接�
 pub const MEETING_START: &str = "立即开会";
 pub const MEETING_JOIN: &str = "加入会议";
 pub const NO_LIVE_MEETINGS: &str = "当前没有进行中的会议";
-#[cfg(not(feature = "experimental-enterprise-meeting"))]
-pub const NO_LIVE_MEETINGS_HINT: &str = "会话里有人发起会议时，会显示在这里。";
 
 /// 当前构建是否为手动更新的实验预览（GitHub 预览渠道）。
 pub const fn is_preview() -> bool {
@@ -73,6 +71,7 @@ pub struct IdentitySummary {
     pub signed_in: bool,
     pub loading: bool,
     pub workspace: Option<String>,
+    pub workspace_slug: Option<String>,
     /// 当前工作区真实加载到的只读成员数；未进入工作区时为 0。
     pub members: usize,
 }
@@ -211,7 +210,28 @@ pub fn members_empty(identity: &IdentitySummary) -> (&'static str, String) {
     }
 }
 
-/// 会议入口不可用的原因；会议能力接入前，入口保持禁用并说明下一步。
+/// 只向生产 Web 入口传递已选工作区的路径段，不附带登录凭据。
+pub fn meeting_url(identity: &IdentitySummary, origin: Option<&str>) -> Option<String> {
+    if !identity.configured
+        || !identity.signed_in
+        || identity.loading
+        || identity.workspace.is_none()
+        || origin != Some("https://l.maplayer.top")
+    {
+        return None;
+    }
+    let slug = identity.workspace_slug.as_deref()?;
+    if slug.is_empty()
+        || slug.len() > 63
+        || !slug
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    {
+        return None;
+    }
+    Some(format!("https://l.maplayer.top/w/{slug}/meeting"))
+}
+
 #[cfg(any(not(feature = "experimental-enterprise-meeting"), test))]
 pub fn meeting_unavailable(identity: &IdentitySummary) -> &'static str {
     if !identity.configured {
@@ -221,7 +241,7 @@ pub fn meeting_unavailable(identity: &IdentitySummary) -> &'static str {
     } else if identity.workspace.is_none() {
         "进入一个工作区后，可以从会话里发起会议。"
     } else {
-        "当前工作区暂无法发起会议。"
+        "当前工作区暂无法发起会议，请确认已完成工作区切换。"
     }
 }
 
@@ -353,6 +373,7 @@ mod tests {
             signed_in: true,
             loading: false,
             workspace: workspace.map(str::to_owned),
+            workspace_slug: workspace.map(str::to_owned),
             members,
         }
     }
@@ -406,6 +427,28 @@ mod tests {
         assert_eq!(title, "没有匹配的会话");
         let unread = ConversationFilter::Unread;
         assert_eq!(conversation_empty(&s, true, unread, "").0, "暂无未读消息");
+    }
+
+    #[test]
+    fn meeting_link_uses_only_the_selected_workspace() {
+        let origin = Some("https://l.maplayer.top");
+        let mut s = signed_in(Some("qa-1"), 2);
+        s.workspace = Some("显示名称".into());
+        assert_eq!(
+            meeting_url(&s, origin).as_deref(),
+            Some("https://l.maplayer.top/w/qa-1/meeting")
+        );
+        assert!(meeting_url(&s, Some("https://other.invalid")).is_none());
+        s.loading = true;
+        assert!(meeting_url(&s, origin).is_none());
+        s.loading = false;
+        s.signed_in = false;
+        assert!(meeting_url(&s, origin).is_none());
+        s.signed_in = true;
+        for slug in ["", "../a", "a?token", "a#x", "%2f", "a/b"] {
+            s.workspace_slug = Some(slug.into());
+            assert!(meeting_url(&s, origin).is_none());
+        }
     }
 
     #[test]

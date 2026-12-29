@@ -87,6 +87,7 @@ pub(crate) fn configured() -> Result<(IdentityClient, SurrealConfig), String> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorkspaceChoice {
+    pending: bool,
     slug: String,
     name: String,
     role: &'static str,
@@ -116,6 +117,7 @@ impl DirectoryView {
             workspaces: workspaces
                 .iter()
                 .map(|workspace| WorkspaceChoice {
+                    pending: workspace.pending,
                     slug: workspace.slug.clone(),
                     name: workspace.name.clone(),
                     role: if workspace.role == WorkspaceRole::Admin {
@@ -241,7 +243,11 @@ impl IdentityViewState {
             .workspaces
             .iter()
             .find(|workspace| workspace.slug == slug)?;
-        self.status = format!("正在切换至 {}；完成前保留当前会话和成员。", target.name);
+        self.status = if target.pending {
+            format!("正在接受 {} 的邀请…", target.name)
+        } else {
+            format!("正在切换至 {}；完成前保留当前会话和成员。", target.name)
+        };
         #[cfg(feature = "experimental-enterprise-signaling")]
         self.chat.invalidate();
         self.epoch = self.next_epoch();
@@ -362,11 +368,9 @@ async fn login_directory(
     .to_owned();
     let mut collaboration = None;
     // 只读取 token 已有的真实当前 scope，不取第一个 workspace、不调用 scope 切换。
-    if let Some(current) = workspaces
-        .workspaces
-        .iter()
-        .find(|workspace| Some(workspace.db_name.as_str()) == session.database())
-    {
+    if let Some(current) = workspaces.workspaces.iter().find(|workspace| {
+        !workspace.pending && Some(workspace.db_name.as_str()) == session.database()
+    }) {
         let (collab, collab_note) = collaboration_scope(&client, &session, &current.slug).await;
         collaboration = collab;
         let reader = collaboration.as_ref().unwrap_or(&session);
@@ -394,7 +398,9 @@ async fn login_directory(
         roster: workspaces
             .workspaces
             .iter()
-            .find(|workspace| Some(workspace.db_name.as_str()) == session.database())
+            .find(|workspace| {
+                !workspace.pending && Some(workspace.db_name.as_str()) == session.database()
+            })
             .and_then(|workspace| {
                 crate::roster_actor::HostScope::new(&client, &session, workspace)
             }),
@@ -435,7 +441,7 @@ async fn switch_directory(previous: Arc<Session>, slug: String) -> Result<Direct
     let target = workspaces
         .workspaces
         .iter()
-        .find(|workspace| workspace.slug == slug)
+        .find(|workspace| workspace.slug == slug && !workspace.pending)
         .ok_or_else(|| "目标工作区不再出现在可访问列表中".to_owned())?;
     let (collaboration, collab_note) = collaboration_scope(&client, &session, &slug).await;
     let members = load_members(
@@ -752,6 +758,11 @@ fn summary_of(state: &IdentityViewState, available: bool) -> crate::first_screen
         } else {
             0
         },
+        workspace_slug: state
+            .directory
+            .selected_slug
+            .clone()
+            .filter(|_| state.signed_in),
         workspace: if state.signed_in { workspace } else { None },
     }
 }
@@ -1101,7 +1112,12 @@ pub(crate) fn enterprise_identity(
                                                     "{} · {}{}",
                                                     workspace.name,
                                                     workspace.role,
-                                                    if current.directory.selected_slug.as_deref()
+                                                    if workspace.pending {
+                                                        " · 待接受邀请"
+                                                    } else if current
+                                                        .directory
+                                                        .selected_slug
+                                                        .as_deref()
                                                         == Some(workspace.slug.as_str())
                                                     {
                                                         " · 当前"
@@ -1114,8 +1130,20 @@ pub(crate) fn enterprise_identity(
                                     })
                                     .flex_1(),
                                 )
-                                .child(ui::action(
-                                    "进入此工作区",
+                                .child(ui::reactive_action(
+                                    move || {
+                                        if state
+                                            .get()
+                                            .directory
+                                            .workspaces
+                                            .get(at.index())
+                                            .is_some_and(|w| w.pending)
+                                        {
+                                            "接受邀请并进入"
+                                        } else {
+                                            "进入此工作区"
+                                        }
+                                    },
                                     move || state.get().phase != Phase::Ready,
                                     move || {
                                         let mut next = state.get_untracked();
@@ -1336,11 +1364,13 @@ mod tests {
         DirectoryView {
             workspaces: vec![
                 WorkspaceChoice {
+                    pending: false,
                     slug: "old".into(),
                     name: "原工作区".into(),
                     role: "成员",
                 },
                 WorkspaceChoice {
+                    pending: false,
                     slug: "new".into(),
                     name: "新工作区".into(),
                     role: "管理员",
@@ -3077,6 +3107,7 @@ mod enterprise_chat {
                 name: "夹具".into(),
                 db_name: "ws_fixture".into(),
                 role: WorkspaceRole::Admin,
+                pending: false,
                 last_selected_at: None,
             };
             let mut view = DirectoryView::default();

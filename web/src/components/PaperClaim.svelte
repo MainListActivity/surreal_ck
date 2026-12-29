@@ -24,6 +24,13 @@
   let checked = $state(false);
   let fileType = $state("other");
   let busy = $state(false);
+  type UploadItem = {
+    file: File;
+    type: string;
+    stage: "paperQueued" | "paperSending" | "paperChecking" | "paperFailed" | "paperConfirmed";
+  };
+  let queue = $state<UploadItem[]>([]);
+  const unresolved = $derived(queue.some(item => item.stage !== "paperConfirmed"));
   let receipt = $state("");
   let error = $state("");
   let caseRequired = $state(false);
@@ -62,6 +69,7 @@
   }
   async function read(preserveZone = false) {
     const result = await request<Summary>({action:"read"});
+    if (info?.draft?.id !== result.draft?.id) queue = [];
     info = result;
     if (!preserveZone || result.fixed || !zone) zone = result.zone;
     checked = false;
@@ -79,16 +87,27 @@
     await read();
     if (!info.draft) throw new RequestError(t.paperError);
   }
-  async function upload(draft: Draft, files: File[]) {
+  async function upload(draft: Draft, batch: UploadItem[]) {
     const path = "/" + encodeURIComponent(row.id) + "/" + encodeURIComponent(draft.id) + "/attachments";
-    for (const file of files) {
-      const body = new FormData();
-      body.set("file",file);
-      body.set("attachmentType",fileType);
-      const result = await request<{attachment:{id:string}}>(body,path);
-      await read();
-      if (info?.draft?.id !== draft.id || !info.draft.files.some(f => f.id === result.attachment.id)) {
-        throw new RequestError(t.paperUploadError);
+    for (const item of batch) {
+      if (info?.draft?.id !== draft.id) throw new RequestError(t.paperConflict);
+      item.stage = "paperSending";
+      try {
+        // The server derives the same intent from the original type, name, MIME and bytes.
+        const body = new FormData();
+        body.set("file", item.file);
+        body.set("attachmentType", item.type);
+        const result = await request<{attachment:{id:string}}>(body, path);
+        item.stage = "paperChecking";
+        await read();
+        if (info?.draft?.id !== draft.id || !info.draft.files.some(f => f.id === result.attachment.id)) {
+          throw new RequestError(t.paperUploadError);
+        }
+        item.stage = "paperConfirmed";
+      } catch (e) {
+        item.stage = "paperFailed";
+        if (e instanceof RequestError && e.code === "paper-case-required") throw e;
+        error = e instanceof RequestError ? e.message : t.paperUploadError;
       }
     }
   }
@@ -127,14 +146,30 @@
     {/each}
     {#if draft.statement}<p>{draft.statement}</p>{/if}
     <ul>{#each draft.files as file (file.id)}<li>{file.name} ({file.size} B)</li>{/each}</ul>
-    <fieldset disabled={busy || !!error}>
+    {#if queue.length}
+      <div role="status">
+        <progress max={queue.length} value={queue.filter(item => item.stage === "paperConfirmed").length} aria-label={t.paperConfirmed}></progress>
+        {#each queue as item (item)}
+          <div class="file-state">
+            <span>{item.file.name} · {t[item.stage]}</span>
+            {#if item.stage === "paperFailed" || item.stage === "paperQueued" && !busy}
+              <button type="button" disabled={busy} onclick={() => void run(() => upload(draft, [item]))}>{t.retryFile}</button>
+              <button type="button" disabled={busy} onclick={() => { queue = queue.filter(entry => entry !== item); }}>{t.paperRemoveFile}</button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+    <fieldset disabled={busy || !!error || unresolved}>
       <label>{t.paperType}<select bind:value={fileType}>
         {#each Object.entries(labels.attachment) as [key, label]}<option value={key}>{label}</option>{/each}
       </select></label>
       <label>{t.paperUpload}<input type="file" multiple onchange={e => {
         const files = Array.from(e.currentTarget.files ?? []);
         e.currentTarget.value = "";
-        void run(() => upload(draft,files));
+        if (!files.length || busy || unresolved) return;
+        queue = files.map(file => ({ file, type: fileType, stage: "paperQueued" }));
+        void run(() => upload(draft, queue));
       }} /></label>
       <button type="button" disabled={!draft.files.length} onclick={() => void run(() => finish(draft))}>{t.paperSubmit}</button>
     </fieldset>
@@ -169,6 +204,9 @@
   {/if}
 </section>
 <style>
+  .file-state {display:flex; align-items:center; gap:.5rem; flex-wrap:wrap; margin:.5rem 0}
+  .file-state span {min-width:0; flex:1 1 10rem}
+  progress {width:100%}
   section {padding: 1rem; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; overflow-wrap:anywhere; min-width:0}
   fieldset {min-width:0; border:0; padding:0; display:grid; gap:.75rem}
   fieldset fieldset {border:1px solid var(--border); border-radius:.5rem; padding:.75rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))}
