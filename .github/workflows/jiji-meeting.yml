@@ -136,6 +136,8 @@ jobs:
           name: meeting-${{ matrix.role }}
           retention-days: 1
           path: |
-            evidence/
-            download-evidence/
+            evidence/*/events.json
+            evidence/*/result.json
+            evidence/*/*.wav
+            download-evidence/checks.json
 

@@ -86,7 +86,8 @@ def run(args,url,state,account):
         members=test('meeting-members').locator('li')
         def roster(label):
             names=members.all_inner_texts()
-            event(label,count=len(names),labels=[re.sub(r'[^ ]+@[^ ]+','synthetic',v)[:50] for v in names],status=test("meeting-peer").evaluate_all("els=>els.map(el=>el.dataset.status)"))
+            labels=[hashlib.sha256(v.encode()).hexdigest()[:12] for v in names]
+            event(label,count=len(names),labels=labels,status=test("meeting-peer").evaluate_all("els=>els.map(el=>el.dataset.status)"))
             snap(label)
         def is_on(name):
             return 'on' in (test(name).get_attribute("class") or "").split()
