@@ -1,4 +1,4 @@
-name: Merged Android return file to fresh Linux receiver
+name: Android and Linux signed release download acceptance
 on:
   push:
     branches: [qa/jiji-gui-1227]
@@ -32,12 +32,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: jiji-workspace-linux
-          run-id: 52555115179
-          github-token: ${{ github.token }}
-          path: packages
+      - name: Download linux from the live site and verify bytes
+        run: |
+          python3 -m venv "$RUNNER_TEMP/site"
+          "$RUNNER_TEMP/site/bin/pip" install -q playwright==1.56.0
+          "$RUNNER_TEMP/site/bin/python" scripts/native-client/qa-release-download.py --linux-only
       - name: Prepare disposable desktops
         run: |
           sudo apt-get update -qq
@@ -90,12 +89,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: jiji-signed-android
-          run-id: 52555138882
-          github-token: ${{ github.token }}
-          path: candidate
+      - name: Download android from the live site and verify bytes
+        run: |
+          python3 -m venv "$RUNNER_TEMP/site"
+          "$RUNNER_TEMP/site/bin/pip" install -q playwright==1.56.0
+          "$RUNNER_TEMP/site/bin/python" scripts/native-client/qa-release-download.py --android-only
+          mv packages candidate
       - name: Verify original APK and live association
         run: |
           (cd candidate && sha256sum -c SHA256SUMS.txt && sha256sum Jiji-android.apk)
