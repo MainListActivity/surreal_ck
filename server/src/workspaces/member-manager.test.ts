@@ -318,7 +318,9 @@ describe("MemberManager.addMember", () => {
     state.indexRows.push({ email: "pending@example.test", subject: null, idpUserId: "idp-pending" });
     const reissueUrl = "https://idp.example.test/t/ck/activate-account?token=reissued";
     const reissueOptions: unknown[] = [];
+    let available = false;
     const idp = {
+      invitationMailAvailable: async () => available,
       findUserByEmail: async (email: string) => ({
         id: email === "pending@example.test" ? "idp-pending" : "idp-active",
         email,
@@ -347,6 +349,10 @@ describe("MemberManager.addMember", () => {
     });
     const input = { callerSubject: "admin-sub", slug: "acme", userId: "pending" };
     expect(await manager.resendActivation({ ...input, callerSubject: "other" })).toEqual({ kind: "forbidden" });
+    expect(await manager.resendActivation(input)).toEqual({ kind: "unavailable" });
+    expect(await manager.resendActivation({ ...input, userId: "missing" })).toEqual({ kind: "unavailable" });
+    expect(reissueOptions).toHaveLength(1);
+    available = true;
     expect(await manager.resendActivation(input)).toEqual({ kind: "accepted" });
     state.indexRows.length = 0;
     expect(await manager.resendActivation(input)).toEqual({ kind: "accepted" });

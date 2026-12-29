@@ -77,7 +77,7 @@ export interface MemberManager {
 type MemberInviteIdpClient = Pick<
   HttpIdpAdminClient,
   "ensureUser" | "findUserByEmail" | "reissueActivation" | "cancelProvisionedUser"
->;
+> & Partial<Pick<HttpIdpAdminClient, "invitationMailAvailable">>;
 
 export type MemberManagerOptions = {
   getDbSession?: MemberManagerSessionFactory;
@@ -446,6 +446,9 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
       const workspaceDb = await getDbSession(workspace.dbName, namespace);
       if (!await callerIsAdmin(workspaceDb, input.callerSubject)) return { kind: "forbidden" };
       await checkWritable?.(workspace.dbName);
+      // 在读取目标前查询租户能力，关闸时所有成员编号得到相同响应。
+      const idp = await options.idpAdminSource?.().catch(() => null);
+      if (!idp || !await idp.invitationMailAvailable?.().catch(() => false)) return { kind: "unavailable" };
       const accepted = { kind: "accepted" } as const;
       const target = firstRow(await workspaceDb.query(
         "SELECT email FROM $userRecord WHERE kind = 'human' AND disabled_at = NONE AND subject = NONE;",
@@ -456,8 +459,6 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
       const index = await readIndexMembership(systemDb, workspace, email);
       if (!index?.idpUserId || index.subject) return accepted;
       try {
-        const idp = await options.idpAdminSource?.();
-        if (!idp) return { kind: "unavailable" };
         const user = await idp.findUserByEmail(email);
         if (user?.status !== "provisioned" || user.id !== index.idpUserId) return accepted;
         // 禁止限流后退到手工签发。成员管理只回传统一提示。
