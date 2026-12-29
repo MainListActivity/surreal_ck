@@ -13,6 +13,8 @@ export const claimsPortalCaseEn = {
   lateFee: "Late filing review fee status",
   scheduleFilename: "claims-schedule.csv",
   scheduleFailed: "Could not load the claims schedule. Try again.",
+  retrySchedule: "Retry",
+  lastSchedule: "Showing the last loaded claims schedule. Current data has not been confirmed.",
   objectionSubmitted: "Objection submitted · Receipt ",
   objectionFailed: "Could not submit the objection. Refresh to check its status.",
   payoutFailed: "Could not save the payout account. Try again.",

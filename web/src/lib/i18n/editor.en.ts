@@ -55,6 +55,8 @@ export const editorEn = {
   saveReadback: "Checked: the current data matches your submission",
   saveFailed: "Could not save",
   loadFailed: "Could not load",
+  retryWorkbookRead: "Retry",
+  workbookReadFailed: "Could not load the workbook. Try again.",
   readOnly: "Read only",
   workbookInTrash: "This workbook has been moved to Trash",
   restoreWorkbook: "Restore workbook",

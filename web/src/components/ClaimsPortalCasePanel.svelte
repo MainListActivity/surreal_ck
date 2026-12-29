@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { withBeijingZone } from "../lib/beijing-time-display";
   import { caseMoney } from "../lib/i18n/case-money";
   import { claimLabels, publicScheduleStage } from "../lib/i18n/claim-labels";
@@ -51,6 +52,7 @@
 
   let schedule = $state<PublicClaimsSchedule | null>(null);
   let scheduleBusy = $state(false);
+  let scheduleRead: AbortController | undefined;
   let scheduleError = $state<CaseIssue | null>(null);
   let filter = $state("");
   let objectionTarget = $state<PublicClaimsScheduleEntry | null>(null);
@@ -95,21 +97,35 @@
 
   async function loadSchedule() {
     if (scheduleBusy) return;
+    const attempt = new AbortController();
+    scheduleRead = attempt;
     scheduleBusy = true;
-    scheduleError = null;
+    const current = () => scheduleRead === attempt;
     try {
-      const response = await fetchPortal("/claims-schedule");
+      // Only this ordinary schedule GET gets a deadline; no filing or
+      // verification action is repeated.
+      const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(20_000)]);
+      const response = await fetchPortal("/claims-schedule", { signal });
+      if (!current()) return;
       if (!response.ok) {
-        scheduleError = await readError(response);
+        const issue = await readError(response);
+        if (current()) scheduleError = issue ?? "scheduleFailed";
         return;
       }
-      schedule = await response.json() as PublicClaimsSchedule;
+      const next = await response.json() as PublicClaimsSchedule;
+      if (current()) { schedule = next; scheduleError = null; }
     } catch {
-      scheduleError = "scheduleFailed";
+      if (current()) scheduleError = "scheduleFailed";
     } finally {
-      scheduleBusy = false;
+      if (current()) { scheduleRead = undefined; scheduleBusy = false; }
     }
   }
+
+  onDestroy(() => {
+    const previous = scheduleRead;
+    scheduleRead = undefined;
+    previous?.abort();
+  });
 
   function canObject(entry: PublicClaimsScheduleEntry): boolean {
     return submitted && !outstanding.has(entry.submissionId) && (entry.submissionId === ownSubmissionId
@@ -213,9 +229,15 @@
   <div class="content">
     {#if scheduleError}
       <p class="error" role="alert">{errorText(scheduleError)}</p>
+      {#if !schedule}
+        <button type="button" disabled={scheduleBusy} onclick={() => void loadSchedule()}>{portalCaseCopy.retrySchedule}</button>
+      {/if}
     {/if}
     {#if scheduleBusy}<p role="status">{portalCaseCopy.loading}</p>{/if}
     {#if schedule}
+      {#if scheduleBusy || scheduleError}
+        <p class="muted" role="status">{portalCaseCopy.lastSchedule}</p>
+      {/if}
       <div class="toolbar">
         <label>{portalCaseCopy.search}<input type="search" bind:value={filter} placeholder="{portalCaseCopy.searchPlaceholder}" /></label>
         <button type="button" disabled={scheduleBusy} onclick={() => void loadSchedule()}>{portalCaseCopy.refresh}</button>

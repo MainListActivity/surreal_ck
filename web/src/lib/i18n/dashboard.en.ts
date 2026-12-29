@@ -72,6 +72,8 @@ export const dashboardEn = {
   deletePage: "Delete current page",
   delete: "Delete",
   refresh: "Refresh",
+  retryRead: "Retry",
+  lastPageData: "Showing the last loaded dashboard. Current data has not been confirmed.",
   addChart: "Add chart",
   loadingDashboard: "Loading dashboard…",
   noDashboards: "No dashboards",

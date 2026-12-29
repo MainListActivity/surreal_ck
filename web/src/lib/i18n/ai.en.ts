@@ -160,6 +160,10 @@ export const aiEn: AiMessages = {
   sendProblem: "AI is temporarily unavailable. Try again later.",
   feedbackProblem: "Could not submit feedback. Try again later.",
   quotaSourceFailed: "Could not verify the current credit source",
+  allowanceReadFailed: "Could not load the latest AI credits. Try again.",
+  allowanceRetry: "Retry",
+  allowanceReading: "Loading AI credits…",
+  allowanceLastRead: "Last read (not updated)",
   quotaWorkspaceMismatch: "The credit source does not match the current workspace",
   citationReason: {
     collection_not_covered: "This content is not in the current plan’s collection",

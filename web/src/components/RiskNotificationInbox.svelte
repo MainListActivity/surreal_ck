@@ -1,8 +1,8 @@
 <script lang="ts">
   import { officeCatalog, officeError, officeNotificationTitle, officeRiskValue, officeTime } from "../lib/i18n/office";
-  import { onDestroy, onMount } from "svelte";
+  import { untrack } from "svelte";
   import { Bell, Check, ExternalLink, MessageCircleQuestion, Sparkles, X } from "@lucide/svelte";
-  import { getSurreal } from "$lib/surreal";
+  import { getSurreal, type SurrealConn } from "$lib/surreal";
   import { workspacePath } from "$lib/route";
   import OfficeDdlCard from "./OfficeDdlCard.svelte";
   import {
@@ -32,7 +32,21 @@
   let notifications = $state<RiskNotification[]>([]);
   let settings = $state<ClaimsReminderSetting[]>([]);
   let loading = $state(true);
-  let error = $state<string | null>(null);
+  let error = $state(false);
+  let settingsError = $state(false);
+  let settingsLoading = $state(false);
+  let settingsReady = $state(false);
+  let notificationsReady = $state(false);
+  let mounted = false;
+  let ambientConn: SurrealConn | undefined;
+  let readLifetime: AbortController | undefined;
+  let pendingLoad = false;
+  let queuedLoad = false;
+  let queuedSettings = false;
+  let queuedWait: Promise<void> | null = null;
+  let finishQueued: (() => void) | null = null;
+  let listGeneration = 0;
+  let settingsGeneration = 0;
   let expanded = $state<string | null>(null);
   let unsubscribe: (() => void) | null = null;
   /** 每条请求的操作草稿与提交状态——提交中/唤醒失败要如实呈现，不假成功。 */
@@ -41,29 +55,106 @@
   let wakeErrors = $state<Record<string, string>>({});
 
   async function load(includeSettings = false) {
+    const lifetime = readLifetime;
+    const conn = ambientConn;
+    if (!mounted || !lifetime || !conn) return;
+    try { if (getSurreal() !== conn) return; } catch { return; }
+    if (pendingLoad) {
+      // LIVE may deliver multiple changes during a read. At most one
+      // follow-up ordinary read is necessary for the whole burst.
+      queuedLoad = true;
+      queuedSettings ||= includeSettings;
+      queuedWait ??= new Promise<void>(resolve => { finishQueued = resolve; });
+      return queuedWait;
+    }
+    pendingLoad = true;
+    const listAttempt = ++listGeneration;
+    const settingsAttempt = includeSettings ? ++settingsGeneration : settingsGeneration;
+    const current = () => {
+      if (!mounted || readLifetime !== lifetime || lifetime.signal.aborted) return false;
+      try { return getSurreal() === conn; } catch { return false; }
+    };
+    const currentList = () => current() && listGeneration === listAttempt;
+    const currentSettings = () => includeSettings && current() && settingsGeneration === settingsAttempt;
     loading = true;
-    error = null;
+    if (includeSettings) settingsLoading = true;
     try {
-      const conn = getSurreal();
-      const [rows, reminderSettings] = await Promise.all([
-        loadRiskNotifications(conn),
-        includeSettings ? loadClaimsReminderSettings(conn) : undefined,
-      ]);
-      notifications = rows;
-      if (reminderSettings) settings = reminderSettings;
-    } catch (cause) {
-      error = officeError($officeCatalog.language, copy.inboxLoadFailed, cause);
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(20_000)]);
+      const listRead = loadRiskNotifications(conn, signal).then(rows => {
+        if (currentList()) { notifications = rows; notificationsReady = true; error = false; }
+      }).catch(() => {
+        if (currentList()) error = true;
+      }).finally(() => { if (currentList()) loading = false; });
+      const settingsRead = includeSettings ? loadClaimsReminderSettings(conn, signal) : undefined;
+      const settingsOutcome = settingsRead?.then(reminders => {
+        if (currentSettings()) { settings = reminders; settingsReady = true; settingsError = false; }
+      }).catch(() => {
+        if (currentSettings()) settingsError = true;
+      }).finally(() => { if (currentSettings()) settingsLoading = false; });
+      await Promise.all([listRead, settingsOutcome]);
     } finally {
-      loading = false;
+      if (current()) {
+        pendingLoad = false;
+        if (queuedLoad) {
+          const settingsNeeded = queuedSettings;
+          const finish = finishQueued;
+          queuedLoad = queuedSettings = false;
+          queuedWait = finishQueued = null;
+          void load(settingsNeeded).then(() => finish?.(), () => finish?.());
+        }
+      }
     }
   }
 
-  onMount(() => {
-    void load(true);
-    unsubscribe = watchNotificationInbox(getSurreal(), () => void load());
-  });
+  async function retryRead() {
+    if (pendingLoad || loading || settingsLoading) return;
+    if (!ambientConn) {
+      try {
+        ambientConn = getSurreal();
+        if (!unsubscribe) unsubscribe = watchNotificationInbox(getSurreal(), () => void load());
+      } catch { return; }
+    }
+    await load(!settingsReady || settingsError);
+  }
 
-  onDestroy(() => unsubscribe?.());
+  $effect(() => {
+    void slug; // A new workspace never inherits an earlier inbox snapshot.
+    return untrack(() => {
+      mounted = true;
+      readLifetime = new AbortController();
+      notifications = [];
+      settings = [];
+      notificationsReady = settingsReady = false;
+      error = settingsError = false;
+      loading = true;
+      settingsLoading = false;
+      pendingLoad = queuedLoad = queuedSettings = false;
+      expanded = null;
+      drafts = {};
+      busy = {};
+      wakeErrors = {};
+      try {
+        ambientConn = getSurreal();
+        void load(true);
+        unsubscribe = watchNotificationInbox(getSurreal(), () => void load());
+      } catch {
+        loading = false;
+        error = settingsError = true;
+      }
+      return () => {
+        mounted = false;
+        readLifetime?.abort();
+        readLifetime = undefined;
+        ambientConn = undefined;
+        finishQueued?.();
+        queuedWait = finishQueued = null;
+        listGeneration += 1;
+        settingsGeneration += 1;
+        unsubscribe?.();
+        unsubscribe = null;
+      };
+    });
+  });
 
   async function toggleSetting(setting: ClaimsReminderSetting) {
     await setClaimsReminderEnabled(getSurreal(), setting.workbookId, !setting.enabled);
@@ -161,12 +252,20 @@
     </section>
   {/if}
 
+  {#if error || settingsError}
+    <div class="state error" role="alert">
+      {#if error}<span>{copy.inboxLoadFailed}</span>{/if}
+      {#if settingsError}<span>{copy.reminderSettingsLoadFailed}</span>{/if}
+      {#if (error && notificationsReady) || (settingsError && settingsReady)}<span>{copy.activityPanel.lastKnown}</span>{/if}
+      <button type="button" disabled={loading || settingsLoading} onclick={() => void retryRead()}>{copy.retry}</button>
+    </div>
+  {/if}
   {#if loading && notifications.length === 0}
     <div class="state">{copy.loadingNotifications}</div>
-  {:else if error}
-    <div class="state error">{error}</div>
   {:else if notifications.length === 0}
-    <div class="state"><Bell size={20} /><span>{copy.noRiskNotifications}</span></div>
+    {#if notificationsReady && !error}
+      <div class="state"><Bell size={20} /><span>{copy.noRiskNotifications}</span></div>
+    {/if}
   {:else}
     {#each notifications as notification (notification.id)}
       {#if notification.purpose === "office-request"}

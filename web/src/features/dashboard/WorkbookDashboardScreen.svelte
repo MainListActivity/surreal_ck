@@ -141,13 +141,22 @@
   {/if}
 
   {#if dashboardStore.error}
-    <div class="state error">{$dashboardCatalog.language === "zh" ? dashboardStore.error : copy.loadError}</div>
-  {:else if dashboardStore.loading && !activePage}
+    <div class="state error" role="alert">
+      <span>{copy.loadError}</span>
+      {#if dashboardStore.pages.length > 0}<span>{copy.lastPageData}</span>{/if}
+      <button class="secondary-btn" disabled={dashboardStore.loading} onclick={() => void dashboardStore.retryRead()}>{copy.retryRead}</button>
+    </div>
+  {:else if dashboardStore.loading && activePage}
+    <p role="status">{copy.lastPageData}</p>
+  {/if}
+  {#if dashboardStore.loading && !activePage}
     <div class="state">{copy.loadingDashboard}</div>
   {:else if !activePage}
-    <div class="state">
-      <EmptyState icon={Coins} title={copy.noDashboards} desc={copy.newPageHint} />
-    </div>
+    {#if !dashboardStore.error}
+      <div class="state">
+        <EmptyState icon={Coins} title={copy.noDashboards} desc={copy.newPageHint} />
+      </div>
+    {/if}
   {:else if activePage.widgets.length === 0}
     <div class="state">
       <EmptyState icon={Coins} title={copy.firstChart} desc={copy.firstChartHint} />

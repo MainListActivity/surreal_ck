@@ -52,6 +52,7 @@ export const dashboardStore = {
 
   open: (scope: { workbookId?: string }, requestedPageId?: string) => store.open(scope, requestedPageId),
   selectPage: (pageId: string) => store.selectPage(pageId),
+  retryRead: () => store.retryRead(),
   refresh: () => store.refresh(),
   createPage: (title: string): Promise<SaveResult> => store.createPage(title),
   renamePage: (pageId: string, title: string): Promise<SaveResult> => store.renamePage(pageId, title),

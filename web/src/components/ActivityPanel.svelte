@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { untrack } from "svelte";
   import { officeCatalog } from "$lib/i18n/office";
   import Avatar from "./Avatar.svelte";
   import LazyScreen from "./LazyScreen.svelte";
@@ -17,7 +17,7 @@
   } from "$lib/activity-panel";
   import { activityFeed } from "$lib/activity-feed.svelte";
   import { activityRelativeTime } from "$lib/activity-feed";
-  import { getSurreal } from "$lib/surreal";
+  import { getSurreal, type SurrealConn } from "$lib/surreal";
 
   let {
     slug,
@@ -36,43 +36,132 @@
 
   let workbookCount = $state<number | null>(null);
   let trendBars = $state<ChartBar[]>([]);
-  let notificationCount = $state(0);
+  let trendReady = $state(false);
+  let overviewLoading = $state(false);
+  let workbookCountError = $state(false);
+  let trendError = $state(false);
+  let notificationCount = $state<number | null>(null);
+  let notificationLoading = $state(false);
+  let notificationError = $state(false);
+  let mounted = false;
+  let scopeConn: SurrealConn | undefined;
+  let readLifetime: AbortController | undefined;
+  let countRefreshQueued = false;
   let stopNotificationLive: (() => void) | null = null;
 
   const maxBarValue = $derived(Math.max(...trendBars.map((b) => b.value), 1));
 
-  onMount(() => {
-    void activityFeed.start();
-    void refreshNotificationCount();
-    stopNotificationLive = watchNotificationInbox(getSurreal(), () => void refreshNotificationCount());
-    if (activeTab === "overview") loadOverview();
+  $effect(() => {
+    void slug; // A different displayed workspace must never retain this scope's figures.
+    return untrack(() => {
+      mounted = true;
+      readLifetime = new AbortController();
+      workbookCount = null;
+      trendBars = [];
+      trendReady = false;
+      overviewLoading = false;
+      workbookCountError = false;
+      trendError = false;
+      notificationCount = null;
+      notificationLoading = false;
+      notificationError = false;
+      countRefreshQueued = false;
+      void activityFeed.start();
+      try {
+        scopeConn = getSurreal();
+        void refreshNotificationCount();
+        stopNotificationLive = watchNotificationInbox(scopeConn, () => void refreshNotificationCount(true));
+      } catch {
+        notificationError = true;
+        workbookCountError = true;
+        trendError = true;
+      }
+      if (activeTab === "overview") void loadOverview();
+
+      return () => {
+        mounted = false;
+        readLifetime?.abort();
+        readLifetime = undefined;
+        scopeConn = undefined;
+        countRefreshQueued = false;
+        activityFeed.stop();
+        stopNotificationLive?.();
+        stopNotificationLive = null;
+      };
+    });
   });
 
-  onDestroy(() => {
-    activityFeed.stop();
-    stopNotificationLive?.();
-  });
+  function currentRead(lifetime: AbortController) {
+    if (!mounted || readLifetime !== lifetime || lifetime.signal.aborted) return false;
+    try { return getSurreal() === scopeConn; } catch { return false; }
+  }
 
-  async function refreshNotificationCount() {
+  // If an ordinary connection was not yet available at first mount, a
+  // click may retry its existing read. It does not create or select a workspace.
+  function recoverInitialReadConnection() {
+    if (scopeConn || !mounted) return;
     try {
-      notificationCount = await countRiskNotifications(getSurreal());
+      scopeConn = getSurreal();
+      if (!stopNotificationLive) stopNotificationLive = watchNotificationInbox(scopeConn, () => void refreshNotificationCount(true));
+    } catch { /* an unavailable connection remains unverified */ }
+  }
+
+  function readSignal(lifetime: AbortController) {
+    return AbortSignal.any([lifetime.signal, AbortSignal.timeout(20_000)]);
+  }
+
+  async function refreshNotificationCount(fromLive = false) {
+    recoverInitialReadConnection();
+    const lifetime = readLifetime;
+    if (!lifetime || !currentRead(lifetime) || !scopeConn) return;
+    if (notificationLoading) {
+      if (fromLive) countRefreshQueued = true;
+      return;
+    }
+    notificationLoading = true;
+    try {
+      const count = await countRiskNotifications(scopeConn, readSignal(lifetime));
+      if (currentRead(lifetime)) { notificationCount = count; notificationError = false; }
     } catch {
-      notificationCount = 0;
+      if (currentRead(lifetime)) notificationError = true;
+    } finally {
+      if (currentRead(lifetime)) {
+        notificationLoading = false;
+        if (countRefreshQueued) {
+          countRefreshQueued = false;
+          void refreshNotificationCount();
+        }
+      }
     }
   }
 
   async function loadOverview() {
-    if (workbookCount !== null) return;
-    const conn = getSurreal();
+    recoverInitialReadConnection();
+    const lifetime = readLifetime;
+    const conn = scopeConn;
+    if (!lifetime || !conn || !currentRead(lifetime) || overviewLoading
+      || (workbookCount !== null && trendReady && !workbookCountError && !trendError)) return;
+    overviewLoading = true;
+    const signal = readSignal(lifetime);
     try {
-      workbookCount = await countWorkbooks(conn);
-    } catch {
-      workbookCount = 0;
-    }
-    try {
-      trendBars = await loadDailyActivityTrend(conn);
-    } catch {
-      trendBars = [];
+      if (workbookCount === null || workbookCountError) {
+        try {
+          const count = await countWorkbooks(conn, signal);
+          if (currentRead(lifetime)) { workbookCount = count; workbookCountError = false; }
+        } catch {
+          if (currentRead(lifetime)) workbookCountError = true;
+        }
+      }
+      if (currentRead(lifetime) && (!trendReady || trendError)) {
+        try {
+          const bars = await loadDailyActivityTrend(conn, 7, new Date(), signal);
+          if (currentRead(lifetime)) { trendBars = bars; trendReady = true; trendError = false; }
+        } catch {
+          if (currentRead(lifetime)) trendError = true;
+        }
+      }
+    } finally {
+      if (currentRead(lifetime)) overviewLoading = false;
     }
   }
 
@@ -93,8 +182,12 @@
         onclick={() => handleTabClick(tab)}
       >
         {copy.activityTabs[tab]}
-        {#if tab === "notifications" && notificationCount > 0}
-          <span class="notification-dot" aria-label={copy.notificationCount(notificationCount)}></span>
+        {#if tab === "notifications"}
+          {#if notificationError}
+            <span class="notification-unknown" aria-label={copy.activityPanel.notificationsUnknown} title={copy.activityPanel.notificationsUnknown}>?</span>
+          {:else if notificationCount !== null && notificationCount > 0}
+            <span class="notification-dot" aria-label={copy.notificationCount(notificationCount)}></span>
+          {/if}
         {/if}
       </button>
     {/each}
@@ -102,10 +195,17 @@
 
   <div class="panel-body" role="tabpanel">
     {#if activeTab === "activity"}
+      {#if activityFeed.failed}
+        <div class="feed-state" role="alert">
+          <span>{copy.activityPanel.loadFailed}</span>
+          {#if activityFeed.items.length > 0}<span>{copy.activityPanel.lastKnown}</span>{/if}
+          <button type="button" disabled={activityFeed.loading} onclick={() => void activityFeed.retryRead()}>{copy.retry}</button>
+        </div>
+      {/if}
       {#if activityFeed.loading && activityFeed.items.length === 0}
         <div class="feed-state">{copy.activityPanel.loading}</div>
       {:else if activityFeed.items.length === 0}
-        <div class="feed-state">{copy.activityPanel.empty}</div>
+        {#if !activityFeed.failed}<div class="feed-state">{copy.activityPanel.empty}</div>{/if}
       {:else}
         {#each activityFeed.items as item (item.id)}
           {@const actor = activityFeed.actorName(item)}
@@ -126,7 +226,10 @@
           <span class="insight-card-title">{copy.activityPanel.workbookCount}</span>
         </div>
         <div class="insight-stat" aria-label={copy.activityPanel.workbookCount}>
-          {#if workbookCount === null}
+          {#if workbookCountError}
+            {#if workbookCount !== null}<span>{workbookCount} · {copy.activityPanel.lastKnownShort}</span>
+            {:else}<span>{copy.activityPanel.unverified}</span>{/if}
+          {:else if workbookCount === null}
             <span class="loading">…</span>
           {:else}
             {workbookCount}
@@ -135,6 +238,12 @@
         <div class="insight-card-header" style="margin-top: 16px;">
           <span class="insight-card-title">{copy.activityPanel.recentActivity}</span>
         </div>
+        {#if trendError}
+          <span class="feed-state">{trendReady ? copy.activityPanel.lastKnownShort : copy.activityPanel.unverified}</span>
+        {/if}
+        {#if !trendReady && overviewLoading}
+          <span class="loading">…</span>
+        {:else if trendReady}
         <div class="insight-mini-chart" aria-label={copy.activityPanel.trend} aria-hidden="true">
           {#each trendBars as bar}
             <div
@@ -149,8 +258,24 @@
             <span>{activityWeekdayLabel(bar.date, $officeCatalog.language, "axis")}</span>
           {/each}
         </div>
+        {/if}
+        {#if workbookCountError || trendError}
+          <div class="feed-state" role="alert">
+            <span>{copy.activityPanel.loadFailed}</span>
+            <button type="button" disabled={overviewLoading} onclick={() => void loadOverview()}>{copy.retry}</button>
+          </div>
+        {/if}
       </div>
     {:else if activeTab === "notifications"}
+      {#if notificationError}
+        <div class="feed-state" role="alert">
+          <span>{copy.activityPanel.notificationsUnknown}</span>
+          {#if notificationCount !== null}
+            <span>{copy.activityPanel.lastKnownShort}: {copy.notificationCount(notificationCount)}</span>
+          {/if}
+          <button type="button" disabled={notificationLoading} onclick={() => void refreshNotificationCount()}>{copy.retry}</button>
+        </div>
+      {/if}
       <LazyScreen load={() => import("./RiskNotificationInbox.svelte")}>
         {#snippet children(RiskNotificationInbox)}
           <RiskNotificationInbox {slug} {onopenrecord} {onaskai} />
@@ -180,6 +305,18 @@
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
   }
+
+  .notification-unknown { color: var(--text-3); font-weight: 600; }
+  .feed-state button {
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    color: var(--text-1);
+    background: var(--surface);
+    padding: 4px 8px;
+    margin: 4px;
+    cursor: pointer;
+  }
+  .feed-state button:disabled { opacity: .55; cursor: default; }
 
   .panel-tab {
     flex: 1 0 auto;

@@ -82,22 +82,26 @@ function asDateMs(value: unknown): number {
 export async function loadAiAllowanceSnapshot(
   conn: Pick<SurrealConn, "query">,
   source: AiAllowanceSource | null = null,
+  signal?: AbortSignal,
 ): Promise<DrawerAllowance> {
+  const read = <T>(sql: string, bindings?: Record<string, unknown>) => signal
+    ? conn.query<T>(sql, bindings, { signal })
+    : bindings === undefined ? conn.query<T>(sql) : conn.query<T>(sql, bindings);
   const [rateRows, bucketRows, entryRows, noticeRows] = await Promise.all([
-    conn.query<Record<string, unknown>>(
+    read<Record<string, unknown>>(
       `SELECT id, amount, revision, revision_label, tier_label FROM ai_rate_card
        WHERE action_key = $action AND status = "active" ORDER BY revision DESC LIMIT 1`,
       { action: AI_CHAT_ACTION_KEY },
     ),
-    conn.query<Record<string, unknown>>(
+    read<Record<string, unknown>>(
       `SELECT id, kind, label, period_key, total, available, reserved, settled, status,
               terminated_at, effective_from, expires_at
        FROM ai_allowance_bucket ORDER BY expires_at ASC`,
     ),
-    conn.query<Record<string, unknown>>(
+    read<Record<string, unknown>>(
       `SELECT id, kind, amount, created_at FROM ai_ledger_entry ORDER BY created_at DESC LIMIT 20`,
     ),
-    conn.query<Record<string, unknown>>(
+    read<Record<string, unknown>>(
       `SELECT threshold, created_at FROM ai_allowance_notice ORDER BY created_at DESC LIMIT 1`,
     ),
   ]);

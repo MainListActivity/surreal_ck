@@ -102,6 +102,7 @@ export type EditorState = {
   loading: boolean;
   saving: boolean;
   error: string | null;
+  confirmedNoSheets: boolean;
   saveError: string | null;
   saveIssue: WriteIssue | null;
   saveReadback: boolean;
@@ -123,6 +124,7 @@ export type EditorSnapshot = {
   loading: boolean;
   saving: boolean;
   error: string | null;
+  confirmedNoSheets: boolean;
   saveError: string | null;
   saveIssue: WriteIssue | null;
   saveReadback: boolean;
@@ -161,6 +163,7 @@ export function createEditorStore(deps: EditorDeps) {
     loading: false,
     saving: false,
     error: null,
+    confirmedNoSheets: false,
     saveError: null,
     saveIssue: null,
     saveReadback: false,
@@ -213,12 +216,14 @@ export function createEditorStore(deps: EditorDeps) {
 
   let pendingConflictPatch: RecordUpdatePatch | null = null;
   let loadGeneration = 0;
+  let pendingWorkbookRead: AbortController | null = null;
 
   function emit(): void {
     deps.onChange?.({
       loading: state.loading,
       saving: state.saving,
       error: state.error,
+      confirmedNoSheets: state.confirmedNoSheets,
       saveError: state.saveError,
       saveIssue: state.saveIssue,
       saveReadback: state.saveReadback,
@@ -281,6 +286,9 @@ export function createEditorStore(deps: EditorDeps) {
   /** 读 workbook 下所有 sheet，挑选 active sheet，派生 columns 并加载行 + 订阅 LIVE。 */
   async function loadWorkbook(workbookId: string, sheetId?: string): Promise<void> {
     const generation = ++loadGeneration;
+    pendingWorkbookRead?.abort();
+    const attempt = new AbortController();
+    pendingWorkbookRead = attempt;
     const namespace = deps.rowDraftPersistence?.namespace() ?? null;
     const switchingWorkbook = !recordIdentityEquals(state.workbookId, workbookId)
       || (deps.rowDraftPersistence && (rowDraftScope?.namespace ?? null) !== namespace);
@@ -301,16 +309,20 @@ export function createEditorStore(deps: EditorDeps) {
     if (generation !== loadGeneration) return;
     state.loading = true;
     state.error = null;
+    state.confirmedNoSheets = false;
     state.workbookId = workbookId as RecordIdString;
     emit();
     try {
+      const conn = deps.getConn();
+      const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(20_000)]);
       const [sheets, workbook] = await Promise.all([
-        fetchSheets(deps.getConn(), workbookId),
-        fetchWorkbookMeta(deps.getConn(), workbookId),
+        fetchSheets(conn, workbookId, signal),
+        fetchWorkbookMeta(conn, workbookId, signal),
       ]);
       if (generation !== loadGeneration) return;
       state.workbook = workbook;
       if (!sheets.length) {
+        state.confirmedNoSheets = true;
         state.sheets = [];
         state.activeSheetId = null;
         state.columns = [];
@@ -351,8 +363,11 @@ export function createEditorStore(deps: EditorDeps) {
       bindLegacyWatchers();
       applyRuntimeSnapshot(opened.snapshot);
     } catch (err) {
+      // The other ordinary metadata read must not outlive this failed attempt.
+      attempt.abort();
       if (generation === loadGeneration) state.error = String(err);
     } finally {
+      if (pendingWorkbookRead === attempt) pendingWorkbookRead = null;
       if (generation === loadGeneration) { state.loading = false; emit(); }
     }
   }
@@ -369,6 +384,16 @@ export function createEditorStore(deps: EditorDeps) {
       if (current === runtime) applyRuntimeSnapshot(current.snapshot);
     } catch (err) {
       if (current === runtime) { state.error = String(err); emit(); }
+    }
+  }
+
+  async function retryWorkbookRead(workbookId: string, sheetId?: string): Promise<void> {
+    if (state.loading || !state.error || state.confirmedNoSheets) return;
+    if (runtime && recordIdentityEquals(state.workbookId, workbookId)
+      && (!sheetId || recordIdentityEquals(state.activeSheetId, sheetId))) {
+      await reloadRows();
+    } else {
+      await loadWorkbook(workbookId, sheetId);
     }
   }
 
@@ -1007,6 +1032,8 @@ export function createEditorStore(deps: EditorDeps) {
   /** 切 workspace / 离开工作簿：丢弃 drafts、退订 LIVE、状态归零。 */
   function reset(retirePending = false): void {
     loadGeneration += 1;
+    pendingWorkbookRead?.abort();
+    pendingWorkbookRead = null;
     const previousRuntime = runtime;
     runtime = null;
     bindLegacyWatchers();
@@ -1019,6 +1046,7 @@ export function createEditorStore(deps: EditorDeps) {
     state.columns = [];
     state.rows = [];
     state.error = null;
+    state.confirmedNoSheets = false;
     clearSaveFailure();
     state.saveConflict = null;
     pendingConflictPatch = null;
@@ -1076,6 +1104,7 @@ export function createEditorStore(deps: EditorDeps) {
     get loading() { return state.loading; },
     get saving() { return state.saving; },
     get error() { return state.error; },
+    get confirmedNoSheets() { return state.confirmedNoSheets; },
     get saveError() { return state.saveError; },
     get saveIssue() { return state.saveIssue; },
     get saveConflict() { return state.saveConflict; },
@@ -1090,6 +1119,7 @@ export function createEditorStore(deps: EditorDeps) {
     get pendingDraftCount(): number { return recordDrafts.count(state.draftsBySheet); },
     blockAddField,
     loadWorkbook,
+    retryWorkbookRead,
     reloadRows,
     watchLegacyCreditorPresence,
     switchSheet,
@@ -1125,11 +1155,11 @@ export function createEditorStore(deps: EditorDeps) {
 }
 
 /** 读 workbook 下所有 sheet 记录，按 table_name + column_defs 派生展示元数据。 */
-async function fetchSheets(conn: SurrealConn, workbookId: string): Promise<SheetMeta[]> {
+async function fetchSheets(conn: SurrealConn, workbookId: string, signal?: AbortSignal): Promise<SheetMeta[]> {
   // workbook 是 record 字段，与 string 比较永远不相等——绑定时包成 RecordId。
   const records = await conn.query<Record<string, unknown>>(
     "SELECT * FROM sheet WHERE workbook = $wb ORDER BY created_at ASC",
-    { wb: toRecordId(workbookId) },
+    { wb: toRecordId(workbookId) }, { signal },
   );
   return records.map((rec) => ({
     id: String(rec.id) as RecordIdString,
@@ -1141,10 +1171,10 @@ async function fetchSheets(conn: SurrealConn, workbookId: string): Promise<Sheet
 }
 
 /** 读 workbook 展示名和模板引用；读不到时保留可用的 RecordId 展示名。 */
-async function fetchWorkbookMeta(conn: SurrealConn, workbookId: string): Promise<WorkbookMeta> {
+async function fetchWorkbookMeta(conn: SurrealConn, workbookId: string, signal?: AbortSignal): Promise<WorkbookMeta> {
   const records = await conn.query<{ name?: unknown; template?: unknown }>(
     "SELECT name, template FROM $wb",
-    { wb: toRecordId(workbookId) },
+    { wb: toRecordId(workbookId) }, { signal },
   );
   const record = records[0];
   return {

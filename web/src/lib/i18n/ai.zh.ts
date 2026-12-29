@@ -158,6 +158,10 @@ export const aiZh = {
   sendProblem: "AI 服务暂时不可用，请稍后重试。",
   feedbackProblem: "提交失败，请稍后重试。",
   quotaSourceFailed: "无法核验当前额度来源",
+  allowanceReadFailed: "暂时无法读取 AI 余量，请重试。",
+  allowanceRetry: "重试",
+  allowanceReading: "正在读取 AI 余量…",
+  allowanceLastRead: "上次读取（尚未更新）",
   quotaWorkspaceMismatch: "额度来源工作区不匹配",
   citationReason: {
     collection_not_covered: "当前套餐集合不包含该内容",

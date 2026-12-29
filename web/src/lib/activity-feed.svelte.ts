@@ -18,6 +18,7 @@ import {
 
 type FeedState = {
   loading: boolean;
+  failed: boolean;
   /** 原始行（created_at DESC），LIVE CREATE 插表头；聚合在 derived 里做。 */
   rows: ActivityEventRow[];
   /** actor user id → 显示名。 */
@@ -25,9 +26,10 @@ type FeedState = {
 };
 
 function createActivityFeed() {
-  const state = $state<FeedState>({ loading: false, rows: [], users: {} });
+  const state = $state<FeedState>({ loading: false, failed: false, rows: [], users: {} });
   let unsub: (() => void) | null = null;
   let lifetime: AbortController | undefined;
+  let retryRows: (() => Promise<void>) | undefined;
 
   const items = $derived(aggregateActivity(state.rows));
 
@@ -66,31 +68,51 @@ function createActivityFeed() {
   /** 初次进入「动态」tab 时调用：load 一次 + 起 LIVE 订阅（幂等，重复调用只起一次）。 */
   async function start(): Promise<void> {
     if (lifetime) return;
-    const conn = getSurreal();
+    let conn: SurrealConn;
+    try { conn = getSurreal(); } catch {
+      state.loading = false;
+      state.failed = true;
+      retryRows = async () => { await start(); };
+      return;
+    }
     const controller = new AbortController();
     lifetime = controller;
     const { signal } = controller;
     let pending: LiveMessage[] | undefined;
+    let pendingRead: AbortController | undefined;
     state.rows = [];
     state.users = {};
+    state.failed = false;
 
     async function loadRows() {
+      pendingRead?.abort();
+      const attempt = new AbortController();
+      pendingRead = attempt;
       const buffer: LiveMessage[] = [];
       pending = buffer;
       state.loading = true;
       try {
-        const rows = await loadActivityRows(conn, 50);
-        if (!signal.aborted && pending === buffer) state.rows = buffer.reduce(applyMessage, rows);
+        const readSignal = AbortSignal.any([signal, attempt.signal, AbortSignal.timeout(20_000)]);
+        const rows = await loadActivityRows(conn, 50, readSignal);
+        if (!signal.aborted && pending === buffer) {
+          state.rows = buffer.reduce(applyMessage, rows);
+          state.failed = false;
+        }
       } catch {
-        // 保留最后一次成功读取的动态。
+        // 保留最后一次成功读取的动态，但失败不能冒充空列表。
+        if (!signal.aborted && pending === buffer) state.failed = true;
       } finally {
         if (!signal.aborted && pending === buffer) {
           pending = undefined;
+          pendingRead = undefined;
           state.loading = false;
         }
       }
     }
 
+    retryRows = async () => {
+      if (!signal.aborted && !state.loading) await loadRows();
+    };
     void loadUsers(conn, signal);
     void loadRows();
     try {
@@ -104,7 +126,13 @@ function createActivityFeed() {
         }
       }, {
         signal,
-        onPaused: () => { pending = undefined; state.loading = false; },
+        onPaused: () => {
+          pending = undefined;
+          pendingRead?.abort();
+          pendingRead = undefined;
+          state.loading = false;
+          state.failed = true;
+        },
         onSubscribed: () => void loadRows(),
       });
       if (signal.aborted) stop(); else unsub = stop;
@@ -117,6 +145,11 @@ function createActivityFeed() {
   function stop(): void {
     lifetime?.abort();
     lifetime = undefined;
+    retryRows = undefined;
+    state.rows = [];
+    state.users = {};
+    state.loading = false;
+    state.failed = false;
     unsub?.();
     unsub = null;
   }
@@ -129,6 +162,8 @@ function createActivityFeed() {
 
   return {
     get loading(): boolean { return state.loading; },
+    get failed(): boolean { return state.failed; },
+    retryRead: async () => { await retryRows?.(); },
     get items(): ActivityFeedItem[] { return items; },
     start,
     stop,

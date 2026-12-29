@@ -162,6 +162,97 @@ describe("open — 空态与错误", () => {
   });
 });
 
+describe("ordinary dashboard read retry", () => {
+  test("first list failure retries the complete read exactly once, not a widget or write", async () => {
+    let fail = true;
+    const { store, calls } = setup({ onQuery(sql) {
+      if (sql.startsWith("SELECT * FROM dashboard_page") && fail) {
+        fail = false;
+        throw new Error("Synthetic read unavailable");
+      }
+      return [pageRow("p1", "overview", [])];
+    } });
+    await store.open({ workbookId: "workbook:wb1" });
+    expect(store.state.loading).toBe(false);
+    expect(store.state.error).toBe("Synthetic read unavailable");
+    expect(store.state.activePage).toBeNull();
+    await store.refresh();
+    expect(calls).toHaveLength(1);
+    await Promise.all([store.retryRead(), store.retryRead()]);
+    expect(store.state.error).toBeNull();
+    expect(store.state.activePageId).toBe("dashboard_page:p1");
+    expect(calls).toHaveLength(3);
+    expect(calls.every(call => call.sql.startsWith("SELECT"))).toBe(true);
+  });
+
+  test("selected page read retries that page rather than the earlier successful page", async () => {
+    let fail = true;
+    const { store, calls } = setup({ onQuery(sql, bindings) {
+      if (sql.startsWith("SELECT * FROM dashboard_page")) {
+        return [pageRow("p1", "overview", []), pageRow("p2", "trend", [])];
+      }
+      if (String(bindings?.page) === "dashboard_page:p2") {
+        if (fail) { fail = false; throw new Error("Synthetic page unavailable"); }
+        return [pageRow("p2", "trend", [])];
+      }
+      return [pageRow("p1", "overview", [])];
+    } });
+    await store.open({ workbookId: "workbook:wb1" });
+    await store.selectPage("dashboard_page:p2");
+    expect(store.state.error).toBe("Synthetic page unavailable");
+    expect(store.state.activePageId).toBe("dashboard_page:p1");
+    await store.retryRead();
+    expect(store.state.error).toBeNull();
+    expect(store.state.activePageId).toBe("dashboard_page:p2");
+    expect(calls).toHaveLength(4);
+    expect(calls.every(call => call.sql.startsWith("SELECT"))).toBe(true);
+  });
+
+  test("a new ordinary workspace connection never displays the last connection's page list", async () => {
+    const previous = fakeConn({ onQuery: () => [pageRow("old", "Earlier workspace", [])] });
+    let fail = true;
+    const next = fakeConn({ onQuery(sql) {
+      if (sql.startsWith("SELECT * FROM dashboard_page") && fail) {
+        fail = false;
+        throw new Error("Synthetic ordinary read unavailable");
+      }
+      return [pageRow("new", "Current workspace", [])];
+    } });
+    let conn = previous;
+    const store = createDashboardStore({ getConn: () => conn });
+    await store.open({});
+    expect(store.state.activePage?.title).toBe("Earlier workspace");
+    conn = next;
+    await store.open({});
+    expect(store.state.error).toBe("Synthetic ordinary read unavailable");
+    expect(store.state.pages).toEqual([]);
+    expect(store.state.activePage).toBeNull();
+    await store.retryRead();
+    expect(store.state.error).toBeNull();
+    expect(store.state.pages.map(page => page.title)).toEqual(["Current workspace"]);
+    expect(store.state.activePage?.title).toBe("Current workspace");
+  });
+
+  test("late list results from an earlier scope cannot overwrite the current ordinary read", async () => {
+    let settle!: (rows: unknown[]) => void;
+    const old = new Promise<unknown[]>(resolve => { settle = resolve; });
+    const { store } = setup({ onQuery(sql, bindings) {
+      if (sql.includes("workbook = $wb")) return old;
+      if (sql.includes("workbook IS NONE")) return [];
+      throw new Error(`unexpected sql: ${sql} ${String(bindings)}`);
+    } });
+    const previous = store.open({ workbookId: "workbook:wb1" });
+    await store.open({});
+    settle([pageRow("old", "Old scope", [])]);
+    await previous;
+    expect(store.state.workbookId).toBeNull();
+    expect(store.state.pages).toEqual([]);
+    expect(store.state.activePage).toBeNull();
+    expect(store.state.error).toBeNull();
+    expect(store.state.loading).toBe(false);
+  });
+});
+
 describe("selectPage / refresh — 切页与前端重跑聚合", () => {
   function multiPageHandlers() {
     return {

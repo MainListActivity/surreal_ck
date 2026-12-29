@@ -61,6 +61,7 @@
   let watch: ReturnType<typeof monitorWorkbookLifecycle> | undefined;
   let openedScope = $state<string | null>(null);
   let openedRoute = "";
+  let retryingRead = $state.raw<{ key: string } | null>(null);
   let restoring = $state(false);
   let watchRetry = $state(0);
   let restoreFailed = $state(false);
@@ -135,6 +136,20 @@
     },
   });
 
+  async function retryWorkbookRead() {
+    const key = `${scope}/${sheetId ?? ""}`;
+    if (lifecycle !== "active" || openedRoute !== key || openedScope !== scope
+      || editorStore.loading || !editorStore.error || editorStore.confirmedNoSheets
+      || retryingRead?.key === key) return;
+    const retry = { key };
+    retryingRead = retry;
+    try {
+      await editorStore.retryWorkbookRead(workbookId, sheetId ?? undefined);
+    } finally {
+      if (retryingRead === retry) retryingRead = null;
+    }
+  }
+
   const currentView = $derived(getView(editorUi.view));
   const activeToolEntry = $derived(
     editorUi.activeTool ? getTool(editorUi.activeTool) ?? null : null,
@@ -167,6 +182,7 @@
       if (status !== "active") return;
       const nextRoute = `${key}/${sheetId ?? ""}`;
       if (openedRoute === nextRoute) return;
+      retryingRead = null;
       openedRoute = nextRoute;
       openedScope = key;
       void routeController.open(route);
@@ -251,8 +267,11 @@
     <div class="main-view">
       {#if editorStore.loading}
         <div class="body-state">{copy.loadingWorkbook}</div>
-      {:else if editorStore.error}
-        <div class="body-state error">{$editorCatalog.language === "zh" ? editorStore.error : copy.loadFailed}</div>
+      {:else if editorStore.error && !editorStore.confirmedNoSheets}
+        <div class="body-state error" role="alert">
+          <span>{copy.workbookReadFailed}</span>
+          <button type="button" disabled={retryingRead?.key === `${scope}/${sheetId ?? ""}`} onclick={() => void retryWorkbookRead()}>{copy.retryWorkbookRead}</button>
+        </div>
       {:else if !editorStore.activeSheetId}
         <div class="body-state">
           <EmptyState icon={Grid3x3} title={copy.noData} desc={copy.noSheets} />
@@ -404,5 +423,16 @@
 
   .body-state.error {
     color: var(--error);
+    flex-direction: column;
+    gap: 10px;
   }
+  .body-state.error button {
+    padding: 6px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text-1);
+    cursor: pointer;
+  }
+  .body-state.error button:disabled { opacity: .55; cursor: default; }
 </style>

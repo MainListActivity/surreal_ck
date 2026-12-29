@@ -5,6 +5,8 @@ import { createEditorStore, type EditorSnapshot } from "./editor-store";
 import type { RowDraftPersistence, RowDraftSnapshot } from "./workbook-record-draft-session";
 import type { RecordWriteProposal, RowPatchProposal } from "@surreal-ck/shared/dto";
 import { createRowPatchCard, type RowPatchResumeDecision } from "./row-patch-card";
+import { writeIssueText } from "./write-issue";
+import { currentLocale } from "./i18n/locale";
 
 /** sheet 记录形态（column_defs 是 stored field def）。 */
 function sheetRecord(over: Record<string, unknown> = {}) {
@@ -42,11 +44,13 @@ function setup(opts: {
   updateThrows?: unknown;
   rowDraftPersistence?: RowDraftPersistence;
   persistCreates?: boolean;
+  failFirstSheetList?: boolean;
 } = {}) {
   const rec: Recorder = { queries: [], updates: [], creates: [], deletes: [], transactions: 0, live: null };
   const sheets = opts.sheets ?? [sheetRecord()];
   const rows = opts.rows ?? [];
   let createSeq = 0;
+  let failFirstSheetList = !!opts.failFirstSheetList;
 
   const conn: SurrealConn = {
     status: "connected",
@@ -57,6 +61,10 @@ function setup(opts: {
     subscribe: () => () => {},
     query: (async (sql: string, bindings?: Record<string, unknown>) => {
       rec.queries.push({ sql, bindings });
+      if (/FROM sheet WHERE workbook/i.test(sql) && failFirstSheetList) {
+        failFirstSheetList = false;
+        throw new Error("Synthetic ordinary read unavailable");
+      }
       if (/FROM sheet/i.test(sql)) return sheets;
       if (/SELECT name(?:, template)? FROM/i.test(sql)) return [{
         name: opts.workbookName ?? "项目台账",
@@ -182,6 +190,87 @@ describe("loadWorkbook — 直连读 sheet 列表 + 首个 sheet 的行", () => 
     await store.loadWorkbook("workbook:empty");
     expect(store.error).not.toBeNull();
     expect(store.rows).toEqual([]);
+    expect(store.confirmedNoSheets).toBe(true);
+  });
+
+  test("first failed sheet read is not a confirmed empty workbook; repeated full read recovers", async () => {
+    const { store, rec } = setup({ failFirstSheetList: true, rows: [{ id: "ent_items:a", name: "Fixture", amount: 12 }] });
+    await store.loadWorkbook("workbook:wb1");
+    expect(store.error).toContain("Synthetic ordinary read unavailable");
+    expect(store.confirmedNoSheets).toBe(false);
+    expect(store.loading).toBe(false);
+    expect(rec.live).toBeNull();
+    const before = rec.queries.length;
+    await store.reloadRows();
+    expect(rec.queries).toHaveLength(before); // row refresh alone cannot retry the missing runtime
+    await store.retryWorkbookRead("workbook:wb1");
+    expect(store.error).toBeNull();
+    expect(store.activeSheetId).toBe("sheet:s1");
+    expect(store.rows).toHaveLength(1);
+    expect(store.confirmedNoSheets).toBe(false);
+    expect(rec.live).not.toBeNull();
+    expect(rec.creates).toHaveLength(0);
+    expect(rec.updates).toHaveLength(0);
+    expect(rec.deletes).toHaveLength(0);
+    expect(rec.transactions).toBe(0);
+  });
+
+  test("normal row reread retry keeps the same unsaved draft and existing runtime subscription", async () => {
+    const { store, conn, rec } = setup({ rows: [{ id: "ent_items:a", name: "Fixture", amount: 12 }] });
+    await store.loadWorkbook("workbook:wb1");
+    const [draft] = store.insertBlankRows(null, 1, "end");
+    expect(store.pendingDraftCount).toBe(1);
+    const live = rec.live;
+    const original = conn.query;
+    let rejectNext = true;
+    conn.query = (async (sql: string, bindings?: Record<string, unknown>, options?: { signal?: AbortSignal }) => {
+      if (rejectNext && /SELECT \* FROM type::table/iu.test(sql)) {
+        rejectNext = false;
+        throw new Error("Synthetic ordinary row read unavailable");
+      }
+      return original(sql, bindings, options);
+    }) as SurrealConn["query"];
+    await store.reloadRows();
+    expect(rejectNext).toBe(false);
+    // The existing runtime normalizes an unknown transport exception; the
+    // editor's new read notice is localized separately, without changing
+    // the shared write-result classifier.
+    expect(store.error).toBe(writeIssueText({ code: "unknown" }, currentLocale.current));
+    await store.retryWorkbookRead("workbook:wb1");
+    expect(store.error).toBeNull();
+    expect(store.pendingDraftCount).toBe(1);
+    expect(store.rows.some(row => row.id === draft)).toBe(true);
+    expect(rec.live).toBe(live);
+    expect(rec.creates).toHaveLength(0);
+    expect(rec.updates).toHaveLength(0);
+    expect(rec.deletes).toHaveLength(0);
+  });
+
+  test("a superseded workbook metadata read is canceled and its late response cannot replace the current read", async () => {
+    const { store, conn } = setup({ rows: [{ id: "ent_items:a", name: "Fixture", amount: 12 }] });
+    const original = conn.query;
+    let signal: AbortSignal | undefined;
+    let complete!: (rows: unknown[]) => void;
+    const late = new Promise<unknown[]>(resolve => { complete = resolve; });
+    let first = true;
+    conn.query = (async (sql: string, bindings?: Record<string, unknown>, options?: { signal?: AbortSignal }) => {
+      if (first && /FROM sheet WHERE workbook/iu.test(sql)) {
+        first = false;
+        signal = options?.signal;
+        return late;
+      }
+      return original(sql, bindings, options);
+    }) as SurrealConn["query"];
+    const previous = store.loadWorkbook("workbook:wb1");
+    expect(signal).toBeInstanceOf(AbortSignal);
+    await store.loadWorkbook("workbook:wb1");
+    expect(signal!.aborted).toBe(true);
+    expect(store.activeSheetId).toBe("sheet:s1");
+    complete([]);
+    await previous;
+    expect(store.activeSheetId).toBe("sheet:s1");
+    expect(store.confirmedNoSheets).toBe(false);
+    expect(store.rows).toHaveLength(1);
   });
 
   test("sheet 列表派生进 store.sheets 并随快照发出（供 nav/topbar 消费）", async () => {

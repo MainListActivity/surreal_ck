@@ -32,9 +32,9 @@ export function formatRelativeTime(ts: Date, now: Date = new Date(), language = 
   return ts.toLocaleDateString(localeTag(language));
 }
 
-export async function countWorkbooks(conn: Pick<SurrealConn, "query">): Promise<number> {
+export async function countWorkbooks(conn: Pick<SurrealConn, "query">, signal?: AbortSignal): Promise<number> {
   const rows = await conn.query<{ count: number }>(
-    "SELECT count() FROM workbook GROUP ALL",
+    "SELECT count() FROM workbook GROUP ALL", undefined, { signal },
   );
   return rows[0]?.count ?? 0;
 }
@@ -84,11 +84,12 @@ export async function loadDailyActivityTrend(
   conn: Pick<SurrealConn, "query">,
   days = 7,
   now: Date = new Date(),
+  signal?: AbortSignal,
 ): Promise<ChartBar[]> {
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1));
   const rows = await conn.query<DailyCountRow>(
     'SELECT time::format(created_at, "%Y-%m-%d") AS day, count() AS value FROM activity_event WHERE created_at >= $since GROUP BY day ORDER BY day',
-    { since: start },
+    { since: start }, { signal },
   );
   return buildTrendBuckets(rows, days, now);
 }

@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
-import { expect, test, type BrowserContext, type CDPSession, type Page, type Route, type WebSocketRoute } from "@playwright/test";
-import { CborCodec, RecordId, Uuid } from "surrealdb";
+import { expect, test, type BrowserContext, type CDPSession, type Page, type Route, type WebSocketRoute, type TestInfo } from "@playwright/test";
+import { CborCodec, RecordId, Table, Uuid } from "surrealdb";
 import { buildRuntimeReleases, chooseReleaseRefresh, detectPublishedRelease, OLD_RELEASE, NEW_RELEASE, type RuntimeReleases } from "./runtime-release-fixture";
 
 // Only browser fixtures on loopback. The routing test does not use a real identity, token or API.
@@ -1263,12 +1263,65 @@ async function prepareLoginProbe(page: Page, origin: string) {
 // Fixed event labels only. These are timings at the simulated SDK peer, not
 // a network handshake or authenticated production database duration.
 type ProbeStamp = { label: string; time: number };
-async function prepareLoginTimingSocket(context: BrowserContext, populated: boolean) {
+type OrdinaryObservationReply = { rows: unknown[]; reject?: false } | { reject: true };
+const observedLiveTables = ["workspace_write_state", "workspace_member_recheck", "activity_event", "user_notification", "other"] as const;
+type ObservedLiveTable = typeof observedLiveTables[number];
+type PeerLiveEvent = { kind: "opened" | "closed" | "registered" | "released" | "session-attach"; connection: number; time: number; table?: ObservedLiveTable; ordinal?: number };
+
+// Keep the fixture's original aggregate counter, while distinguishing an
+// actual managed LIVE query from the SDK 4.x session-attach RPC. Never log
+// query text, parameters, session identities or server-provided values.
+function observedLiveTable(statement: string, bindings: Readonly<Record<string, unknown>>): ObservedLiveTable {
+  const target = /\bFROM\s+(\$[a-z0-9_]+|[a-z0-9_]+)/iu.exec(statement)?.[1];
+  const value = target?.startsWith("$") ? bindings[target.slice(1)] : target;
+  const table = value instanceof Table ? value.name : typeof value === "string" ? value : "";
+  return observedLiveTables.find(name => name === table) ?? "other";
+}
+function liveTableCounts(): Record<ObservedLiveTable, number> {
+  return { workspace_write_state: 0, workspace_member_recheck: 0, activity_event: 0, user_notification: 0, other: 0 };
+}
+
+async function prepareLoginTimingSocket(context: BrowserContext, populated: boolean, options: { caseTemplate?: boolean; rejectWorkbookRead?: () => boolean; businessRead?: (statement: string) => OrdinaryObservationReply | undefined } = {}) {
   const codec = new CborCodec({});
   let liveSequence = 0;
   let memberReads = 0;
+  let templateReads = 0;
+  let workbookRejected = 0;
   let stamps: ProbeStamp[] = [];
+  let connectionSequence = 0;
+  let closedConnections = 0;
+  const liveEvents: PeerLiveEvent[] = [];
+  const registered = liveTableCounts();
+  const released = liveTableCounts();
+  const active = new Map<string, { connection: number; table: ObservedLiveTable; ordinal: number }>();
+  let attachments = 0;
   const liveId = () => new Uuid("00000000-0000-4000-8000-" + String(++liveSequence).padStart(12, "0"));
+  function registerLive(connection: number, table: ObservedLiveTable) {
+    const id = liveId();
+    const ordinal = liveSequence;
+    registered[table]++;
+    active.set(String(id), { connection, table, ordinal });
+    liveEvents.push({ kind: "registered", connection, table, ordinal, time: Date.now() });
+    return id;
+  }
+  function releaseLive(id: string, connection: number) {
+    const entry = active.get(id);
+    if (!entry || entry.connection !== connection) {
+      // A release which cannot be correlated is still an observable change.
+      released.other++;
+      liveEvents.push({ kind: "released", connection, table: "other", time: Date.now() });
+      return;
+    }
+    active.delete(id);
+    released[entry.table]++;
+    liveEvents.push({ kind: "released", ...entry, time: Date.now() });
+  }
+  function liveSnapshot() {
+    const activeCounts = liveTableCounts();
+    for (const entry of active.values()) activeCounts[entry.table]++;
+    return { total: liveSequence, attachments, opened: connectionSequence, closed: closedConnections,
+      registered: { ...registered }, released: { ...released }, active: activeCounts };
+  }
   const workbookName = "Example workbook";
   function queryLabel(statement: string) {
     if (/^\s*SELECT \* FROM workbook WHERE lifecycle = NONE OR lifecycle = 'active' ORDER BY updated_at DESC\s*$/iu.test(statement)) return "firstList";
@@ -1276,8 +1329,14 @@ async function prepareLoginTimingSocket(context: BrowserContext, populated: bool
     if (/workspace_write_state/iu.test(statement)) return /^\s*LIVE\s+SELECT\b/iu.test(statement) ? "writeSubscription" : "writeRead";
     return undefined;
   }
-  function queryResult(statement: string) {
-    if (/^\s*LIVE\s+SELECT\b/iu.test(statement)) return liveId();
+  function queryResult(statement: string, register: () => Uuid) {
+    if (/^\s*LIVE\s+SELECT\b/iu.test(statement)) return register();
+    if (options.caseTemplate && /^\s*SELECT \* FROM workbook_template ORDER BY sort_order\s*$/iu.test(statement)) {
+      templateReads++;
+      return [{ id: new RecordId("workbook_template", "bankruptcy-claims"), key: "bankruptcy-claims",
+        label: "Example template", default_name: "Example workbook", icon: "scale", accent: "#8A5A3C",
+        sort_order: 60, sheet_defs: [], column_defs: [] }];
+    }
     switch (queryLabel(statement)) {
       case "firstList": return populated ? [{
         id: new RecordId("workbook", "example"), name: workbookName,
@@ -1289,6 +1348,13 @@ async function prepareLoginTimingSocket(context: BrowserContext, populated: bool
     }
   }
   await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+    const connection = ++connectionSequence;
+    liveEvents.push({ kind: "opened", connection, time: Date.now() });
+    socket.onClose(() => {
+      closedConnections++;
+      liveEvents.push({ kind: "closed", connection, time: Date.now() });
+      for (const [id, entry] of active) if (entry.connection === connection) releaseLive(id, connection);
+    });
     const series = stamps;
     const mark = (label: string) => series.push({ label, time: Date.now() });
     mark("socketPeerOpened");
@@ -1299,22 +1365,55 @@ async function prepareLoginTimingSocket(context: BrowserContext, populated: bool
       if (rpc.method === "authenticate") mark("authPeerRequest");
       const statements = String(rpc.params?.[0] ?? "").split(";").filter(statement => statement.trim());
       const labels = statements.map(queryLabel);
+      const observed = (rpc.method === "query_stream" || rpc.method === "query") && options.businessRead
+        ? statements.map(statement => /^\s*(?:SELECT|RETURN)\b/iu.test(statement) ? options.businessRead?.(statement) : undefined)
+        : [];
+      const bindings = (rpc.params?.[1] ?? {}) as Readonly<Record<string, unknown>>;
+      const readRows = (statement: string, index: number) => {
+        const reply = observed[index];
+        if (/^\s*KILL\b/iu.test(statement)) {
+          // SDK 2.2.2 uses KILL u"<live UUID>" for managed subscriptions.
+          const killId = /^\s*KILL\s+u["']([^"']+)["']\s*$/iu.exec(statement)?.[1];
+          const bound = /^\s*KILL\s+\$([a-z0-9_]+)\s*$/iu.exec(statement)?.[1];
+          releaseLive(killId ?? (bound ? String(bindings[bound]) : ""), connection);
+        }
+        return reply && !reply.reject ? reply.rows
+          : queryResult(statement, () => registerLive(connection, observedLiveTable(statement, bindings)));
+      };
       if (rpc.method === "query_stream" || rpc.method === "query") {
+        if (observed.some(reply => reply?.reject)) {
+          socket.send(Buffer.from(codec.encode({ id: rpc.id, error: { code: -32000, message: "fixture ordinary read unavailable" } })));
+          return;
+        }
         for (const label of labels) if (label) mark(label + "Request");
+        if (labels.length === 1 && labels[0] === "firstList" && options.rejectWorkbookRead?.()) {
+          workbookRejected++;
+          socket.send(Buffer.from(codec.encode({ id: rpc.id, error: { code: -32000, message: "fixture ordinary read unavailable" } })));
+          return;
+        }
       }
       if (rpc.method === "query_stream") {
         send({ stream: "begin", version: 1 });
         for (const [index, statement] of statements.entries()) {
-          const result = queryResult(statement);
+          const result = readRows(statement, index);
           const single = result instanceof Uuid;
           send(single ? { stream: "value", index, value: result } : { stream: "rows", index, values: result });
           send({ stream: "finished", index, single, time: "0ns", type: single ? "live" : "other" });
         }
         send({ stream: "end", results: statements.length });
       } else {
+        const rpcLive = () => registerLive(connection,
+          observedLiveTable("FROM $target", { target: rpc.params?.[0] }));
+        const attachSession = () => {
+          const id = liveId(); // Preserve the original peer's fixture response/count.
+          attachments++;
+          liveEvents.push({ kind: "session-attach", connection, ordinal: liveSequence, time: Date.now() });
+          return id;
+        };
         const result = rpc.method === "version" ? "surrealdb-4.0.1"
-          : rpc.method === "live" || rpc.method === "attach" ? liveId()
-          : rpc.method === "query" ? statements.map(statement => ({ status: "OK", time: "0ns", result: queryResult(statement) }))
+          : rpc.method === "live" ? rpcLive()
+          : rpc.method === "attach" ? attachSession()
+          : rpc.method === "query" ? statements.map((statement, index) => ({ status: "OK", time: "0ns", result: readRows(statement, index) }))
           : null;
         send(result);
       }
@@ -1327,6 +1426,11 @@ async function prepareLoginTimingSocket(context: BrowserContext, populated: bool
   return {
     reset() { stamps = []; memberReads = 0; },
     members: () => memberReads,
+    caseTemplateReads: () => templateReads,
+    rejectedWorkbookReads: () => workbookRejected,
+    liveRegistrations: () => liveSequence,
+    liveSnapshot,
+    liveEvents: () => liveEvents.map(event => ({ ...event })),
     stamps: () => stamps,
     workbookName,
   };
@@ -1624,7 +1728,7 @@ for (const entry of ["default", "switch", "anonymous"] as const) {
 
 // Normal lifecycle transitions in a shared, isolated browser fixture. The
 // database model only contains one synthetic workbook and one synthetic row.
-function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed", options: { workbookId?: RecordId; holdLifecycle?: boolean; initialLifecycle?: "active" | "trash"; draftColumns?: boolean } = {}) {
+function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed", options: { workbookId?: RecordId; holdLifecycle?: boolean; initialLifecycle?: "active" | "trash"; draftColumns?: boolean; rejectSheetList?: () => boolean; emptySheetList?: boolean } = {}) {
   const codec = new CborCodec({});
   const workbook = options.workbookId ?? new RecordId("workbook", "fixture_lifecycle");
   const sheet = new RecordId("sheet", "fixture_lifecycle");
@@ -1641,6 +1745,9 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
   const firstLifecycle = barrier();
   const retryLifecycle = barrier();
   let lifecycleReads = 0;
+  let sheetListReads = 0;
+  let lastSheetListAt = 0;
+  let lastRowReadAt = 0;
   const subscribers = new Map<WebSocketRoute, Uuid>();
   const record = () => ({ id: workbook, name: "Fixture lifecycle workbook", lifecycle, lifecycle_revision: revision });
   const dataTable = { id: sheet, workbook, label: "Fixture sheet", table_name: "ent_fixture_lifecycle", column_defs: [
@@ -1721,7 +1828,16 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
             }
           } else if (/FROM workbook WHERE lifecycle = NONE OR lifecycle = 'active'/iu.test(sql)) rows = lifecycle === "active" ? [record()] : [];
           else if (/SELECT name, template FROM \$wb/iu.test(sql)) rows = [{ name: record().name }];
-          else if (/FROM sheet WHERE (?:workbook = \$wb|id = \$dataTable)/iu.test(sql)) rows = [dataTable];
+          else if (/FROM sheet WHERE workbook = \$wb/iu.test(sql)) {
+            sheetListReads++;
+            lastSheetListAt = Date.now();
+            if (options.rejectSheetList?.()) {
+              socket.send(Buffer.from(codec.encode({ id: rpc.id, error: { code: -32000, message: "fixture ordinary read unavailable" } })));
+              return;
+            }
+            rows = options.emptySheetList ? [] : [dataTable];
+          }
+          else if (/FROM sheet WHERE id = \$dataTable/iu.test(sql)) rows = [dataTable];
           else if (/SELECT count\(\) AS total FROM type::table/iu.test(sql)) rows = [{ total: modelRows().length }];
           else if (cellConfirmation && /^UPDATE ONLY \$record SET/iu.test(sql)) {
             editRequests++;
@@ -1736,7 +1852,10 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
               const requested = Array.isArray(bindings.records) ? bindings.records : [];
               return requested.some(value => value instanceof RecordId && value.equals(item.id));
             }) : modelRows().slice(0, 1);
-          } else if (/SELECT \* FROM type::table/iu.test(sql)) rows = modelRows();
+          } else if (/SELECT \* FROM type::table/iu.test(sql)) {
+            lastRowReadAt = Date.now();
+            rows = modelRows();
+          }
           const statements = sql.split(";").filter(statement => statement.trim());
           if (rpc.method === "query_stream") {
             const send = (result: unknown) => socket.send(Buffer.from(codec.encode({ id: rpc.id, result })));
@@ -1761,6 +1880,9 @@ function workbookLifecycleFixture(cellConfirmation?: "confirmed" | "unconfirmed"
     install, releaseReadback: acknowledgeReadback.resolve,
     releaseFirstLifecycle: firstLifecycle.resolve, releaseRetryLifecycle: retryLifecycle.resolve,
     get lifecycleReads() { return lifecycleReads; },
+    get sheetListReads() { return sheetListReads; },
+    get lastSheetListAt() { return lastSheetListAt; },
+    get lastRowReadAt() { return lastRowReadAt; },
     get transitions() { return transitions; }, get subscriptions() { return subscribers.size; },
     get editRequests() { return editRequests; }, get readbacks() { return readbacks; },
     get createRequests() { return createRequests; }, get rowValue() { return rowValue; },
@@ -2526,3 +2648,994 @@ test.describe("workspace release continuity witnesses", () => {
     });
   }
 });
+
+
+// Formal ordinary-read availability regressions for the confirmed scope.
+// Every fixture prerequisite and recovery assertion is strict.
+const pageReadCopy = {
+  zh: {
+    retry: "重试", caseLoading: "正在读取案件进度…",
+    caseSummary: "已提交申报 3 户 · 未关闭正式会议 1 场",
+  },
+  en: {
+    retry: "Retry", caseLoading: "Loading case progress…",
+    caseSummary: "3 creditors have submitted claims · 1 formal meeting not closed",
+  },
+} as const;
+const ordinaryEmptyProgress = {
+  publishedAnnouncements: 0, latestFilingDeadline: null, rosterSize: 0,
+  externalSubmitted: 0, needsInfo: 0, pendingDecision: 0, publishedDecisions: 0,
+  rosterMeetingCount: 0, openRosterMeetingCount: 0, latestOpenMeeting: null,
+};
+const ordinaryFilledProgress = {
+  ...ordinaryEmptyProgress, publishedAnnouncements: 1, rosterSize: 4, externalSubmitted: 3,
+  publishedDecisions: 1, rosterMeetingCount: 2, openRosterMeetingCount: 1,
+};
+
+async function preparePageReadObservation(page: Page, context: BrowserContext, origin: string, language: "zh" | "en",
+  options: { caseTemplate?: boolean; populated?: boolean; rejectWorkbookRead?: () => boolean; businessRead?: (statement: string) => OrdinaryObservationReply | undefined } = {}) {
+  await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+  await prepareSessionTab(page, origin);
+  const peer = await prepareLoginTimingSocket(context, !!options.populated, options);
+  await page.route(origin + "/api/health", route => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ json: { status: "ok", surrealdb: "up" } });
+  });
+  await page.route(origin + "/api/workspaces/" + alpha.slug + "/pro-trial/reminder", route => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ body: "null", contentType: "application/json" });
+  });
+  await page.route(origin + "/api/workspaces/" + alpha.slug + "/creditor-announcements/progress", route => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ json: { progress: ordinaryEmptyProgress } });
+  });
+  return peer;
+}
+
+async function snapshotPageReadObservation(page: Page, info: TestInfo, scenario: string, language: "zh" | "en") {
+  const file = info.outputPath(scenario + "-" + language + "-before.png");
+  await page.screenshot({ path: file, animations: "disabled", mask: [page.locator("input[type=password],input[type=email]")] });
+  await info.attach(scenario + "-" + language + "-before", { path: file, contentType: "image/png" });
+}
+
+async function recordPageReadObservation(page: Page, info: TestInfo, scenario: string, language: "zh" | "en", result: "PASS" | "FAIL" | "INVALID", detail: Record<string, unknown>) {
+  const observation = { scenario, language, result, ...detail };
+  console.log("PAGE_READ_WITNESS " + JSON.stringify(observation));
+  await info.attach(scenario + "-" + language, { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
+  if (result !== "PASS") {
+    const file = info.outputPath(scenario + "-" + language + ".png");
+    await page.screenshot({ path: file, animations: "disabled", mask: [page.locator("input[type=password],input[type=email]")] });
+    await info.attach(scenario + "-" + language + "-screenshot", { path: file, contentType: "image/png" });
+  }
+}
+
+class InvalidPageReadObservation extends Error {}
+
+function ordinaryObservationError(error: unknown): string {
+  const label = error instanceof Error ? `${error.name}: ${error.message.split("\n")[0]}` : "Unknown observation error";
+  return label.replace(/https?:\/\/\S+/gu, "[url]").replace(/\b[A-Za-z0-9_-]{32,}\b/gu, "[redacted]").slice(0, 200);
+}
+
+async function invalidPageReadObservation(page: Page, info: TestInfo, scenario: string, language: "zh" | "en", error: unknown) {
+  const reason = ordinaryObservationError(error);
+  info.annotations.push({ type: "diagnostic-invalid", description: reason });
+  try {
+    await recordPageReadObservation(page, info, scenario, language, "INVALID", { reason });
+  } catch (captureError) {
+    console.log("PAGE_READ_EVIDENCE_UNAVAILABLE " + JSON.stringify({ scenario, language, reason: ordinaryObservationError(captureError) }));
+  }
+}
+
+async function requirePageReadFixture(page: Page, info: TestInfo, scenario: string, language: "zh" | "en", check: () => Promise<void>) {
+  try { await check(); } catch (error) {
+    await invalidPageReadObservation(page, info, scenario, language, error);
+    throw new InvalidPageReadObservation("Ordinary read observation fixture did not reach the required page and read");
+  }
+}
+
+for (const language of ["zh", "en"] as const) {
+  const copy = pageReadCopy[language];
+  test(`observe home case progress read failure (${language})`, async ({ page, context, baseURL }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const origin = baseURL!;
+    const peer = await preparePageReadObservation(page, context, origin, language, { caseTemplate: true });
+    let reads = 0;
+    let finishFailure = false;
+    await page.route(origin + "/api/workspaces/" + alpha.slug + "/creditor-announcements/progress", route => {
+      expect(route.request().method()).toBe("GET");
+      reads++;
+      return finishFailure ? route.fulfill({ json: { progress: ordinaryFilledProgress } })
+        : route.fulfill({ status: 503, body: "fixture unavailable" });
+    });
+    const card = page.locator(".case-flow");
+    await requirePageReadFixture(page, info, "case-progress", language, async () => {
+      await enterSessionTab(page);
+      await expect.poll(() => peer.caseTemplateReads()).toBeGreaterThan(0);
+      await expect.poll(() => reads).toBeGreaterThan(0);
+      await expect(card).toBeVisible();
+    });
+    await page.waitForTimeout(1900); // existing 1.5s normal retry cadence
+    const retry = card.getByRole("button", { name: copy.retry, exact: true });
+    const text = (await card.innerText()).trim().slice(0, 300);
+    const failureVisible = await card.getByRole("alert").count() > 0;
+    const retryAvailable = await retry.count() === 1 && await retry.isEnabled();
+    const observation = { reads, loading: text.includes(copy.caseLoading), failureVisible, retryAvailable, pageText: text };
+    await snapshotPageReadObservation(page, info, "case-progress", language);
+    let recovered: boolean | null = null;
+    if (retryAvailable) {
+      finishFailure = true;
+      await retry.click();
+      recovered = await card.getByText(copy.caseSummary, { exact: true }).isVisible();
+      if (!recovered) {
+        try { await expect(card.getByText(copy.caseSummary, { exact: true })).toBeVisible({ timeout: 5_000 }); recovered = true; }
+        catch { recovered = false; }
+      }
+    }
+    await recordPageReadObservation(page, info, "case-progress", language,
+      failureVisible && !observation.loading && retryAvailable && recovered ? "PASS" : "FAIL",
+      { ...observation, recovered, finalReads: reads });
+    expect(observation).toMatchObject({ reads: 2, loading: false, failureVisible: true, retryAvailable: true });
+    expect(recovered).toBe(true);
+    expect(reads).toBe(3);
+  });
+
+  test(`observe workbooks count after an ordinary read failure (${language})`, async ({ page, context, baseURL }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const origin = baseURL!;
+    let fail = true;
+    const peer = await preparePageReadObservation(page, context, origin, language, { populated: true, rejectWorkbookRead: () => fail });
+    const home = page.locator(".home");
+    await requirePageReadFixture(page, info, "workbooks-count", language, async () => {
+      await enterSessionTab(page);
+      await expect.poll(() => peer.rejectedWorkbookReads()).toBeGreaterThan(0);
+      await expect(home).toBeVisible();
+    });
+    await page.waitForTimeout(600);
+    const count = home.locator(".stats .stat strong").first();
+    const header = (await home.locator(".stats").innerText()).trim().slice(0, 200);
+    const countText = await count.count() ? (await count.innerText()).trim() : null;
+    const error = home.locator(".state-msg.error");
+    const errorVisible = await error.isVisible();
+    const pageText = errorVisible ? (await error.innerText()).trim().slice(0, 250) : "";
+    const retry = error.getByRole("button", { name: copy.retry, exact: true });
+    const retryAvailable = await retry.count() === 1 && await retry.isEnabled();
+    const rejected = peer.rejectedWorkbookReads();
+    const failureResult = errorVisible && countText !== "0" && retryAvailable;
+    await snapshotPageReadObservation(page, info, "workbooks-count", language);
+    let recovered: boolean | null = null;
+    if (retryAvailable) {
+      fail = false;
+      await retry.click();
+      try {
+        await expect(home.getByText(peer.workbookName, { exact: true })).toBeVisible({ timeout: 5_000 });
+        recovered = true;
+      } catch { recovered = false; }
+    }
+    await recordPageReadObservation(page, info, "workbooks-count", language,
+      failureResult && recovered ? "PASS" : "FAIL",
+      { header, countText, errorVisible, pageText, retryAvailable, rejected, recovered, finalCount: await count.count() ? (await count.innerText()).trim() : null });
+    expect(countText).toBe("—");
+    expect(errorVisible).toBe(true);
+    expect(retryAvailable).toBe(true);
+    expect(rejected).toBeGreaterThan(0);
+    expect(recovered).toBe(true);
+    await expect(count).toHaveText("1");
+  });
+
+  test(`confirmed zero home workbooks and case progress (${language}, 360px)`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const origin = baseURL!;
+    const peer = await preparePageReadObservation(page, context, origin, language, { caseTemplate: true, populated: false });
+    await enterSessionTab(page);
+    await expect.poll(() => peer.caseTemplateReads()).toBeGreaterThan(0);
+    await expect(page.locator(".home .stats .stat strong").first()).toHaveText("0");
+    await expect(page.locator(".home .workbook-section .empty")).toBeVisible();
+    const zeroCase = language === "zh" ? "已提交申报 0 户 · 未关闭正式会议 0 场" : "0 creditors have submitted claims · 0 formal meetings not closed";
+    await expect(page.locator(".case-flow").getByText(zeroCase, { exact: true })).toBeVisible();
+    await expect(page.locator(".case-flow [role=alert]")).toHaveCount(0);
+  });
+
+  test(`observe trial reminder on a failed boundary read (${language})`, async ({ page, context, baseURL }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const origin = baseURL!;
+    await preparePageReadObservation(page, context, origin, language);
+    let reads = 0;
+    let heal = false;
+    const threeDays = 3 * 86_400_000;
+    const endsAt = new Date(Date.now() + threeDays + 5_000).toISOString();
+    await page.route(origin + "/api/workspaces/" + alpha.slug + "/pro-trial/reminder", route => {
+      expect(route.request().method()).toBe("GET");
+      reads++;
+      return reads >= 2 && !heal ? route.fulfill({ status: 503, body: "fixture unavailable" })
+        : route.fulfill({ json: { endsAt, remainingMs: reads === 1 ? threeDays + 5_000 : threeDays } });
+    });
+    await page.route(origin + "/api/workspaces/" + alpha.slug + "/billing/checkout", route => {
+      expect(route.request().method()).toBe("GET");
+      return route.fulfill({ json: { available: false } });
+    });
+    const reminder = page.locator(".trial-expiry-reminder");
+    let firstText = "";
+    await requirePageReadFixture(page, info, "trial-reminder", language, async () => {
+      await enterSessionTab(page);
+      await expect(reminder).toHaveAttribute("data-reminder-band", "7");
+      firstText = (await reminder.innerText()).trim().slice(0, 300);
+      await expect.poll(() => reads, { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+    });
+    await page.waitForTimeout(600);
+    const visible = await reminder.isVisible();
+    const pageText = visible ? (await reminder.innerText()).trim().slice(0, 300) : "";
+    const errorVisible = await reminder.getByRole("alert").count() > 0;
+    const retry = reminder.getByRole("button", { name: copy.retry, exact: true });
+    const retryAvailable = await retry.count() === 1 && await retry.isEnabled();
+    const failedReads = reads;
+    const unknownBand = await reminder.getAttribute("data-reminder-band");
+    const retainedDate = pageText.includes(language === "zh" ? "上次核实的到期时间" : "Last confirmed end time");
+    const retainedHeadline = pageText.includes(language === "zh" ? "试用将在 7 天内到期。" : "Your trial ends within 7 days.");
+    const explicitStale = pageText.includes(language === "zh" ? "可能不是最新" : "may not be up to date");
+    await snapshotPageReadObservation(page, info, "trial-reminder", language);
+    heal = true;
+    await page.waitForTimeout(5_000);
+    const additionalReads = reads - failedReads;
+    let recovered: boolean | null = null;
+    if (await retry.count() === 1 && await retry.isEnabled()) {
+      await retry.click();
+      try { await expect(reminder).toHaveAttribute("data-reminder-band", "3", { timeout: 5_000 }); recovered = true; }
+      catch { recovered = false; }
+    } else if (await reminder.count() && await reminder.getAttribute("data-reminder-band") === "3") recovered = true;
+    await recordPageReadObservation(page, info, "trial-reminder", language,
+      visible && errorVisible && retryAvailable && recovered ? "PASS" : "FAIL",
+      { firstText, visibleAfterFailure: visible, pageText, errorVisible, retryAvailable, failedReads, unknownBand, retainedDate, retainedHeadline, explicitStale, additionalReadsInFiveSeconds: additionalReads, recovered, finalReads: reads });
+    expect(visible).toBe(true);
+    expect(errorVisible).toBe(true);
+    expect(retryAvailable).toBe(true);
+    expect(unknownBand).toBeNull();
+    expect(retainedDate).toBe(true);
+    expect(retainedHeadline).toBe(true);
+    expect(explicitStale).toBe(true);
+    expect(failedReads).toBe(2);
+    expect(additionalReads).toBe(0);
+    expect(reads).toBe(3);
+    expect(recovered).toBe(true);
+  });
+
+  test(`trial failed-read retry budget and confirmed empty (${language}, 360px)`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.clock.install();
+    const origin = baseURL!;
+    const peer = await preparePageReadObservation(page, context, origin, language, { populated: true });
+    let reads = 0;
+    let fail = true;
+    await page.route(origin + "/api/workspaces/" + alpha.slug + "/pro-trial/reminder", route => {
+      expect(route.request().method()).toBe("GET");
+      reads++;
+      return fail ? route.fulfill({ status: 503, body: "fixture unavailable" })
+        : route.fulfill({ body: "null", contentType: "application/json" });
+    });
+    await enterSessionTab(page);
+    const reminder = page.locator(".trial-expiry-reminder");
+    const retry = reminder.getByRole("button", { name: copy.retry, exact: true });
+    await expect(reminder.getByRole("alert")).toBeVisible();
+    await expect(retry).toBeEnabled();
+    expect(reads).toBe(1);
+    // Visible events are ordinary notifications; they must not restart an
+    // exhausted or pending failed-read round. The clock is test-only.
+    const foreground = () => page.evaluate(() => {
+      for (let i = 0; i < 4; i++) document.dispatchEvent(new Event("visibilitychange"));
+    });
+    for (const [before, after, expected] of [[10_000, 6_000, 2], [20_000, 11_000, 3], [45_000, 16_000, 4]] as const) {
+      await page.clock.fastForward(before);
+      await foreground();
+      expect(reads).toBe(expected - 1);
+      await page.clock.fastForward(after);
+      await expect.poll(() => reads).toBe(expected);
+      await expect(retry).toBeEnabled();
+    }
+    await page.clock.fastForward(300_000);
+    await foreground();
+    expect(reads).toBe(4);
+    await expect(reminder.getByRole("alert")).toBeVisible();
+    // A normal same-workspace view transition remounts the reminder without
+    // granting another automatic round or revealing somebody else's state.
+    await page.locator(".home").getByText(peer.workbookName, { exact: true }).first().click();
+    await expect(page.locator(".editor-shell")).toBeVisible();
+    await expect(reminder.getByRole("alert")).toBeVisible();
+    expect(reads).toBe(4);
+    await page.goBack();
+    await expect(page.locator(".home")).toBeVisible();
+    await expect(reminder.getByRole("alert")).toBeVisible();
+    expect(reads).toBe(4);
+    fail = false;
+    await retry.click();
+    await expect.poll(() => reads).toBe(5);
+    await expect(reminder).toHaveCount(0);
+    await page.clock.fastForward(120_000);
+    expect(reads).toBe(5);
+  });
+
+  test(`trial reminder remains confirmed if optional eligibility read fails (${language}, 360px)`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const origin = baseURL!;
+    await preparePageReadObservation(page, context, origin, language);
+    let reads = 0;
+    let eligibilityReads = 0;
+    const endsAt = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    await page.route(origin + "/api/workspaces/" + alpha.slug + "/pro-trial/reminder", route => {
+      expect(route.request().method()).toBe("GET"); reads++;
+      return route.fulfill({ json: { endsAt, remainingMs: 2 * 86_400_000 } });
+    });
+    await page.route(origin + "/api/workspaces/" + alpha.slug + "/billing/checkout", route => {
+      expect(route.request().method()).toBe("GET"); eligibilityReads++;
+      return route.fulfill({ status: 503, body: "fixture unavailable" });
+    });
+    await enterSessionTab(page);
+    const reminder = page.locator(".trial-expiry-reminder");
+    await expect(reminder).toHaveAttribute("data-reminder-band", "3");
+    await expect.poll(() => eligibilityReads).toBe(1);
+    await expect(reminder.getByRole("status")).toBeVisible();
+    await expect(reminder.getByRole("alert")).toHaveCount(0);
+    await expect(reminder.getByRole("link")).toHaveCount(0);
+    expect(reads).toBe(1);
+  });
+}
+
+
+// A normal ordinary GET that does not produce a response is cancelled at
+// its actual read deadline. The following normal retry is not a write.
+test("home case progress recovers after an unanswered ordinary read", async ({ page, context, baseURL }) => {
+  test.setTimeout(45_000);
+  await page.setViewportSize({ width: 360, height: 800 });
+  const origin = baseURL!;
+  await preparePageReadObservation(page, context, origin, "en", { caseTemplate: true });
+  const pending = barrier();
+  let reads = 0;
+  let firstAt = 0;
+  let secondAt = 0;
+  await page.route(origin + "/api/workspaces/" + alpha.slug + "/creditor-announcements/progress", async route => {
+    expect(route.request().method()).toBe("GET"); reads++;
+    if (reads === 1) {
+      firstAt = Date.now();
+      await pending.promise;
+      // The response deliberately arrives after the timed-out operation.
+      // Browser cancellation may make delivery impossible; either way that
+      // replaced result must not replace the next confirmed result.
+      await route.fulfill({ json: { progress: ordinaryEmptyProgress } }).catch(() => {});
+    } else {
+      secondAt = Date.now();
+      await route.fulfill({ json: { progress: ordinaryFilledProgress } });
+    }
+  });
+  try {
+    await enterSessionTab(page);
+    const card = page.locator(".case-flow");
+    await expect.poll(() => reads).toBe(1);
+    await expect(card.getByText(pageReadCopy.en.caseLoading, { exact: true })).toBeVisible();
+    await expect(card.getByText(pageReadCopy.en.caseSummary, { exact: true })).toBeVisible({ timeout: 32_000 });
+    expect(reads).toBe(2);
+    expect(secondAt - firstAt).toBeGreaterThanOrEqual(20_000);
+    expect(secondAt - firstAt).toBeLessThan(32_000);
+    pending.resolve();
+    await page.waitForTimeout(300);
+    await expect(card.getByText(pageReadCopy.en.caseSummary, { exact: true })).toBeVisible();
+    await expect(card.getByRole("alert")).toHaveCount(0);
+    console.log("PAGE_READ_DEADLINE " + JSON.stringify({ scenario: "case-progress", firstToRetryMs: secondAt - firstAt, reads }));
+  } finally { pending.resolve(); }
+});
+
+test("trial reminder is scoped to the normally selected workspace", async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.clock.install();
+  const origin = baseURL!;
+  await context.addCookies([{ name: "mp_lang", value: "en", url: origin }]);
+  const identity = await prepareCallback(page, origin, true, "synthetic-reader@example.test");
+  let selectedRole = alpha.role;
+  await page.route(origin + "/api/session/startup-workspace", route => route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }));
+  await page.route(origin + "/api/session/workspaces", route => route.fulfill({ json: { workspaces: [alpha, beta], canCreate: false } }));
+  await page.route(origin + "/api/session/workspace-selection-receipts/v1/status", route => route.fulfill({ status: 404 }));
+  let selections = 0;
+  await page.route(origin + "/api/session/switch-workspace", route => {
+    selections++;
+    expect(route.request().postDataJSON()).toEqual({ workspaceSlug: beta.slug });
+    selectedRole = beta.role;
+    // The existing standard loopback fixture's ordinary second listed choice.
+    const claims = JSON.parse(Buffer.from(identity.accessToken.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
+    return route.fulfill({ json: { ok: true, accessToken: jwt({ ...claims, ns: "main", db: beta.dbName, ac: beta.role, RL: ["Editor"] }), expiresIn: 3600 } });
+  });
+  await page.route(origin + "/api/session/workspace-membership", route => route.fulfill({ json: { state: selectedRole } }));
+  await prepareLoginTimingSocket(context, false);
+  await page.route(origin + "/api/health", route => route.fulfill({ json: { status: "ok", surrealdb: "up" } }));
+  for (const slug of [alpha.slug, beta.slug]) await page.route(origin + "/api/workspaces/" + slug + "/creditor-announcements/progress", route => {
+    expect(route.request().method()).toBe("GET"); return route.fulfill({ json: { progress: ordinaryEmptyProgress } });
+  });
+  let alphaReads = 0;
+  let betaReads = 0;
+  const old = barrier();
+  await page.route(origin + "/api/workspaces/" + alpha.slug + "/pro-trial/reminder", async route => {
+    expect(route.request().method()).toBe("GET"); alphaReads++;
+    if (alphaReads === 1) return route.fulfill({ status: 503, body: "fixture unavailable" });
+    await old.promise;
+    await route.fulfill({ json: { endsAt: new Date(Date.now() + 6 * 86_400_000).toISOString(), remainingMs: 6 * 86_400_000 } }).catch(() => {});
+  });
+  await page.route(origin + "/api/workspaces/" + beta.slug + "/pro-trial/reminder", route => {
+    expect(route.request().method()).toBe("GET"); betaReads++;
+    return route.fulfill({ json: { endsAt: new Date(Date.now() + 12 * 3_600_000).toISOString(), remainingMs: 12 * 3_600_000 } });
+  });
+  try {
+    await enterSessionTab(page);
+    const reminder = page.locator(".trial-expiry-reminder");
+    await expect(reminder.getByRole("alert")).toBeVisible();
+    await reminder.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect.poll(() => alphaReads).toBe(2);
+    console.log("PAGE_READ_SCOPE_STEP " + JSON.stringify({ stage: "alpha-retry-inflight", alphaReads }));
+    const navigation = page.locator(".mobile-bar").getByRole("button", { name: "Navigation", exact: true });
+    await expect(navigation).toBeVisible();
+    await navigation.click();
+    const picker = page.locator("button.workspace-name");
+    await expect(picker).toBeVisible();
+    console.log("PAGE_READ_SCOPE_STEP " + JSON.stringify({ stage: "mobile-navigation-open" }));
+    await picker.click();
+    await page.locator(`[data-workspace-choice="${beta.slug}"]`).click();
+    await expect(picker).toHaveText(beta.name);
+    await expect.poll(() => betaReads).toBe(1);
+    console.log("PAGE_READ_SCOPE_STEP " + JSON.stringify({ stage: "beta-entered", alphaReads, betaReads, selections }));
+    if (await page.locator(".workspace-shell").evaluate(node => node.classList.contains("show-nav"))) await navigation.click();
+    await expect(reminder).toHaveAttribute("data-reminder-band", "1");
+    await expect(reminder).toBeVisible();
+    old.resolve();
+    await page.clock.fastForward(180_000);
+    await expect(reminder).toHaveAttribute("data-reminder-band", "1");
+    await expect(reminder.getByRole("alert")).toHaveCount(0);
+    expect(alphaReads).toBe(2); expect(betaReads).toBe(1); expect(selections).toBe(1);
+  } finally { old.resolve(); }
+});
+
+for (const network of ["normal", "weak"] as const) {
+  for (const repetition of [1, 2, 3]) {
+    test(`normal home reads to visible content (${network}, sample ${repetition})`, async ({ page, context, baseURL }) => {
+      test.setTimeout(110_000);
+      await page.setViewportSize({ width: 360, height: 800 });
+      const origin = baseURL!;
+      const peer = await preparePageReadObservation(page, context, origin, "en", { populated: true, caseTemplate: true });
+      const prefix = origin + "/api/workspaces/" + alpha.slug;
+      let requests: Record<string, { start: number; end?: number }> = {};
+      async function readFixture(route: Route, key: string, data: unknown) {
+        expect(route.request().method()).toBe("GET");
+        const stamp = { start: Date.now() } as { start: number; end?: number };
+        requests[key] = stamp;
+        await route.fulfill({ json: data });
+        stamp.end = Date.now();
+      }
+      const endsAt = new Date(Date.now() + 2 * 86_400_000).toISOString();
+      await page.route(prefix + "/creditor-announcements/progress", route => readFixture(route, "case", { progress: ordinaryFilledProgress }));
+      await page.route(prefix + "/pro-trial/reminder", route => readFixture(route, "trial", { endsAt, remainingMs: 2 * 86_400_000 }));
+      await page.route(prefix + "/billing/checkout", route => readFixture(route, "upgrade", { available: false }));
+      // Observe mounted, visible production markers without adding any app UI.
+      await page.addInitScript(({ caseSummary, workbookName }) => {
+        const stamps: Record<string, number> = {};
+        Object.defineProperty(window, "__homeReadObservation", { value: stamps });
+        const observe = () => {
+          const at = performance.timeOrigin + performance.now();
+          const card = document.querySelector(".case-flow");
+          if (card?.textContent?.includes(caseSummary)) stamps.case ??= at;
+          if (document.querySelector(".trial-expiry-reminder[data-reminder-band='3']")) stamps.trial ??= at;
+          const workbook = [...document.querySelectorAll(".workbook-card, .list-row")].find(node => node.textContent?.includes(workbookName));
+          if (workbook) stamps.workbook ??= at;
+        };
+        new MutationObserver(observe).observe(document, { childList: true, subtree: true, attributes: true });
+        observe();
+      }, { caseSummary: pageReadCopy.en.caseSummary, workbookName: peer.workbookName });
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Network.enable");
+      await cdp.send("Network.setCacheDisabled", { cacheDisabled: false });
+      const conditions = network === "weak" ? loginProbeNetwork
+        : { latency: 0, downloadThroughput: -1, uploadThroughput: -1, offline: false };
+      await cdp.send("Network.emulateNetworkConditions", conditions);
+      for (const profile of ["cold-context", "repeat-context"] as const) {
+        requests = {};
+        peer.reset();
+        const started = Date.now();
+        if (profile === "cold-context") {
+          await page.bringToFront();
+          await page.goto("/", { waitUntil: "commit", timeout: 90_000 });
+        } else await page.reload({ waitUntil: "commit", timeout: 90_000 });
+        await expect(page.locator(".workspace-shell")).toBeVisible({ timeout: 90_000 });
+        await expect(page.locator(".case-flow").getByText(pageReadCopy.en.caseSummary, { exact: true })).toBeVisible({ timeout: 90_000 });
+        await expect(page.locator(".trial-expiry-reminder")).toHaveAttribute("data-reminder-band", "3", { timeout: 90_000 });
+        await expect(page.locator(".home").getByText(peer.workbookName, { exact: true })).toBeVisible({ timeout: 90_000 });
+        await expect.poll(() => !!requests.case?.end && !!requests.trial?.end).toBe(true);
+        const visible = await page.evaluate(() => (window as unknown as { __homeReadObservation: Record<string, number> }).__homeReadObservation);
+        expect(visible.case).toBeDefined(); expect(visible.trial).toBeDefined(); expect(visible.workbook).toBeDefined();
+        const workbookRead = peer.stamps().find(stamp => stamp.label === "firstListRequest");
+        const workbookReply = peer.stamps().find(stamp => stamp.label === "firstListReply");
+        expect(workbookRead).toBeDefined(); expect(workbookReply).toBeDefined();
+        console.log("PAGE_READ_TIMING " + JSON.stringify({
+          network, conditions, repetition, profile, viewport: { width: 360, height: 800 }, totalMs: Date.now() - started,
+          case: { readMs: requests.case.end! - requests.case.start, untilVisibleMs: Math.round(visible.case - requests.case.start) },
+          trial: { readMs: requests.trial.end! - requests.trial.start, untilVisibleMs: Math.round(visible.trial - requests.trial.start) },
+          workbook: { peerMs: workbookReply!.time - workbookRead!.time, untilVisibleMs: Math.round(visible.workbook - workbookRead!.time) },
+        }));
+      }
+      await cdp.detach();
+    });
+  }
+}
+
+
+// Ordinary case/allowance reads use the same legitimate synthetic workspace
+// and existing SDK peer. The fixture selects fixed display reads only.
+const businessObservationCopy = {
+  zh: { allowance: "本次预计消耗 5 AI 额度 · 可用 42" },
+  en: { allowance: "Estimated cost: 5 AI credits · 42 available" },
+} as const;
+
+for (const language of ["zh", "en"] as const) {
+  const copy = businessObservationCopy[language];
+  for (const prior of [false, true]) {
+  test(`AI allowance read failure with ${prior ? "previous" : "no previous"} data (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const origin = baseURL!;
+    const now = Date.now();
+    const from = new Date(now - 86_400_000).toISOString(), until = new Date(now + 86_400_000).toISOString();
+    await preparePageReadObservation(page, context, origin, language, {
+      businessRead(statement) {
+        if (/\bFROM ai_rate_card\b/iu.test(statement)) return { rows: [
+          { id: new RecordId("ai_rate_card", "example"), amount: 5, revision: 1, revision_label: "Example rate", tier_label: "Example" },
+        ] };
+        if (/\bFROM ai_allowance_bucket\b/iu.test(statement)) return { rows: [
+          { id: new RecordId("ai_allowance_bucket", "example"), kind: "compensation", label: "Example allowance",
+            period_key: "independent", total: 42, available: 42, reserved: 0, settled: 0,
+            status: "active", effective_from: from, expires_at: until },
+        ] };
+        return undefined;
+      },
+    });
+    let healed = false;
+    let reads = 0;
+    let lastRead = 0;
+    let chatWrites = 0;
+    await page.route(origin + "/api/chat**", route => {
+      if (route.request().method() !== "GET") chatWrites++;
+      // No chat submission or mutation is part of this read observation.
+      return route.fulfill({ status: 503, body: "fixture chat not used" });
+    });
+    await page.route(origin + "/api/workspaces/" + alpha.slug + "/product-entitlement", route => {
+      expect(route.request().method()).toBe("GET");
+      reads++; lastRead = Date.now();
+      return !healed && (!prior || reads >= 2) ? route.fulfill({ status: 503, body: "fixture unavailable" })
+        : route.fulfill({ json: { workspaceSlug: alpha.slug,
+          baseSource: { kind: "subscription", sourceId: "quota_subscription:example" },
+          effectiveFrom: from, effectiveUntil: until } });
+    });
+    const drawer = page.locator(".ai-drawer");
+    const openAi = page.locator(".home .ai-banner button.ai-action");
+    await requirePageReadFixture(page, info, "ai-allowance", language, async () => {
+      await enterSessionTab(page);
+      const beforeOpen = reads;
+      await openAi.click();
+      await expect(drawer).toBeVisible();
+      await expect.poll(() => reads).toBeGreaterThan(beforeOpen);
+    });
+    await expect(drawer.locator(".allowance-error[role=status]")).toBeVisible();
+    await page.waitForTimeout(900);
+    const amountLine = drawer.locator(".allowance-line:not(.allowance-error):not(.allowance-status)");
+    const allowanceVisible = await amountLine.isVisible();
+    const errorLine = drawer.locator(".allowance-error[role=status]");
+    const alerts = (await drawer.getByRole("alert").allInnerTexts()).map(text => text.trim().slice(0, 150));
+    const allowanceErrorVisible = await errorLine.isVisible();
+    await expect(errorLine.getByText(language === "zh" ? "暂时无法读取 AI 余量，请重试。" : "Could not load the latest AI credits. Try again.", { exact: true })).toBeVisible();
+    const retry = errorLine.getByRole("button", { name: pageReadCopy[language].retry, exact: true });
+    const retryAvailable = await retry.count() === 1 && await retry.isEnabled();
+    const failedReads = reads;
+    const staleShown = prior && await amountLine.getByText(language === "zh" ? "上次读取（尚未更新）" : "Last read (not updated)", { exact: true }).isVisible();
+    if (prior) await expect(amountLine).toContainText(copy.allowance);
+    await snapshotPageReadObservation(page, info, "ai-allowance", language);
+    healed = true;
+    let recovered = false;
+    let normalVisibleMs: number | null = null;
+    if (retryAvailable) await retry.click();
+    try {
+      await expect(amountLine).toContainText(copy.allowance, { timeout: 5_000 });
+      recovered = true; normalVisibleMs = Date.now() - lastRead;
+    } catch { /* retain observation */ }
+    expect(chatWrites).toBe(0);
+    await recordPageReadObservation(page, info, "ai-allowance", language,
+      allowanceVisible === prior && (!prior || staleShown) && allowanceErrorVisible && retryAvailable && recovered ? "PASS" : "FAIL",
+      { prior, allowanceVisible, staleShown, alerts, allowanceErrorVisible, retryAvailable, failedReads, recovered, finalReads: reads, normalVisibleMs, chatWrites });
+    expect(allowanceVisible).toBe(prior);
+    if (prior) expect(staleShown).toBe(true);
+    expect(allowanceErrorVisible).toBe(true);
+    expect(retryAvailable).toBe(true);
+    expect(recovered).toBe(true);
+    expect(reads).toBe(failedReads + 1);
+    await expect(errorLine).toHaveCount(0);
+    await expect(amountLine.getByText(language === "zh" ? "上次读取（尚未更新）" : "Last read (not updated)", { exact: true })).toHaveCount(0);
+  });
+  }
+}
+
+// Additional ordinary page-read regressions. They exercise only the existing
+// loopback browser fixtures and their normal data reads; no business writes.
+const ordinaryDashboardRow = {
+  id: new RecordId("dashboard_page", "example"), title: "Example dashboard", slug: "example",
+  widgets: [], updated_at: "2026-01-01T00:00:00Z",
+};
+function ordinaryDashboardProbe(state: { failed: boolean; empty: boolean; reads: number; lastRead: number }, statement: string): OrdinaryObservationReply | undefined {
+  if (/^\s*SELECT \* FROM dashboard_page WHERE workbook IS NONE ORDER BY updated_at DESC\s*$/iu.test(statement)) {
+    state.reads++; state.lastRead = Date.now();
+    return state.failed ? { reject: true } : { rows: state.empty ? [] : [ordinaryDashboardRow] };
+  }
+  if (/^\s*SELECT \* FROM \$page\s*$/iu.test(statement)) return { rows: [ordinaryDashboardRow] };
+  return undefined;
+}
+type OrdinaryActivityRead = "feed" | "overview" | "trend" | "riskCount" | "riskList" | "settings";
+function ordinaryActivityProbe(filled: boolean, failures: Set<OrdinaryActivityRead>) {
+  const count: Record<OrdinaryActivityRead, number> = { feed: 0, overview: 0, trend: 0, riskCount: 0, riskList: 0, settings: 0 };
+  const last: Partial<Record<OrdinaryActivityRead, number>> = {};
+  function read(statement: string): OrdinaryObservationReply | undefined {
+    let kind: OrdinaryActivityRead | undefined;
+    let rows: unknown[] = [];
+    if (/\bFROM activity_event\b/iu.test(statement)) {
+      if (/GROUP BY day/iu.test(statement)) { kind = "trend"; rows = []; }
+      else if (/ORDER BY created_at DESC/iu.test(statement)) {
+        kind = "feed";
+        rows = [{ id: new RecordId("activity_event", "fixture"), verb: "workbook.create", target_name: "Example activity", created_at: new Date().toISOString() }];
+      }
+    } else if (/^\s*SELECT count\(\) FROM workbook GROUP ALL\s*$/iu.test(statement)) {
+      kind = "overview"; rows = [{ count: 4 }];
+    } else if (/\bFROM user_notification\b/iu.test(statement)) {
+      if (/^\s*SELECT count\(\)/iu.test(statement)) { kind = "riskCount"; rows = [{ count: 2 }]; }
+      else if (/ORDER BY created_at DESC/iu.test(statement)) {
+        kind = "riskList";
+        rows = [{ id: new RecordId("user_notification", "fixture"), workbook: new RecordId("workbook", "example"),
+          workbook_name: "Example workbook", title: "Example risk", body: "Example reminder", severity: "warning", created_at: new Date().toISOString() }];
+      }
+    } else if (/^\s*SELECT id, name, risk_reminders_enabled FROM workbook\b/iu.test(statement)) {
+      kind = "settings";
+      rows = [{ id: new RecordId("workbook", "example"), name: "Example reminder settings", risk_reminders_enabled: true }];
+    }
+    if (!kind) return undefined;
+    count[kind]++; last[kind] = Date.now();
+    return failures.has(kind) ? { reject: true } : { rows: filled ? rows : [] };
+  }
+  return { count, last, read };
+}
+
+for (const language of ["zh", "en"] as const) {
+  const copy = language === "zh" ? {
+    retry: "重试", editorError: "无法读取工作簿，请重试。", editorEmpty: "工作簿不包含任何 Sheet",
+    dashboardError: "无法加载仪表盘，请重试。", dashboardEmpty: "暂无仪表盘",
+    activityTab: "动态", overviewTab: "数据概览", risksTab: "提醒", feedEmpty: "暂无动态",
+    feedError: "读取失败，请重试。", unverified: "尚未核实", badgeUnknown: "提醒数量尚未核实",
+    inboxEmpty: "暂无待处理风险提醒", inboxError: "提醒加载失败", settingsError: "提醒设置读取失败，请重试。",
+  } : {
+    retry: "Retry", editorError: "Could not load the workbook. Try again.", editorEmpty: "This workbook has no sheets.",
+    dashboardError: "Could not load the dashboard. Try again.", dashboardEmpty: "No dashboards",
+    activityTab: "Activity", overviewTab: "Data overview", risksTab: "Notifications", feedEmpty: "No activity yet",
+    feedError: "Could not load. Try again.", unverified: "Not confirmed", badgeUnknown: "Notification count not confirmed",
+    inboxEmpty: "No pending risk notifications", inboxError: "Could not load notifications.", settingsError: "Could not load reminder settings. Try again.",
+  };
+  const editorUrl = (origin: string) => origin + "/w/" + alpha.slug + "/wb/" + encodeURIComponent("workbook:fixture_lifecycle");
+  const dashboardUrl = (origin: string) => origin + "/w/" + alpha.slug + "/dashboard";
+  async function enterMobileActivity(page: Page) {
+    await page.locator(".mobile-bar").getByRole("button", { name: copy.activityTab, exact: true }).click();
+    const panel = page.locator(".activity-panel");
+    await expect(panel).toBeVisible();
+    await expect(panel.getByRole("tab", { name: copy.activityTab, exact: true })).toBeVisible();
+    return panel;
+  }
+  async function clickReadRetry(scope: import("@playwright/test").Locator) {
+    const action = scope.getByRole("button", { name: copy.retry, exact: true });
+    await expect(action).toBeVisible();
+    await expect(action).toBeEnabled();
+    await action.click();
+  }
+
+  test(`editor ordinary first read failure recovers through its visible retry (${language}, 360px)`, async ({ page, context, baseURL }) => {
+    const origin = baseURL!;
+    let failed = true;
+    await page.setViewportSize({ width: 360, height: 800 });
+    const fixture = workbookLifecycleFixture(undefined, { rejectSheetList: () => failed });
+    await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+    await prepareSessionTab(page, origin);
+    await fixture.install(page);
+    await enterSessionTab(page);
+    await page.goto(editorUrl(origin), { waitUntil: "commit" });
+    const body = page.locator(".editor .main-view");
+    await expect.poll(() => fixture.sheetListReads).toBeGreaterThan(0);
+    await expect(body.getByRole("alert")).toContainText(copy.editorError);
+    await expect(body.getByText(copy.editorEmpty, { exact: true })).toHaveCount(0);
+    await expect(body.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+    const failedReads = fixture.sheetListReads;
+    const lifecycleReads = fixture.lifecycleReads;
+    expect(failedReads).toBeLessThanOrEqual(2);
+    expect(lifecycleReads).toBe(1);
+    failed = false;
+    await clickReadRetry(body);
+    await expect(page.getByText("Synthetic unchanged", { exact: true }).first()).toBeVisible();
+    await expect(body.getByRole("alert")).toHaveCount(0);
+    expect(fixture.sheetListReads).toBe(failedReads + 1);
+    expect(fixture.lifecycleReads).toBe(lifecycleReads);
+    expect(fixture.subscriptions).toBe(1);
+    expect(fixture.transitions).toBe(0);
+    expect(fixture.createRequests).toBe(0);
+    expect(fixture.editRequests).toBe(0);
+  });
+
+  test(`editor ordinary successful and confirmed empty reads (${language}, 360px)`, async ({ browser, baseURL }, info) => {
+    test.setTimeout(90_000);
+    const origin = baseURL!;
+    const results: Array<{ sample: number; navigationToReadyMs: number; listToReadyMs: number; rowToReadyMs: number }> = [];
+    for (const sample of [1, 2, 3, 4]) {
+      const context = await browser.newContext({ viewport: { width: 360, height: 800 } });
+      try {
+        const page = await context.newPage();
+        const fixture = workbookLifecycleFixture(undefined, { emptySheetList: sample === 4 });
+        await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+        await prepareSessionTab(page, origin);
+        await fixture.install(page);
+        await enterSessionTab(page);
+        const started = Date.now();
+        await page.goto(editorUrl(origin), { waitUntil: "commit" });
+        await expect.poll(() => fixture.sheetListReads).toBeGreaterThan(0);
+        if (sample === 4) {
+          const main = page.locator(".editor .main-view");
+          await expect(main.getByText(copy.editorEmpty, { exact: true })).toBeVisible();
+          await expect(main.getByRole("alert")).toHaveCount(0);
+          await expect(main.getByRole("button", { name: copy.retry, exact: true })).toHaveCount(0);
+        } else {
+          await expect(page.getByText("Synthetic unchanged", { exact: true }).first()).toBeVisible();
+          const ready = Date.now();
+          expect(fixture.lastRowReadAt).toBeGreaterThan(0);
+          results.push({ sample, navigationToReadyMs: ready - started, listToReadyMs: ready - fixture.lastSheetListAt,
+            rowToReadyMs: ready - fixture.lastRowReadAt });
+        }
+        expect(fixture.createRequests).toBe(0);
+        expect(fixture.editRequests).toBe(0);
+      } finally { await context.close(); }
+    }
+    expect(results).toHaveLength(3);
+    const observation = { scenario: "editor", language, width: 360, timingKind: "synthetic ordinary SDK read to visible", samples: results };
+    console.log("PAGE_READ_TIMING " + JSON.stringify(observation));
+    await info.attach("editor-"+language+"-timing", { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
+  });
+
+  test(`dashboard ordinary first read failure recovers through its visible retry (${language}, 360px)`, async ({ page, context, baseURL }) => {
+    const origin = baseURL!;
+    const probe = { failed: true, empty: false, reads: 0, lastRead: 0 };
+    await page.setViewportSize({ width: 360, height: 800 });
+    await preparePageReadObservation(page, context, origin, language, { businessRead: statement => ordinaryDashboardProbe(probe, statement) });
+    await enterSessionTab(page);
+    await page.goto(dashboardUrl(origin), { waitUntil: "commit" });
+    const panel = page.locator(".dashboard-page");
+    await expect.poll(() => probe.reads).toBeGreaterThan(0);
+    await expect(panel.getByRole("alert")).toContainText(copy.dashboardError);
+    await expect(panel.getByText(copy.dashboardEmpty, { exact: true })).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+    const before = probe.reads;
+    expect(before).toBeLessThanOrEqual(2);
+    probe.failed = false;
+    await clickReadRetry(panel);
+    await expect(panel.getByRole("button", { name: "Example dashboard", exact: true })).toBeVisible();
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+    expect(probe.reads).toBe(before + 1);
+  });
+
+  test(`dashboard ordinary successful and confirmed empty reads (${language}, 360px)`, async ({ browser, baseURL }, info) => {
+    test.setTimeout(90_000);
+    const origin = baseURL!;
+    const results: Array<{sample: number; navigationToReadyMs: number; readToReadyMs: number}> = [];
+    for (const sample of [1, 2, 3, 4]) {
+      const context = await browser.newContext({ viewport: { width: 360, height: 800 } });
+      try {
+        const page = await context.newPage();
+        const probe = { failed: false, empty: sample === 4, reads: 0, lastRead: 0 };
+        await preparePageReadObservation(page, context, origin, language, { businessRead: statement => ordinaryDashboardProbe(probe, statement) });
+        await enterSessionTab(page);
+        const start = Date.now();
+        await page.goto(dashboardUrl(origin), { waitUntil: "commit" });
+        await expect.poll(() => probe.reads).toBeGreaterThan(0);
+        const panel = page.locator(".dashboard-page");
+        if (sample === 4) {
+          await expect(panel.getByText(copy.dashboardEmpty, { exact: true })).toBeVisible();
+          await expect(panel.getByRole("alert")).toHaveCount(0);
+          await expect(panel.getByRole("button", { name: copy.retry, exact: true })).toHaveCount(0);
+        } else {
+          await expect(panel.getByRole("button", { name: "Example dashboard", exact: true })).toBeVisible();
+          const ready = Date.now();
+          results.push({ sample, navigationToReadyMs: ready - start, readToReadyMs: ready - probe.lastRead });
+        }
+      } finally { await context.close(); }
+    }
+    expect(results).toHaveLength(3);
+    const observation = { scenario: "dashboard", language, width: 360, timingKind: "synthetic ordinary SDK read to visible", samples: results };
+    console.log("PAGE_READ_TIMING " + JSON.stringify(observation));
+    await info.attach("dashboard-"+language+"-timing", { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
+  });
+
+  for (const surface of ["dynamic", "dynamic-overview", "risk-inbox"] as const) {
+    test(`ordinary ${surface} read failure is explicit and can recover (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
+      const origin = baseURL!;
+      const failures = new Set<OrdinaryActivityRead>(["feed", "overview", "trend", "riskCount", "riskList", "settings"]);
+      const probe = ordinaryActivityProbe(true, failures);
+      await page.setViewportSize({ width: 360, height: 800 });
+      const peer = await preparePageReadObservation(page, context, origin, language, { businessRead: probe.read });
+      await enterSessionTab(page);
+      const panel = await enterMobileActivity(page);
+      // Workspace registration is intentionally staggered, and activity/inbox
+      // each re-read once when their normal LIVE is acknowledged. An enabled
+      // retry button alone is not a barrier for those initial registrations.
+      // Record the original precondition and require all expected normal
+      // subscriptions AND their ordinary initial re-reads before measuring a
+      // Retry. Any extra registration, release or connection still fails.
+      function witness(phase: string) {
+        const observation = { surface, language, phase, time: Date.now(),
+          live: peer.liveSnapshot(), events: peer.liveEvents(), reads: { ...probe.count } };
+        console.log("PAGE_READ_LIVE_WITNESS " + JSON.stringify(observation));
+      }
+      async function awaitInitialLive() {
+        witness("before-initial-registration-barrier");
+        try {
+          const expected = { workspace_write_state: 1, workspace_member_recheck: 1,
+            activity_event: 1, user_notification: surface === "risk-inbox" ? 2 : 1, other: 0 };
+          await expect.poll(() => ({ registered: peer.liveSnapshot().registered, active: peer.liveSnapshot().active }))
+            .toEqual({ registered: expected, active: expected });
+          await expect.poll(() => probe.count.feed).toBeGreaterThanOrEqual(2);
+          await expect.poll(() => probe.count.riskCount).toBeGreaterThanOrEqual(2);
+          if (surface === "risk-inbox") await expect.poll(() => probe.count.riskList).toBeGreaterThanOrEqual(2);
+          const initial = peer.liveSnapshot();
+          expect(initial.released).toEqual(liveTableCounts());
+          expect(initial.opened).toBe(1);
+          expect(initial.closed).toBe(0);
+        } finally {
+          witness("after-initial-registration-barrier");
+        }
+      }
+      function recordRetry(phase: string) {
+        witness(phase);
+        const observation = { surface, language, phase, snapshot: peer.liveSnapshot(), events: peer.liveEvents(), reads: { ...probe.count } };
+        return info.attach(phase, { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
+      }
+      if (surface === "dynamic") {
+        await expect.poll(() => probe.count.feed).toBeGreaterThan(0);
+        const body = panel.locator(".panel-body");
+        await expect(body.getByRole("alert")).toContainText(copy.feedError);
+        await expect(body.getByText(copy.feedEmpty, { exact: true })).toHaveCount(0);
+        await expect(body.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+        await awaitInitialLive();
+        await expect(body.getByRole("alert")).toContainText(copy.feedError);
+        await expect(body.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+        const reads = probe.count.feed;
+        const registrations = peer.liveRegistrations();
+        const before = peer.liveSnapshot();
+        await recordRetry("before-retry");
+        expect(reads).toBeLessThanOrEqual(4);
+        failures.delete("feed");
+        await clickReadRetry(body);
+        await expect(body.getByText(/Example activity/u).first()).toBeVisible();
+        await expect(body.getByRole("alert")).toHaveCount(0);
+        await recordRetry("after-retry");
+        expect(probe.count.feed).toBe(reads + 1);
+        expect(peer.liveRegistrations()).toBe(registrations);
+        expect(peer.liveSnapshot()).toEqual(before);
+        return;
+      }
+      if (surface === "dynamic-overview") {
+        await panel.getByRole("tab", { name: copy.overviewTab, exact: true }).click();
+        await expect.poll(() => probe.count.overview).toBeGreaterThan(0);
+        await expect.poll(() => probe.count.trend).toBeGreaterThan(0);
+        await expect(panel.locator(".insight-stat")).toHaveText(copy.unverified);
+        await expect(panel.locator(".insight-mini-chart .mini-bar")).toHaveCount(0);
+        const body = panel.locator(".panel-body");
+        await expect(body.getByRole("alert")).toContainText(copy.feedError);
+        await expect(body.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+        await awaitInitialLive();
+        await expect(body.getByRole("alert")).toContainText(copy.feedError);
+        await expect(body.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+        const reads = { overview: probe.count.overview, trend: probe.count.trend };
+        const registrations = peer.liveRegistrations();
+        const before = peer.liveSnapshot();
+        await recordRetry("before-retry");
+        expect(reads.overview).toBeLessThanOrEqual(2);
+        expect(reads.trend).toBeLessThanOrEqual(2);
+        failures.delete("overview"); failures.delete("trend");
+        await clickReadRetry(body);
+        await expect(panel.locator(".insight-stat")).toHaveText("4");
+        await expect(panel.locator(".insight-mini-chart .mini-bar")).toHaveCount(7);
+        await expect(body.getByRole("alert")).toHaveCount(0);
+        await recordRetry("after-retry");
+        expect(probe.count.overview).toBe(reads.overview + 1);
+        expect(probe.count.trend).toBe(reads.trend + 1);
+        expect(peer.liveRegistrations()).toBe(registrations);
+        expect(peer.liveSnapshot()).toEqual(before);
+        return;
+      }
+
+      const riskTab = panel.getByRole("tab", { name: new RegExp("^" + copy.risksTab, "u") });
+      await expect.poll(() => probe.count.riskCount).toBeGreaterThan(0);
+      const unknownBadge = riskTab.locator(".notification-unknown");
+      await expect(unknownBadge).toBeVisible();
+      await expect(unknownBadge).toHaveAttribute("aria-label", copy.badgeUnknown);
+      await expect(riskTab.locator(".notification-dot")).toHaveCount(0);
+      await riskTab.click();
+      const inbox = panel.locator(".inbox");
+      await expect.poll(() => probe.count.riskList).toBeGreaterThan(0);
+      await expect.poll(() => probe.count.settings).toBeGreaterThan(0);
+      await expect(inbox.getByRole("alert")).toContainText(copy.inboxError);
+      await expect(inbox.getByRole("alert")).toContainText(copy.settingsError);
+      await expect(inbox.getByText(copy.inboxEmpty, { exact: true })).toHaveCount(0);
+      await expect(panel.locator(".panel-body > .feed-state").getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+      await expect(inbox.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+      await awaitInitialLive();
+      await expect(unknownBadge).toBeVisible();
+      await expect(inbox.getByRole("alert")).toContainText(copy.inboxError);
+      await expect(inbox.getByRole("alert")).toContainText(copy.settingsError);
+      await expect(panel.locator(".panel-body > .feed-state").getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+      await expect(inbox.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+      const reads = { count: probe.count.riskCount, list: probe.count.riskList, settings: probe.count.settings };
+      const registrations = peer.liveRegistrations();
+      const before = peer.liveSnapshot();
+      await recordRetry("before-retry");
+      expect(reads.count).toBeLessThanOrEqual(4);
+      expect(reads.list).toBeLessThanOrEqual(4);
+      expect(reads.settings).toBeLessThanOrEqual(2);
+      failures.delete("riskCount");
+      await clickReadRetry(panel.locator(".panel-body > .feed-state"));
+      await expect(riskTab.locator(".notification-dot")).toBeVisible();
+      await expect(unknownBadge).toHaveCount(0);
+      failures.delete("riskList"); failures.delete("settings");
+      await clickReadRetry(inbox);
+      await expect(inbox.getByText("Example risk", { exact: true })).toBeVisible();
+      await expect(inbox.getByText("Example reminder settings", { exact: true })).toBeVisible();
+      await expect(inbox.getByRole("alert")).toHaveCount(0);
+      await recordRetry("after-retry");
+      expect(probe.count.riskCount).toBe(reads.count + 1);
+      expect(probe.count.riskList).toBe(reads.list + 1);
+      expect(probe.count.settings).toBe(reads.settings + 1);
+      expect(peer.liveRegistrations()).toBe(registrations);
+      expect(peer.liveSnapshot()).toEqual(before);
+    });
+  }
+
+  test(`ordinary dynamic overview and risk successful and confirmed empty reads (${language}, 360px)`, async ({ browser, baseURL }, info) => {
+    test.setTimeout(90_000);
+    const origin = baseURL!;
+    const results: Array<Record<string, number>> = [];
+    for (const sample of [1, 2, 3, 4]) {
+      const context = await browser.newContext({ viewport: { width: 360, height: 800 } });
+      try {
+        const page = await context.newPage();
+        const probe = ordinaryActivityProbe(sample !== 4, new Set());
+        await preparePageReadObservation(page, context, origin, language, { businessRead: probe.read });
+        await enterSessionTab(page);
+        const panel = await enterMobileActivity(page);
+        await expect.poll(() => probe.count.feed).toBeGreaterThan(0);
+        if (sample === 4) await expect(panel.getByText(copy.feedEmpty, { exact: true })).toBeVisible();
+        else await expect(panel.getByText(/Example activity/u).first()).toBeVisible();
+        await expect(panel.getByRole("alert")).toHaveCount(0);
+        const feedMs = Date.now() - probe.last.feed!;
+        await panel.getByRole("tab", { name: copy.overviewTab, exact: true }).click();
+        await expect(panel.locator(".insight-stat")).toHaveText(sample === 4 ? "0" : "4");
+        await expect(panel.locator(".insight-mini-chart .mini-bar")).toHaveCount(7);
+        await expect(panel.getByRole("alert")).toHaveCount(0);
+        const overviewMs = Date.now() - probe.last.overview!;
+        const trendMs = Date.now() - probe.last.trend!;
+        await panel.getByRole("tab", { name: new RegExp("^" + copy.risksTab, "u") }).click();
+        const inbox = panel.locator(".inbox");
+        if (sample === 4) {
+          await expect(inbox.getByText(copy.inboxEmpty, { exact: true })).toBeVisible();
+          await expect(panel.locator(".notification-dot")).toHaveCount(0);
+        } else {
+          await expect(inbox.getByText("Example risk", { exact: true })).toBeVisible();
+          await expect(inbox.getByText("Example reminder settings", { exact: true })).toBeVisible();
+          await expect(panel.locator(".notification-dot")).toBeVisible();
+          results.push({ sample, feedToObservedMs: feedMs, overviewToVisibleMs: overviewMs, trendToVisibleMs: trendMs,
+            riskListToVisibleMs: Date.now() - probe.last.riskList!, settingsToVisibleMs: Date.now() - probe.last.settings! });
+        }
+        await expect(panel.getByRole("alert")).toHaveCount(0);
+      } finally { await context.close(); }
+    }
+    expect(results).toHaveLength(3);
+    const observation = { scenario: "dynamic-risk", language, width: 360, timingKind: "synthetic ordinary SDK read to visible; feed includes opening the mobile panel", samples: results };
+    console.log("PAGE_READ_TIMING " + JSON.stringify(observation));
+    await info.attach("dynamic-risk-"+language+"-timing", { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
+  });
+}

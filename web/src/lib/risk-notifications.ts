@@ -92,7 +92,7 @@ function normalizeNotification(row: Record<string, unknown>): RiskNotification {
 
 const VISIBLE_INBOX = 'FROM user_notification WHERE resolved_at = NONE OR purpose = "office-request"';
 
-export async function loadRiskNotifications(conn: Pick<SurrealConn, "query">): Promise<RiskNotification[]> {
+export async function loadRiskNotifications(conn: Pick<SurrealConn, "query">, signal?: AbortSignal): Promise<RiskNotification[]> {
   // 收件箱仍是单一 user_notification 视图：未终态的全部列出（债权提醒语义不变）；
   // 人类请求额外带上已终态行——答复/拒绝/取消的落库结果要在收件箱里可检查。
   const rows = await conn.query<Record<string, unknown>>(
@@ -100,13 +100,13 @@ export async function loadRiskNotifications(conn: Pick<SurrealConn, "query">): P
       risk_type, title, body, severity, matched_fields, rule, checked_at, created_at,
       purpose, task, from_employee, payload, answer, resolution, resolved_at
      ${VISIBLE_INBOX}
-     ORDER BY created_at DESC`,
+     ORDER BY created_at DESC`, undefined, { signal },
   );
   return rows.map(normalizeNotification);
 }
 
-export async function countRiskNotifications(conn: Pick<SurrealConn, "query">): Promise<number> {
-  const [row] = await conn.query<{ count: number }>(`SELECT count() ${VISIBLE_INBOX} GROUP ALL`);
+export async function countRiskNotifications(conn: Pick<SurrealConn, "query">, signal?: AbortSignal): Promise<number> {
+  const [row] = await conn.query<{ count: number }>(`SELECT count() ${VISIBLE_INBOX} GROUP ALL`, undefined, { signal });
   return row?.count ?? 0;
 }
 
@@ -255,11 +255,12 @@ export type ClaimsReminderSetting = {
 
 export async function loadClaimsReminderSettings(
   conn: Pick<SurrealConn, "query">,
+  signal?: AbortSignal,
 ): Promise<ClaimsReminderSetting[]> {
   const rows = await conn.query<Record<string, unknown>>(
     `SELECT id, name, risk_reminders_enabled FROM workbook
      WHERE template.key = "bankruptcy-claims"
-     ORDER BY name ASC`,
+     ORDER BY name ASC`, undefined, { signal },
   );
   return rows.map((row) => ({
     workbookId: stringRecord(row.id),

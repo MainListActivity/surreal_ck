@@ -61,6 +61,14 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
 
   /** 页加载代际：切页后旧页未完成的 widget 查询结果直接丢弃。 */
   let loadGeneration = 0;
+  let readGeneration = 0;
+  let readConn: SurrealConn | null = null;
+  let activeRead: AbortController | null = null;
+  const currentConnection = () => {
+    try { return deps.getConn(); } catch { return null; }
+  };
+  let failedRead: { kind: "open"; scope: DashboardPageScope; requestedPageId?: string }
+    | { kind: "page"; pageId: string } | null = null;
 
   function emit(): void {
     deps.onChange?.({
@@ -72,8 +80,16 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
 
   /** 列出页并进入第一页（或指定页）。workbookId 同时记下来供建页用。 */
   async function open(scope: DashboardPageScope, requestedPageId?: string): Promise<void> {
+    const generation = ++readGeneration;
+    loadGeneration += 1;
+    activeRead?.abort();
+    const attempt = new AbortController();
+    activeRead = attempt;
+    failedRead = null;
+    const conn = currentConnection();
     const nextWorkbookId = scope.workbookId ?? null;
-    const scopeChanged = state.workbookId !== nextWorkbookId;
+    const scopeChanged = state.workbookId !== nextWorkbookId || readConn !== conn || conn === null;
+    readConn = conn;
     state.workbookId = nextWorkbookId;
     state.loading = true;
     state.error = null;
@@ -85,29 +101,37 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
       loadGeneration += 1;
     }
     emit();
+    const current = () => generation === readGeneration && currentConnection() === conn;
     try {
-      const pages = await listDashboardPages(deps.getConn(), scope);
+      if (!conn) throw new Error(dashboardZh.loadError);
+      const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(20_000)]);
+      const pages = await listDashboardPages(conn, scope, signal);
+      if (!current()) return;
       state.pages = pages;
       const nextPageId = requestedPageId && pages.some((page) => page.id === requestedPageId)
         ? requestedPageId
         : pages[0]?.id ?? null;
       if (nextPageId) {
-        await loadPage(nextPageId);
+        await loadPage(nextPageId, generation, conn, signal);
       } else {
         state.activePageId = null;
         state.activePage = null;
         state.widgetData = {};
       }
     } catch (err) {
-      state.error = err instanceof Error ? err.message : String(err);
+      if (current()) {
+        state.error = err instanceof Error ? err.message : String(err);
+        failedRead = { kind: "open", scope: { ...scope }, requestedPageId };
+      }
     } finally {
-      state.loading = false;
-      emit();
+      if (activeRead === attempt) activeRead = null;
+      if (generation === readGeneration) { state.loading = false; emit(); }
     }
   }
 
-  async function loadPage(pageId: string): Promise<void> {
-    const page = await loadDashboardPage(deps.getConn(), pageId);
+  async function loadPage(pageId: string, generation = readGeneration, conn = deps.getConn(), signal?: AbortSignal): Promise<void> {
+    const page = await loadDashboardPage(conn, pageId, signal);
+    if (generation !== readGeneration || currentConnection() !== conn) return;
     if (!page) throw new Error(dashboardZh.failures.pageMissing);
     state.activePageId = pageId;
     state.activePage = page;
@@ -119,6 +143,7 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
   /** 并行执行一组 widget 的只读聚合；单卡失败只标记该卡。 */
   async function runWidgets(widgets: DashboardWidget[]): Promise<void> {
     const generation = ++loadGeneration;
+    const conn = currentConnection();
     for (const widget of widgets) {
       state.widgetData[widget.id] = { status: "loading" };
     }
@@ -127,12 +152,13 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
       let data: DashboardWidgetData;
       try {
         const columns = state.workbookId && deps.getColumnsForTable?.(state.workbookId, widget.spec.baseTable);
-        const preview = await runDashboardWidgetQuery(deps.getConn(), widget, columns || []);
+        if (!conn) throw new Error(dashboardZh.loadError);
+        const preview = await runDashboardWidgetQuery(conn, widget, columns || []);
         data = { status: "ok", result: preview.result, updatedAt: new Date().toISOString() };
       } catch (err) {
         data = { status: "error", message: err instanceof Error ? err.message : String(err) };
       }
-      if (generation !== loadGeneration) return;
+      if (generation !== loadGeneration || currentConnection() !== conn) return;
       state.widgetData[widget.id] = data;
       emit();
     }));
@@ -140,17 +166,51 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
 
   /** 切到另一页并执行其 widgets；失败写入 state.error。 */
   async function selectPage(pageId: string): Promise<void> {
+    const generation = ++readGeneration;
+    loadGeneration += 1;
+    activeRead?.abort();
+    const attempt = new AbortController();
+    activeRead = attempt;
+    failedRead = null;
+    const conn = currentConnection();
+    if (readConn !== conn) {
+      // The visible page list belongs to an earlier workspace connection.
+      // A normal new-scope open will obtain the current page list.
+      activeRead = null;
+      state.loading = false;
+      state.error = dashboardZh.loadError;
+      state.pages = [];
+      state.activePageId = null;
+      state.activePage = null;
+      state.widgetData = {};
+      emit();
+      return;
+    }
     state.loading = true;
     state.error = null;
     emit();
+    const current = () => generation === readGeneration && currentConnection() === conn;
     try {
-      await loadPage(pageId);
+      if (!conn) throw new Error(dashboardZh.loadError);
+      const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(20_000)]);
+      await loadPage(pageId, generation, conn, signal);
     } catch (err) {
-      state.error = err instanceof Error ? err.message : String(err);
+      if (current()) {
+        state.error = err instanceof Error ? err.message : String(err);
+        failedRead = { kind: "page", pageId };
+      }
     } finally {
-      state.loading = false;
-      emit();
+      if (activeRead === attempt) activeRead = null;
+      if (generation === readGeneration) { state.loading = false; emit(); }
     }
+  }
+
+  /** Retry only the ordinary read that failed, never a page or widget write. */
+  async function retryRead(): Promise<void> {
+    if (state.loading || !failedRead || currentConnection() !== readConn) return;
+    const target = failedRead;
+    if (target.kind === "open") await open(target.scope, target.requestedPageId);
+    else await selectPage(target.pageId);
   }
 
   /** 刷新 = 前端重跑当前页全部聚合查询；无后端缓存可言。 */
@@ -293,6 +353,7 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
     },
     open,
     selectPage,
+    retryRead,
     refresh,
     createPage,
     renamePage,
