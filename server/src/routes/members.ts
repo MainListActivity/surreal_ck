@@ -77,7 +77,7 @@ export function createMemberRoutes(
     });
     c.header("Cache-Control", "no-store");
     if (result.kind === "forbidden" || result.kind === "workspace-not-found") throw workspaceErrorToHttp(result.kind);
-    if (result.kind === "unavailable") throw new HttpError(503, "member-mail-unavailable", "Invitation service unavailable");
+    if (result.kind === "unavailable") return c.json({ accepted: false, code: "member-mail-unavailable" }, 200);
     return c.json({ accepted: true }, 202);
   });
 

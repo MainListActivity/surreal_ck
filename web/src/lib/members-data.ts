@@ -139,15 +139,15 @@ function recordIdToPathId(recordId: string): string {
   return recordId.startsWith(prefix) ? recordId.slice(prefix.length) : recordId;
 }
 
-export async function resendActivation(slug: string, id: string): Promise<boolean> {
+export async function resendActivation(slug: string, id: string): Promise<"accepted" | "mailUnavailable" | "resendFailed"> {
   try {
     const client = defaultApi as unknown as HonoMemberRouteClient;
     const result = await client.api.workspaces[":slug"].members[":userId"]["resend-activation"].$post({
       param: { slug, userId: recordIdToPathId(id) },
     });
-    return result.status === 202;
+    return result.status === 202 ? "accepted" : result.status === 200 || result.status === 503 ? "mailUnavailable" : "resendFailed";
   } catch {
-    return false;
+    return "resendFailed";
   }
 }
 

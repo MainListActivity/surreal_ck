@@ -300,11 +300,11 @@
     writing = true;
     actionError = null;
     actionOk = null;
-    const accepted = await resendActivation(slug, member.id);
+    const result = await resendActivation(slug, member.id);
     writing = false;
     if (workspaceSlug !== slug) return;
-    if (accepted) actionOk = "resent";
-    else actionError = { key: "memberWrite", detail: copy.workspace.resendFailed };
+    if (result === "accepted") actionOk = "resent";
+    else actionError = { key: result };
   }
 
   function isSelf(member: WorkspaceMember): boolean {

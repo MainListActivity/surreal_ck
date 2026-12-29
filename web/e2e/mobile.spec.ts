@@ -86,6 +86,7 @@ for (const lang of ["en", "zh"]) for (const width of [375, 768]) {
           await page.route("**/members/pending/resend-activation", route => {
             expect(route.request().method()).toBe("POST");
             requests++;
+            if (requests > 2) return route.fulfill({ status: 200, json: { accepted: false, code: "member-mail-unavailable" } });
             return route.fulfill({ status: 202, json: { accepted: true } });
           });
           const resend = page.getByRole("button", { name: lang === "zh" ? "重发激活邮件" : "Resend activation" });
@@ -96,7 +97,10 @@ for (const lang of ["en", "zh"]) for (const width of [375, 768]) {
             await expect(page.locator(".action-msg.ok")).toContainText(lang === "zh" ? "最新链接" : "latest link");
             await layout(page, ".member-list");
           }
-          expect(requests).toBe(2);
+          await resend.tap();
+          await expect(page.locator(".action-msg.error")).toContainText(lang === "zh" ? "邮件暂不可用，请管理员复制激活链接" : "copy the activation link");
+          await expect(page.locator(".action-msg.ok")).toHaveCount(0);
+          expect(requests).toBe(3);
         }
         if (screen === "billing") {
           for (const size of [360, 390]) {

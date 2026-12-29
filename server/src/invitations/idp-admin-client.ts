@@ -83,6 +83,16 @@ export class HttpIdpAdminClient {
     private readonly fetchImpl: FetchLike = fetch,
   ) {}
 
+  async invitationMailAvailable(): Promise<boolean> {
+    const slug = encodeURIComponent(this.config.tenantSlug);
+    const response = await this.fetchImpl(`${this.config.baseUrl}/t/${slug}/email/invitation/availability`, {
+      signal: AbortSignal.timeout(5000), redirect: "error", cache: "no-store",
+    });
+    if (!response.ok) return false;
+    const body: unknown = await response.json();
+    return typeof body === "object" && body !== null && "available" in body && body.available === true;
+  }
+
   private async admin(path: string, init?: RequestInit): Promise<Response> {
     const headers = new Headers(init?.headers);
     headers.set("authorization", `Bearer ${this.config.provisionToken}`);
