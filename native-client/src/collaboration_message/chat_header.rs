@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 
 use super::{
     Presentation,
-    model::{Intent, Tool},
+    model::{Intent, Provenance, Tool},
     parts::*,
 };
 
@@ -14,7 +14,15 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
-        .gap(|| px(if narrow() { 0. } else if compact() { 5. } else { 12. }))
+        .gap(|| {
+            px(if narrow() {
+                0.
+            } else if compact() {
+                5.
+            } else {
+                12.
+            })
+        })
         .px(gutter)
         .h(|| {
             px(if narrow() {
@@ -78,6 +86,11 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
         )
         .child(view().flex_1())
         .child(when(
+            move || data.get().scope.provenance == Provenance::Example,
+            preview_mark,
+        ))
+        .child(view().flex_1())
+        .child(when(
             move || {
                 window().width.0 > 1140.
                     && data
@@ -137,9 +150,16 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                     )
             },
         ))
-        .child(when(move || window().width.0 > 1140. && data.get().selected()
-                .is_some_and(|item| item.member_count.is_some_and(|n| n > 2)),
-            || view().w(px(1.)).h(px(19.)).bg(rgb(LINE))))
+        .child(when(
+            move || {
+                window().width.0 > 1140.
+                    && data
+                        .get()
+                        .selected()
+                        .is_some_and(|item| item.member_count.is_some_and(|n| n > 2))
+            },
+            || view().w(px(1.)).h(px(19.)).bg(rgb(LINE)),
+        ))
         .child(icon_button(
             "查找聊天记录",
             Icon::Search,
@@ -158,12 +178,14 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
             ui,
             Intent::OpenTool(Tool::Video),
         ))
-        .child(icon_button(
-            "会话详情",
-            Icon::More,
-            ui,
-            Intent::OpenTool(Tool::Details),
-        ))
+        .child(
+            view().mr(px(-6.)).child(icon_button(
+                "会话详情",
+                Icon::More,
+                ui,
+                Intent::OpenTool(Tool::Details),
+            )),
+        )
 }
 
 pub fn announcement(ui: &Presentation) -> impl IntoElement {
@@ -193,7 +215,8 @@ pub fn announcement(ui: &Presentation) -> impl IntoElement {
                 .child(view().w(px(1.)).h(px(16.)).bg(rgb(0xecdca9)))
                 .child(
                     text(move || {
-                        data.get().selected()
+                        data.get()
+                            .selected()
                             .and_then(|item| item.announcement.clone())
                             .unwrap_or_default()
                     })

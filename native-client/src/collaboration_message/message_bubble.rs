@@ -71,8 +71,8 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                     .px(gutter)
                     .child(
                         view()
-                            .gap(|| px(if compact() { 15. } else { 20. }))
-                            .pt(|| px(if narrow() { 8. } else if compact() { 11. } else { 17. }))
+                            .gap(|| px(if compact() { 15. } else { 22. }))
+                            .pt(|| px(if narrow() { 8. } else if compact() { 11. } else { 15. }))
                             .pb(px(14.))
                             .child(when(
                                 move || {
@@ -327,6 +327,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                             .text_color(rgb(0xffffff)),
                                                                         ),
                                                                 )
+                                                                .child(when(narrow, || view().w(px(2.))))
                                                                 .child(
                                                                     view()
                                                                         .flex_1()

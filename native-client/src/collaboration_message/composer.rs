@@ -26,7 +26,15 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
     };
     view()
         .mx(gutter)
-        .mb(|| px(if narrow() { 14. } else if compact() { 16. } else { 24. }))
+        .mb(|| {
+            px(if narrow() {
+                14.
+            } else if compact() {
+                16.
+            } else {
+                24.
+            })
+        })
         .px(|| px(if narrow() { 12. } else { 16. }))
         .pt(|| px(if compact() { 12. } else { 17. }))
         .pb(|| px(if compact() { 12. } else { 13. }))
@@ -115,7 +123,10 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                     ui,
                     Intent::OpenTool(Tool::Attach),
                 ))
-                .child(when(|| !narrow(), || view().w(px(1.)).h(px(19.)).bg(rgb(0xe4e5e9))))
+                .child(when(
+                    || !narrow(),
+                    || view().mx(px(6.)).w(px(1.)).h(px(19.)).bg(rgb(0xe4e5e9)),
+                ))
                 .child(
                     button()
                         .on_press({
@@ -143,11 +154,14 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                         .bg(rgb(GOLD))
                         .child(
                             button()
-                                .accessibility_label(if data.get_untracked().scope.provenance == Provenance::Example {
-                                    "示例发送（不连接真实会话）"
-                                } else {
-                                    "发送"
-                                })
+                                .accessibility_label(
+                                    if data.get_untracked().scope.provenance == Provenance::Example
+                                    {
+                                        "示例发送（不连接真实会话）"
+                                    } else {
+                                        "发送"
+                                    },
+                                )
                                 .on_press(move || {
                                     if eligible(&submit_gate) {
                                         submit(Intent::SubmitDraft {
@@ -178,7 +192,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                                 .items_center()
                                 .justify_center()
                                 .child(glyph(Icon::Down, 15.)),
-                        )
+                        ),
                 ),
         )
 }

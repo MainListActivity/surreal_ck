@@ -73,7 +73,9 @@ fn icon_markup(icon: Icon) -> String {
         Icon::More => {
             r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#
         }
-        Icon::Pin => r##"<path d="m15 4 5 5-4 2-2 5-2 2-6-6 2-2 5-2 2-4Z" fill="#484c55"/><path d="M9 15l-5 5"/>"##,
+        Icon::Pin => {
+            r##"<path d="m15 4 5 5-4 2-2 5-2 2-6-6 2-2 5-2 2-4Z" fill="#484c55"/><path d="M9 15l-5 5"/>"##
+        }
         Icon::Mute => r#"<path d="M18 11V8a6 6 0 0 0-6-6M6 8v5l-2 3h12M10 20h4M3 3l18 18"/>"#,
         Icon::Notice => r#"<path d="m3 10 5-2 11-4v14L8 14l-5-2Zm5 4 2 6h3l-2-5"/>"#,
         Icon::Chevron => r#"<path d="m9 6 6 6-6 6"/>"#,
@@ -104,9 +106,11 @@ pub fn glyph(icon: Icon, size: f32) -> impl IntoElement {
 }
 
 pub fn glyph_tint(icon: Icon, size: f32, color: &str) -> impl IntoElement + use<> {
-    image(ImageSrc::svg_markup(&icon_markup(icon).replace("#484c55", color)))
-        .w(px(size))
-        .h(px(size))
+    image(ImageSrc::svg_markup(
+        &icon_markup(icon).replace("#484c55", color),
+    ))
+    .w(px(size))
+    .h(px(size))
 }
 
 pub fn brand(size: f32) -> impl IntoElement {
@@ -150,7 +154,14 @@ fn icon_control(
         .h(px(34.))
         .rounded(px(9.))
         .hover(|s| s.bg(rgb(SURFACE)))
-        .child(glyph(icon, if matches!(icon, Icon::Expand) { 17. } else { 20. }))
+        .child(glyph(
+            icon,
+            if matches!(icon, Icon::Expand) {
+                17.
+            } else {
+                20.
+            },
+        ))
 }
 
 pub fn badge(value: impl Fn() -> String + 'static) -> impl IntoElement {
@@ -218,6 +229,40 @@ fn avatar_with_radius(
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(INK))
                     .text_size(px(size * 0.42))
+            },
+        ))
+}
+
+pub fn preview_mark() -> impl IntoElement {
+    view()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .bg(rgb(0xffe7a2))
+        .px_2()
+        .py_1()
+        .child(when(narrow, || {
+            view()
+                .items_center()
+                .gap(px(1.))
+                .child(
+                    text("示例 · 合成数据")
+                        .text_size(px(11.))
+                        .line_height(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    text("未连接真实会话")
+                        .text_size(px(10.))
+                        .line_height(px(12.)),
+                )
+        }))
+        .child(when(
+            || !narrow(),
+            || {
+                text("设计预览 · 合成数据 · 未连接真实会话")
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
             },
         ))
 }

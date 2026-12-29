@@ -99,10 +99,21 @@ fn rail(ui: Presentation) -> impl IntoElement {
                     rgb(SURFACE)
                 })
                 .hover(|s| s.opacity(0.9))
-                .child(glyph_tint(symbol, 24., if tool.is_none() { "#202127" } else { "#60636e" }))
-                .child(text(name).text_size(px(12.))
-                    .text_color(if tool.is_none() { rgb(0x202127) } else { rgb(0x60636e) })
-                    .style_when(tool.is_none(), |s| s.font_weight(FontWeight::SEMIBOLD)))
+                .child(glyph_tint(
+                    symbol,
+                    24.,
+                    if tool.is_none() { "#202127" } else { "#60636e" },
+                ))
+                .child(
+                    text(name)
+                        .text_size(px(12.))
+                        .text_color(if tool.is_none() {
+                            rgb(0x202127)
+                        } else {
+                            rgb(0x60636e)
+                        })
+                        .style_when(tool.is_none(), |s| s.font_weight(FontWeight::SEMIBOLD)),
+                )
                 .child(when(
                     move || tool.is_none() && data.get().unread_total().is_some_and(|n| n > 0),
                     move || {
@@ -129,29 +140,43 @@ fn rail(ui: Presentation) -> impl IntoElement {
             &ui,
             Intent::OpenTool(Tool::Settings),
         ))
-        .child(when(|| !narrow(), move || {
-            let profile = profile.clone();
-            button()
-                .accessibility_label("个人资料")
-                .on_press(move || profile(Intent::OpenTool(Tool::Profile)))
-                .child(view()
-                    .child(avatar_circle(
-                        move || {
-                            let account = data.get().account;
-                            (account.name, account.picture)
-                        },
-                        resolver,
-                        42.,
-                    ))
-                    // Display the design's dot only in the explicitly marked
-                    // sample. A live green presence requires a real source.
-                    .child(when(
-                        move || data.get().scope.provenance == Provenance::Example,
-                        || view().absolute().right(px(-1.)).bottom(px(0.))
-                            .w(px(13.)).h(px(13.)).rounded_full()
-                            .border_2().border_color(rgb(SURFACE)).bg(rgb(0x33be82))
-                    )))
-        }))
+        .child(when(
+            || !narrow(),
+            move || {
+                let profile = profile.clone();
+                button()
+                    .accessibility_label("个人资料")
+                    .on_press(move || profile(Intent::OpenTool(Tool::Profile)))
+                    .child(
+                        view()
+                            .child(avatar_circle(
+                                move || {
+                                    let account = data.get().account;
+                                    (account.name, account.picture)
+                                },
+                                resolver,
+                                42.,
+                            ))
+                            // Display the design's dot only in the explicitly marked
+                            // sample. A live green presence requires a real source.
+                            .child(when(
+                                move || data.get().scope.provenance == Provenance::Example,
+                                || {
+                                    view()
+                                        .absolute()
+                                        .right(px(-1.))
+                                        .bottom(px(0.))
+                                        .w(px(13.))
+                                        .h(px(13.))
+                                        .rounded_full()
+                                        .border_2()
+                                        .border_color(rgb(SURFACE))
+                                        .bg(rgb(0x33be82))
+                                },
+                            )),
+                    )
+            },
+        ))
 }
 
 fn thread(ui: Presentation) -> impl IntoElement {
@@ -220,23 +245,6 @@ fn screen_inner(ui: Presentation) -> impl IntoElement {
         .flex_1()
         .bg(rgb(0xffffff))
         .text_color(rgb(INK))
-        .child(when(
-            move || data.get().scope.provenance == Provenance::Example,
-            || {
-                view()
-                    .w_full()
-                    .items_center()
-                    .justify_center()
-                    .px_2()
-                    .py_1()
-                    .bg(rgb(0xffe7a2))
-                    .child(
-                        text("设计预览 · 合成数据 · 不连接真实会话")
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-            },
-        ))
         .child(
             view()
                 .flex_1()

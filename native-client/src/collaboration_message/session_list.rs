@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 
 use super::{
     Presentation, empty_state,
-    model::{Filter, Intent, ReadPhase, ReadTarget, Tool},
+    model::{Filter, Intent, Provenance, ReadPhase, ReadTarget, Tool},
     parts::*,
 };
 
@@ -25,12 +25,18 @@ fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl 
                 rgb(0xffffff)
             }
         })
-        .child(text(title)
-            .text_size(px(13.))
-            .text_color(rgb(0x686c75))
-            .style_when(move || data.get().filter == value, |s| {
-                s.text_color(rgb(0x2e291f)).font_weight(FontWeight::SEMIBOLD)
-            }))
+        .child(
+            text(title)
+                .text_size(px(13.))
+                .text_color(rgb(0x686c75))
+                .style_when(
+                    move || data.get().filter == value,
+                    |s| {
+                        s.text_color(rgb(0x2e291f))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    },
+                ),
+        )
 }
 
 pub fn list(ui: Presentation) -> impl IntoElement {
@@ -49,22 +55,28 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 .items_center()
                 .justify_between()
                 .h(|| px(if compact() { 65. } else { 78. }))
-                .px_5()
+                .px(px(22.))
                 .child(
                     text("消息")
                         .text_size(px(24.))
                         .font_weight(FontWeight::BOLD),
                 )
-                .child(button()
-                    .on_press(move || new_dispatch(Intent::OpenTool(Tool::NewConversation)))
-                    .accessibility_label("新建会话")
-                    .w(px(30.))
-                    .h(px(30.))
-                    .rounded(px(9.))
-                    .bg(rgb(0xf3f4f6))
-                    .items_center()
-                    .justify_center()
-                    .child(glyph(Icon::Plus,21.))),
+                .child(when(
+                    move || narrow() && data.get().scope.provenance == Provenance::Example,
+                    preview_mark,
+                ))
+                .child(
+                    button()
+                        .on_press(move || new_dispatch(Intent::OpenTool(Tool::NewConversation)))
+                        .accessibility_label("新建会话")
+                        .w(px(30.))
+                        .h(px(30.))
+                        .rounded(px(9.))
+                        .bg(rgb(0xf3f4f6))
+                        .items_center()
+                        .justify_center()
+                        .child(glyph(Icon::Plus, 21.)),
+                ),
         )
         .child(
             view()
@@ -154,6 +166,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     .gap_3()
                     .px_3()
                     .py(|| px(if compact() { 11. } else { 14. }))
+                    .h(|| px(if compact() { 69. } else { 75. }))
                     .mb(px(3.))
                     .rounded(px(13.))
                     .bg(move || {
