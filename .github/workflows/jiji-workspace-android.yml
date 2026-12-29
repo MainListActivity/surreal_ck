@@ -1,4 +1,4 @@
-name: Jiji workspace Android candidate
+name: Jiji workspace Android candidate v0.1.4
 on:
   push:
     branches: [feat/jiji-real-1227]
