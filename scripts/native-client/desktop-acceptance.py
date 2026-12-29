@@ -458,6 +458,17 @@ def authenticate(pw, profile, account):
         require(trusted(), "issuer")
         field.press_sequentially(account[kind])
     require(trusted(), "submit issuer")
+    if os.getenv("NEGATIVE_ONLY")=="yes":
+        def note(response):
+            if urlsplit(response.url).hostname=="auth.maplayer.top" and response.request.method=="POST":
+                print("IdP form response status",response.status,flush=True)
+        page.on("response",note)
+        def reject(msg):
+            for label in ("邮箱未验证","请验证邮箱","邮箱尚未验证","email not verified","verify your email","请先验证邮箱"):
+                if label in msg.lower():
+                    print("Explicit unverified-email rejection",label,flush=True)
+        page.expose_function("checkRejection",reject)
+        page.evaluate("""() => new MutationObserver(() => window.checkRejection(document.body.innerText)).observe(document.body,{childList:true,subtree:true})""")
     stage = "loopback"
     with page.expect_request(lambda r: r.url.split("?")[0] == "http://127.0.0.1:43123/auth/callback",
                              timeout=90000) as returned:
@@ -573,6 +584,16 @@ def scenario(exe, account, profile):
                 authenticate(pw, profile, account)
         stage = "workspace"
         print("Checking native session after browser login", flush=True)
+        if os.getenv("NEGATIVE_ONLY")=="yes":
+            require(account["email"]=="qa-jiji-real-1228n-b@qa.maplayer.top","wrong fixture")
+            screen=wait("退出登录",80)
+            time.sleep(6)
+            screen=Screen()
+            screen.save("02-unverified")
+            require(screen.find("进入此工作区") or screen.find("连接团队会话"),"workspace not ready")
+            require(not any(screen.find(x) for x in ["待接受邀请","接受邀请并进入","1228n-a"]),"unexpected invitation")
+            print("No invitation control visible",flush=True)
+            return
         if os.getenv("INVITE_ONLY")=="yes":
             require(account["email"]=="qa-jiji-real-1228i-b@qa.maplayer.top","wrong fixture")
             target="吉吉客户端合成测试a"
@@ -814,7 +835,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as temp:
             exe = install(args.source, Path(temp), args.sha256)
             scenario(exe, {"email": account["email"], "password": account["pass"]}, profile)
-        stage = "signed-in-only" if os.environ.get("LOGIN_PROBE") == "1" else ("invitation-accepted" if os.getenv("INVITE_ONLY")=="yes" else "verified-"+next((k for k in ["COMPAT_PAIR","MEETING_PAIR","FILE_PAIR"] if os.getenv(k)=="yes"),"reconnect"))
+        stage = "negative-ui" if os.getenv("NEGATIVE_ONLY")=="yes" else "signed-in-only" if os.environ.get("LOGIN_PROBE") == "1" else ("invitation-accepted" if os.getenv("INVITE_ONLY")=="yes" else "verified-"+next((k for k in ["COMPAT_PAIR","MEETING_PAIR","FILE_PAIR"] if os.getenv(k)=="yes"),"reconnect"))
     except Exception as exc:
         import traceback
         print("Stopped at", stage, type(exc).__name__, [f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename == __file__], file=sys.stderr)
