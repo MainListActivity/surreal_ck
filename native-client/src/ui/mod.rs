@@ -106,6 +106,23 @@ pub fn brand_mark(size: f32) -> impl IntoElement {
     crate::motion::cat(size)
 }
 
+/// 窄屏优先给会话操作、编辑器、文件确认和底栏留空间。内容较长时由外层滚动。
+pub(crate) fn message_list_height(narrow: bool, available: f32) -> f32 {
+    if narrow {
+        (available - 720.).clamp(72., 245.)
+    } else {
+        245.
+    }
+}
+
+#[test]
+fn compact_chat_keeps_space_for_actions() {
+    assert_eq!(message_list_height(true, 826.), 106.);
+    assert_eq!(message_list_height(true, 510.), 72.);
+    assert_eq!(message_list_height(true, 1100.), 245.);
+    assert_eq!(message_list_height(false, 720.), 245.);
+}
+
 /// Direct and workspace chats share one editor. Both keyboard and button
 /// submissions use the same live-session checks.
 pub fn composer(
@@ -137,7 +154,7 @@ pub fn composer(
             view()
                 .flex_row()
                 .h(move || {
-                    let h = window().height.0;
+                    let h = (window().height.0 - keyboard_height().0).max(132.);
                     let small = (h * 0.065).clamp(46., 78.);
                     px(small + (h * 0.35 - small) * amount.get())
                 })

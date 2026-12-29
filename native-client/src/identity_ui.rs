@@ -2491,8 +2491,9 @@ mod enterprise_chat {
         let invite = commands.clone();
         let accept = commands.clone();
         let reject = commands.clone();
+        let typing = || crate::shell::narrow() && keyboard_height().0 > 0.;
         ui::card()
-            .child(ui::page_title("团队会话"))
+            .child(when(move || !typing(), || ui::page_title("团队会话")))
             .child(ui::note(move || {
                 if !state.get().directory.can_chat {
                     "当前工作区暂不可用。".to_owned()
@@ -2503,6 +2504,8 @@ mod enterprise_chat {
             .child(
                 view()
                     .flex_row()
+                    .flex_wrap()
+                    .style_when(typing, |style| style.hidden())
                     .gap_2()
                     .child(ui::action(
                         "连接团队会话",
@@ -2866,7 +2869,13 @@ mod enterprise_chat {
                             )
                             .estimated_item_size(px(67.0))
                             .follow_end(px(80.0))
-                            .h(px(245.0)),
+                            .h(|| {
+                                let safe = safe_area();
+                                let available = window().height.0
+                                    - safe.top.0
+                                    - safe.bottom.0.max(keyboard_height().0);
+                                px(ui::message_list_height(crate::shell::narrow(), available))
+                            }),
                         )
                         .child(ui::composer(
                             move || state.get().chat.draft,
