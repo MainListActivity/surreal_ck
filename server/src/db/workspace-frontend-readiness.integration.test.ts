@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
 import { RecordId, Surreal } from "surrealdb";
 import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
 import { ensureSystemSchema } from "./system-schema";
@@ -147,7 +148,7 @@ localTest("an actual reserve template build is verified only after its registrat
       return { query: (sql, params) => session.query(sql, params).collect() };
     }, namespace, controller.signal);
     await Promise.race([registered.promise, building.then(() => { throw new Error("reserve completed before registration was observed"); })]);
-    const pending = await checkWorkspaceFrontendReadiness(source,119,excluded);
+    const pending = await checkWorkspaceFrontendReadiness(source,WORKSPACE_TEMPLATE_VERSION,excluded);
     expect(pending.pass).toBe(false);
     expect(pending.databases).toHaveLength(1);
     expect(pending.databases[0]).toMatchObject({ kind: "reserve", normalProvisioning: true, issues: ["pending-registration", "version-unconfirmed"] });
@@ -158,7 +159,7 @@ localTest("an actual reserve template build is verified only after its registrat
     expect(pendingReserve[0]!.ready).toBe(false);
     let waits = 0, releasedAt = 0;
     const completed = building.then(value => ({ value, finished: performance.now() }));
-    const final = await waitForWorkspaceFrontendReadiness(source,119,excluded, {
+    const final = await waitForWorkspaceFrontendReadiness(source,WORKSPACE_TEMPLATE_VERSION,excluded, {
       maxWaitMs: 120_000, pollMs: 10_000,
       sleep: async ms => {
         waits++;
@@ -171,7 +172,7 @@ localTest("an actual reserve template build is verified only after its registrat
     expect(typeof built.value).toBe("string");
     expect(final.pass).toBe(true);
     expect(final.stable).toBe(true);
-    expect(publicFrontendReadiness(final).counts).toMatchObject({ reserves: 1, checked: 1, blocked: 0, minimumObserved: 119 });
+    expect(publicFrontendReadiness(final).counts).toMatchObject({ reserves: 1, checked: 1, blocked: 0, minimumObserved: WORKSPACE_TEMPLATE_VERSION });
     const [, readyReserve] = await source.readInventory() as [unknown[], { id: RecordId; ready: boolean }[]];
     expect(readyReserve).toHaveLength(1);
     expect(readyReserve[0]!.id.id).not.toBe("builder");
