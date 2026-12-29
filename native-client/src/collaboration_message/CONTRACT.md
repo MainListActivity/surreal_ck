@@ -12,3 +12,5 @@
 开发预览：在有固定Rust/NSH依赖与真实Linux图形环境的机器使用 cargo run --locked --manifest-path native-client/Cargo.toml --features desktop --example collaboration_message_preview -- --size 1440x900 （另有 1024x768 / 360x800，--list 显示移动会话列表）。该入口仅 debug_assertions+Linux+desktop 启用。正式 release/package 仍选择原 bin/lib；未接入任何正式 mod。示例素材直接引用当前唯一设计目录的合成 WebP，不复制旧设计图。
 
 本轮工具菜单尚为 UI 占位，OpenTool 只可在独立示例处理，不是可直接接真实通话/AI/文件服务的通用动作；后续各工具独立接线时，对会话工具增加明确稳定会话ID、能力/授权检查和必要用户确认，宿主拒绝旧会话实例。读取重试已区分目标，不仿造发送重试。
+
+设计示例账号头像旁的绿色小点仅由 Example 来源的独立预览绘制，**不代表真实在线**；Live 不绘制此标记，直到存在经核实的在线状态。示例页面常驻合成标识、发送按钮无障碍名称说明是本地演示，示例发送结果明确“未实际发送”，不把视觉控件当作真实确认。

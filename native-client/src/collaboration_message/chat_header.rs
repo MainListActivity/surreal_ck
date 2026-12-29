@@ -14,7 +14,7 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
-        .gap_2()
+        .gap(|| px(if narrow() { 0. } else if compact() { 5. } else { 12. }))
         .px(gutter)
         .h(|| {
             px(if narrow() {
@@ -45,7 +45,7 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                             .map(|item| item.title.clone())
                             .unwrap_or_else(|| "消息".into())
                     })
-                    .text_size(|| px(if narrow() { 17. } else { 19. }))
+                    .text_size(|| px(if narrow() { 16. } else { 19. }))
                     .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(when(
@@ -101,21 +101,24 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                                 .unwrap_or_default()
                         },
                         |person: &super::model::Person| person.id.clone(),
-                        move |person, _| {
-                            avatar(
-                                move || {
-                                    let item = person.get();
-                                    (item.name, item.picture)
-                                },
-                                resolve,
-                                32.,
-                            )
+                        move |person, index| {
+                            view()
+                                .style_when(move || index.get() > 0, |s| s.ml(px(-7.)))
+                                .child(avatar_circle(
+                                    move || {
+                                        let item = person.get();
+                                        (item.name, item.picture)
+                                    },
+                                    resolve,
+                                    32.,
+                                ))
                         },
                     ))
                     .child(
                         view()
                             .w(px(32.))
                             .h(px(32.))
+                            .ml(px(-7.))
                             .rounded_full()
                             .bg(rgb(SURFACE))
                             .items_center()
@@ -134,6 +137,9 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                     )
             },
         ))
+        .child(when(move || window().width.0 > 1140. && data.get().selected()
+                .is_some_and(|item| item.member_count.is_some_and(|n| n > 2)),
+            || view().w(px(1.)).h(px(19.)).bg(rgb(LINE))))
         .child(icon_button(
             "查找聊天记录",
             Icon::Search,
@@ -175,31 +181,27 @@ pub fn announcement(ui: &Presentation) -> impl IntoElement {
                 .on_press(move || dispatch(Intent::OpenTool(Tool::Announcement)))
                 .flex_row()
                 .items_center()
-                .gap_2()
+                .gap(px(9.))
                 .mx(gutter)
-                .mt(px(11.))
-                .px_3()
-                .py_2()
+                .mt(|| px(if compact() { 10. } else { 16. }))
+                .h(|| px(if compact() { 38. } else { 42. }))
+                .px(px(15.))
                 .rounded(px(10.))
                 .bg(rgb(0xfff9e7))
-                .child(glyph(Icon::Notice, 17.))
+                .child(glyph_tint(Icon::Notice, 17., "#ad7700"))
                 .child(text("群公告").text_size(px(13.)).text_color(rgb(0x73520a)))
+                .child(view().w(px(1.)).h(px(16.)).bg(rgb(0xecdca9)))
                 .child(
                     text(move || {
-                        let full = data
-                            .get()
-                            .selected()
+                        data.get().selected()
                             .and_then(|item| item.announcement.clone())
-                            .unwrap_or_default();
-                        let max = if narrow() { 15 } else { 80 };
-                        let mut short: String = full.chars().take(max).collect();
-                        if full.chars().count() > max {
-                            short.push('…');
-                        }
-                        short
+                            .unwrap_or_default()
                     })
                     .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
                     .text_size(px(13.))
+                    .line_height(px(16.))
                     .text_color(rgb(0x665327)),
                 )
                 .child(glyph(Icon::Chevron, 14.))

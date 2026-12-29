@@ -26,9 +26,11 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
     };
     view()
         .mx(gutter)
-        .mb(|| px(if narrow() { 14. } else { 24. }))
-        .p_3()
-        .gap_2()
+        .mb(|| px(if narrow() { 14. } else if compact() { 16. } else { 24. }))
+        .px(|| px(if narrow() { 12. } else { 16. }))
+        .pt(|| px(if compact() { 12. } else { 17. }))
+        .pb(|| px(if compact() { 12. } else { 13. }))
+        .gap(px(0.))
         .rounded(px(18.))
         .border_1()
         .border_color(rgb(0xdedfe4))
@@ -40,11 +42,9 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                 .h(move || {
                     let state = data.get();
                     px(if state.expanded_composer {
-                        (window().height.0 * 0.25).max(62.)
-                    } else if compact() {
-                        48.
+                        (window().height.0 * 0.35).max(62.)
                     } else {
-                        62.
+                        (window().height.0 * 0.065).clamp(46., 78.)
                     })
                 })
                 .child(
@@ -75,7 +75,8 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                             }
                         })
                         .flex_1()
-                        .text_size(px(14.)),
+                        .pl(px(3.))
+                        .text_size(px(15.)),
                 )
                 .child(icon_button(
                     "切换输入框大小",
@@ -88,31 +89,33 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
             view()
                 .flex_row()
                 .items_center()
-                .gap(|| px(if narrow() { 0. } else { 6. }))
-                .child(icon_button(
+                .gap(|| px(if compact() { 0. } else { 6. }))
+                .ml(px(-5.))
+                .child(tool_button(
                     "表情",
                     Icon::Smile,
                     ui,
                     Intent::OpenTool(Tool::Emoji),
                 ))
-                .child(icon_button(
+                .child(tool_button(
                     "提及成员",
                     Icon::Mention,
                     ui,
                     Intent::OpenTool(Tool::Mention),
                 ))
-                .child(icon_button(
+                .child(tool_button(
                     "发送图片",
                     Icon::Picture,
                     ui,
                     Intent::OpenTool(Tool::Picture),
                 ))
-                .child(icon_button(
+                .child(tool_button(
                     "添加附件",
                     Icon::Attach,
                     ui,
                     Intent::OpenTool(Tool::Attach),
                 ))
+                .child(when(|| !narrow(), || view().w(px(1.)).h(px(19.)).bg(rgb(0xe4e5e9))))
                 .child(
                     button()
                         .on_press({
@@ -123,11 +126,12 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                         .items_center()
                         .gap_1()
                         .rounded_full()
-                        .px_2()
-                        .py_1()
+                        .pl(|| px(if narrow() { 4. } else { 8. }))
+                        .pr(|| px(if narrow() { 4. } else { 11. }))
+                        .py(|| px(if narrow() { 4. } else { 5. }))
                         .bg(rgb(0xfff8de))
-                        .child(brand(20.))
-                        .child(text("问问吉吉").text_size(px(12.))),
+                        .child(brand(21.))
+                        .child(text("问问吉吉").text_size(|| px(if narrow() { 11. } else { 13. }))),
                 )
                 .child(view().flex_1())
                 .child(
@@ -139,6 +143,11 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                         .bg(rgb(GOLD))
                         .child(
                             button()
+                                .accessibility_label(if data.get_untracked().scope.provenance == Provenance::Example {
+                                    "示例发送（不连接真实会话）"
+                                } else {
+                                    "发送"
+                                })
                                 .on_press(move || {
                                     if eligible(&submit_gate) {
                                         submit(Intent::SubmitDraft {
@@ -149,26 +158,27 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                                 .disabled(move || !eligible(&disabled_gate))
                                 .flex_row()
                                 .items_center()
+                                .justify_center()
                                 .gap_1()
-                                .px_2()
+                                .w(|| px(if narrow() { 43. } else { 78. }))
+                                .h(px(37.))
                                 .child(when(|| !narrow(), || glyph(Icon::Send, 16.)))
-                                .child(
-                                    text(move || {
-                                        if data.get().scope.provenance == Provenance::Example {
-                                            "示例发送"
-                                        } else {
-                                            "发送"
-                                        }
-                                    })
-                                    .text_size(px(13.)),
-                                ),
+                                .child(text("发送").text_size(px(14.))),
                         )
-                        .child(icon_button(
-                            "发送方式",
-                            Icon::Down,
-                            ui,
-                            Intent::OpenTool(Tool::SendMode),
-                        )),
+                        .child(view().w(px(1.)).h(px(15.)).bg(rgba(0x20212735).to_hsla()))
+                        .child(
+                            button()
+                                .accessibility_label("发送方式")
+                                .on_press({
+                                    let dispatch = ui.intent_dispatch();
+                                    move || dispatch(Intent::OpenTool(Tool::SendMode))
+                                })
+                                .w(px(34.))
+                                .h(px(37.))
+                                .items_center()
+                                .justify_center()
+                                .child(glyph(Icon::Down, 15.)),
+                        )
                 ),
         )
 }

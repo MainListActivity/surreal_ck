@@ -71,8 +71,8 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                     .px(gutter)
                     .child(
                         view()
-                            .gap(|| px(if compact() { 16. } else { 22. }))
-                            .pt(px(10.))
+                            .gap(|| px(if compact() { 15. } else { 20. }))
+                            .pt(|| px(if narrow() { 8. } else if compact() { 11. } else { 17. }))
                             .pb(px(14.))
                             .child(when(
                                 move || {
@@ -146,7 +146,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                         .bg(rgb(SURFACE))
                                         .child(glyph(Icon::Download, 17.));
                                     view()
-                                        .gap_2()
+                                        .gap(|| px(if compact() { 11. } else { 17. }))
                                         .child(when(
                                             move || entry.get().2,
                                             move || {
@@ -154,6 +154,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                     .items_center()
                                                     .child(
                                                         text(move || entry.get().1.day_label)
+                                                            .line_height(px(18.))
                                                             .text_size(px(12.))
                                                             .text_color(rgb(MUTED)),
                                                     )
@@ -180,7 +181,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                 ))
                                                 .child(
                                                     view()
-                                                        .gap_2()
+                                                        .gap(|| px(if compact() { 6. } else { 8. }))
                                                         .items_start()
                                                         .max_w(|| {
                                                             px(if narrow() {
@@ -196,12 +197,15 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                             move || {
                                                                 view()
                                                                     .flex_row()
+                                                                    .items_center()
+                                                                    .h(px(18.))
                                                                     .gap_2()
                                                                     .child(
                                                                         text(move || {
                                                                             entry.get().1.sender.name
                                                                         })
                                                                         .text_size(px(13.))
+                                                                        .line_height(px(18.))
                                                                         .text_color(rgb(0x656975)),
                                                                     )
                                                                     .child(
@@ -209,6 +213,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                             entry.get().1.time_label
                                                                         })
                                                                         .text_size(px(12.))
+                                                                        .line_height(px(18.))
                                                                         .text_color(rgb(MUTED)),
                                                                     )
                                                             },
@@ -218,8 +223,12 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                             move || {
                                                                 view()
                                                                     .px_4()
-                                                                    .py(px(11.))
+                                                                    .py(|| px(if compact() { 8. } else { 11. }))
                                                                     .rounded(px(14.))
+                                                                    .style_when(
+                                                                        move || narrow() && !mine() && entry.get().1.body.chars().count() > 18,
+                                                                        |s| s.w(|| px((window().width.0 - 80.).max(100.))),
+                                                                    )
                                                                     .style_when(mine, |s| {
                                                                         s.rounded_tr(px(4.))
                                                                     })
@@ -244,6 +253,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                                 15.
                                                                             })
                                                                         })
+                                                                        .line_height(|| px(if narrow() { 22.4 } else { 24. }))
                                                                         .text_color(rgb(INK)),
                                                                     )
                                                             },
@@ -284,9 +294,10 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                 )
                                                                 .flex_row()
                                                                 .items_center()
-                                                                .gap_3()
-                                                                .px_3()
-                                                                .py_3()
+                                                                .gap(|| px(if narrow() { 5. } else { 14. }))
+                                                                .pl(|| px(if narrow() { 9. } else { 15. }))
+                                                                .pr(|| px(if narrow() { 9. } else { 12. }))
+                                                                .py(|| px(if compact() { 9. } else { 13. }))
                                                                 .w(|| px(if narrow() {
                                                                     (window().width.0 - 80.).max(100.)
                                                                 } else {
@@ -294,7 +305,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                 }))
                                                                 .rounded(px(13.))
                                                                 .border_1()
-                                                                .border_color(rgb(LINE))
+                                                                .border_color(rgb(0xe5e6ea))
                                                                 .child(
                                                                     view()
                                                                         .w(px(37.))
@@ -303,7 +314,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                         .justify_center()
                                                                         .rounded(px(8.))
                                                                         .bg(rgb(0xff6260))
-                                                                        .child(glyph(Icon::Paper, 21.))
+                                                                        .child(glyph_tint(Icon::Paper, 21., "#ffffff"))
                                                                         .child(
                                                                             text(move || {
                                                                                 match clip().map(|file| file.kind) {
@@ -323,22 +334,17 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                         .gap_1()
                                                                         .child(
                                                                             text(move || {
-                                                                                clip().map(|file| {
-                                                                                    let limit = if narrow() { 17 } else { 30 };
-                                                                                    let mut name: String = file.name.chars().take(limit).collect();
-                                                                                    if file.name.chars().count() > limit {
-                                                                                        name.push('…');
-                                                                                    }
-                                                                                    name
-                                                                                }).unwrap_or_default()
+                                                                                clip().map(|file| file.name).unwrap_or_default()
                                                                             })
-                                                                            .text_size(px(13.)),
+                                                                            .truncate()
+                                                                            .text_size(px(14.))
+                                                                            .line_height(px(21.)),
                                                                         )
                                                                         .child(
                                                                             text(move || {
                                                                                 clip().map(|file| file.size_label).unwrap_or_default()
                                                                             })
-                                                                            .text_size(px(11.))
+                                                                            .text_size(px(12.))
                                                                             .text_color(rgb(MUTED)),
                                                                         ),
                                                                 )
@@ -351,16 +357,17 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                             },
                                                             move || {
                                                                 view()
-                                                                    .px_2()
-                                                                    .py_1()
+                                                                    .px(px(10.))
+                                                                    .py(px(3.))
                                                                     .rounded_full()
                                                                     .border_1()
-                                                                    .border_color(rgb(LINE))
+                                                                    .border_color(rgb(0xe6e7eb))
                                                                     .child(
                                                                         text(move || {
                                                                             format!("👍 {}", entry.get().1.reactions.unwrap_or_default())
                                                                         })
-                                                                        .text_size(px(12.)),
+                                                                        .text_size(px(12.))
+                                                                        .line_height(px(17.)),
                                                                     )
                                                             },
                                                         ))

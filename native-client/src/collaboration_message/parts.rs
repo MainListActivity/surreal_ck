@@ -73,7 +73,7 @@ fn icon_markup(icon: Icon) -> String {
         Icon::More => {
             r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#
         }
-        Icon::Pin => r#"<path d="m15 4 5 5-4 2-2 5-2 2-6-6 2-2 5-2 2-4ZM9 15l-5 5"/>"#,
+        Icon::Pin => r#"<path d="m15 4 5 5-4 2-2 5-2 2-6-6 2-2 5-2 2-4Z" fill="#484c55"/><path d="M9 15l-5 5"/>"#,
         Icon::Mute => r#"<path d="M18 11V8a6 6 0 0 0-6-6M6 8v5l-2 3h12M10 20h4M3 3l18 18"/>"#,
         Icon::Notice => r#"<path d="m3 10 5-2 11-4v14L8 14l-5-2Zm5 4 2 6h3l-2-5"/>"#,
         Icon::Chevron => r#"<path d="m9 6 6 6-6 6"/>"#,
@@ -100,7 +100,11 @@ fn icon_markup(icon: Icon) -> String {
 }
 
 pub fn glyph(icon: Icon, size: f32) -> impl IntoElement {
-    image(ImageSrc::svg_markup(&icon_markup(icon)))
+    glyph_tint(icon, size, "#484c55")
+}
+
+pub fn glyph_tint(icon: Icon, size: f32, color: &str) -> impl IntoElement + use<> {
+    image(ImageSrc::svg_markup(&icon_markup(icon).replace("#484c55", color)))
         .w(px(size))
         .h(px(size))
 }
@@ -117,17 +121,36 @@ pub fn icon_button(
     ui: &Presentation,
     intent: Intent,
 ) -> impl IntoElement {
+    icon_control(label, icon, ui, intent, 34.)
+}
+
+pub fn tool_button(
+    label: &'static str,
+    icon: Icon,
+    ui: &Presentation,
+    intent: Intent,
+) -> impl IntoElement {
+    icon_control(label, icon, ui, intent, 29.)
+}
+
+fn icon_control(
+    label: &'static str,
+    icon: Icon,
+    ui: &Presentation,
+    intent: Intent,
+    mobile_width: f32,
+) -> impl IntoElement {
     let send = ui.intent_dispatch();
     button()
         .accessibility_label(label)
         .on_press(move || send(intent.clone()))
         .items_center()
         .justify_center()
-        .w(|| px(if narrow() { 29. } else { 34. }))
+        .w(move || px(if narrow() { mobile_width } else { 34. }))
         .h(px(34.))
         .rounded(px(9.))
         .hover(|s| s.bg(rgb(SURFACE)))
-        .child(glyph(icon, 20.))
+        .child(glyph(icon, if matches!(icon, Icon::Expand) { 17. } else { 20. }))
 }
 
 pub fn badge(value: impl Fn() -> String + 'static) -> impl IntoElement {
@@ -154,11 +177,28 @@ pub fn avatar(
     resolve: AssetResolver,
     size: f32,
 ) -> impl IntoElement {
+    avatar_with_radius(value, resolve, size, size * 0.32)
+}
+
+pub fn avatar_circle(
+    value: impl Fn() -> (String, Option<String>) + Copy + 'static,
+    resolve: AssetResolver,
+    size: f32,
+) -> impl IntoElement {
+    avatar_with_radius(value, resolve, size, size * 0.5)
+}
+
+fn avatar_with_radius(
+    value: impl Fn() -> (String, Option<String>) + Copy + 'static,
+    resolve: AssetResolver,
+    size: f32,
+    radius: f32,
+) -> impl IntoElement {
     let source = move || value().1.and_then(|key| resolve(&key));
     view()
         .w(px(size))
         .h(px(size))
-        .rounded(px(size * 0.32))
+        .rounded(px(radius))
         .bg(rgb(TINT))
         .items_center()
         .justify_center()
@@ -168,7 +208,7 @@ pub fn avatar(
                 image(move || source().unwrap_or_default())
                     .w(px(size))
                     .h(px(size))
-                    .rounded(px(size * 0.32))
+                    .rounded(px(radius))
             },
         ))
         .child(when(

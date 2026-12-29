@@ -15,7 +15,9 @@ fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl 
         .rounded(px(9.))
         .min_w(px(53.))
         .px_3()
-        .py_1()
+        .h(px(30.))
+        .items_center()
+        .justify_center()
         .bg(move || {
             if data.get().filter == value {
                 rgb(0xffefaa)
@@ -23,7 +25,12 @@ fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl 
                 rgb(0xffffff)
             }
         })
-        .child(text(title).text_size(px(13.)).text_color(rgb(INK)))
+        .child(text(title)
+            .text_size(px(13.))
+            .text_color(rgb(0x686c75))
+            .style_when(move || data.get().filter == value, |s| {
+                s.text_color(rgb(0x2e291f)).font_weight(FontWeight::SEMIBOLD)
+            }))
 }
 
 pub fn list(ui: Presentation) -> impl IntoElement {
@@ -31,6 +38,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
     let resolver = ui.resolve_asset;
     let dispatch = ui.intent_dispatch();
     let row_dispatch = ui.intent_dispatch();
+    let new_dispatch = ui.intent_dispatch();
     let retry_dispatch = ui.intent_dispatch();
     view()
         .flex_1()
@@ -47,12 +55,16 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                         .text_size(px(24.))
                         .font_weight(FontWeight::BOLD),
                 )
-                .child(icon_button(
-                    "新建会话",
-                    Icon::Plus,
-                    &ui,
-                    Intent::OpenTool(Tool::NewConversation),
-                )),
+                .child(button()
+                    .on_press(move || new_dispatch(Intent::OpenTool(Tool::NewConversation)))
+                    .accessibility_label("新建会话")
+                    .w(px(30.))
+                    .h(px(30.))
+                    .rounded(px(9.))
+                    .bg(rgb(0xf3f4f6))
+                    .items_center()
+                    .justify_center()
+                    .child(glyph(Icon::Plus,21.))),
         )
         .child(
             view()
@@ -64,7 +76,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 .h(px(39.))
                 .rounded(px(11.))
                 .bg(rgb(SURFACE))
-                .child(glyph(Icon::Search, 17.))
+                .child(glyph_tint(Icon::Search, 17., "#838891"))
                 .child(
                     input()
                         .value(move || data.get().query)
@@ -73,10 +85,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                         .flex_1()
                         .text_size(px(14.)),
                 )
-                .child(when(
-                    move || !narrow(),
-                    || text("⌘K").text_size(px(11.)).text_color(rgb(MUTED)),
-                )),
+                .child(text("⌘ K").text_size(px(11.)).text_color(rgb(MUTED))),
         )
         .child(
             view()
@@ -144,7 +153,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     .items_center()
                     .gap_3()
                     .px_3()
-                    .py(|| px(if compact() { 10. } else { 14. }))
+                    .py(|| px(if compact() { 11. } else { 14. }))
                     .mb(px(3.))
                     .rounded(px(13.))
                     .bg(move || {
@@ -180,7 +189,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                                     )
                                     .child(when(
                                         move || entry.get().pinned == Some(true),
-                                        || glyph(Icon::Pin, 13.),
+                                        || glyph_tint(Icon::Pin, 13., "#a4a5a9"),
                                     ))
                                     .child(view().flex_1())
                                     .child(
@@ -197,24 +206,22 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                                     .child(
                                         text(move || {
                                             let row = entry.get();
-                                            let full = if row.draft.is_empty() {
+                                            if row.draft.is_empty() {
                                                 row.summary
                                             } else {
                                                 format!("[草稿] {}", row.draft)
-                                            };
-                                            let mut short: String = full.chars().take(18).collect();
-                                            if full.chars().count() > 18 {
-                                                short.push('…');
                                             }
-                                            short
                                         })
                                         .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
                                         .text_size(px(13.))
+                                        .line_height(px(19.))
                                         .text_color(rgb(MUTED)),
                                     )
                                     .child(when(
                                         move || entry.get().muted == Some(true),
-                                        || glyph(Icon::Mute, 14.),
+                                        || glyph_tint(Icon::Mute, 14., "#888c95"),
                                     ))
                                     .child(when(
                                         move || {

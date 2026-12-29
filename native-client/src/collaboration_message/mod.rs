@@ -66,10 +66,10 @@ fn rail(ui: Presentation) -> impl IntoElement {
         .pb(px(24.))
         .w(|| px(if compact() { 72. } else { 84. }))
         .style_when(narrow, |s| {
-            s.flex_row().w_full().justify_around().py_1().gap(px(0.))
+            s.flex_row().w_full().justify_around().p(px(6.)).gap(px(0.))
         })
         .bg(rgb(SURFACE))
-        .child(when(|| !narrow(), || view().mb_4().child(brand(46.))));
+        .child(when(|| !narrow(), || view().mb(px(19.)).child(brand(46.))));
     for (name, symbol, tool) in [
         ("消息", Icon::Chat, None),
         ("会议", Icon::Video, Some(Tool::Meetings)),
@@ -99,8 +99,10 @@ fn rail(ui: Presentation) -> impl IntoElement {
                     rgb(SURFACE)
                 })
                 .hover(|s| s.opacity(0.9))
-                .child(glyph(symbol, 24.))
-                .child(text(name).text_size(px(12.)))
+                .child(glyph_tint(symbol, 24., if tool.is_none() { "#202127" } else { "#60636e" }))
+                .child(text(name).text_size(px(12.))
+                    .text_color(if tool.is_none() { rgb(0x202127) } else { rgb(0x60636e) })
+                    .style_when(tool.is_none(), |s| s.font_weight(FontWeight::SEMIBOLD)))
                 .child(when(
                     move || tool.is_none() && data.get().unread_total().is_some_and(|n| n > 0),
                     move || {
@@ -127,19 +129,29 @@ fn rail(ui: Presentation) -> impl IntoElement {
             &ui,
             Intent::OpenTool(Tool::Settings),
         ))
-        .child(
+        .child(when(|| !narrow(), move || {
+            let profile = profile.clone();
             button()
                 .accessibility_label("个人资料")
                 .on_press(move || profile(Intent::OpenTool(Tool::Profile)))
-                .child(avatar(
-                    move || {
-                        let account = data.get().account;
-                        (account.name, account.picture)
-                    },
-                    resolver,
-                    42.,
-                )),
-        )
+                .child(view()
+                    .child(avatar_circle(
+                        move || {
+                            let account = data.get().account;
+                            (account.name, account.picture)
+                        },
+                        resolver,
+                        42.,
+                    ))
+                    // Display the design's dot only in the explicitly marked
+                    // sample. A live green presence requires a real source.
+                    .child(when(
+                        move || data.get().scope.provenance == Provenance::Example,
+                        || view().absolute().right(px(-1.)).bottom(px(0.))
+                            .w(px(13.)).h(px(13.)).rounded_full()
+                            .border_2().border_color(rgb(SURFACE)).bg(rgb(0x33be82))
+                    )))
+        }))
 }
 
 fn thread(ui: Presentation) -> impl IntoElement {
