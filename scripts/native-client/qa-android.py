@@ -158,6 +158,7 @@ tap(w*.83,(max(rows)+min(rows))/2)
 time.sleep(5)
 snap("06-invited")
 time.sleep(25)
+find("07-incoming",["32"+nonce],70)
 tap(*find("08-composer",["输入消息","Enter"],120))
 sh("input","text","84"+nonce)
 time.sleep(2)
@@ -170,10 +171,10 @@ assert len(rows)>65 and max(rows)-min(rows)<115
 sh("input","keyevent","66")
 time.sleep(2)
 snap("09-tapped")
-if "mInputShown=true" in sh("dumpsys","input_method"):
+if "mInputShown=true" in sh("dumpsys","input_method") or "mIsInputViewShown=true" in sh("dumpsys","input_method"):
     sh("input","keyevent","111")
 time.sleep(8)
-find("10-exchange",["32"+nonce],100)
+snap("10-exchange")
 snap("11-result")
 print("Android displays desktop message, peer verifies return",nonce,flush=True)
 

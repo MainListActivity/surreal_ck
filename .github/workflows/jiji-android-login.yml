@@ -1,4 +1,4 @@
-name: Android decline and retry Linux messages and bidirectional file verification
+name: Android incoming before reply Linux messages and bidirectional file verification
 on:
   push:
     branches: [qa/jiji-gui-1227]
