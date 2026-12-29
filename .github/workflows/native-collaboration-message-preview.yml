@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/native-collaboration-message-preview.yml'
       - 'native-client/src/collaboration_message/**'
+      - 'native-client/src/identity_ui/enterprise_chat/message_screen.rs'
       - 'native-client/examples/collaboration_message_preview.rs'
       - 'native-client/examples/collaboration_message_preview/**'
       - 'web/src/collaboration/**'
@@ -56,9 +57,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_message_preview
-          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_message_preview
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_message_preview
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_message_preview
           test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_message_preview"
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib message_screen::tests
       - name: Capture actual native X11 windows (DPR 1)
         id: screenshots
         shell: bash
@@ -146,19 +148,25 @@ jobs:
             if [[ "$scene" == mobile-list-* ]]; then args+=(--list); fi
             timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96'               "$RUNNER_TEMP/capture-native-message-window.sh" "$binary" "$root" "$scene" "$width" "$height" "${args[@]}"
           done
+          for spec in 'formal-desktop-1440x900 1440 900' 'formal-compact-1024x768 1024 768' 'formal-mobile-360x800 360 800'; do
+            read -r scene width height <<< "$spec"
+            timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-message-window.sh" "$binary" "$root" "$scene" "$width" "$height" --formal-fixture
+          done
           python3 - "$root/manifest.jsonl" <<'PY'
           import json, pathlib, sys
           manifest = pathlib.Path(sys.argv[1])
           rows = [json.loads(line) for line in manifest.read_text().splitlines()]
-          assert len(rows) == 4
+          assert len(rows) == 7
           assert {(row["scene"], row["width"], row["height"]) for row in rows} == {
               ("desktop-1440x900", 1440, 922), ("compact-1024x768", 1024, 790),
               ("mobile-360x800", 360, 822), ("mobile-list-360x800", 360, 822),
+              ("formal-desktop-1440x900", 1440, 922), ("formal-compact-1024x768", 1024, 790),
+              ("formal-mobile-360x800", 360, 822),
           }
           for row in rows:
               assert row["contentRect"] == {"x": 0, "y": 22, "width": row["width"], "height": row["height"] - 22}
               assert row["syntheticMarkerHeight"] == 22 and row["markerColorVerified"]
-          print("Verified four original native-window PNGs with independent 22px sample bar and full content geometry.")
+          print("Verified seven original native-window PNGs with independent 22px sample bar and full content geometry.")
           PY
       - name: Preserve only original synthetic images and manifest
         if: always() && steps.screenshots.outcome != 'skipped'

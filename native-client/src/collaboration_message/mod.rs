@@ -221,6 +221,7 @@ fn thread(ui: Presentation) -> impl IntoElement {
         .child(when(
             move || data.get().selected_id.is_none(),
             move || {
+                let ui = ui.clone();
                 view()
                     .flex_1()
                     .child(chat_header::header(&ui))
@@ -229,6 +230,15 @@ fn thread(ui: Presentation) -> impl IntoElement {
                         || false,
                         model::ReadTarget::Conversations,
                         ui.clone(),
+                    ))
+                    .child(when(
+                        move || data.get().scope.provenance == Provenance::Live,
+                        move || {
+                            let send = ui.intent_dispatch();
+                            button().on_press(move || send(Intent::OpenTool(Tool::NewConversation)))
+                                .self_center().mb(px(24.)).px_4().py_3().rounded(px(10.))
+                                .bg(rgb(GOLD)).child(text("连接团队会话"))
+                        },
                     ))
             },
         ))
@@ -293,7 +303,8 @@ fn screen_inner(ui: Presentation) -> impl IntoElement {
                 )),
         )
         .child(when(
-            move || narrow() && !data.get().mobile_thread,
+            move || narrow() && !data.get().mobile_thread
+                && (data.get().scope.provenance == Provenance::Example || keyboard_height().0 == 0.),
             move || rail(mobile_rail.clone()),
         ))
         .child(when(

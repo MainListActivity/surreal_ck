@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 
 use super::{
     Presentation, empty_state,
-    model::{Filter, Intent, ReadPhase, ReadTarget, Tool},
+    model::{Filter, Intent, Provenance, ReadPhase, ReadTarget, Tool},
     parts::*,
 };
 
@@ -12,6 +12,8 @@ fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl 
     let dispatch = ui.intent_dispatch();
     button()
         .on_press(move || dispatch(Intent::SelectFilter(value)))
+        .disabled(move || data.get().scope.provenance == Provenance::Live && value != Filter::All)
+        .disabled_style(|s| s.opacity(0.55))
         .rounded(px(9.))
         .min_w(px(53.))
         .px_3()
@@ -89,7 +91,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     input()
                         .value(move || data.get().query)
                         .on_change(move |value: &str| dispatch(Intent::Search(value.to_owned())))
-                        .placeholder("搜索")
+                        .placeholder(move || if data.get().scope.provenance == Provenance::Live { "历史搜索暂未开通" } else { "搜索" })
                         .flex_1()
                         .text_size(px(14.)),
                 )
@@ -106,6 +108,11 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 .child(filter_button(&ui, Filter::Unread, "未读"))
                 .child(filter_button(&ui, Filter::Group, "群聊")),
         )
+        .child(when(
+            move || data.get().scope.provenance == Provenance::Live,
+            || text("仅当前连接会话 · 群聊、未读、历史搜索暂未开通")
+                .mx(px(19.)).mb(px(8.)).text_size(px(12.)).text_color(rgb(MUTED)),
+        ))
         .child(when(
             move || data.get().list_phase != ReadPhase::Ready && !data.get().visible().is_empty(),
             move || {

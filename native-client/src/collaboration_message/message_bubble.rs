@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 
 use super::{
     Presentation, empty_state,
-    model::{AttachmentKind, Intent, ReadPhase, ReadTarget, ScreenData},
+    model::{AttachmentKind, Delivery, Intent, Provenance, ReadPhase, ReadTarget, ScreenData},
     parts::*,
 };
 
@@ -22,6 +22,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
     let asset_dispatch = ui.intent_dispatch();
     let retry_dispatch = ui.intent_dispatch();
     let empty_ui = ui.clone();
+    let resend_dispatch = ui.intent_dispatch();
     let empty_target = conversation.clone();
     let retry_target = conversation;
     view()
@@ -66,7 +67,28 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                 let asset_dispatch = asset_dispatch.clone();
                 let retry_dispatch = retry_dispatch.clone();
                 let retry_target = retry_target.clone();
+                let resend_dispatch = resend_dispatch.clone();
+                let live = data.get_untracked().scope.provenance == Provenance::Live;
+                let scroll_ref = element_ref();
+                // Restore initial position and follow new content only when already at
+                // the end. Do not jump away from an older message the user is reading.
+                let geometry = signal(None::<(f32, f32, f32)>);
+                let follow_ref = scroll_ref;
+                if live {
+                    watch_scroll(move || scroll_ref.node(), move |event| {
+                        let next = (event.offset.y.0, event.content_size.height.0, event.size.height.0);
+                        let previous = geometry.get_untracked();
+                        if previous.is_none_or(|(offset, total, viewport)| {
+                            (total != next.1 || viewport != next.2) && total - (offset + viewport) <= 80.
+                        }) && next.1 - (next.0 + next.2) > 1. {
+                            follow_ref.scroll_to_end(false);
+                        }
+                        if previous != Some(next) { geometry.set(Some(next)); }
+                    });
+                }
                 scroll()
+                    .element_ref(&scroll_ref)
+                    .keyboard_taps(KeyboardTaps::Handled)
                     .flex_1()
                     .px(gutter)
                     .child(
@@ -120,6 +142,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                 |entry| (entry.0.clone(), entry.1.id.clone()),
                                 move |entry, _| {
                                     let dispatch = asset_dispatch.clone();
+                                    let resend_dispatch = resend_dispatch.clone();
                                     let mine = move || data.get().own_message(&entry.get().1);
                                     let clip = move || entry.get().1.attachment;
                                     let open_file = button()
@@ -148,7 +171,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                     view()
                                         .gap(move || px(if compact(data) { 11. } else { 17. }))
                                         .child(when(
-                                            move || entry.get().2,
+                                            move || entry.get().2 && !entry.get().1.day_label.is_empty(),
                                             move || {
                                                 view()
                                                     .items_center()
@@ -314,18 +337,18 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                         .justify_center()
                                                                         .rounded(px(8.))
                                                                         .bg(rgb(0xff6260))
-                                                                        .child(glyph_tint(Icon::Paper, 21., "#ffffff"))
+                                                                        .child(glyph_tint(Icon::Paper, 24., "#ffffff"))
                                                                         .child(
-                                                                            text(move || {
-                                                                                match clip().map(|file| file.kind) {
-                                                                                    Some(AttachmentKind::Pdf) => "PDF",
-                                                                                    Some(AttachmentKind::Image) => "图片",
-                                                                                    _ => "文件",
-                                                                                }
-                                                                            })
-                                                                            .text_size(px(10.))
-                                                                            .text_color(rgb(0xffffff)),
-                                                                        ),
+                                                                            view().absolute().bottom(px(6.)).left(px(0.)).right(px(0.))
+                                                                                .items_center().child(view().bg(rgb(0xff6260)).child(
+                                                                                    text(move || match clip().map(|file| file.kind) {
+                                                                                        Some(AttachmentKind::Pdf) => "PDF",
+                                                                                        Some(AttachmentKind::Image) => "图片",
+                                                                                        _ => "文件",
+                                                                                    }).text_size(px(10.)).line_height(px(11.))
+                                                                                        .font_weight(FontWeight::BOLD).text_color(rgb(0xffffff)),
+                                                                                )),
+                                                                        )
                                                                 )
                                                                 .child(
                                                                     view()
@@ -369,6 +392,18 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                         .text_size(px(12.))
                                                                         .line_height(px(17.)),
                                                                     )
+                                                            },
+                                                        ))
+                                                        .child(when(
+                                                            move || live && mine() && entry.get().1.delivery == Delivery::Unknown,
+                                                            move || {
+                                                                let send = resend_dispatch.clone();
+                                                                button().on_press(move || {
+                                                                    let (conversation, row, _) = entry.get_untracked();
+                                                                    send(Intent::RetryMessage { conversation, id: row.id });
+                                                                }).disabled(move || !data.get().selected().is_some_and(|item| item.can_compose))
+                                                                    .px_2().py_1().rounded(px(8.)).bg(rgb(SURFACE))
+                                                                    .child(text("核对后重发").text_size(px(12.)))
                                                             },
                                                         ))
                                                         .child(when(
