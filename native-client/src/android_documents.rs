@@ -7,6 +7,7 @@ use jni::{
 use std::sync::OnceLock;
 
 struct Host {
+    files_dir: std::path::PathBuf,
     vm: JavaVM,
     context: GlobalRef,
     class: GlobalRef,
@@ -21,7 +22,17 @@ pub extern "system" fn Java_top_maplayer_collaboration_documents_DocumentInitPro
 ) -> jboolean {
     let result = (|| -> jni::errors::Result<()> {
         let class = env.find_class("top/maplayer/collaboration/documents/DocumentBridge")?;
+        // Manual-update builds have the document provider but no updater provider.
+        let dir = env
+            .call_method(&context, "getFilesDir", "()Ljava/io/File;", &[])?
+            .l()?;
+        let path = env
+            .call_method(dir, "getAbsolutePath", "()Ljava/lang/String;", &[])?
+            .l()?;
+        let path = JString::from(path);
+        let files_dir: String = env.get_string(&path)?.into();
         let host = Host {
+            files_dir: files_dir.into(),
             vm: env.get_java_vm()?,
             context: env.new_global_ref(context)?,
             class: env.new_global_ref(class)?,
@@ -35,6 +46,12 @@ pub extern "system" fn Java_top_maplayer_collaboration_documents_DocumentInitPro
     } else {
         1
     }
+}
+
+pub(crate) fn files_dir() -> Option<&'static std::path::Path> {
+    HOST.get()
+        .map(|host| host.files_dir.as_path())
+        .filter(|dir| dir.is_absolute())
 }
 
 pub fn ensure_linked() {
