@@ -34,7 +34,6 @@ try:
         if "dumped" not in result:
             print("No stable first-run window",flush=True)
             continue
-        (out/("picker-"+target+".png")).write_bytes(adb("exec-out","screencap","-p"))
         root=ElementTree.fromstring(sh("cat","/data/local/tmp/first.xml"))
         ids=[n.get("resource-id","").split("/")[-1] for n in root.iter("node")]
         print("Chrome first run",ids[:12],flush=True)
