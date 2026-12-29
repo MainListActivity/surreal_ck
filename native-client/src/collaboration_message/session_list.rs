@@ -1,0 +1,225 @@
+use nsh_base::{button, input};
+use nsh_core::prelude::*;
+
+use super::{
+    Presentation, empty_state,
+    model::{Filter, Intent, ReadPhase, Tool},
+    parts::*,
+};
+
+fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl IntoElement {
+    let data = ui.data;
+    let dispatch = ui.dispatch.clone();
+    button()
+        .on_press(move || dispatch(Intent::SelectFilter(value)))
+        .rounded(px(9.))
+        .min_w(px(53.))
+        .px_3()
+        .py_1()
+        .bg(move || {
+            if data.get().filter == value {
+                rgb(0xffefaa)
+            } else {
+                rgb(0xffffff)
+            }
+        })
+        .child(text(title).text_size(px(13.)).text_color(rgb(INK)))
+}
+
+pub fn list(ui: Presentation) -> impl IntoElement {
+    let data = ui.data;
+    let resolver = ui.resolve_asset;
+    let dispatch = ui.dispatch.clone();
+    let row_dispatch = ui.dispatch.clone();
+    view()
+        .flex_1()
+        .bg(rgb(0xffffff))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .h(|| px(if compact() { 65. } else { 78. }))
+                .px_5()
+                .child(
+                    text("消息")
+                        .text_size(px(24.))
+                        .font_weight(FontWeight::BOLD),
+                )
+                .child(icon_button(
+                    "新建会话",
+                    Icon::Plus,
+                    &ui,
+                    Intent::OpenTool(Tool::NewConversation),
+                )),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .mx(px(19.))
+                .px_3()
+                .h(px(39.))
+                .rounded(px(11.))
+                .bg(rgb(SURFACE))
+                .child(glyph(Icon::Search, 17.))
+                .child(
+                    input()
+                        .value(move || data.get().query)
+                        .on_change(move |value: &str| {
+                            dispatch(Intent::Search(value.to_owned()))
+                        })
+                        .placeholder("搜索")
+                        .flex_1()
+                        .text_size(px(14.)),
+                )
+                .child(when(
+                    move || !narrow(),
+                    || text("⌘K").text_size(px(11.)).text_color(rgb(MUTED)),
+                )),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap(px(6.))
+                .mx(px(19.))
+                .pt(px(17.))
+                .pb(px(12.))
+                .child(filter_button(&ui, Filter::All, "全部"))
+                .child(filter_button(&ui, Filter::Unread, "未读"))
+                .child(filter_button(&ui, Filter::Group, "群聊")),
+        )
+        .child(when(
+            move || {
+                data.get().list_phase != ReadPhase::Ready && !data.get().visible().is_empty()
+            },
+            move || {
+                text("显示上次读取的会话 · 可能不是最新")
+                    .px_3()
+                    .py_1()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+            },
+        ))
+        .child(when(
+            move || data.get().visible().is_empty(),
+            move || {
+                empty_state::message(
+                    move || data.get().list_empty_label().to_owned(),
+                    move || data.get().list_phase == ReadPhase::Failed,
+                    &ui,
+                )
+            },
+        ))
+        .child(
+            scroll()
+                .flex_1()
+                .px(px(11.))
+                .child(each(
+                    move || data.get().visible(),
+                    |entry| entry.id.clone(),
+                    move |entry, _| {
+                        let send = row_dispatch.clone();
+                        button()
+                            .on_press(move || {
+                                send(Intent::OpenConversation(entry.get_untracked().id))
+                            })
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .px_3()
+                            .py(|| px(if compact() { 10. } else { 14. }))
+                            .mb(px(3.))
+                            .rounded(px(13.))
+                            .bg(move || {
+                                if data.get().selected_id.as_ref() == Some(&entry.get().id) {
+                                    rgb(TINT)
+                                } else {
+                                    rgb(0xffffff)
+                                }
+                            })
+                            .hover(|s| s.bg(rgb(SURFACE)))
+                            .child(avatar(
+                                move || {
+                                    let item = entry.get();
+                                    (item.title, item.picture)
+                                },
+                                resolver,
+                                46.,
+                            ))
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap_1()
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                text(move || entry.get().title)
+                                                    .text_size(px(15.))
+                                                    .font_weight(FontWeight::SEMIBOLD),
+                                            )
+                                            .child(when(
+                                                move || entry.get().pinned == Some(true),
+                                                || glyph(Icon::Pin, 13.),
+                                            ))
+                                            .child(view().flex_1())
+                                            .child(
+                                                text(move || entry.get().time_label)
+                                                    .text_size(px(11.))
+                                                    .text_color(rgb(MUTED)),
+                                            ),
+                                    )
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                text(move || {
+                                                    let row = entry.get();
+                                                    let full = if row.draft.is_empty() {
+                                                        row.summary
+                                                    } else {
+                                                        format!("[草稿] {}", row.draft)
+                                                    };
+                                                    let mut short: String =
+                                                        full.chars().take(18).collect();
+                                                    if full.chars().count() > 18 {
+                                                        short.push('…');
+                                                    }
+                                                    short
+                                                })
+                                                .flex_1()
+                                                .text_size(px(13.))
+                                                .text_color(rgb(MUTED)),
+                                            )
+                                            .child(when(
+                                                move || entry.get().muted == Some(true),
+                                                || glyph(Icon::Mute, 14.),
+                                            ))
+                                            .child(when(
+                                                move || {
+                                                    entry.get().muted != Some(true)
+                                                        && entry.get().unread.is_some_and(|n| n > 0)
+                                                },
+                                                move || {
+                                                    badge(move || {
+                                                        entry
+                                                            .get()
+                                                            .unread
+                                                            .unwrap_or_default()
+                                                            .to_string()
+                                                    })
+                                                },
+                                            )),
+                                    ),
+                            )
+                    },
+                )),
+        )
+}
