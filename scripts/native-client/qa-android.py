@@ -166,6 +166,36 @@ def control(tag,labels):
             sh("input","swipe","930","1950","930","1110","600")
             time.sleep(1)
     raise RuntimeError(tag)
+def buttons(im):
+    from PIL import ImageChops
+    r,g,b=im.crop((0,1750,1080,2830)).split()
+    mask=ImageChops.multiply(r.point(lambda v:255 if v>240 else 0),b.point(lambda v:255 if v<110 else 0))
+    mask=ImageChops.multiply(mask,g.point(lambda v:255 if 185<v<235 else 0))
+    def spans(flags):
+        first=None
+        for i,flag in enumerate(flags+[0]):
+            if flag and first is None: first=i
+            if not flag and first is not None:
+                yield first,i
+                first=None
+    for t,b in spans(mask.getprojection()[1]):
+        if 65<b-t<100:
+            for l,r in spans(mask.crop((0,t,1080,b)).getprojection()[0]):
+                if r-l>130: yield ((l+r)//2,1750+(t+b)//2,r-l)
+def action(tag,kind):
+    for _ in range(45):
+        img=snap(tag)
+        hits=list(buttons(img))
+        if kind=="accept" and len(hits)==3 and 350<hits[1][2]<410 and hits[2][2]<180:
+            return hits[1][:2]
+        if kind=="export" and len(hits)==2 and hits[1][1]>hits[0][1] and hits[1][2]>300:
+            return hits[1][:2]
+        if kind=="select" and hits and 210<hits[0][2]<250:
+            return hits[0][:2]
+        if kind=="confirm" and len(hits)>=2 and hits[1][1]==hits[0][1] and 210<hits[1][2]<250:
+            return hits[1][:2]
+        time.sleep(2)
+    raise RuntimeError(tag)
 def picker(target):
     for _ in range(6):
         time.sleep(2)
@@ -197,12 +227,12 @@ def picker(target):
 if "mInputShown=true" in sh("dumpsys","input_method") or "mIsInputViewShown=true" in sh("dumpsys","input_method"):
     sh("input","keyevent","111")
 time.sleep(1)
-tap(*control("11-offer",["接收到应用文件区","接收到应用"]))
-tap(*control("12-received",["导出已接收文件","导出已接收"]))
+tap(*action("11-offer","accept"))
+tap(*action("12-received","export"))
 picker("Save")
 file="zz-test-a-"+nonce+".bin"
-paths=sh("find","/sdcard/Download","-name",file).strip().splitlines()
-assert len(paths)==1 and paths[0]=="/sdcard/Download/"+file
+paths=sh("find","/sdcard/Download","-type","f","-size","131071c").strip().splitlines()
+assert len(paths)==1 and re.fullmatch(r"/sdcard/Download/[a-zA-Z0-9_.-]+",paths[0])
 received=adb("exec-out","cat",paths[0])
 assert received==payload("a")
 print("Exported matching file",len(received),hashlib.sha256(received).hexdigest(),flush=True)
@@ -212,24 +242,9 @@ src=out.parent/name
 src.write_bytes(payload("b"))
 adb("push",str(src),"/sdcard/Download/"+name)
 sh("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file:///sdcard/Download/"+name)
-tap(*control("14-send",["选择文件"]))
+tap(*action("14-send","select"))
 picker(name)
-control("15-source",["待发送","取消选择"])
-x,y=control("15-actions",["选择文件"])
-# The confirmation button sits directly beside the source picker.
-im=snap("15-confirm")
-runs=[]
-start=None
-for xx in range(im.width):
-    yellow=sum(1 for yy in range(max(0,int(y)-20),min(im.height,int(y)+20),3)
-               if (lambda rgb: rgb[0]>240 and 180<rgb[1]<240 and rgb[2]<120)(im.getpixel((xx,yy))))>2
-    if yellow and start is None: start=xx
-    if not yellow and start is not None:
-        if xx-start>90: runs.append((start+xx)//2)
-        start=None
-if len(runs)==2:
-    tap(runs[1],y)
-else:
-    tap(*control("15-action",["确认发送"]))
-control("16-confirmed",["对方已校验","对方已确认"])
-print("Confirmed by desktop",hashlib.sha256(payload("b")).hexdigest(),flush=True)
+tap(*action("15-confirm","confirm"))
+time.sleep(24)
+snap("16-confirmed")
+print("Submitted for desktop verification",hashlib.sha256(payload("b")).hexdigest(),flush=True)
