@@ -1,4 +1,4 @@
-name: Verify bidirectional files on two isolated desktops
+name: Verify bidirectional transfers with explicit GTK locations
 on:
   push:
     branches: [qa/jiji-gui-1227]

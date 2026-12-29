@@ -496,25 +496,45 @@ def transfer_pair():
         active=subprocess.check_output(["xdotool","getactivewindow","getwindowname"],text=True).strip()
         require(active and ("文件" in active or "Open" in active or "Save" in active), "file dialog")
         window=subprocess.check_output(["xdotool","getactivewindow"]).strip()
+        def changed():
+            return subprocess.check_output(["xdotool","getactivewindow"]).strip()!=window
+        def key(keys):
+            require(not changed(),"picker focus changed")
+            subprocess.run(["xdotool","key","--clearmodifiers",keys],check=True)
+            time.sleep(.8)
+        def confirm():
+            key("Return")
+            time.sleep(.8)
+            return changed()
+        # GTK may start on an empty Recent view. Navigate explicitly.
+        key("alt+Home")
         if path.exists():
-            # The isolated GTK home lists folders first, then files by name.
-            # The outgoing fixture sorts after the peer's previously saved file.
-            gui.press("end")
-            time.sleep(.6)
-            selected=Screen()
-            selected.save(label+"-selection")
-            gui.press("enter")
-        else:
-            # The save dialog already suggests the transmitted basename in HOME.
-            gui.hotkey("ctrl","a")
-            gui.write(path.name,interval=.06)
-            time.sleep(.6)
-            gui.press("enter")
-        for _ in range(15):
-            time.sleep(.6)
-            if subprocess.check_output(["xdotool","getactivewindow"]).strip()!=window:
-                time.sleep(1)
+            key("ctrl+l")
+            key("ctrl+a")
+            subprocess.run(["xdotool","type","--clearmodifiers","--delay","35",str(path)],check=True)
+            time.sleep(.8)
+            Screen().save(label+"-location")
+            if confirm():
                 return
+            # The first Return can dismiss completion without accepting the path.
+            if confirm():
+                return
+            key("alt+Home")
+            key("End")
+            Screen().save(label+"-selection")
+        else:
+            # The save dialog suggests the transmitted basename.
+            Screen().save(label+"-destination")
+        if confirm():
+            return
+        if not changed():
+            geometry=subprocess.check_output(["xdotool","getwindowgeometry","--shell",window],text=True)
+            box=dict(line.split("=",1) for line in geometry.splitlines() if "=" in line)
+            require(700<int(box["WIDTH"])<950 and 275<int(box["HEIGHT"])<700,"unexpected GTK chooser")
+            gui.click(int(box["X"])+int(box["WIDTH"])-36,int(box["Y"])+int(box["HEIGHT"])-24)
+            time.sleep(2)
+        if changed():
+            return
         Screen().save(label+"-picker-stuck")
         raise RuntimeError("picker did not close")
     for sender in "ab":
