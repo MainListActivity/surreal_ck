@@ -43,7 +43,12 @@ impl std::fmt::Display for Unavailable {
 }
 impl Capability {
     pub fn availability(self) -> Result<(), Unavailable> {
-        Err(Unavailable)
+        match self {
+            Self::Parallel | Self::Group if cfg!(feature = "experimental-enterprise-signaling") => {
+                Ok(())
+            }
+            _ => Err(Unavailable),
+        }
     }
 }
 
@@ -88,6 +93,32 @@ impl Direct {
             peer: peer.into(),
             invitation: invitation.into(),
         })
+    }
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    pub(crate) fn group(database: &str, local: &str, members: &[String]) -> Self {
+        let mut fields = vec![
+            "group/1",
+            option_env!("SURREAL_CK_SURREAL_URL").unwrap_or_default(),
+            option_env!("SURREAL_CK_SURREAL_NS").unwrap_or("main"),
+            database,
+        ];
+        fields.extend(members.iter().map(String::as_str));
+        let id = key(&fields);
+        Self {
+            conversation: ConversationId(id.clone()),
+            local: local.into(),
+            peer: id,
+            invitation: String::new(),
+        }
+    }
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    pub(crate) fn group_message(&self, sender: &str, nonce: &str) -> MessageId {
+        MessageId(key(&[
+            "group-message/1",
+            self.conversation.as_str(),
+            sender,
+            nonce,
+        ]))
     }
     pub fn message_id(&self, mine: bool, sequence: u64) -> MessageId {
         let sender = if mine { &self.local } else { &self.peer };

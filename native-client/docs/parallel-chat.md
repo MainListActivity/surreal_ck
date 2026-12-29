@@ -9,3 +9,10 @@
 ## 共享文件
 
 复用 identity_ui.rs 企业聊天后台、会话关闭和命令入口，新增独立 parallel 模块。可能涉及 reliable.rs 的兼容探测、collaboration.rs 的能力和标识、history.rs 的群聊归档。界面、安装包和发布分支不动。依赖 #1412，合并时先落本机保护。
+
+## 调用细节
+
+- connect() 给出 (action, handle)，用现有 send_action 启动。订阅 handle.updates，绝不跨登录 epoch 复用。Handle::request(Request::Listen { relay: false }) 返回 Listening(lane)，等 directs[lane].listening 后再 Invite 或 Accept。所有通道共用 10 秒外发邀请冷却期。邀请按邀请 ID 去重，同一邀请可在多条空闲通道的 inbox 出现。
+- Request::Join 输入包含自己的工作区成员 ID 列表，Group.joined 表示明确同意的成员，ready 为真才可发。最多 8 条单聊通道、32 个群。重连后成员重新确认，离开不自动删除历史。单会话删除沿用 #1412，以 ClearTarget::Conversation(cid, snapshot.local) 定位本机分区。
+- Send 返回 Queued(message_id)，只表示本地受理。群消息显示 GroupMessage.sender 和 confirmed，全部对端确认才记 Sent。30 秒内未收齐回执或中途有成员离开时为 Failed，显示“未能确认全部送达”，不自动补发。群聊按各端本地接收顺序呈现，不保证全局排序。群聊历史与私聊分区，只有本地已确认记录进入密文归档。
+- 新版并行模式在原协议允许的 P 心跳里附带 group/1，旧端仍按普通心跳处理，只有收到对端同样的能力声明才允许 G 帧。旧版与当前单通道入口保持单聊。
