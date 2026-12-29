@@ -3,16 +3,16 @@ use nsh_core::prelude::*;
 
 use super::{
     Presentation, empty_state,
-    model::{AttachmentKind, Intent, ReadPhase, ReadTarget},
+    model::{AttachmentKind, Intent, ReadPhase, ReadTarget, ScreenData},
     parts::*,
 };
 
-fn art_width() -> Points {
+fn art_width(data: Signal<ScreenData>) -> Points {
     let size = window();
     px(if size.width.0 <= 820. {
         (size.width.0 - 80.).max(100.)
     } else {
-        (size.height.0 * 0.60 - 205.).clamp(260., 425.)
+        (content_height(data) * 0.60 - 205.).clamp(260., 425.)
     })
 }
 
@@ -71,8 +71,8 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                     .px(gutter)
                     .child(
                         view()
-                            .gap(|| px(if compact() { 15. } else { 22. }))
-                            .pt(|| px(if narrow() { 8. } else if compact() { 11. } else { 15. }))
+                            .gap(move || px(if compact(data) { 15. } else { 22. }))
+                            .pt(move || px(if narrow() { 8. } else if compact(data) { 11. } else { 15. }))
                             .pb(px(14.))
                             .child(when(
                                 move || {
@@ -146,7 +146,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                         .bg(rgb(SURFACE))
                                         .child(glyph(Icon::Download, 17.));
                                     view()
-                                        .gap(|| px(if compact() { 11. } else { 17. }))
+                                        .gap(move || px(if compact(data) { 11. } else { 17. }))
                                         .child(when(
                                             move || entry.get().2,
                                             move || {
@@ -181,7 +181,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                 ))
                                                 .child(
                                                     view()
-                                                        .gap(|| px(if compact() { 6. } else { 8. }))
+                                                        .gap(move || px(if compact(data) { 6. } else { 8. }))
                                                         .items_start()
                                                         .max_w(|| {
                                                             px(if narrow() {
@@ -223,7 +223,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                             move || {
                                                                 view()
                                                                     .px_4()
-                                                                    .py(|| px(if compact() { 8. } else { 11. }))
+                                                                    .py(move || px(if compact(data) { 8. } else { 11. }))
                                                                     .rounded(px(14.))
                                                                     .style_when(
                                                                         move || narrow() && !mine() && entry.get().1.body.chars().count() > 18,
@@ -273,8 +273,8 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                         .and_then(|key| resolve(&key))
                                                                         .unwrap_or_default()
                                                                 })
-                                                                    .w(art_width)
-                                                                    .h(|| px(art_width().0 * 529. / 940.))
+                                                                    .w(move || art_width(data))
+                                                                    .h(move || px(art_width(data).0 * 529. / 940.))
                                                                     .rounded(px(13.))
                                                             },
                                                         ))
@@ -297,7 +297,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                 .gap(|| px(if narrow() { 5. } else { 14. }))
                                                                 .pl(|| px(if narrow() { 9. } else { 15. }))
                                                                 .pr(|| px(if narrow() { 9. } else { 12. }))
-                                                                .py(|| px(if compact() { 9. } else { 13. }))
+                                                                .py(move || px(if compact(data) { 9. } else { 13. }))
                                                                 .w(|| px(if narrow() {
                                                                     (window().width.0 - 80.).max(100.)
                                                                 } else {
@@ -327,7 +327,6 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                                                                             .text_color(rgb(0xffffff)),
                                                                         ),
                                                                 )
-                                                                .child(when(narrow, || view().w(px(2.))))
                                                                 .child(
                                                                     view()
                                                                         .flex_1()

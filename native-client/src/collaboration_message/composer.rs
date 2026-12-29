@@ -26,18 +26,18 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
     };
     view()
         .mx(gutter)
-        .mb(|| {
+        .mb(move || {
             px(if narrow() {
                 14.
-            } else if compact() {
+            } else if compact(data) {
                 16.
             } else {
                 24.
             })
         })
         .px(|| px(if narrow() { 12. } else { 16. }))
-        .pt(|| px(if compact() { 12. } else { 17. }))
-        .pb(|| px(if compact() { 12. } else { 13. }))
+        .pt(move || px(if compact(data) { 12. } else { 17. }))
+        .pb(move || px(if compact(data) { 12. } else { 13. }))
         .gap(px(0.))
         .rounded(px(18.))
         .border_1()
@@ -67,9 +67,9 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                 .h(move || {
                     let state = data.get();
                     px(if state.expanded_composer {
-                        (window().height.0 * 0.35).max(62.)
+                        (content_height(data) * 0.35).max(62.)
                     } else {
-                        (window().height.0 * 0.065).clamp(46., 78.)
+                        (content_height(data) * 0.065).clamp(46., 78.)
                     })
                 })
                 .child(
@@ -114,7 +114,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
             view()
                 .flex_row()
                 .items_center()
-                .gap(|| px(if compact() { 0. } else { 6. }))
+                .gap(move || px(if compact(data) { 0. } else { 6. }))
                 .ml(px(-5.))
                 .child(tool_button(
                     "表情",

@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 
 use super::{
     Presentation, empty_state,
-    model::{Filter, Intent, Provenance, ReadPhase, ReadTarget, Tool},
+    model::{Filter, Intent, ReadPhase, ReadTarget, Tool},
     parts::*,
 };
 
@@ -54,17 +54,13 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .h(|| px(if compact() { 65. } else { 78. }))
+                .h(move || px(if compact(data) { 65. } else { 78. }))
                 .px(px(22.))
                 .child(
                     text("消息")
                         .text_size(px(24.))
                         .font_weight(FontWeight::BOLD),
                 )
-                .child(when(
-                    move || narrow() && data.get().scope.provenance == Provenance::Example,
-                    preview_mark,
-                ))
                 .child(
                     button()
                         .on_press(move || new_dispatch(Intent::OpenTool(Tool::NewConversation)))
@@ -165,8 +161,8 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     .items_center()
                     .gap_3()
                     .px_3()
-                    .py(|| px(if compact() { 11. } else { 14. }))
-                    .h(|| px(if compact() { 69. } else { 75. }))
+                    .py(move || px(if compact(data) { 11. } else { 14. }))
+                    .h(move || px(if compact(data) { 69. } else { 75. }))
                     .mb(px(3.))
                     .rounded(px(13.))
                     .bg(move || {

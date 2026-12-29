@@ -74,12 +74,14 @@ jobs:
           cat > "$RUNNER_TEMP/capture-native-message-window.sh" <<'CAPTURE'
           #!/usr/bin/env bash
           set -euo pipefail
-          binary=$1; output=$2; scene=$3; width=$4; height=$5; shift 5
+          binary=$1; output=$2; scene=$3; width=$4; content_height=$5; shift 5
+          offset=22
+          height=$((content_height + offset))
           # Synthetic fixture uses embedded design images only; app gets no
           # inherited environment, auth session, user home or real data.
           app_home="$(mktemp -d "$RUNNER_TEMP/preview-home.XXXXXX")"
           mkdir -m 700 "$app_home/runtime"
-          env -i HOME="$app_home" PATH="$PATH" DISPLAY="$DISPLAY"             XAUTHORITY="$XAUTHORITY" XDG_RUNTIME_DIR="$app_home/runtime"             LANG=C.UTF-8 GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1             GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1             "$binary" --size "${width}x${height}" "$@"             > "$app_home/app.log" 2>&1 &
+          env -i HOME="$app_home" PATH="$PATH" DISPLAY="$DISPLAY"             XAUTHORITY="$XAUTHORITY" XDG_RUNTIME_DIR="$app_home/runtime"             LANG=C.UTF-8 GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1             GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1             "$binary" --size "${width}x${content_height}" "$@"             > "$app_home/app.log" 2>&1 &
           pid=$!
           cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
           trap cleanup EXIT
@@ -111,18 +113,27 @@ jobs:
           import -silent -window "$window" "$png"
           dimensions=$(identify -format '%w %h' "$png")
           test "$dimensions" = "$width $height" || { echo "PNG dimensions differ from native geometry: $scene $dimensions" >&2; exit 1; }
+          # Verify that the 22px unconditional sample marker occupies a
+          # separate strip, and that row 22 starts actual design content.
+          read -r top left_edge right_edge content_left content_right <<< "$(identify -format "%[hex:p{0,0}] %[hex:p{0,21}] %[hex:p{$((width-1)),21}] %[hex:p{0,22}] %[hex:p{$((width-1)),22}]" "$png")"
+          for edge in "$top" "$left_edge" "$right_edge"; do
+            [[ "$edge" == FFE7A2* ]] || { echo "22px synthetic marker not verified: $scene" >&2; exit 1; }
+          done
+          [[ "$content_left" != FFE7A2* && "$content_right" != FFE7A2* ]] || { echo "Content region starts at wrong offset: $scene" >&2; exit 1; }
           # A blank/uniform surface is not a useful rendering receipt.
           deviation=$(identify -format '%[fx:standard_deviation]' "$png")
           awk -v value="$deviation" 'BEGIN { exit !(value > 0.02) }'
-          python3 - "$output/manifest.jsonl" "$scene" "$png" "$window" "$pid" "$width" "$height" <<'PY'
+          python3 - "$output/manifest.jsonl" "$scene" "$png" "$window" "$pid" "$width" "$height" "$content_height" "$offset" <<'PY'
           import hashlib, json, os, pathlib, sys
-          manifest, scene, filename, window, pid, width, height = sys.argv[1:]
+          manifest, scene, filename, window, pid, width, height, content_height, offset = sys.argv[1:]
           image = pathlib.Path(filename)
           with open(manifest, "a", encoding="utf-8") as stream:
               stream.write(json.dumps({
                   "scene": scene, "file": image.name, "sourceCommit": os.environ["SCREENSHOT_REVISION"],
                   "toolchain": os.environ["SCREENSHOT_TOOLCHAIN"], "platform": "Linux NSH native X11 window",
                   "windowId": window, "pid": int(pid), "width": int(width), "height": int(height),
+                  "contentRect": {"x": 0, "y": int(offset), "width": int(width), "height": int(content_height)},
+                  "syntheticMarkerHeight": int(offset), "markerColorVerified": True,
                   "deviceScaleFactor": 1, "synthetic": True, "production": False,
                   "sha256": hashlib.sha256(image.read_bytes()).hexdigest(), "bytes": image.stat().st_size,
               }, ensure_ascii=False) + "\n")
@@ -141,10 +152,13 @@ jobs:
           rows = [json.loads(line) for line in manifest.read_text().splitlines()]
           assert len(rows) == 4
           assert {(row["scene"], row["width"], row["height"]) for row in rows} == {
-              ("desktop-1440x900", 1440, 900), ("compact-1024x768", 1024, 768),
-              ("mobile-360x800", 360, 800), ("mobile-list-360x800", 360, 800),
+              ("desktop-1440x900", 1440, 922), ("compact-1024x768", 1024, 790),
+              ("mobile-360x800", 360, 822), ("mobile-list-360x800", 360, 822),
           }
-          print("Verified four original native-window PNG receipts across three sizes.")
+          for row in rows:
+              assert row["contentRect"] == {"x": 0, "y": 22, "width": row["width"], "height": row["height"] - 22}
+              assert row["syntheticMarkerHeight"] == 22 and row["markerColorVerified"]
+          print("Verified four original native-window PNGs with independent 22px sample bar and full content geometry.")
           PY
       - name: Preserve only original synthetic images and manifest
         if: always() && steps.screenshots.outcome != 'skipped'

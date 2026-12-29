@@ -1,7 +1,10 @@
 use nsh_base::button;
 use nsh_core::{element::ImageSrc, prelude::*};
 
-use super::{AssetResolver, Presentation, model::Intent};
+use super::{
+    AssetResolver, Presentation,
+    model::{Intent, Provenance, ScreenData},
+};
 
 pub const INK: u32 = 0x202127;
 pub const MUTED: u32 = 0x92959d;
@@ -14,8 +17,19 @@ pub fn narrow() -> bool {
     window().width.0 <= 820.
 }
 
-pub fn compact() -> bool {
-    window().width.0 <= 1140. || window().height.0 <= 850.
+pub const PREVIEW_BAR_HEIGHT: f32 = 22.;
+
+pub fn content_height(data: Signal<ScreenData>) -> f32 {
+    let reserved = if data.get().scope.provenance == Provenance::Example {
+        PREVIEW_BAR_HEIGHT
+    } else {
+        0.
+    };
+    (window().height.0 - reserved).max(0.)
+}
+
+pub fn compact(data: Signal<ScreenData>) -> bool {
+    window().width.0 <= 1140. || content_height(data) <= 850.
 }
 
 pub fn gutter() -> Points {
@@ -235,34 +249,16 @@ fn avatar_with_radius(
 
 pub fn preview_mark() -> impl IntoElement {
     view()
+        .w_full()
+        .h(px(PREVIEW_BAR_HEIGHT))
+        .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
         .bg(rgb(0xffe7a2))
-        .px_2()
-        .py_1()
-        .child(when(narrow, || {
-            view()
-                .items_center()
-                .gap(px(1.))
-                .child(
-                    text("示例 · 合成数据")
-                        .text_size(px(11.))
-                        .line_height(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(
-                    text("未连接真实会话")
-                        .text_size(px(10.))
-                        .line_height(px(12.)),
-                )
-        }))
-        .child(when(
-            || !narrow(),
-            || {
-                text("设计预览 · 合成数据 · 未连接真实会话")
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-            },
-        ))
+        .child(
+            text("设计预览 · 合成数据 · 未连接真实会话")
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
 }

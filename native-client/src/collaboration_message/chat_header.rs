@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 
 use super::{
     Presentation,
-    model::{Intent, Provenance, Tool},
+    model::{Intent, Tool},
     parts::*,
 };
 
@@ -14,20 +14,20 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
-        .gap(|| {
+        .gap(move || {
             px(if narrow() {
                 0.
-            } else if compact() {
+            } else if compact(data) {
                 5.
             } else {
                 12.
             })
         })
         .px(gutter)
-        .h(|| {
+        .h(move || {
             px(if narrow() {
                 62.
-            } else if compact() {
+            } else if compact(data) {
                 65.
             } else {
                 78.
@@ -84,11 +84,6 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                     },
                 )),
         )
-        .child(view().flex_1())
-        .child(when(
-            move || data.get().scope.provenance == Provenance::Example,
-            preview_mark,
-        ))
         .child(view().flex_1())
         .child(when(
             move || {
@@ -203,8 +198,8 @@ pub fn announcement(ui: &Presentation) -> impl IntoElement {
                 .items_center()
                 .gap(px(9.))
                 .mx(gutter)
-                .mt(|| px(if compact() { 10. } else { 16. }))
-                .h(|| px(if compact() { 38. } else { 42. }))
+                .mt(move || px(if compact(data) { 10. } else { 16. }))
+                .h(move || px(if compact(data) { 38. } else { 42. }))
                 .px(px(15.))
                 .rounded(px(10.))
                 .bg(rgb(0xfff9e7))

@@ -64,7 +64,7 @@ fn rail(ui: Presentation) -> impl IntoElement {
         .gap(px(13.))
         .pt(px(18.))
         .pb(px(24.))
-        .w(|| px(if compact() { 72. } else { 84. }))
+        .w(move || px(if compact(data) { 72. } else { 84. }))
         .style_when(narrow, |s| {
             s.flex_row().w_full().justify_around().p(px(6.)).gap(px(0.))
         })
@@ -255,6 +255,10 @@ fn screen_inner(ui: Presentation) -> impl IntoElement {
         .flex_1()
         .bg(rgb(0xffffff))
         .text_color(rgb(INK))
+        .child(when(
+            move || data.get().scope.provenance == Provenance::Example,
+            preview_mark,
+        ))
         .child(
             view()
                 .flex_1()

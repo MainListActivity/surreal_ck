@@ -33,9 +33,9 @@ mod preview {
 fn main() -> impl std::process::Termination {
     let args: Vec<String> = std::env::args().collect();
     let size = match args.windows(2).find(|pair| pair[0] == "--size") {
-        Some(pair) if pair[1] == "1024x768" => (1024, 768),
-        Some(pair) if pair[1] == "360x800" => (360, 800),
-        _ => (1440, 900),
+        Some(pair) if pair[1] == "1024x768" => (1024, 790),
+        Some(pair) if pair[1] == "360x800" => (360, 822),
+        _ => (1440, 922),
     };
     nsh_platform_linux::run_app(
         nsh_platform_linux::AppSource::Rust(nsh_platform_linux::Root::of::<preview::Preview>()),
