@@ -188,9 +188,17 @@ for (const language of ["zh", "en"] as const) {
       const input = popup.getByPlaceholder(t.searchRecords, { exact: true });
       await expect(input).toBeVisible();
       await expect.poll(reads).toBeGreaterThan(0);
-      await expect(popup.getByText(t.pickerError, { exact: true })).toBeVisible();
+      // The alert has direct error text and a separate Retry button; Playwright
+      // getByText(exact) would compare their combined text. Assert the full
+      // direct message independently and require the actual alert/button.
+      const alert = popup.getByRole("alert");
+      await expect(alert).toBeVisible();
+      await expect.poll(() => alert.evaluate(element =>
+        Array.from(element.childNodes).filter(node => node.nodeType === Node.TEXT_NODE)
+          .map(node => node.textContent ?? "").join("").trim(),
+      )).toBe(t.pickerError);
       await expect(popup.getByText(t.noMatching, { exact: true })).toHaveCount(0);
-      const retry = popup.getByRole("button", { name: t.retry });
+      const retry = alert.getByRole("button", { name: t.retry });
       await expect(retry).toBeVisible();
       await expect(retry).toBeEnabled();
       const first = await reads();
@@ -200,7 +208,7 @@ for (const language of ["zh", "en"] as const) {
       await next("positive");
       await retry.click();
       await expect(popup.getByText("Example creditor", { exact: true })).toBeVisible();
-      await expect(popup.getByText(t.pickerError, { exact: true })).toHaveCount(0);
+      await expect(alert).toHaveCount(0);
       await expect.poll(reads).toBe(first + 1);
       const second = await reads();
       await next("empty");
@@ -208,7 +216,7 @@ for (const language of ["zh", "en"] as const) {
       await expect(popup.getByText(t.noMatching, { exact: true })).toBeVisible();
       await expect(popup.getByText("Example creditor", { exact: true })).toHaveCount(0);
       await expect.poll(reads).toBe(second + 1);
-      await expect(popup.getByText(t.pickerError, { exact: true })).toHaveCount(0);
+      await expect(alert).toHaveCount(0);
       await expect(page.getByTestId("picker-result")).toHaveText("none");
       return { pageText: t.pickerError, firstReads: first, populatedReads: second, finalReads: await reads(),
         recovered: "Example creditor", confirmedEmpty: t.noMatching, selected: false };
