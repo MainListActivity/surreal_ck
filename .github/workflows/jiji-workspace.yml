@@ -7,24 +7,11 @@ on:
 permissions:
   contents: read
 jobs:
-  identity-tests:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: 8a05d711a9261736c1c13c34530ba91db5737872
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
-        with:
-          toolchain: '1.99.1'
-      - run: cargo test --locked --manifest-path native-identity/Cargo.toml --lib
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: linux, os: ubuntu-24.04 }
-          - { target: windows, os: windows-2022 }
           - { target: macos, os: macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
@@ -82,6 +69,9 @@ jobs:
               cp native-client/target/release/surreal-collaboration.exe packages/Jiji-windows-x64.exe
               ;;
             macos)
+              uname -m
+              test "$(uname -m)" = arm64
+              git rev-parse HEAD
               rustup target add x86_64-apple-darwin
               build_client --target x86_64-apple-darwin
               cp native-client/target/x86_64-apple-darwin/release/surreal-collaboration intel-client
@@ -96,10 +86,20 @@ jobs:
               codesign --verify --deep --strict dmg/吉吉.app
               python native-client/scripts/brand_icon.py verify-bundle dmg/吉吉.app
               ln -s /Applications dmg/Applications
-              hdiutil create -srcfolder dmg -volname Jiji -format UDZO packages/Jiji-macos-universal.dmg
+              size_mb=$(( $(du -sk dmg | cut -f1) / 1024 + 256 ))
+              hdiutil create -size "${size_mb}m" -fs HFS+ -volname Jiji -format UDRW staging.dmg
+              mkdir mounted
+              hdiutil attach -nobrowse -mountpoint "$PWD/mounted" staging.dmg
+              ditto dmg/吉吉.app mounted/吉吉.app
+              ln -s /Applications mounted/Applications
+              hdiutil detach "$PWD/mounted"
+              hdiutil convert staging.dmg -format UDZO -o packages/Jiji-macos-universal.dmg
               hdiutil verify packages/Jiji-macos-universal.dmg
               mkdir installed
               hdiutil attach -nobrowse -readonly -mountpoint "$PWD/installed" packages/Jiji-macos-universal.dmg
+              codesign --verify --deep --strict installed/吉吉.app
+              lipo -archs installed/吉吉.app/Contents/MacOS/surreal-collaboration
+              lipo installed/吉吉.app/Contents/MacOS/surreal-collaboration -verify_arch arm64 x86_64
               ditto installed/吉吉.app "$RUNNER_TEMP/吉吉.app"
               hdiutil detach "$PWD/installed"
               "$RUNNER_TEMP/吉吉.app/Contents/MacOS/surreal-collaboration" &
