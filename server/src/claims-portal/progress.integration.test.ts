@@ -12,6 +12,7 @@ import {
   type CreditorAnnouncementInput,
   type ManagedCreditorAnnouncement,
 } from "@surreal-ck/shared/creditor-announcements";
+import { materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
 import { paperToday } from "./paper";
 import { ClaimsPortalService } from "./service";
 import { createClaimsPortalRoutes } from "../routes/claims-portal";
@@ -25,6 +26,8 @@ import type { AppBindings } from "../hono-types";
 import type { GetObjectResult } from "./storage";
 import {
   loadReconciliation,
+  advanceClaimProgress,
+  publishClaimDecision,
   reviewClaimDecisionDraft,
   sameRecordActor,
   submitClaimDecisionDraft,
@@ -41,7 +44,7 @@ afterEach(async () => {
   for (const stop of cleanup.splice(0)) stop();
 });
 
-async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
+async function fixture(maxVersion = Number.POSITIVE_INFINITY, runtimeMigrations = false) {
   const { publicKey, privateKey } = await generateKeyPair("ES256");
   const key = await exportJWK(publicKey);
   const jwks = Bun.serve({
@@ -80,9 +83,14 @@ async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
   openClients.push(root);
   await root.connect(url, { authentication: { username: "fixture", password }, namespace, database });
   const scripts = await loadTemplateScripts({ oidcJwksUrl: `${issuer}/jwks` });
-  for (const script of scripts.filter((entry) => entry.version <= maxVersion)) {
-    await root.query(script.sql).collect();
-  }
+  const query = (sql: string, vars?: Record<string, unknown>) => root.query(sql, vars).collect();
+  const apply = async (script: (typeof scripts)[number]) => {
+    await query(runtimeMigrations ? await materializeWorkspaceMigrationSql({query}, script) : script.sql);
+    if (runtimeMigrations && script.version >= 2) {
+      await query("UPSERT schema_version:current CONTENT {version:$version, applied_at:time::now()}", {version:script.version});
+    }
+  };
+  for (const script of scripts.filter((entry) => entry.version <= maxVersion)) await apply(script);
   function sign(access: "admin" | "participant", subject: string = access) {
     return new SignJWT({
       ns: namespace,
@@ -119,7 +127,7 @@ async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
     checkDiskSpace: async () => Number.MAX_SAFE_INTEGER,
   });
   const verify = (token: string) => jwtVerify(token, publicKey, { issuer });
-  return { root, database, login, service, scripts, objects, sign, verify, url, namespace };
+  return { root, database, login, service, scripts, objects, sign, verify, url, namespace, apply };
 }
 
 forkTest("076：公告发布及更正隔离私有数据，申报门户返回置顶公告摘要", async () => {
@@ -1514,7 +1522,7 @@ forkTest("108 paper intake: upgrade with rows, direct participant denial, append
 }, 30000);
 
 forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribution and review", async () => {
-  const { root, service, database, objects } = await fixture();
+  const { root, service, database, objects, login } = await fixture();
   await root.query(`
     CREATE bankruptcy_case:current SET case_name="Example", filing_deadline="2024-01-01";
     CREATE creditor_roster:own SET name="Paper", identity_code="DOC", subject_type="enterprise";
@@ -1522,6 +1530,7 @@ forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribu
   let role = "participant";
   let writable = true;
   const app = createClaimsPortalRoutes({ service,
+    openCallerSession: async () => login("admin", "operator"),
     workspaceScope: { hasCurrentAdminScope: async () => role === "admin" },
     requireUser: () => async (c, next) => {
       c.set("user", { subject: "operator", raw: { db: database, ac: role, name: "Manager" }, rawToken: "" });
@@ -1548,11 +1557,11 @@ forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribu
   const { draft } = await read();
   const account = { workspaceDb: database, rosterId };
   await expect(service.saveDraft({ ...account, draft:{ principal: 44 } })).rejects.toMatchObject({status:409});
-  const upload = () => {
+  const upload = (supplement = false) => {
     const form = new FormData();
     form.set("file", new File(["receipt"], "收件.txt", { type: "text/plain" }));
     form.set("attachmentType", "other");
-    return app.request(path + "/" + rosterId + "/" + draft.id + "/attachments", { method: "POST", body: form });
+    return app.request(path + "/" + rosterId + "/" + draft.id + "/attachments" + (supplement ? "?addition=1" : ""), { method: "POST", body: form });
   };
   role = "participant";
   expect((await upload()).status).toBe(403);
@@ -1576,6 +1585,84 @@ forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribu
   expect(JSON.stringify(result.submission)).not.toContain("operator");
   expect((await root.query("SELECT actor,action FROM claim_paper_audit ORDER BY action").collect())[0])
     .toEqual(["received","submitted","uploaded"].map(action => ({ actor:"operator",action })));
+  const history = async () => {
+    const response = await post({ action: "history" });
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { history: import("@surreal-ck/shared/claims-portal").PaperHistory }).history;
+  };
+  expect((await post({action:"read"})).status).toBe(409);
+  expect(await (await post({action:"read",includeHistory:true})).json()).toMatchObject({submittedId:draft.id});
+  const addition = { action:"add", id:draft.id, received:"2024-02-02", note:"补充证明", version:1, decision:0, files:[] };
+  role = "participant";
+  expect((await post(addition)).status).toBe(403);
+  role = "admin";
+  expect((await post({...addition,note:"  "})).status).toBe(400);
+  expect((await post({...addition,files})).status).toBe(409);
+  expect((await post(addition)).status).toBe(200);
+  expect((await post(addition)).status).toBe(409);
+  const first = (await history()).items[0]!;
+  expect(first).toMatchObject({note:"补充证明",version:1,by:"Manager"});
+  const correction = {...addition,version:2,corrects:first.id,note:"更正说明",reason:"更正页数"};
+  expect((await post(correction)).status).toBe(200);
+  expect((await history()).items.map(x=>[x.note,x.previous])).toEqual([["更正说明",1],["补充证明",undefined]]);
+  writable=false;
+  expect((await history()).items).toHaveLength(2);
+  expect((await post(addition)).status).toBe(409);
+  writable=true;
+  await root.query(`
+    CREATE user:fixture_admin SET subject="admin",email="admin@example.test",kind="human",is_admin=true;
+    UPDATE $s SET portal_stage="accepted",portal_stage_by="admin";
+    UPDATE $s SET portal_stage="under_review",portal_stage_by="admin";
+  `,{s:new StringRecordId(draft.id)}).collect();
+  const admin = await login("admin");
+  const decide = (version:number) => admin.query(`CREATE claim_decision SET submission_id=$s, version=$version,
+    confirmed_principal=33,confirmed_interest=0,confirmed_penalty=0,unconfirmed_amount=0,reason="决定";`,
+    {s:new StringRecordId(draft.id),version}).collect();
+  await decide(1);
+  expect((await upload(true)).status).toBe(200);
+  expect((await service.getSubmission(account)).attachments).toHaveLength(1);
+  expect((await root.query("SELECT id FROM claim_attachment").collect())[0]).toHaveLength(1);
+  const staged = (await history()).staged;
+  expect(staged).toHaveLength(1);
+  expect((await post({...addition,decision:1,version:3,note:"",files:staged.map(f=>f.id)})).status).toBe(200);
+  const next = (await history()).items[0]!;
+  expect(next).toMatchObject({decision:1,files:["收件.txt"]});
+  const pending = await service.getSubmission(account);
+  expect(pending.attachments).toHaveLength(2);
+  expect(pending.decisions).toHaveLength(1);
+  expect(pending.submission?.paper?.additions?.at(-1)?.status).toBe("checking");
+  const review = {action:"dispose",id:draft.id,addition:next.id,decision:1,outcome:"reconsider",reason:"内部意见"};
+  expect((await post(review)).status).toBe(200);
+  expect((await post(review)).status).toBe(409);
+  expect((await history()).items[0]?.review?.outcome).toBe("reconsider");
+  await decide(2);
+  const reviewed = await service.getSubmission(account);
+  expect(reviewed.decisions).toHaveLength(2);
+  expect(reviewed.submission?.paper?.additions?.at(-1)?.status).toBe("checked");
+  expect(JSON.stringify(reviewed.submission)).not.toMatch(/Manager|operator|内部意见|补充证明/);
+  const later = {...addition,decision:2,version:4};
+  expect((await post(later)).status).toBe(200);
+  const returned = {...review,addition:(await history()).items[0]!.id,outcome:"return",decision:2};
+  expect((await post(returned)).status).toBe(400);
+  expect((await post({...returned,request:"请补交收据"})).status).toBe(200);
+  const publicCopy = (await service.getSubmission(account)).submission;
+  expect(publicCopy?.paper?.additions?.at(-1)).toMatchObject({status:"requested",request:"请补交收据"});
+  expect(JSON.stringify(publicCopy)).not.toMatch(/Manager|operator|内部意见|补充证明/);
+  expect((await post({...later,version:5,corrects:returned.addition,reason:"补交",note:"说明修订"})).status).toBe(200);
+  const afterCorrection = (await service.getSubmission(account)).submission?.paper?.additions;
+  expect(afterCorrection?.at(-1)?.status).toBe("checking");
+  expect(afterCorrection?.some(r=>r.request)).toBe(false);
+  expect((await history()).items).toHaveLength(5);
+  expect((await post({...later,version:6,corrects:returned.addition,reason:"重复更正"})).status).toBe(409);
+  const attempts = await Promise.all([post({...later,version:6}),post({...later,version:6})]);
+  expect(attempts.map(r=>r.status).sort()).toEqual([200,409]);
+  const participant = await login("participant");
+  expect((await participant.query("SELECT * FROM claim_paper_addition").collect())[0]).toEqual([]);
+  expect((await participant.query("SELECT * FROM claim_paper_disposition").collect())[0]).toEqual([]);
+  await participant.query("DELETE claim_paper_addition").collect().catch(()=>{});
+  expect((await history()).items).toHaveLength(6);
+  await expect(root.query("DELETE claim_paper_addition").collect()).rejects.toThrow();
+  await expect(root.query("UPDATE claim_paper_disposition SET reason='edited'").collect()).rejects.toThrow();
 },30000);
 
 
@@ -1585,3 +1672,40 @@ test("paper receipt day uses the case timezone even across a UTC day boundary", 
   expect(paperToday("America/Phoenix", now)).toBe("2026-12-21");
   expect(() => paperToday("Invalid/Zone", now)).toThrow();
 });
+
+for (const initial of [119, 120]) {
+  forkTest(`120 paper compatibility: ${initial === 119 ? "upgrade with open draft" : "fresh database"} and legacy review`, async () => {
+    const { root, service, scripts, database, login, apply } = await fixture(initial, true);
+    expect(scripts.slice(0,120).map(s=>s.version)).toEqual(Array.from({length:120},(_,i)=>i+1));
+    const version = async () => (await root.query("SELECT VALUE version FROM ONLY schema_version:current").collect())[0];
+    expect(await version()).toBe(initial);
+    await root.query(`
+      CREATE bankruptcy_case:current SET case_name="Compatibility";
+      CREATE creditor_roster:compat SET name="Fixture", identity_code="LEGACY", subject_type="enterprise";
+    `).collect();
+    const rosterId = "creditor_roster:compat";
+    const paper = (body: Record<string,unknown>) => service.paper(database, "admin", "Fixture", {rosterId, ...body});
+    const admin = await login("admin");
+    const conn = {
+      query: async <T>(sql:string, vars?:Record<string,unknown>) => (await admin.query<[T[]]>(sql,vars).collect())[0],
+    } as SurrealConn;
+    await paper({action:"begin", zone:"Asia/Shanghai", received:"2024-02-01", source:"mail",
+      identity:"LEGACY",creditor:"Fixture",items:[{title:"Invoice",nature:"ordinary",principal:33}]});
+    const before = await paper({action:"read"});
+    if (!("draft" in before) || !before.draft) throw new Error("Missing legacy draft");
+    const id = before.draft.id;
+    if (initial === 119) await apply(scripts[119]!);
+    expect(await version()).toBe(120);
+    const file = await service.uploadBytes({workspaceDb:database,rosterId,paper:{actor:"admin",submission:id},
+      attachmentType:"other",fileName:"original.txt",contentType:"text/plain",bytes:new TextEncoder().encode("scan"),byteSize:4});
+    expect(await paper({action:"submit",id,files:[file.id]})).toMatchObject({receipt:expect.any(String)});
+    for (const stage of ["accepted","under_review"] as const) {
+      await advanceClaimProgress(conn,{submissionId:id,stage,actor:"admin"});
+    }
+    await publishClaimDecision(conn,id,{confirmedPrincipal:33,confirmedInterest:0,confirmedPenalty:0,unconfirmedAmount:0,reason:"Confirmed"});
+    const result = await service.getSubmission({workspaceDb:database,rosterId});
+    expect(result.progress.stage).toBe("decision_published");
+    expect(result.decisions).toMatchObject([{version:1,confirmedPrincipal:33}]);
+    expect(result.attachments[0]?.id).toBe(file.id);
+  },30000);
+}

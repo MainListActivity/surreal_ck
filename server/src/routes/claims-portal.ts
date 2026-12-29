@@ -18,7 +18,8 @@ import type { CreditorAnnouncementSummary } from "@surreal-ck/shared/creditor-an
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { requireOidc } from "../middleware/oidc";
-import { ClaimsPortalService } from "../claims-portal/service";
+import { paperIntake } from "../claims-portal/paper";
+import { ClaimsPortalService, type ClaimsQueryable } from "../claims-portal/service";
 import { ensureClaimsWorkbook } from "../claims-portal/workbook";
 import { createCallerSession } from "../ai/caller-session";
 import { createWorkspaceScopeModule } from "../workspaces/workspace-scope";
@@ -369,7 +370,7 @@ export function createClaimsPortalRoutes(
   });
 
   async function upload(c: Context<AppBindings>, workspaceDb: string, rosterId: string,
-    paper?: { actor: string; submission: string }) {
+    paper?: { actor: string; submission: string; addition?: boolean }, callerDb?: ClaimsQueryable) {
     // 缺附件存储配置时先 fail-closed，不把 multipart/字节体读入内存再 501。
     service.assertAttachmentStorageConfigured();
     const contentType = c.req.header("content-type") ?? "";
@@ -421,6 +422,7 @@ export function createClaimsPortalRoutes(
 
     const attachment = await service.uploadBytes({
       ...(paper ? { paper } : {}),
+      callerDb,
       idempotencyKey: c.req.header("Idempotency-Key"),
       workspaceDb,
       rosterId,
@@ -435,10 +437,19 @@ export function createClaimsPortalRoutes(
 
   // ── 管理人：OIDC + workspace admin ────────────────────────────────────
 
-  async function checkManager(user: AppBindings["Variables"]["user"], slug: string, workspaceDb: string) {
+  async function withPaperCaller<T>(token: string, run: (db: ClaimsQueryable) => Promise<T>) {
+    const caller = await (options.openCallerSession ?? createCallerSession)(token, { logQueries: false });
+    try {
+      return await run({ query: (sql, vars) => caller.query(sql, vars).collect() });
+    } finally {
+      await closeSurrealBounded(caller);
+    }
+  }
+
+  async function checkManager(user: AppBindings["Variables"]["user"], slug: string, workspaceDb: string, allowReadOnly?: true) {
     assertAdminScope(user, workspaceDb);
     // 和导出一致，按用户、工作区及当前管理员身份复核。成员变更后不沿用签发时的资格。
-    if (!await scope.hasCurrentAdminScope({ subject: user.subject, workspaceSlug: slug, dbName: workspaceDb })) {
+    if (!await scope.hasCurrentAdminScope({ subject: user.subject, workspaceSlug: slug, dbName: workspaceDb, ...(allowReadOnly ? { allowReadOnly } : {}) })) {
       throw new HttpError(403, "claims-portal-scope-mismatch", "需要目标工作区的 admin 身份");
     }
   }
@@ -447,10 +458,13 @@ export function createClaimsPortalRoutes(
     const user = c.var.user;
     const slug = c.req.param("slug");
     const db = await service.resolveWorkspaceDb(slug);
-    await checkManager(user, slug, db);
-    await options.assertWorkspaceWritable?.(db);
     const body = readJsonBody(await c.req.json().catch(() => null));
+    await checkManager(user, slug, db, body.action === "history" ? true : undefined);
+    if (body.action !== "history") await options.assertWorkspaceWritable?.(db);
     const name = typeof user.raw.name === "string" && user.raw.name.trim() ? user.raw.name.slice(0, 128) : user.subject;
+    if (body.action === "history" || body.action === "add" || body.action === "dispose") {
+      return c.json(await withPaperCaller(user.rawToken, session => paperIntake(session, user.subject, name, body, Date.now())));
+    }
     return c.json(await service.paper(db, user.subject, name, body));
   });
 
@@ -462,7 +476,11 @@ export function createClaimsPortalRoutes(
     if (!/^creditor_roster:[^:\s]+$/u.test(roster) || !submission.startsWith("claim_submission:")) {
       throw new HttpError(400, "paper-invalid", "请核对名册和申报记录");
     }
-    return upload(c, db, roster, { actor: c.var.user.subject, submission });
+    const paper = { actor: c.var.user.subject, submission };
+    if (c.req.query("addition") === "1") {
+      return withPaperCaller(c.var.user.rawToken, session => upload(c, db, roster, {...paper, addition:true}, session));
+    }
+    return upload(c, db, roster, paper);
   });
 
   routes.post("/api/workspaces/:slug/claims-portal/workbook", requireUser(), async (c) => {

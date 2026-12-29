@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { paperTime } from "../lib/paper-time";
+  import PaperAdditions from "./PaperAdditions.svelte";
   import { writeIssueText, type WriteIssue } from "../lib/write-issue";
   import { caseMoney } from "../lib/i18n/case-money";
   import { claimLabels, localizedClaimIdentityHint } from "../lib/i18n/claim-labels";
@@ -13,7 +15,6 @@
   import { roundCents } from "@surreal-ck/shared/claims-interest";
   import {
     type SupplementFeeStatus,
-    formatClaimPortalTime,
     formatClaimPrioritySummary,
     type ClaimItemDecision,
   } from "@surreal-ck/shared/claims-portal";
@@ -945,6 +946,11 @@
             <p><strong>{reviewCopy.paperLabel}</strong> · {reviewCopy.paperReceived} {selected.paper.received} ({selected.paper.zone})
               {#if selected.paper.review} · {reviewCopy.paperReview}{/if}</p>
           {/if}
+          {#if reconciliationReady && selected.paper && selected.roster_id && isAdmin && slug && selected.portal_stage}
+            {#key slug + selected.submission_id}
+              <PaperAdditions {slug} roster={selected.roster_id} submission={selected.submission_id} onupdated={()=>void reload(true)} />
+            {/key}
+          {/if}
           <h4 id="claim-items-heading">{reviewCopy.claimItems}</h4>
           {#if selected.claim_items.length > 0}
             <div class="claim-items">
@@ -992,7 +998,7 @@
                     {attachment.attachment_type ? labels.attachment[attachment.attachment_type] : reviewCopy.otherAttachment}
                     · {fmtFileSize(attachment.byte_size)}
                     {#if attachment.uploaded_at}
-                      · <time datetime={attachment.uploaded_at}>{formatClaimPortalTime(attachment.uploaded_at)}{reviewCopy.beijingTime}</time>
+                      · <time datetime={attachment.uploaded_at}>{paperTime(attachment.uploaded_at,language)}</time>
                     {/if}
                   </span>
                 </span>

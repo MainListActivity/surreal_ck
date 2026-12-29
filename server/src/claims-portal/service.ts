@@ -1,3 +1,4 @@
+import { paperProgress } from "./paper-additions";
 import { isWorkbookWriteArchived, isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_ARCHIVED, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { paperIntake } from "./paper";
 import { DateTime, isRetryableConflict, RecordId, StringRecordId } from "surrealdb";
@@ -121,6 +122,7 @@ type RosterRow = {
 
 type SubmissionRow = {
   paper_actor?: string;
+  paper_sequence?: number;
   paper_received?: string;
   paper_zone?: string;
   paper_review?: boolean;
@@ -1019,7 +1021,7 @@ export class ClaimsPortalService {
     }
     const submissionId = idOf(submission.id)!;
     const incomplete = firstRow<{ total: number }>(await db.query(
-      'SELECT count() AS total FROM claim_upload_intent WHERE submission_id = $submission AND state IN ["pending","retry"] GROUP ALL;',
+      'SELECT count() AS total FROM claim_upload_intent WHERE submission_id = $submission AND paper_addition_actor=NONE AND state IN ["pending","retry"] GROUP ALL;',
       { submission: new StringRecordId(submissionId) },
     ).catch((e: unknown) => {
       // Pre-097 databases have no ledger. All other errors remain failures,
@@ -1086,6 +1088,9 @@ export class ClaimsPortalService {
       }];
     });
     const publicSubmission = this.serializeSubmissionForCreditor(submission);
+    if (publicSubmission.paper && submission.paper_sequence) {
+      publicSubmission.paper.additions = await paperProgress(db, submission.id, Math.max(0, ...decisions.map(d => d.version)));
+    }
     const publicSupplements = supplements.map((row) => this.serializeSupplement(row));
     // 旧版回复可能未更新申报记录，仍从补正往来补齐门户和回执的时间线。
     for (const reply of publicSupplements) {
@@ -1448,7 +1453,8 @@ export class ClaimsPortalService {
    * 缺配置 → 501；无字节 → 400；对象键 claims/{ws}/{submission}/{attachmentId}/{file}。
    */
   async uploadBytes(input: {
-    paper?: { actor: string; submission: string };
+    paper?: { actor: string; submission: string; addition?: boolean };
+    callerDb?: ClaimsQueryable;
     workspaceDb: string;
     rosterId: string;
     attachmentType: unknown;
@@ -1477,7 +1483,7 @@ export class ClaimsPortalService {
     }
     if (meta.contentType === "text/plain") assertPlainTextAttachment(input.bytes);
 
-    return this.withPinnedSession(input.workspaceDb, async (db) => {
+    const upload = async (db: ClaimsQueryable) => {
       const submission = firstRow<SubmissionRow>(
         await db.query(
           `SELECT id, status, portal_stage, paper_actor FROM claim_submission WHERE roster_id = $roster LIMIT 1;`,
@@ -1487,16 +1493,21 @@ export class ClaimsPortalService {
       if (!submission?.id) {
         throw new HttpError(404, "claims-submission-not-found", "未找到申报记录，请重新进入申报门户");
       }
-      if (input.paper ? submission.paper_actor !== input.paper.actor || submission.status !== "draft"
+      if (input.paper ? (input.paper.addition ? !submission.paper_actor || submission.status === "draft"
+        : submission.paper_actor !== input.paper.actor || submission.status !== "draft")
         || idOf(submission.id) !== input.paper.submission : submission.paper_actor && submission.status === "draft") {
         throw new HttpError(409, "claims-submission-locked", "无法向该申报上传附件");
       }
       await this.assertUploadDiskHeadroom(input.bytes!.byteLength);
       const row = await uploadRegistered(db, this.createStorage(config), input.workspaceDb, idOf(submission.id)!,
         input.idempotencyKey, meta, input.bytes!,
-        submission.status === "closed" || submission.portal_stage === "final", input.paper?.actor);
+        !input.paper?.addition && (submission.status === "closed" || submission.portal_stage === "final"),
+        input.paper?.addition ? undefined : input.paper?.actor, input.paper?.addition ? input.paper.actor : undefined);
       return this.serializeAttachment(row);
-    });
+    };
+    if (!input.paper?.addition) return this.withPinnedSession(input.workspaceDb, upload);
+    if (!input.callerDb) throw new HttpError(403, "claims-portal-scope-mismatch", "需要管理员身份");
+    return upload(input.callerDb);
   }
 
   async reconcileAttachmentWorkspaces(shouldStop: () => boolean): Promise<void> {

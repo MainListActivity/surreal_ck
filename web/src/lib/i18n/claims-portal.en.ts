@@ -1,6 +1,12 @@
 import type { ClaimsPortalMessages } from "./claims-portal.zh";
 
 export const claimsPortalEn = {
+  additionVersion: "Supplement version",
+  recorded: "Recorded",
+  received: "Received",
+  checking: "Checking",
+  requested: "More information needed",
+  checked: "Check complete",
   paperLabel: "Recorded by the administrator",
   paperReceived: "Date received",
   paperReview: "Review required",
@@ -68,7 +74,7 @@ export const claimsPortalEn = {
   validUntil: ". Session expires at",
   beijingTime: "(Beijing time)",
   progress: "Filing progress",
-  timeZoneHint: "All times are in Beijing time (UTC+8).",
+  timeZoneHint: "Times use your local time zone. Dates received follow the case time zone.",
   firstSubmitted: "First submitted",
   lastUpdated: "Last updated",
   publishedDecisions: "Published review decisions",

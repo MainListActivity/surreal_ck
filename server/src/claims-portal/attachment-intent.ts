@@ -12,6 +12,7 @@ function rows<T>(result: unknown): T[] {
   return Array.isArray(result) && Array.isArray(result[0]) ? result[0] as T[] : [];
 }
 type Intent = {
+  paper_addition_actor?: string; paper_addition?: unknown; paper_ready_at?: unknown;
   writer?: string; id: unknown; attachment_id: unknown; submission_id: unknown; state: "pending" | "retry" | "ready";
   storage_key: string; file_name: string; attachment_type: string; content_type: string; byte_size: number; sha256: string;
 };
@@ -21,6 +22,16 @@ const incomplete = () => new HttpError(503, "claims-upload-incomplete", "上传�
 
 async function publish(db: ClaimsQueryable, intent: Intent): Promise<Row> {
   const args = { intent: intent.id, attachment: intent.attachment_id };
+  // Until the administrator confirms the supplement, even file names stay in the private ledger.
+  // The addition event promotes every selected file atomically alongside its version.
+  if (intent.paper_addition_actor) {
+    const [staged] = rows<Intent>(await retryAtomicConflict(() => db.query(`UPDATE $intent SET
+      state="ready", paper_ready_at=paper_ready_at ?? time::now(), next_check=NONE, writer=NONE, write_until=NONE
+      WHERE attachment_id=$attachment AND paper_addition_actor=$actor RETURN AFTER; /* redact */`,
+      {...args, actor:intent.paper_addition_actor})));
+    if (!staged || staged.paper_addition) throw new HttpError(409,"paper-conflict","附件已登记，请核对补件历史");
+    return {...staged, id:staged.attachment_id, uploaded_at:staged.paper_ready_at};
+  }
   // Both records commit or neither does. In particular a concurrent reader never
   // sees a ready intention before the exact record used by the manager exists.
   await retryAtomicConflict(() => db.query(`BEGIN TRANSACTION;
@@ -49,15 +60,16 @@ async function inspect(storage: ClaimsAttachmentStorage, i: Intent): Promise<"ma
 }
 
 export async function uploadRegistered(db: ClaimsQueryable, storage: ClaimsAttachmentStorage, workspaceDb: string,
-  submissionId: string, key: string | undefined, meta: Meta, bytes: Uint8Array, locked = false, paperActor?: string): Promise<Row> {
+  submissionId: string, key: string | undefined, meta: Meta, bytes: Uint8Array, locked = false, paperActor?: string, additionActor?: string): Promise<Row> {
   const digest = sha256(bytes);
   // Old clients which did not send a key still retry deterministically.
   const clientKey = key ?? sha256(JSON.stringify([meta.attachmentType, meta.fileName, meta.contentType, digest]));
   if (!/^[a-f0-9]{64}$/.test(clientKey)) throw new HttpError(400, "claims-upload-invalid-key", "附件请求标识无效");
-  const id = "u_" + sha256(JSON.stringify([workspaceDb, submissionId, clientKey]));
+  const id = "u_" + sha256(JSON.stringify(additionActor
+    ? [workspaceDb, submissionId, clientKey, "paper-addition", additionActor] : [workspaceDb, submissionId, clientKey]));
   const args = {
     intent: new StringRecordId("claim_upload_intent:" + id), attachment: new StringRecordId("claim_attachment:" + id),
-    submission: new StringRecordId(submissionId), digest, writer: crypto.randomUUID(), paperActor, ...meta,
+    submission: new StringRecordId(submissionId), digest, writer: crypto.randomUUID(), paperActor, additionActor, ...meta,
     storageKey: buildClaimsAttachmentKey({ workspaceDb, submissionId, attachmentId: id, fileName: meta.fileName }),
   };
   // Create-once: a retry cannot change object identity, metadata or expected bytes.
@@ -66,14 +78,18 @@ export async function uploadRegistered(db: ClaimsQueryable, storage: ClaimsAttac
   const info = await db.query("INFO FOR TABLE claim_upload_intent;");
   if (!Array.isArray(info) || !info[0]?.fields?.sha256 || !info[0]?.fields?.writer
       || !info[0]?.fields?.write_until || !info[0]?.indexes?.claims_upload_due) throw incomplete();
+  if (additionActor && !info[0]?.fields?.paper_addition_actor) throw incomplete();
   let [i] = rows<Intent>(await db.query("SELECT * FROM $intent; /* redact */", { intent: args.intent }));
   if (!i) {
     if (locked) throw new HttpError(409, "claims-submission-locked", "该申报已结案，无法再上传附件");
     await retryAtomicConflict(() => db.query(`BEGIN TRANSACTION;
-      LET $open = SELECT id FROM $submission WHERE status != "closed" AND (portal_stage ?? "") != "final";
+      LET $open = SELECT id FROM $submission WHERE ${additionActor
+        ? 'paper_actor != NONE AND status != "draft" AND roster_id.identity_code=identity_code AND roster_id.transfer_identity_pending!=true'
+        : 'status != "closed" AND (portal_stage ?? "") != "final"'};
       IF array::len($open) != 1 { THROW "claims-submission-locked"; };
       CREATE $intent SET submission_id = $submission, attachment_id = $attachment,
       ${paperActor ? "paper_actor = $paperActor," : ""}
+      ${additionActor ? "paper_addition_actor = $additionActor," : ""}
       attachment_type = $attachmentType, file_name = $fileName, content_type = $contentType, byte_size = $byteSize,
       sha256 = $digest, storage_key = $storageKey, state = "pending", writer = $writer, write_until = time::now() + 150s, next_check = time::now() + 5m; COMMIT TRANSACTION; /* redact */`, args))
       .catch(() => { /* competing request/ACK loss: require corroborating row */ });

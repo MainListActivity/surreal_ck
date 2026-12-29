@@ -1,3 +1,4 @@
+import { paperHistory, addPaperRecord } from "./paper-additions";
 import { StringRecordId, isRetryableConflict } from "surrealdb";
 import { claimReceiptNo } from "@surreal-ck/shared/claims-portal";
 import { HttpError } from "../http-error";
@@ -34,7 +35,16 @@ export async function paperIntake(db: ClaimsQueryable, actor: string, name: stri
   const zone = String(info.paper_zone ?? body.zone ?? "Asia/Shanghai");
   const today = paperToday(zone, now);
   const [existing] = await query(db, `SELECT id, status, paper_actor, paper_source, paper_received, paper_review,
-    claim_items, statement FROM claim_submission WHERE roster_id=$roster LIMIT 1`, { roster });
+    claim_items, statement, submitted_at, portal_stage FROM claim_submission WHERE roster_id=$roster LIMIT 1`, { roster });
+  if (existing?.paper_actor && existing.status !== "draft") {
+    if (body.action === "read" && body.includeHistory === true) return { zone, today, fixed: true, submittedId: String(existing.id) };
+    if (body.action === "history") {
+      return { zone, today, fixed: true, history: await paperHistory(db, existing, actor) };
+    }
+    if (body.action === "add" || body.action === "dispose") return addPaperRecord(db, existing, actor, name, body, today);
+    throw blocked();
+  }
+  if (body.action === "history") throw blocked();
   if (body.action === "read") {
     if (!existing) return { zone, today, fixed: Boolean(info.paper_zone) };
     if (existing.paper_actor !== actor || existing.status !== "draft") throw blocked();
