@@ -14,6 +14,7 @@
 </script>
 
 <script lang="ts">
+  import { formatBeijingMinute } from "../../lib/beijing-time-display";
   import { onMount } from "svelte";
   import { locale, localeTag } from "../../lib/i18n/locale";
   import { quotaNotice } from "../../lib/i18n/quota-notice";
@@ -158,8 +159,7 @@
     };
   });
 
-  const date = $derived(snapshot ? new Intl.DateTimeFormat(localeTag($locale), { dateStyle: "medium", timeStyle: "short" })
-    .format(new Date(snapshot.endsAt)) : "");
+  const date = $derived(snapshot ? formatBeijingMinute(snapshot.endsAt, $locale) : "");
 </script>
 
 {#if readUnconfirmed}

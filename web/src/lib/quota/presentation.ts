@@ -1,3 +1,4 @@
+import { formatBeijingMinute } from "../beijing-time-display";
 import { quotaText } from "./rejection";
 import { quotaOperationsZh as quotaOpsCopy } from "../i18n/quota-operations.zh";
 import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
@@ -231,8 +232,8 @@ export function productEntitlementPresentation(product: ProductEntitlementStatus
     projection,
     contentDetail: product.content.projectionStatus === "none" ? null : [
       projection,
-      product.effectiveFrom && copy.from(product.effectiveFrom.slice(0, 10)),
-      product.effectiveUntil && copy.until(product.effectiveUntil.slice(0, 10)),
+      product.effectiveFrom && copy.from(formatBeijingMinute(product.effectiveFrom, language)),
+      product.effectiveUntil && copy.until(formatBeijingMinute(product.effectiveUntil, language)),
     ].filter(Boolean).join(" · "),
     aiLedger: copy.contentAiLedger[product.ai.ledger],
     resourceStatus: [copy.contentResourceStatus[product.resource.status], sync].filter(Boolean).join(" · "),

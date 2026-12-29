@@ -8,7 +8,8 @@ import {
 } from "@surreal-ck/shared";
 import type { SurrealConn } from "./surreal";
 import { recordValueToString } from "./record-id";
-import { localeTag, type Locale } from "./i18n/locale";
+import { formatBeijingMinute } from "./beijing-time-display";
+import { type Locale } from "./i18n/locale";
 import { aiZh, type AiMessages } from "./i18n/ai.zh";
 
 /** 账本条目对客户可读的类别名。 */
@@ -29,16 +30,10 @@ export type DrawerAllowance = Omit<AiAllowanceSnapshot, "entries" | "notices"> &
 /** 额度桶类别名。 */
 export const aiAllowanceBucketKindLabels: Record<AiAllowanceBucketView["kind"], string> = aiZh.bucketKind;
 
-/** 账本/桶时间统一短格式（本地时区 MM-DD HH:mm）。 */
+/** 账本和额度桶均以北京时间展示，不影响原始时间戳。 */
 export function formatAllowanceTime(iso: string, language: Locale = "zh"): string {
-  const time = new Date(iso).getTime();
-  if (!Number.isFinite(time)) return "";
-  return new Intl.DateTimeFormat(localeTag(language), {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(time));
+  const display = formatBeijingMinute(iso, language);
+  return display === "—" ? "" : display;
 }
 
 /** 桶当前状态的可读标签：已过期 > 已终止 > 已暂停 > 生效中。 */

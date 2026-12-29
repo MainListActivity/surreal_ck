@@ -1,3 +1,4 @@
+import { formatBeijingMinute } from "../beijing-time-display";
 import { workspaceEn } from "./workspace.en";
 import { localeTag, messageScope, type Locale } from "./locale";
 import { legacyTrialExpiryNotice, workspaceZh, type WorkspaceMessages } from "./workspace.zh";
@@ -43,17 +44,10 @@ export function issueText({ key, detail, englishKey }: WorkspaceIssue, language:
 
 export function trialFormat(language: Locale) {
   const tag = localeTag(language);
-  const datetime = new Intl.DateTimeFormat(tag, {
-    year: "numeric", month: "short", day: "numeric",
-    hour: "numeric", minute: "2-digit", timeZone: "UTC", timeZoneName: "short",
-  });
   const number = new Intl.NumberFormat(tag);
   const list = new Intl.ListFormat(tag);
   return {
-    datetime: (value: string) => {
-      const time = Date.parse(value);
-      return language === "zh" || !Number.isFinite(time) ? value : datetime.format(time);
-    },
+    datetime: (value: string) => formatBeijingMinute(value, language),
     number: (value: number) => language === "zh" ? String(value) : number.format(value),
     list: (values: string[]) => language === "zh" ? values.join("、") : list.format(values),
     clauses: (values: string[]) => values.join(language === "zh" ? "、" : "; "),

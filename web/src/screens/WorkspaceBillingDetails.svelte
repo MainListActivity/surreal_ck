@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatBeijingMinute } from "../lib/beijing-time-display";
   import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
   import { productPlanLabel } from "../lib/quota/presentation";
   import { hostedProviderLink } from "../lib/provider-links";
@@ -50,11 +51,7 @@
     onportal?: () => void;
   } = $props();
 
-  const date = $derived(new Intl.DateTimeFormat(languageTag, { dateStyle: "medium", timeZone: "UTC" }));
-  const dateTime = $derived(new Intl.DateTimeFormat(languageTag, {
-    year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-    timeZone: "UTC", timeZoneName: "short",
-  }));
+  const timeLanguage = $derived(languageTag.startsWith("zh") ? "zh" : "en");
   const number = $derived(new Intl.NumberFormat(languageTag));
   const hours = $derived(new Intl.NumberFormat(languageTag, { maximumFractionDigits: 2 }));
   const usageFailed = $derived(trialUnavailable || transcriptionUnavailable || entitlementUnavailable);
@@ -197,7 +194,7 @@
           {/if}
           {#if revokedRenewal?.kind === "renewing"}
             <p class="portal-note" role="status">
-              {copy.revokedRenewal.known(copy.revokedRenewal.causes[revokedRenewal.cause], dateTime.format(new Date(revokedRenewal.nextBilledAt)))}
+              {copy.revokedRenewal.known(copy.revokedRenewal.causes[revokedRenewal.cause], formatBeijingMinute(revokedRenewal.nextBilledAt, timeLanguage))}
             </p>
           {:else if revokedRenewal?.kind === "unknown"}
             <p class="portal-note" role="status">
@@ -219,9 +216,9 @@
               <dt>{copy.billingPeriod}</dt>
               <dd>
                 {#if subscription.currentPeriodStart && subscription.currentPeriodEnd}
-                  <time datetime={subscription.currentPeriodStart}>{date.format(new Date(subscription.currentPeriodStart))}</time>
+                  <time datetime={subscription.currentPeriodStart}>{formatBeijingMinute(subscription.currentPeriodStart, timeLanguage)}</time>
                   –
-                  <time datetime={subscription.currentPeriodEnd}>{date.format(new Date(subscription.currentPeriodEnd))}</time>
+                  <time datetime={subscription.currentPeriodEnd}>{formatBeijingMinute(subscription.currentPeriodEnd, timeLanguage)}</time>
                 {:else}
                   {copy.unavailable}
                 {/if}
@@ -231,7 +228,7 @@
               <dt>{copy.nextCharge}</dt>
               <dd>
                 {#if nextChargeAt}
-                  <time datetime={nextChargeAt}>{dateTime.format(new Date(nextChargeAt))}</time>
+                  <time datetime={nextChargeAt}>{formatBeijingMinute(nextChargeAt, timeLanguage)}</time>
                 {:else}
                   {copy.unavailable}
                 {/if}
@@ -246,7 +243,7 @@
                 <dt>{copy.expiration}</dt>
                 <dd>
                   {subscription.status === "canceled" ? copy.expiredOn : copy.expiresOn}
-                  <time datetime={subscription.cancellationAt}>{date.format(new Date(subscription.cancellationAt))}</time>
+                  <time datetime={subscription.cancellationAt}>{formatBeijingMinute(subscription.cancellationAt, timeLanguage)}</time>
                   {#if subscription.status !== "canceled"}{copy.accessUntilPeriodEnd}{/if}
                 </dd>
               </div>
@@ -312,7 +309,7 @@
                     <tr>
                       <td>
                         {#if transaction.occurredAt}
-                          <time datetime={transaction.occurredAt}>{dateTime.format(new Date(transaction.occurredAt))}</time>
+                          <time datetime={transaction.occurredAt}>{formatBeijingMinute(transaction.occurredAt, timeLanguage)}</time>
                         {:else}
                           {copy.unavailable}
                         {/if}
@@ -328,7 +325,7 @@
                               <li>
                                 {money(refund.amountMinor, refund.currency)}
                                 {#if refund.occurredAt}
-                                  · <time datetime={refund.occurredAt}>{dateTime.format(new Date(refund.occurredAt))}</time>
+                                  · <time datetime={refund.occurredAt}>{formatBeijingMinute(refund.occurredAt, timeLanguage)}</time>
                                 {/if}
                               </li>
                             {/each}

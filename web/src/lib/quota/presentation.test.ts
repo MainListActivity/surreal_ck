@@ -52,7 +52,7 @@ describe("quota UI presentation", () => {
     expect(productEntitlementPresentation(product, "en")).toMatchObject({
       summary: "Trial acceptance fixture · Open synthetic collection, 客户配置名称",
       projection: "Delivered",
-      contentDetail: "Delivered · Starts 2026-12-06 · Ends 2027-01-06",
+      contentDetail: "Delivered · Starts 2026-12-06 08:00 (Beijing time, UTC+8) · Ends 2027-01-06 08:00 (Beijing time, UTC+8)",
     });
     expect(productEntitlementPresentation(product, "zh").summary).toBe("试用验收夹具 · 开放合成集、客户配置名称");
   });
@@ -76,14 +76,14 @@ describe("quota UI presentation", () => {
     expect(productEntitlementPresentation(product, "en")).toEqual({
       summary: "Pro 试用 · 开放合成集",
       projection: "Delivered",
-      contentDetail: "Delivered · Starts 2026-12-06 · Ends 2027-01-06",
+      contentDetail: "Delivered · Starts 2026-12-06 08:00 (Beijing time, UTC+8) · Ends 2027-01-06 08:00 (Beijing time, UTC+8)",
       aiLedger: "No AI credit ledger available",
       resourceStatus: "Applied · In sync",
     });
     expect(productEntitlementPresentation(product, "zh")).toEqual({
       summary: "Pro 试用 · 开放合成集",
       projection: "已交付",
-      contentDetail: "已交付 · 生效 2026-12-06 · 到期 2027-01-06",
+      contentDetail: "已交付 · 生效 2026-12-06 08:00（北京时间 UTC+8） · 到期 2027-01-06 08:00（北京时间 UTC+8）",
       aiLedger: "尚无可用 AI 额度账本",
       resourceStatus: "已生效 · 已同步",
     });
@@ -105,22 +105,22 @@ describe("quota UI presentation", () => {
     }, "en")).toEqual({
       summary: "Pro 试用 · 授权投影待交付",
       projection: "Content delivery could not be confirmed",
-      contentDetail: "Content delivery could not be confirmed · Starts 2026-12-06 · Ends 2027-01-06",
+      contentDetail: "Content delivery could not be confirmed · Starts 2026-12-06 08:00 (Beijing time, UTC+8) · Ends 2027-01-06 08:00 (Beijing time, UTC+8)",
       aiLedger: "AI credit ledger available",
       resourceStatus: "Syncing · Applying",
     });
     const empty = { ...product, content: { ...product.content, projectionStatus: "no_available_content" as const } };
     expect(productEntitlementPresentation(empty, "en").projection).toBe("No available content in scope");
     expect(productEntitlementPresentation(empty, "zh").projection).toBe("授权范围内暂无可用内容");
-    expect(productEntitlementPresentation(empty, "zh").contentDetail).toBe("授权范围内暂无可用内容 · 生效 2026-12-06 · 到期 2027-01-06");
+    expect(productEntitlementPresentation(empty, "zh").contentDetail).toBe("授权范围内暂无可用内容 · 生效 2026-12-06 08:00（北京时间 UTC+8） · 到期 2027-01-06 08:00（北京时间 UTC+8）");
   });
 
   test("quota status, dates and counts follow the selected language", () => {
     expect(statusCards({ capacity: "normal", compliance: "compliant", sync: "in_sync", service_mode: "standard", ledger: "ready" }, "en")
       .map(({ label }) => label)).toEqual(["Capacity normal", "Compliant", "In sync", "Standard service"]);
-    const date = new Date(2026, 11, 5, 12, 30);
-    expect(formatQuotaDate(date.toISOString(), "en"))
-      .toBe(new Intl.DateTimeFormat("en-US", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(date));
+    const date = "2026-12-30T17:26:16.286Z";
+    expect(formatQuotaDate(date, "en")).toBe("2026-12-31 01:26 (Beijing time, UTC+8)");
+    expect(formatQuotaDate(date, "zh")).toBe("2026-12-31 01:26（北京时间 UTC+8）");
     expect(formatQuotaCount(null, "en")).toBe("Not yet verified");
     expect(formatQuotaCount(1234, "en")).toBe("1,234");
   });

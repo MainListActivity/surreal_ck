@@ -1,6 +1,7 @@
 import type { QuotaApiCount } from "@surreal-ck/shared/native-quota";
 import { currentLocale, localeTag } from "../i18n/locale";
 import { quotaNotice } from "../i18n/quota-notice";
+import { formatBeijingMinute } from "../beijing-time-display";
 import { QuotaApiError } from "./client";
 
 export function formatQuotaCount(value: QuotaApiCount | null, language = currentLocale.current): string {
@@ -14,15 +15,8 @@ export function formatQuotaCount(value: QuotaApiCount | null, language = current
 
 export function formatQuotaDate(value: string | null, language = currentLocale.current): string {
   if (!value) return quotaNotice[language].unobserved;
-  const date = new Date(value);
-  if (Number.isNaN(date.valueOf())) return quotaNotice[language].invalidDate;
-  return new Intl.DateTimeFormat(localeTag(language), {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(date);
+  const display = formatBeijingMinute(value, language);
+  return display === "—" ? quotaNotice[language].invalidDate : display;
 }
 
 export function quotaApiErrorMessage(error: unknown, language = currentLocale.current): string {
