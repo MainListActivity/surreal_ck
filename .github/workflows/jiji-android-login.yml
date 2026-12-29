@@ -1,10 +1,10 @@
-name: Android small screen receive and export
+name: Android three-button retry receive and export
 on:
   push:
     branches: [qa/jiji-gui-1227]
     paths: ['.github/workflows/jiji-android-login.yml']
 env:
-  NAV_PROFILE: small
+  NAV_PROFILE: three
   FILE_PAIR: "yes"
   ANDROID_INVITES: "1"
   USE_RELAY: "1"

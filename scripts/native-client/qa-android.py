@@ -61,8 +61,11 @@ try:
     time.sleep(3)
     sh("am","start","-W","-n",pkg+"/com.longbridge.nsh.AppActivity")
     time.sleep(4)
-    im=snap("01-start")
-    pts=[(x,y) for y in range(300,1450,3) for x in range(0,im.width//2,3) if im.getpixel((x,y))[0]>240 and 190<im.getpixel((x,y))[1]<235 and im.getpixel((x,y))[2]<105]
+    for _ in range(10):
+        im=snap("01-start")
+        pts=[(x,y) for y in range(300,1450,3) for x in range(0,im.width//2,3) if im.getpixel((x,y))[0]>240 and 190<im.getpixel((x,y))[1]<235 and im.getpixel((x,y))[2]<105]
+        if len(pts)>50: break
+        time.sleep(3)
     assert len(pts)>50
     adb("logcat","-c")
     sh("input","tap",*(str(int(ratio*sum(a)/len(a))) for a in zip(*pts)))
