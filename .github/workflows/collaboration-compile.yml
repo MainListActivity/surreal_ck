@@ -44,7 +44,7 @@ jobs:
       - name: Compile Android enterprise host (both ABIs)
         if: matrix.target == 'android'
         run: |
-          sdkmanager "ndk;29.0.14206865"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
           bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           for target in aarch64-linux-android x86_64-linux-android; do
