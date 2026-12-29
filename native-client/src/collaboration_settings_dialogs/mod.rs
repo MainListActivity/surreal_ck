@@ -115,9 +115,10 @@ fn modal(ui: Presentation) -> impl IntoElement {
                         .text_size(px(17.))
                         .line_height(px(25.))
                         .font_weight(FontWeight::BOLD)
-                        .style_when(move || page.get() == Some(Page::Settings), |style| {
-                            style.translate_y(px(-2.))
-                        }),
+                        .style_when(
+                            move || page.get() == Some(Page::Settings),
+                            |style| style.translate_y(px(-2.)),
+                        ),
                 )
                 .child(
                     button()
