@@ -49,14 +49,14 @@ jobs:
         with:
           toolchain: '1.99.1'
           components: rustfmt, clippy
-      - name: Run candidate on its actual native OS (no production activation)
+      - name: Run native destination tests
         shell: bash
         env:
           DESKTOP_RECEIVE_SYMLINK_TESTS: ${{ matrix.target == 'x86_64-pc-windows-msvc' && '1' || '0' }}
         run: |
           set -o pipefail
           bash scripts/native-client/check-desktop-receive.sh '${{ matrix.target }}' 2>&1 | tee "$RUNNER_TEMP/desktop-receive-probe.log"
-      - name: Run real Transfer with candidate backend only in unit-test builds
+      - name: Run real Transfer and production no-overwrite tests
         shell: bash
         run: |
           set -eo pipefail
@@ -72,7 +72,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          printf '%s\n' '## Candidate-only receive probe' 'Production receive_supported remains false. A pass here does not authorize enabling it.' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' '## Candidate-only receive probe' 'Verify native destination tests and the production no-overwrite guard together.' >> "$GITHUB_STEP_SUMMARY"
           if [[ '${{ matrix.target }}' == *windows* ]]; then
             printf '%s\n' 'Windows symlink attack tests were requested with existing runner privileges. Check the test log: missing privilege is a failure, not a skipped pass. No elevation or Developer Mode change is allowed.' >> "$GITHUB_STEP_SUMMARY"
           fi

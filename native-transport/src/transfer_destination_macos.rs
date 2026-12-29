@@ -1,5 +1,5 @@
-//! macOS候选接收后端：固定目录FD、受保护的staging、RENAME_EXCL发布。
-//! 仅由独立原生验证harness编入；原生负例验收前不启用生产接收。
+//! macOS 接收后端：固定目录FD、受保护的staging、RENAME_EXCL发布。
+//! 独立原生验证和实际接收共用实现。
 //! 与O_TMPFILE不同，顶层私有staging根有名称，且故意保留为空目录。
 //! 不通过可被本地目录写入者置换的顶层名称做清理。
 use std::{

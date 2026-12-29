@@ -163,7 +163,15 @@ pub fn release_source(path: PathBuf) {
     drop(path); // Desktop selections refer to the user's original file: never delete them.
 }
 
-#[cfg(all(test, not(any(target_os = "linux", target_os = "android"))))]
+#[cfg(all(
+    test,
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "windows"
+    ))
+))]
 mod tests {
     #[tokio::test]
     async fn unsupported_platform_refuses_before_opening_save_dialog() {

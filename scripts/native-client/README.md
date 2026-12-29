@@ -134,7 +134,7 @@ macOS ARM/Intel、Windows MSVC runner 通过 `check-renderer.sh` 对完整 NSH �
 
 ## 候选桌面安全接收原生验证（未启用生产）
 
-独立 `native-client-desktop-receive.yml` 只检查小型 `native-transport/validation/desktop-receive-probe`，没有 NSH/WebRTC 全量构建、发布步骤或生产开关修改。macOS ARM/Intel、Windows MSVC分别执行真实原生check/test/clippy，普通临时目录测试不提权，不改系统设置。Windows被ignore的symlink攻击测试明确未覆盖，job summary和日志保留此缺口；通过普通测试不允许把生产receive_supported改true。
+桌面文件接收使用原生安全保存后端。Windows 仅支持本地 NTFS，macOS 使用固定目录和排他重命名。发布前须在 `native-client-desktop-receive.yml` 通过 Windows 原生测试（含符号链接负例）、macOS 两种架构原生测试、真实 Transfer 测试和生产库拒绝覆盖测试。只通过独立探针不足以发布。Android 在会话内经用户操作导出，切换身份后不得从旧会话发起导出。单文件桌面上限 1 GiB，Android 上限 256 MiB。断线需要重新发文件。
 
 2026-11-10重新核实 [GitHub官方runner表](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) 与 [runner-images](https://github.com/actions/runner-images)：`macos-15`为ARM64，`macos-15-intel`为Intel；旧配置把`macos-14`当ARM是错误，且该label已退役。本轮同时修正原release和media矩阵，不继承该错误。`check-native-host.sh`记录并断言uname CPU/OS与rustc host完全一致，拒绝Rosetta和交叉目标，不fallback；receipt记录实际host_arch，资产索引不再从runner label猜架构。
 
