@@ -506,24 +506,36 @@ def transfer_pair():
             key("Return")
             time.sleep(.8)
             return changed()
-        # GTK may start on an empty Recent view. Navigate explicitly.
-        key("alt+Home")
-        if path.exists():
-            key("ctrl+l")
+        def paste(value):
+            subprocess.run(["xclip","-selection","clipboard"],input=str(value).encode(),check=True)
             key("ctrl+a")
-            subprocess.run(["xdotool","type","--clearmodifiers","--delay","35",str(path)],check=True)
-            time.sleep(.8)
+            key("BackSpace")
+            key("ctrl+v")
+        if path.exists():
+            key("alt+Home")
+            key("ctrl+l")
+            paste(path)
             Screen().save(label+"-location")
             if confirm():
                 return
-            # The first Return can dismiss completion without accepting the path.
             if confirm():
                 return
+            key("Escape")
+            if changed():
+                raise RuntimeError("file selection cancelled")
             key("alt+Home")
-            key("End")
-            Screen().save(label+"-selection")
+            # Click the row of the synthetic file, never a match in chat.
+            screen=Screen()
+            hits=list(screen.matches(path.name)) or list(screen.matches("131.1 kB"))
+            rows=[(x,y) for x,y in hits if 450<x<1100 and 420<y<605]
+            require(rows,"missing fixture row")
+            gui.doubleClick(*max(rows,key=lambda hit:hit[1]),interval=.12)
+            time.sleep(2)
+            if changed():
+                return
         else:
-            # The save dialog suggests the transmitted basename.
+            # GTK starts with focus on the suggested filename.
+            paste(path)
             Screen().save(label+"-destination")
         if confirm():
             return
@@ -559,7 +571,7 @@ def transfer_pair():
             screen.save(sender+"-ack")
             print("Confirmed by recipient",sender,flush=True)
         else:
-            screen=wait("选择位置并接收",150,True)
+            screen=wait("选择位置并接收",230,True)
             screen.save(sender+"-offer")
             screen.click("选择位置并接收")
             select_path(file,sender)

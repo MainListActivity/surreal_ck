@@ -1,4 +1,4 @@
-name: Verify bidirectional transfers with explicit GTK locations
+name: Verify bidirectional transfers with GTK path paste
 on:
   push:
     branches: [qa/jiji-gui-1227]
@@ -56,7 +56,7 @@ jobs:
       - name: Prepare disposable desktops
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xdotool zenity xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11
+          sudo apt-get install -y -qq xdotool xclip zenity xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
       - name: Synchronize runners after dependency installation
