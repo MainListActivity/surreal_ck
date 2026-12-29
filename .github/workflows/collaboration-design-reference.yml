@@ -1,0 +1,131 @@
+name: Collaboration design reference
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/collaboration-design-reference.yml'
+      - 'web/e2e/collaboration-design.playwright.config.ts'
+      - 'web/e2e/collaboration-design.spec.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reference:
+    name: Capture isolated collaboration reference
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install Node
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install exact Bun
+        id: setup-bun
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.11
+      - name: Retry setup-bun once if acquisition failed
+        id: setup-bun-retry
+        if: steps.setup-bun.outcome != 'success'
+        timeout-minutes: 2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.11
+      - name: Require exact Bun
+        if: steps.setup-bun.outcome != 'success' && steps.setup-bun-retry.outcome != 'success'
+        run: exit 1
+      - name: Install locked dependencies
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          corepack enable
+          scripts/ci/retry-network-install.sh pnpm-bootstrap 2 60 -- corepack prepare pnpm@10.32.1 --activate
+          test "$(pnpm --version)" = "10.32.1"
+          scripts/ci/retry-network-install.sh pnpm-workspace 2 60 -- pnpm install --frozen-lockfile
+      - name: Install pinned Chromium shell
+        timeout-minutes: 5
+        run: scripts/ci/retry-network-install.sh chromium-shell 2 120 -- pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
+      - name: Capture the synthetic design using Chromium
+        id: capture
+        timeout-minutes: 8
+        run: pnpm --filter @surreal-ck/web exec playwright test --config e2e/collaboration-design.playwright.config.ts
+      - name: Validate PNGs and prepare manifest
+        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, struct, subprocess
+          root = pathlib.Path("web/test-results/collaboration-design-reference/reference")
+          root.mkdir(parents=True, exist_ok=True)
+          views = {"desktop-1440x900": (1440, 900), "compact-1024x768": (1024, 768), "mobile-360x800": (360, 800)}
+          scenes = [
+              "W01-message", "W02-meeting", "W03-contacts", "W04-files",
+              "P01-details", "P02-conversation-files", "P03-history-search",
+              "D01-announcement", "D02-file-preview", "D03-settings", "D04-about",
+              "D05-diagnostics", "D06-member-profile", "D07-new-chat", "D08-prejoin", "D09-meeting-preview", "D10-ask",
+              "M01-emoji", "M02-mention", "M03-send-mode",
+              "W01-conversation-list", "W01-search-empty", "W01-new-empty-chat", "W01-draft", "W01-unread-empty",
+              "W02-invalid-code", "W03-search-empty", "W04-search-empty", "P01-muted-pinned", "P02-empty-files",
+              "P03-search-empty", "D02-pdf-preview", "D03-compact-list", "D06-self-profile",
+              "D07-search-empty", "D08-toggled-devices", "D10-summary", "D10-todo", "D10-reply",
+              "offline-observation-not-designed-error-state",
+          ]
+          source = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          tree = subprocess.check_output(["git", "rev-parse", "HEAD:web/src/collaboration"], text=True).strip()
+          images, missing, invalid = [], [], []
+          for view, expected_size in views.items():
+              for scene in scenes:
+                  rel = pathlib.Path(view) / (scene + ".png")
+                  path = root / rel
+                  meta = root / rel.with_suffix(".json")
+                  if not path.is_file() or not meta.is_file():
+                      missing.append(str(rel))
+                      continue
+                  try:
+                      data = path.read_bytes()
+                      item = json.loads(meta.read_text())
+                      assert data[:8] == b"\x89PNG\r\n\x1a\n"
+                      assert data[12:16] == b"IHDR"
+                      assert struct.unpack(">II", data[16:24]) == expected_size
+                      assert item["sha256"] == hashlib.sha256(data).hexdigest()
+                      assert item["bytes"] == len(data) and item["viewport"] == {"width": expected_size[0], "height": expected_size[1]}
+                      assert item["designTree"] == tree and item["sourceCommit"] == source
+                      assert item["scene"] == scene and item["deviceScaleFactor"] == 1
+                      images.append({"file": str(rel), **item})
+                  except (AssertionError, OSError, ValueError, KeyError, struct.error):
+                      invalid.append(str(rel))
+          manifest = {
+              "sourceCommit": source, "designTree": tree, "syntheticOnly": True,
+              "requiredDesignScreens": 20, "viewports": views, "images": images,
+              "missing": missing, "invalid": invalid,
+              "notDesigned": ["backend-read-error", "message-delivery-error", "media-permission-error", "disconnected-reconnect-state", "English-language-copy"],
+              "offlineNote": "Offline observation is the existing local demo, not a designed disconnection/error state."
+          }
+          (root / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+          print(json.dumps({"images": len(images), "missing": missing, "invalid": invalid}, ensure_ascii=False))
+          if missing or invalid:
+              raise SystemExit(1)
+          PY
+      - name: Upload isolated design reference PNGs and manifest
+        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: collaboration-design-reference
+          path: |
+            web/test-results/collaboration-design-reference/reference/*/*.png
+            web/test-results/collaboration-design-reference/reference/*/*.json
+            web/test-results/collaboration-design-reference/reference/manifest.json
+          if-no-files-found: error
+          retention-days: 14
