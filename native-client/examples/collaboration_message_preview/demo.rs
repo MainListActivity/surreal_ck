@@ -203,6 +203,8 @@ pub fn data(mobile_thread: bool) -> ScreenData {
         filter: Filter::All,
         mobile_thread,
         expanded_composer: false,
+        compact_sessions: Some(false),
+        send_on_enter: Some(true),
         notice: None,
     }
 }

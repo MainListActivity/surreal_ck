@@ -161,8 +161,24 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     .items_center()
                     .gap_3()
                     .px_3()
-                    .py(move || px(if compact(data) { 11. } else { 14. }))
-                    .h(move || px(if compact(data) { 69. } else { 75. }))
+                    .py(move || {
+                        px(if data.get().compact_sessions == Some(true) {
+                            8.
+                        } else if compact(data) {
+                            11.
+                        } else {
+                            14.
+                        })
+                    })
+                    .h(move || {
+                        px(if data.get().compact_sessions == Some(true) {
+                            63.
+                        } else if compact(data) {
+                            69.
+                        } else {
+                            75.
+                        })
+                    })
                     .mb(px(3.))
                     .rounded(px(13.))
                     .bg(move || {
