@@ -1228,8 +1228,19 @@ jobs:
               fill=$(identify -format "%[hex:p{$toggle_fill_x,$toggle_y}]" "$toggled")
               [[ "$fill" == FFDA46* ]] || fail "Actual compact toggle is not on: $scene $fill"
               click "$close_x" "$settings_close_y"
+              if [[ "$width" == 360 ]]; then
+                # The web reference closes onto the third dense list row.
+                # Native controls are remounted, so move the real pointer
+                # into that same row to record its actual hover state.
+                xdotool mousemove --window "$window" "$((close_x-1))" "$settings_close_y"
+                sleep 1
+              fi
               capture "$main"
               verify_closed "$main"
+              if [[ "$width" == 360 ]]; then
+                hover=$(identify -format "%[hex:p{$((width-20)),$settings_close_y}]" "$main")
+                [[ "$hover" == F5F6F8* ]] || fail "Actual dense third-row hover missing: $scene $hover"
+              fi
               # Inspect original image pixels, not a manufactured screenshot.
               # The selected row must really become 63px tall across all sizes.
               python3 - "$main" "$width" "$height" <<'PYDENSE'
@@ -1252,8 +1263,14 @@ jobs:
               ;;
             about)
               click "$about_x" "$about_y"
+              # The design records this row hovered after opening About.
+              # A real pointer move lets the new native control receive hover.
+              xdotool mousemove --window "$window" "$((about_x+1))" "$about_y"
+              sleep 1
               capture "$main"
               verify_open "$main"
+              hover=$(identify -format "%[hex:p{$about_x,$about_y}]" "$main")
+              [[ "$hover" == F5F6F8* ]] || fail "Actual diagnostic-entry hover missing: $scene $hover"
               click "$close_x" "$about_close_y"
               ;;
             diagnostics)

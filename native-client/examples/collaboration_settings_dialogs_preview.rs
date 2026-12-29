@@ -6,17 +6,17 @@ pub mod collaboration_message;
 #[path = "../src/collaboration_settings_dialogs/mod.rs"]
 pub mod collaboration_settings_dialogs;
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-#[path = "collaboration_message_preview/demo.rs"]
-mod message_demo;
-#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[path = "collaboration_settings_dialogs_preview/demo.rs"]
 mod demo;
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+#[path = "collaboration_message_preview/demo.rs"]
+mod message_demo;
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 mod preview {
-    use std::rc::Rc;
-    use nsh_core::prelude::*;
     use crate::{collaboration_message, collaboration_settings_dialogs, demo, message_demo};
+    use nsh_core::prelude::*;
+    use std::rc::Rc;
 
     #[component]
     pub fn Preview() -> impl IntoElement {
@@ -49,8 +49,13 @@ mod preview {
                 page.set(next_page);
             }
         });
-        let message_ui = collaboration_message::Presentation::new(messages, dispatch_message, message_demo::asset);
-        let settings_ui = collaboration_settings_dialogs::Presentation::new(messages, page, dispatch_settings);
+        let message_ui = collaboration_message::Presentation::new(
+            messages,
+            dispatch_message,
+            message_demo::asset,
+        );
+        let settings_ui =
+            collaboration_settings_dialogs::Presentation::new(messages, page, dispatch_settings);
         view()
             .flex_1()
             .child(collaboration_message::screen(message_ui))

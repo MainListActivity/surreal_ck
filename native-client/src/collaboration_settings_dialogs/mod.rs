@@ -114,7 +114,10 @@ fn modal(ui: Presentation) -> impl IntoElement {
                     text(move || page.get().map(Page::title).unwrap_or_default())
                         .text_size(px(17.))
                         .line_height(px(25.))
-                        .font_weight(FontWeight::BOLD),
+                        .font_weight(FontWeight::BOLD)
+                        .style_when(move || page.get() == Some(Page::Settings), |style| {
+                            style.translate_y(px(-2.))
+                        }),
                 )
                 .child(
                     button()
@@ -243,6 +246,7 @@ fn diagnostics(ui: Presentation) -> impl IntoElement {
             })
             .text_size(px(13.))
             .line_height(px(19.5))
-            .text_color(rgb(MUTED)),
+            .text_color(rgb(MUTED))
+            .translate_y(px(-2.)),
         )
 }

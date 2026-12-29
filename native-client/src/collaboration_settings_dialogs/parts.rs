@@ -38,7 +38,13 @@ fn switch(value: impl Fn() -> Option<bool> + Copy + 'static) -> impl IntoElement
         .h(px(22.))
         .p(px(3.))
         .rounded_full()
-        .bg(move || rgb(if value() == Some(true) { GOLD } else { 0xdddddd }))
+        .bg(move || {
+            rgb(if value() == Some(true) {
+                GOLD
+            } else {
+                0xdddddd
+            })
+        })
         .child(when(move || value() == Some(true), || view().flex_1()))
         .child(
             view()

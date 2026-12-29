@@ -1,7 +1,6 @@
 //! Separate, memory-only settings controller for the design preview.
 use crate::{
-    collaboration_message::model as message,
-    collaboration_settings_dialogs::model as settings,
+    collaboration_message::model as message, collaboration_settings_dialogs::model as settings,
     message_demo,
 };
 
@@ -63,14 +62,21 @@ mod tests {
 
     fn open(messages: &mut message::ScreenData, page: &mut Option<settings::Page>) {
         let scope = messages.scope.clone();
-        route(messages, page, message::ScopedIntent {
-            scope,
-            action: message::Intent::OpenTool(message::Tool::Settings),
-        });
+        route(
+            messages,
+            page,
+            message::ScopedIntent {
+                scope,
+                action: message::Intent::OpenTool(message::Tool::Settings),
+            },
+        );
     }
 
     fn action(messages: &message::ScreenData, action: settings::Intent) -> settings::ScopedIntent {
-        settings::ScopedIntent { scope: messages.scope.clone(), action }
+        settings::ScopedIntent {
+            scope: messages.scope.clone(),
+            action,
+        }
     }
 
     #[test]
@@ -116,7 +122,10 @@ mod tests {
         handle(&mut messages, &mut page, intent);
         let intent = action(&messages, settings::Intent::SetEnterSends(true));
         handle(&mut messages, &mut page, intent);
-        assert_eq!((messages.compact_sessions, messages.send_on_enter), (None, None));
+        assert_eq!(
+            (messages.compact_sessions, messages.send_on_enter),
+            (None, None)
+        );
         messages.scope.provenance = message::Provenance::Live;
         let before = messages.clone();
         let intent = action(&messages, settings::Intent::Close);
