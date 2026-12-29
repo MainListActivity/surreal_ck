@@ -66,48 +66,70 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                     // Retain the original native virtualization and near-bottom
                     // following behavior using the actual stable message IDs.
                     // Initial opening lands at the last row, not at the first history page.
-                    let count = data.with_untracked(|snapshot| snapshot.selected().map_or(0, |item| item.messages.len()));
+                    let count = data.with_untracked(|snapshot| {
+                        snapshot.selected().map_or(0, |item| item.messages.len())
+                    });
                     let row_ui = ui.clone();
                     virtual_list(
-                        move || data.with(|snapshot| snapshot.selected().map_or(0, |item| item.messages.len())),
+                        move || {
+                            data.with(|snapshot| {
+                                snapshot.selected().map_or(0, |item| item.messages.len())
+                            })
+                        },
                         move |at| {
                             let row_ui = row_ui.clone();
                             // A recycled cell unmounts its prior keyed bubble before
                             // attaching handlers for another message.
-                            each(move || row_at(data, at.index()).into_iter().collect::<Vec<_>>(),
-                                 |row| (row.0.clone(), row.1.id.clone()),
-                                 move |entry, _| render_row(row_ui.clone(), entry))
+                            each(
+                                move || row_at(data, at.index()).into_iter().collect::<Vec<_>>(),
+                                |row| (row.0.clone(), row.1.id.clone()),
+                                move |entry, _| render_row(row_ui.clone(), entry),
+                            )
                         },
                     )
-                        .keys(move || data.with(|snapshot| snapshot.selected().map(|item|
-                            item.messages.iter().map(|message| (item.id.clone(),message.id.clone())).collect::<Vec<_>>()
-                        ).unwrap_or_default()))
-                        .estimated_item_size(px(86.))
-                        .initial_scroll_index(count.saturating_sub(1))
-                        .follow_end(px(80.))
-                        .keyboard_taps(KeyboardTaps::Handled)
-                        .content_padding_x(gutter)
-                        .content_padding_top(move || history_top(data))
-                        .content_padding_bottom(px(14.))
-                        .separator(move || view().h(px(if compact(data) { 15. } else { 22. })))
-                        .header(stale_notice(ui.clone(), retry_target))
-                        .flex_1()
-                        .min_h(px(0.))
-                        .into_element()
+                    .keys(move || {
+                        data.with(|snapshot| {
+                            snapshot
+                                .selected()
+                                .map(|item| {
+                                    item.messages
+                                        .iter()
+                                        .map(|message| (item.id.clone(), message.id.clone()))
+                                        .collect::<Vec<_>>()
+                                })
+                                .unwrap_or_default()
+                        })
+                    })
+                    .estimated_item_size(px(86.))
+                    .initial_scroll_index(count.saturating_sub(1))
+                    .follow_end(px(80.))
+                    .keyboard_taps(KeyboardTaps::Handled)
+                    .content_padding_x(gutter)
+                    .content_padding_top(move || history_top(data))
+                    .content_padding_bottom(px(14.))
+                    .separator(move || view().h(px(if compact(data) { 15. } else { 22. })))
+                    .header(stale_notice(ui.clone(), retry_target))
+                    .flex_1()
+                    .min_h(px(0.))
+                    .into_element()
                 } else {
                     let row_ui = ui.clone();
-                    scroll().flex_1().px(gutter).child(
-                        view()
-                            .gap(move || px(if compact(data) { 15. } else { 22. }))
-                            .pt(move || history_top(data))
-                            .pb(px(14.))
-                            .child(stale_notice(ui, retry_target))
-                            .child(each(
-                                move || rows(data),
-                                |entry| (entry.0.clone(), entry.1.id.clone()),
-                                move |entry, _| render_row(row_ui.clone(), entry),
-                            )),
-                    ).into_element()
+                    scroll()
+                        .flex_1()
+                        .px(gutter)
+                        .child(
+                            view()
+                                .gap(move || px(if compact(data) { 15. } else { 22. }))
+                                .pt(move || history_top(data))
+                                .pb(px(14.))
+                                .child(stale_notice(ui, retry_target))
+                                .child(each(
+                                    move || rows(data),
+                                    |entry| (entry.0.clone(), entry.1.id.clone()),
+                                    move |entry, _| render_row(row_ui.clone(), entry),
+                                )),
+                        )
+                        .into_element()
                 }
             },
         ))
@@ -125,35 +147,73 @@ fn row_at(data: Signal<ScreenData>, index: usize) -> Option<Row> {
 }
 
 fn rows(data: Signal<ScreenData>) -> Vec<Row> {
-    data.with(|snapshot| snapshot.selected().map(|item| {
-        item.messages.iter().enumerate().map(|(index,message)| {
-            let starts_day = index == 0 || item.messages[index - 1].day_label != message.day_label;
-            (item.id.clone(), message.clone(), starts_day)
-        }).collect()
-    }).unwrap_or_default())
+    data.with(|snapshot| {
+        snapshot
+            .selected()
+            .map(|item| {
+                item.messages
+                    .iter()
+                    .enumerate()
+                    .map(|(index, message)| {
+                        let starts_day =
+                            index == 0 || item.messages[index - 1].day_label != message.day_label;
+                        (item.id.clone(), message.clone(), starts_day)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
 }
 
 fn history_top(data: Signal<ScreenData>) -> Points {
-    px(if narrow() { 8. } else if compact(data) { 11. } else { 15. })
+    px(if narrow() {
+        8.
+    } else if compact(data) {
+        11.
+    } else {
+        15.
+    })
 }
 
 fn stale_notice(ui: Presentation, target: String) -> impl IntoElement {
     let data = ui.data;
     let retry_dispatch = ui.intent_dispatch();
     when(
-        move || data.get().selected().is_some_and(|item| item.thread_phase != ReadPhase::Ready),
+        move || {
+            data.get()
+                .selected()
+                .is_some_and(|item| item.thread_phase != ReadPhase::Ready)
+        },
         move || {
             let send = retry_dispatch.clone();
             let thread_id = target.clone();
-            view().flex_row().items_center().gap_2()
-                .child(text("显示上次读取的消息 · 可能不是最新").flex_1().text_size(px(12.)).text_color(rgb(MUTED)))
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text("显示上次读取的消息 · 可能不是最新")
+                        .flex_1()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED)),
+                )
                 .child(when(
-                    move || data.get().selected().is_some_and(|item| item.thread_phase == ReadPhase::Failed),
+                    move || {
+                        data.get()
+                            .selected()
+                            .is_some_and(|item| item.thread_phase == ReadPhase::Failed)
+                    },
                     move || {
                         let send = send.clone();
                         let target = thread_id.clone();
-                        button().on_press(move || send(Intent::RetryRead(ReadTarget::Thread(target.clone()))))
-                            .px_2().py_1().rounded(px(8.)).bg(rgb(TINT))
+                        button()
+                            .on_press(move || {
+                                send(Intent::RetryRead(ReadTarget::Thread(target.clone())))
+                            })
+                            .px_2()
+                            .py_1()
+                            .rounded(px(8.))
+                            .bg(rgb(TINT))
                             .child(text("重试").text_size(px(12.)))
                     },
                 ))
@@ -182,9 +242,7 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                 });
             }
         })
-        .disabled(move || {
-            !clip().is_some_and(|file| file.can_open)
-        })
+        .disabled(move || !clip().is_some_and(|file| file.can_open))
         .w(px(32.))
         .h(px(32.))
         .items_center()
@@ -197,14 +255,12 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
         .child(when(
             move || entry.get().2 && !entry.get().1.day_label.is_empty(),
             move || {
-                view()
-                    .items_center()
-                    .child(
-                        text(move || entry.get().1.day_label)
-                            .line_height(px(18.))
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED)),
-                    )
+                view().items_center().child(
+                    text(move || entry.get().1.day_label)
+                        .line_height(px(18.))
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED)),
+                )
             },
         ))
         .child(
@@ -234,8 +290,7 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                             px(if narrow() {
                                 (window().width.0 - 80.).max(100.)
                             } else {
-                                ((window().width.0 - 400.) * 0.80)
-                                    .clamp(280., 650.)
+                                ((window().width.0 - 400.) * 0.80).clamp(280., 650.)
                             })
                         })
                         .style_when(mine, |s| s.items_end())
@@ -248,20 +303,16 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                     .h(px(18.))
                                     .gap_2()
                                     .child(
-                                        text(move || {
-                                            entry.get().1.sender.name
-                                        })
-                                        .text_size(px(13.))
-                                        .line_height(px(18.))
-                                        .text_color(rgb(0x656975)),
+                                        text(move || entry.get().1.sender.name)
+                                            .text_size(px(13.))
+                                            .line_height(px(18.))
+                                            .text_color(rgb(0x656975)),
                                     )
                                     .child(
-                                        text(move || {
-                                            entry.get().1.time_label
-                                        })
-                                        .text_size(px(12.))
-                                        .line_height(px(18.))
-                                        .text_color(rgb(MUTED)),
+                                        text(move || entry.get().1.time_label)
+                                            .text_size(px(12.))
+                                            .line_height(px(18.))
+                                            .text_color(rgb(MUTED)),
                                     )
                             },
                         ))
@@ -273,35 +324,21 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                     .py(move || px(if compact(data) { 8. } else { 11. }))
                                     .rounded(px(14.))
                                     .style_when(
-                                        move || narrow() && !mine() && entry.get().1.body.chars().count() > 18,
+                                        move || {
+                                            narrow()
+                                                && !mine()
+                                                && entry.get().1.body.chars().count() > 18
+                                        },
                                         |s| s.w(|| px((window().width.0 - 80.).max(100.))),
                                     )
-                                    .style_when(mine, |s| {
-                                        s.rounded_tr(px(4.))
-                                    })
-                                    .style_when(move || !mine(), |s| {
-                                        s.rounded_tl(px(4.))
-                                    })
-                                    .bg(move || {
-                                        if mine() {
-                                            rgb(0xffee9c)
-                                        } else {
-                                            rgb(0xf4f5f7)
-                                        }
-                                    })
+                                    .style_when(mine, |s| s.rounded_tr(px(4.)))
+                                    .style_when(move || !mine(), |s| s.rounded_tl(px(4.)))
+                                    .bg(move || if mine() { rgb(0xffee9c) } else { rgb(0xf4f5f7) })
                                     .child(
-                                        text(move || {
-                                            entry.get().1.body
-                                        })
-                                        .text_size(|| {
-                                            px(if narrow() {
-                                                14.
-                                            } else {
-                                                15.
-                                            })
-                                        })
-                                        .line_height(|| px(if narrow() { 22.4 } else { 24. }))
-                                        .text_color(rgb(INK)),
+                                        text(move || entry.get().1.body)
+                                            .text_size(|| px(if narrow() { 14. } else { 15. }))
+                                            .line_height(|| px(if narrow() { 22.4 } else { 24. }))
+                                            .text_color(rgb(INK)),
                                     )
                             },
                         ))
@@ -309,20 +346,23 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                             move || {
                                 clip().is_some_and(|file| {
                                     file.kind == AttachmentKind::Image
-                                        && file.picture.as_ref()
+                                        && file
+                                            .picture
+                                            .as_ref()
                                             .and_then(|key| resolve(key))
                                             .is_some()
                                 })
                             },
                             move || {
                                 image(move || {
-                                    clip().and_then(|file| file.picture)
+                                    clip()
+                                        .and_then(|file| file.picture)
                                         .and_then(|key| resolve(&key))
                                         .unwrap_or_default()
                                 })
-                                    .w(move || art_width(data))
-                                    .h(move || px(art_width(data).0 * 529. / 940.))
-                                    .rounded(px(13.))
+                                .w(move || art_width(data))
+                                .h(move || px(art_width(data).0 * 529. / 940.))
+                                .rounded(px(13.))
                             },
                         ))
                         .child(
@@ -330,9 +370,10 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                 .style_when(
                                     move || {
                                         clip().is_none_or(|file| {
-                                            file.kind
-                                                == AttachmentKind::Image
-                                                && file.picture.as_ref()
+                                            file.kind == AttachmentKind::Image
+                                                && file
+                                                    .picture
+                                                    .as_ref()
                                                     .and_then(|key| resolve(key))
                                                     .is_some()
                                         })
@@ -345,11 +386,13 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                 .pl(|| px(if narrow() { 9. } else { 15. }))
                                 .pr(|| px(if narrow() { 9. } else { 12. }))
                                 .py(move || px(if compact(data) { 9. } else { 13. }))
-                                .w(|| px(if narrow() {
-                                    (window().width.0 - 80.).max(100.)
-                                } else {
-                                    345.
-                                }))
+                                .w(|| {
+                                    px(if narrow() {
+                                        (window().width.0 - 80.).max(100.)
+                                    } else {
+                                        345.
+                                    })
+                                })
                                 .rounded(px(13.))
                                 .border_1()
                                 .border_color(rgb(0xe5e6ea))
@@ -363,16 +406,30 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                         .bg(rgb(0xff6260))
                                         .child(glyph_tint(Icon::Paper, 24., "#ffffff"))
                                         .child(
-                                            view().absolute().bottom(px(6.)).left(px(0.)).right(px(0.))
-                                                .items_center().child(view().bg(rgb(0xff6260)).child(
-                                                    text(move || match clip().map(|file| file.kind) {
-                                                        Some(AttachmentKind::Pdf) => "PDF",
-                                                        Some(AttachmentKind::Image) => "图片",
-                                                        _ => "文件",
-                                                    }).text_size(px(10.)).line_height(px(11.))
-                                                        .font_weight(FontWeight::BOLD).text_color(rgb(0xffffff)),
-                                                )),
-                                        )
+                                            view()
+                                                .absolute()
+                                                .bottom(px(6.))
+                                                .left(px(0.))
+                                                .right(px(0.))
+                                                .items_center()
+                                                .child(
+                                                    view().bg(rgb(0xff6260)).child(
+                                                        text(move || {
+                                                            match clip().map(|file| file.kind) {
+                                                                Some(AttachmentKind::Pdf) => "PDF",
+                                                                Some(AttachmentKind::Image) => {
+                                                                    "图片"
+                                                                }
+                                                                _ => "文件",
+                                                            }
+                                                        })
+                                                        .text_size(px(10.))
+                                                        .line_height(px(11.))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(rgb(0xffffff)),
+                                                    ),
+                                                ),
+                                        ),
                                 )
                                 .child(
                                     view()
@@ -389,7 +446,9 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                         )
                                         .child(
                                             text(move || {
-                                                clip().map(|file| file.size_label).unwrap_or_default()
+                                                clip()
+                                                    .map(|file| file.size_label)
+                                                    .unwrap_or_default()
                                             })
                                             .text_size(px(12.))
                                             .text_color(rgb(MUTED)),
@@ -398,10 +457,7 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                 .child(open_file),
                         )
                         .child(when(
-                            move || {
-                                entry.get().1.reactions
-                                    .is_some_and(|value| value > 0)
-                            },
+                            move || entry.get().1.reactions.is_some_and(|value| value > 0),
                             move || {
                                 view()
                                     .px(px(10.))
@@ -411,7 +467,10 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                     .border_color(rgb(0xe6e7eb))
                                     .child(
                                         text(move || {
-                                            format!("👍 {}", entry.get().1.reactions.unwrap_or_default())
+                                            format!(
+                                                "👍 {}",
+                                                entry.get().1.reactions.unwrap_or_default()
+                                            )
                                         })
                                         .text_size(px(12.))
                                         .line_height(px(17.)),
@@ -422,40 +481,42 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                             move || live && mine() && entry.get().1.delivery == Delivery::Unknown,
                             move || {
                                 let send = resend_dispatch.clone();
-                                button().on_press(move || {
-                                    let (conversation, row, _) = entry.get_untracked();
-                                    send(Intent::RetryMessage { conversation, id: row.id });
-                                }).disabled(move || !data.get().selected().is_some_and(|item| item.can_compose))
-                                    .px_2().py_1().rounded(px(8.)).bg(rgb(SURFACE))
+                                button()
+                                    .on_press(move || {
+                                        let (conversation, row, _) = entry.get_untracked();
+                                        send(Intent::RetryMessage {
+                                            conversation,
+                                            id: row.id,
+                                        });
+                                    })
+                                    .disabled(move || {
+                                        !data.get().selected().is_some_and(|item| item.can_compose)
+                                    })
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(8.))
+                                    .bg(rgb(SURFACE))
                                     .child(text("核对后重发").text_size(px(12.)))
                             },
                         ))
                         .child(when(
+                            move || entry.get().1.delivery.label().is_some(),
                             move || {
-                                entry.get().1.delivery.label().is_some()
-                            },
-                            move || {
-                                text(move || {
-                                    entry.get().1.delivery.label()
-                                        .unwrap_or_default()
-                                })
-                                .text_size(px(11.))
-                                .text_color(rgb(MUTED))
+                                text(move || entry.get().1.delivery.label().unwrap_or_default())
+                                    .text_size(px(11.))
+                                    .text_color(rgb(MUTED))
                             },
                         )),
                 )
-                .child(when(
-                    mine,
-                    move || {
-                        avatar(
-                            move || {
-                                let sender = entry.get().1.sender;
-                                (sender.name, sender.picture)
-                            },
-                            resolve,
-                            40.,
-                        )
-                    },
-                )),
+                .child(when(mine, move || {
+                    avatar(
+                        move || {
+                            let sender = entry.get().1.sender;
+                            (sender.name, sender.picture)
+                        },
+                        resolve,
+                        40.,
+                    )
+                })),
         )
 }

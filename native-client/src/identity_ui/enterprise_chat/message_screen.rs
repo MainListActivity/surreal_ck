@@ -87,27 +87,41 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
             name: peer.name.clone(),
             picture: None,
         };
-        let messages: Vec<_> = chat.messages.iter().map(|row| vm::Message {
-            id: if row.id.as_str().starts_with("local:") {
-                vm::MessageId::LocalPending(row.id.as_str().to_owned())
-            } else { vm::MessageId::Stable(row.id.as_str().to_owned()) },
-            sender: if row.mine { account.clone() } else { other.clone() },
-            sequence: None,
-            time_label: row.time_label(),
-            day_label: String::new(), // retain the current time-display contract
-            body: row.text.clone(),
-            attachment: None, // current file transport is separate; no file history index
-            delivery: if !row.mine {
-                if row.id.as_str().starts_with("local:") { vm::Delivery::ReceivedTransient } else { vm::Delivery::Received }
-            } else {
-                match row.delivery {
-                    Delivery::Sending => vm::Delivery::Sending,
-                    Delivery::Sent => vm::Delivery::HandedToChannel,
-                    Delivery::Failed => vm::Delivery::Unknown,
-                }
-            },
-            reactions: None,
-        }).collect();
+        let messages: Vec<_> = chat
+            .messages
+            .iter()
+            .map(|row| vm::Message {
+                id: if row.id.as_str().starts_with("local:") {
+                    vm::MessageId::LocalPending(row.id.as_str().to_owned())
+                } else {
+                    vm::MessageId::Stable(row.id.as_str().to_owned())
+                },
+                sender: if row.mine {
+                    account.clone()
+                } else {
+                    other.clone()
+                },
+                sequence: None,
+                time_label: row.time_label(),
+                day_label: String::new(), // retain the current time-display contract
+                body: row.text.clone(),
+                attachment: None, // current file transport is separate; no file history index
+                delivery: if !row.mine {
+                    if row.id.as_str().starts_with("local:") {
+                        vm::Delivery::ReceivedTransient
+                    } else {
+                        vm::Delivery::Received
+                    }
+                } else {
+                    match row.delivery {
+                        Delivery::Sending => vm::Delivery::Sending,
+                        Delivery::Sent => vm::Delivery::HandedToChannel,
+                        Delivery::Failed => vm::Delivery::Unknown,
+                    }
+                },
+                reactions: None,
+            })
+            .collect();
         conversations.push(vm::Conversation {
             id: id.clone(),
             title: other.name.clone(),
@@ -191,19 +205,30 @@ pub(in crate::identity_ui) fn formal_panel(
     effect(move || {
         let identity = state.get();
         let (epoch, chat_phase, invitations) = previous.get_untracked();
-        let ids: Vec<_> = identity.chat.invitations.iter().map(|invite| invite.id.clone()).collect();
+        let ids: Vec<_> = identity
+            .chat
+            .invitations
+            .iter()
+            .map(|invite| invite.id.clone())
+            .collect();
         if !identity.signed_in || identity.phase != Phase::Ready || !identity.directory.can_chat {
             setup_open.set(false);
-        } else if identity.chat.phase == ChatPhase::Connected && chat_phase != ChatPhase::Connected {
+        } else if identity.chat.phase == ChatPhase::Connected && chat_phase != ChatPhase::Connected
+        {
             setup_open.set(false);
         } else if identity.chat.phase == ChatPhase::Listening
-            && ids.iter().any(|id| epoch != identity.epoch || !invitations.contains(id)) {
+            && ids
+                .iter()
+                .any(|id| epoch != identity.epoch || !invitations.contains(id))
+        {
             setup_open.set(true);
         } else if epoch != identity.epoch {
             setup_open.set(false);
         }
         let next = (identity.epoch, identity.chat.phase, ids);
-        if previous.get_untracked() != next { previous.set(next); }
+        if previous.get_untracked() != next {
+            previous.set(next);
+        }
     });
     let setup_commands = commands.clone();
     view()
@@ -307,12 +332,24 @@ pub(in crate::identity_ui) fn formal_panel(
             move || {
                 nsh_base::dialog()
                     .on_cancel(move || setup_open.set(false))
-                    .child(scroll().test_id("team-chat-scroll")
-                        .keyboard_taps(KeyboardTaps::Handled)
-                        .max_h(|| px((window().height.0-keyboard_height().0-100.).max(140.)))
-                        .child(panel(state, setup_commands.clone(), stop_tools))
-                        .child(ui::note(|| "多会话、群聊、置顶、免打扰、历史搜索和文件汇总暂未开通。".to_owned()))
-                        .child(ui::secondary("关闭连接设置", || false, move || setup_open.set(false))))
+                    .child(
+                        scroll()
+                            .test_id("team-chat-scroll")
+                            .keyboard_taps(KeyboardTaps::Handled)
+                            .max_h(
+                                || px((window().height.0 - keyboard_height().0 - 100.).max(140.)),
+                            )
+                            .child(panel(state, setup_commands.clone(), stop_tools))
+                            .child(ui::note(|| {
+                                "多会话、群聊、置顶、免打扰、历史搜索和文件汇总暂未开通。"
+                                    .to_owned()
+                            }))
+                            .child(ui::secondary(
+                                "关闭连接设置",
+                                || false,
+                                move || setup_open.set(false),
+                            )),
+                    )
             },
         ))
 }
@@ -368,13 +405,15 @@ pub(in crate::identity_ui) fn formal_fixture() -> impl IntoElement {
     let mut source = fixture();
     if long_history {
         let direct = source.chat.direct.as_ref().unwrap();
-        source.chat.messages = (1..=48).map(|sequence| Message {
-            id: direct.message_id(false, sequence),
-            mine: false,
-            text: format!("history-row-{sequence:03} · 合成历史"),
-            delivery: Delivery::Sent,
-            at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(9 * 3600 + sequence),
-        }).collect();
+        source.chat.messages = (1..=48)
+            .map(|sequence| Message {
+                id: direct.message_id(false, sequence),
+                mine: false,
+                text: format!("history-row-{sequence:03} · 合成历史"),
+                delivery: Delivery::Sent,
+                at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(9 * 3600 + sequence),
+            })
+            .collect();
     }
     let state = signal(source);
     if long_history {
@@ -409,7 +448,14 @@ pub(in crate::identity_ui) fn formal_fixture() -> impl IntoElement {
                 .justify_center()
                 .child(text("示例 · 正式界面夹具 · 不连接真实会话").text_size(px(12.))),
         )
-        .child(formal_panel(state, commands, account_open, || true, |_| {}, || {}))
+        .child(formal_panel(
+            state,
+            commands,
+            account_open,
+            || true,
+            |_| {},
+            || {},
+        ))
 }
 
 #[cfg(test)]
@@ -488,7 +534,14 @@ mod tests {
         });
         view()
             .flex_1()
-            .child(formal_panel(state, commands, signal(false), || true, |_| {}, || {}))
+            .child(formal_panel(
+                state,
+                commands,
+                signal(false),
+                || true,
+                |_| {},
+                || {},
+            ))
             .child(text(move || {
                 format!("接收命令:{} {}", count.get(), receipt.get())
             }))
@@ -506,6 +559,100 @@ mod tests {
         Ok(())
     }
 
+    #[component]
+    fn ConnectionFixture() -> impl IntoElement {
+        let mut source = fixture();
+        source.chat = ViewState {
+            generation: 4,
+            ..ViewState::default()
+        };
+        let state = signal(source);
+        let (commands, input) = async_channel::unbounded();
+        let receipt = signal(String::new());
+        spawn(async move {
+            while let Ok(command) = input.recv().await {
+                match command {
+                    Command::Chat(epoch, generation, Action::Enable) => {
+                        receipt.set(format!("启用命令:{epoch}:{generation}"));
+                        // Use the real state transition with synthetic actor replies.
+                        state.update(|s| {
+                            s.chat
+                                .apply(generation, Update::Listening("example-local".into()));
+                            s.chat.apply(
+                                generation,
+                                Update::Inbox(vec![Invitation {
+                                    id: "example-invite".into(),
+                                    sender: "example-peer".into(),
+                                    name: "示例同事".into(),
+                                }]),
+                            );
+                        });
+                    }
+                    Command::Chat(epoch, generation, Action::Accept(invitation)) => {
+                        receipt.set(format!("接受命令:{epoch}:{generation}:{invitation}"));
+                        state.update(|s| {
+                            s.chat
+                                .apply(generation, Update::Negotiating("合成协商".into()));
+                            let direct = Direct::new(
+                                "example-workspace",
+                                "example-local",
+                                "example-peer",
+                                &invitation,
+                            )
+                            .unwrap();
+                            let message = Message {
+                                id: direct.message_id(false, 1),
+                                mine: false,
+                                text: "合成连接历史".into(),
+                                delivery: Delivery::Sent,
+                                at: std::time::UNIX_EPOCH,
+                            };
+                            s.chat.apply(
+                                generation,
+                                Update::Bound(
+                                    direct,
+                                    vec![message],
+                                    LeaseObserver::test_only(true),
+                                ),
+                            );
+                            s.chat
+                                .apply(generation, Update::Open(LeaseObserver::test_only(true)));
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        });
+        view().flex_1()
+            .child(formal_panel(
+                state,
+                commands,
+                signal(false),
+                || true,
+                |_| {},
+                || {},
+            ))
+            .child(text(move || receipt.get()))
+    }
+
+    #[test]
+    fn existing_listen_and_accept_flow_opens_the_bound_conversation() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<ConnectionFixture>()))
+            .map_err(|e| e.to_string())?;
+        app.press("新建会话")?;
+        app.wait_for("连接团队会话")?;
+        app.press("连接团队会话")?;
+        app.wait_for("text:启用命令:7:5")?;
+        app.wait_for("收到的邀请")?;
+        app.press("查看邀请详情")?;
+        app.press("接受已选邀请")?;
+        app.wait_for("text:接受命令:7:5:example-invite")?;
+        app.wait_for("text:合成连接历史")?;
+        assert!(app.press("关闭连接设置").is_err());
+        Ok(())
+    }
+
     #[test]
     fn older_peer_text_is_not_an_archived_stable_id() {
         let mut source = fixture();
@@ -514,8 +661,13 @@ mod tests {
         let last = display.selected().unwrap().messages.last().unwrap();
         assert!(matches!(&last.id, vm::MessageId::LocalPending(id) if id.starts_with("local:")));
         assert_eq!(last.delivery, vm::Delivery::ReceivedTransient);
-        assert_eq!(source.chat.messages.last().unwrap().id.as_str(),
-            match &last.id { vm::MessageId::LocalPending(id) => id.as_str(), _ => unreachable!() });
+        assert_eq!(
+            source.chat.messages.last().unwrap().id.as_str(),
+            match &last.id {
+                vm::MessageId::LocalPending(id) => id.as_str(),
+                _ => unreachable!(),
+            }
+        );
     }
 
     #[test]

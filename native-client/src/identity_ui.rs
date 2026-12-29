@@ -774,13 +774,21 @@ pub(crate) struct IdentityPanels {
     pub diagnostics: AnyElement,
 }
 
+/// Presentation-only navigation callbacks; no identity or business authority.
+pub(crate) struct MessageNavigation<Visible, Navigate> {
+    pub account_open: Signal<bool>,
+    pub visible: Visible,
+    pub navigate: Navigate,
+}
+
 pub(crate) fn enterprise_identity(
     summary: Signal<crate::first_screen::IdentitySummary>,
     page: Signal<crate::first_screen::Page>,
     directory_search: Signal<String>,
-    account_open: Signal<bool>,
-    message_visible: impl Fn() -> bool + Copy + 'static,
-    navigate: impl Fn(crate::first_screen::Page) + Copy + 'static,
+    message_navigation: MessageNavigation<
+        impl Fn() -> bool + Copy + 'static,
+        impl Fn(crate::first_screen::Page) + Copy + 'static,
+    >,
     #[cfg(feature = "experimental-enterprise-meeting")] meeting: &crate::meeting_actor::Bridge,
     #[cfg(feature = "experimental-enterprise-meeting")] prejoin: Signal<
         Option<crate::ui::meeting::MeetingCommand>,
@@ -791,6 +799,11 @@ pub(crate) fn enterprise_identity(
     ))]
     roster: tokio::sync::watch::Sender<Option<crate::roster_actor::HostScope>>,
 ) -> IdentityPanels {
+    let MessageNavigation {
+        account_open,
+        visible: message_visible,
+        navigate,
+    } = message_navigation;
     let available = identity_available();
     let state = signal(IdentityViewState::new(available));
     #[cfg(not(all(target_os = "android", feature = "android-native-oauth")))]
@@ -976,13 +989,19 @@ pub(crate) fn enterprise_identity(
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
     let _ = (account_open, message_visible, navigate);
     #[cfg(feature = "experimental-enterprise-signaling")]
-    let chat_panel =
-        enterprise_chat::formal_panel(state, commands, account_open, message_visible, navigate, move || {
+    let chat_panel = enterprise_chat::formal_panel(
+        state,
+        commands,
+        account_open,
+        message_visible,
+        navigate,
+        move || {
             #[cfg(feature = "experimental-enterprise-files")]
             files.invalidate();
             #[cfg(feature = "experimental-enterprise-media")]
             media.invalidate();
-        });
+        },
+    );
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
     let chat_panel = view();
     let account = ui::card()

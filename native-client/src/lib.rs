@@ -688,14 +688,16 @@ pub fn Collaboration() -> impl IntoElement {
         identity,
         page,
         directory_search,
-        account_open,
-        move || page.get() == Page::Messages && team_messages(),
-        move |target| {
-            #[cfg(feature = "experimental-enterprise-meeting")]
-            if target == Page::Meeting {
-                minimized.set(false);
-            }
-            page.set(target);
+        identity_ui::MessageNavigation {
+            account_open,
+            visible: move || page.get() == Page::Messages && team_messages(),
+            navigate: move |target| {
+                #[cfg(feature = "experimental-enterprise-meeting")]
+                if target == Page::Meeting {
+                    minimized.set(false);
+                }
+                page.set(target);
+            },
         },
         #[cfg(feature = "experimental-enterprise-meeting")]
         &meeting_bridge,

@@ -243,7 +243,7 @@ fn thread(ui: Presentation) -> impl IntoElement {
                                 .py_3()
                                 .rounded(px(10.))
                                 .bg(rgb(GOLD))
-                                .child(text("连接团队会话"))
+                                .child(text("打开连接设置"))
                         },
                     ))
             },
