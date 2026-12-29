@@ -26,6 +26,7 @@
   let assetDraft = $state<{ prior?: EstateAsset; data: EstateAssetInput } | null>(null);
   let expenseDraft = $state<{ prior?: EstateExpense; data: EstateExpenseInput } | null>(null);
   let ready = $state(false);
+  let ledgerReadFailed = $state(false);
   let busy = $state(false);
   let error = $state<{ cause: unknown; failure: Failure }>();
   let distributableValue = $state<number | undefined>(0);
@@ -46,18 +47,24 @@
   const creditorNames = $derived(new Map(creditors.map((creditor) => [String(creditor.id), creditor.name])));
 
   async function reload(conn: SurrealConn) {
-    const [nextAssets, nextExpenses, nextCreditors, caseRecord] = await Promise.all([
-      listEstateAssets(conn),
-      listEstateExpenses(conn),
-      conn.query<EstateCreditor>("SELECT id, name FROM creditor_roster ORDER BY name, id; /* redact */"),
-      loadBankruptcyCase(conn),
-    ]);
-    assets = nextAssets;
-    expenses = nextExpenses;
-    creditors = nextCreditors;
-    approvedRemuneration = caseRecord?.court_approved_remuneration;
-    currencyCode = caseRecord?.currency_code;
-    ready = true;
+    try {
+      const [nextAssets, nextExpenses, nextCreditors, caseRecord] = await Promise.all([
+        listEstateAssets(conn),
+        listEstateExpenses(conn),
+        conn.query<EstateCreditor>("SELECT id, name FROM creditor_roster ORDER BY name, id; /* redact */"),
+        loadBankruptcyCase(conn),
+      ]);
+      assets = nextAssets;
+      expenses = nextExpenses;
+      creditors = nextCreditors;
+      approvedRemuneration = caseRecord?.court_approved_remuneration;
+      currencyCode = caseRecord?.currency_code;
+      ready = true;
+      ledgerReadFailed = false;
+    } catch (cause) {
+      ledgerReadFailed = true;
+      throw cause;
+    }
   }
 
   const visibleError = $derived(error && (error.cause instanceof CaseExecutionError ? messages.errors[error.cause.code]
@@ -173,6 +180,11 @@
     {#if canEdit && ready}<button type="button" disabled={busy} onclick={() => editAsset()}>{copy.addAsset}</button>{/if}
   </header>
   {#if visibleError}<p class="error" role="alert">{visibleError}</p>{/if}
+  {#if ledgerReadFailed}
+    <p class="muted" role="status">{ready ? copy.lastRead : copy.readUnconfirmed}</p>
+  {:else if !ready}
+    <p class="muted" role="status">{copy.loadingLedger}</p>
+  {/if}
   {#if assetDraft && canEdit}
     <form class="fields" onsubmit={(event) => save(event, "asset")}>
       <label>{copy.assetName}<input required maxlength="256" bind:value={assetDraft.data.asset_name} /></label>
@@ -217,6 +229,7 @@
       <h3>{copy.calculator}</h3>
       {#if canEdit && money.currency === "CNY"}<button type="button" disabled={busy || !ready} onclick={fillFromAssets}>{copy.fillFromLedger}</button>{/if}
     </header>
+    {#if ready}
     {#if money.currency === "CNY"}
       <div class="fields">
         <label>{copy.distributableLabel(money.unit)}<input type="number" min="0" step="0.01" bind:value={distributableValue} /></label>
@@ -250,12 +263,13 @@
     {#if canEdit && ready && approvedRemuneration !== undefined}
       <button class="primary-btn" type="button" disabled={busy} onclick={prefillFee}>{copy.prefillFee}</button>
     {/if}
+    {/if}
   </div>
 
   <div class="section">
     <header class="toolbar">
       <h3>{copy.expensesTitle}</h3>
-      <span>{copy.expenseTotal(money.format(estateExpenseTotal(expenses)))}</span>
+      {#if ready}<span>{copy.expenseTotal(money.format(estateExpenseTotal(expenses)))}</span>{/if}
       {#if canEdit && ready}<button type="button" disabled={busy} onclick={() => editExpense()}>{copy.addExpense}</button>{/if}
     </header>
     {#if expenseDraft && canEdit}

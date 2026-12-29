@@ -79,6 +79,8 @@ export const claimsReviewZh = {
   recordAndLock: "登记裁定并锁定所选债权",
   recordAndLockHint: "收到法院确认裁定后登记文号与日期。保存后锁定所选申报及其已发布结论。",
   loading: "加载中…",
+  readUnconfirmed: "读取失败，债权核查数据暂未确认。",
+  lastRead: "以下为上次成功读取的数据，可能不是最新。",
   empty: "还没有可对账的债权人。请先在首页「案件办理」导入债权人名册，并签发填报链接收集申报。",
   select: "选择",
   creditor: "债权人",
