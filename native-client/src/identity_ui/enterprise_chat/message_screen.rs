@@ -623,7 +623,8 @@ mod tests {
                 }
             }
         });
-        view().flex_1()
+        view()
+            .flex_1()
             .child(formal_panel(
                 state,
                 commands,
@@ -638,14 +639,18 @@ mod tests {
     #[test]
     fn existing_listen_and_accept_flow_opens_the_bound_conversation() -> Result<(), String> {
         use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<ConnectionFixture>()))
-            .map_err(|e| e.to_string())?;
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<ConnectionFixture>()))
+                .map_err(|e| e.to_string())?;
+        app.wait_for("新建会话")?;
         app.press("新建会话")?;
         app.wait_for("连接团队会话")?;
         app.press("连接团队会话")?;
         app.wait_for("text:启用命令:7:5")?;
         app.wait_for("收到的邀请")?;
+        app.wait_for("查看邀请详情")?;
         app.press("查看邀请详情")?;
+        app.wait_for("接受已选邀请")?;
         app.press("接受已选邀请")?;
         app.wait_for("text:接受命令:7:5:example-invite")?;
         app.wait_for("text:合成连接历史")?;
