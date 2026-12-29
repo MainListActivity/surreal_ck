@@ -690,3 +690,31 @@ test("中英文名册真实 XLSX 回导及英文混合大小写 CSV 均自动匹
   await assertAutomaticMapping();
   await expect(page.getByText("当前表头与官方字段完全一致。", { exact: false })).toBeVisible();
 });
+
+test("纸质代录逐件确认，失败只重试所选文件", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const files: { id: string; name: string; size: number }[] = [];
+  const calls: string[] = [];
+  await page.route("**/api/fixture/paper", route => route.fulfill({ json: {
+    zone: "Asia/Shanghai", fixed: true, today: "2026-12-25",
+    draft: { id: "fixture", received: "2026-12-24", source: "合成邮寄", review: false, items: [], files },
+  } }));
+  await page.route("**/api/fixture/paper/*/fixture/attachments", async route => {
+    const name = /filename="(.*?)"/u.exec(route.request().postData() ?? "")?.[1] ?? "";
+    calls.push(name);
+    if (calls.length === 2) return route.abort("connectionreset");
+    files.push({ id: name, name, size: 1 });
+    await route.fulfill({ json: { attachment: { id: name } } });
+  });
+  await page.goto("/e2e/private-meeting-harness.html?mode=paper-intake&locale=zh");
+  await page.locator('input[type="file"]').setInputFiles(["a.txt", "b.txt", "c.txt"].map(name =>
+    ({ name, mimeType: "text/plain", buffer: Buffer.from("x") })));
+  await expect(page.getByText("c.txt · 已确认")).toBeVisible();
+  await expect(page.getByText("b.txt · 未确认")).toBeVisible();
+  const finish = page.getByRole("button", { name: "完成代录" });
+  await expect(finish).toBeDisabled();
+  await page.getByRole("button", { name: "重试此文件" }).click();
+  await expect(page.getByText("b.txt · 已确认")).toBeVisible();
+  await expect(finish).toBeEnabled();
+  expect(calls).toEqual(["a.txt", "b.txt", "c.txt", "b.txt"]);
+});

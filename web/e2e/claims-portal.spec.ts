@@ -807,7 +807,7 @@ test.describe("窄屏外部入口", () => {
     });
   }
 
-  test("申报：上传落库但响应中断，回到验证再选原件仅一份，刷新可查进度", async ({ page, portal }) => {
+  test("申报：上传落库但响应中断，重新验证后点重试仅一份，刷新可查进度", async ({ page, portal }) => {
     const workspaceChunks: string[] = [];
     page.on("request", (request) => {
       if (/\/assets\/App-[^/]+\.js$/u.test(request.url())) workspaceChunks.push(request.url());
@@ -834,8 +834,12 @@ test.describe("窄屏外部入口", () => {
     await selectFile();
     await expect(page.getByText(/上传结果未确认/u)).toBeVisible();
     expect((await records(page)).attachments).toHaveLength(1);
+    const retry = page.getByRole("button", { name: "重试此文件" });
+    await expect(retry).toBeDisabled();
     await verify();
-    await selectFile();
+    await expect(page.locator(".upload-action")).toContainText("合成凭证.csv");
+    await retry.tap();
+    await expect(retry).toHaveCount(0);
     await expect(page.locator(".attachments li")).toHaveCount(1);
     await expect(page.locator(".attachments li")).toContainText("合成凭证.csv");
     await verify();
