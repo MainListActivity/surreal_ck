@@ -600,19 +600,26 @@ def transfer_pair():
         if args.role==sender:
             file.write_bytes(data)
             print("Sending",sender,len(data),digest,flush=True)
-            screen=wait("选择文件",90,True)
-            screen.save(sender+"-panel")
-            screen.click("选择文件")
-            select_path(file,sender)
-            screen=wait("待发送",40,True)
-            screen.save(sender+"-source")
-            require(screen.find("zz-test-"+sender) or screen.find(args.nonce+".bin"),"source label")
-            row=screen.find("选择文件")
-            require(row,"file control row")
-            # The explanatory note repeats the button text. Check both enabled buttons on the same row.
-            controls=[(x,y) for x,y,width in file_buttons(screen.image) if abs(y-row[1])<16 and 78<=width<=98]
-            require(len(controls)==2 and 87<controls[1][0]-controls[0][0]<106,"file actions")
-            gui.click(*controls[1])
+            rounds = 2 if os.getenv("NAV_PROFILE") else 1
+            for attempt in range(rounds):
+                screen=wait("选择文件",90,True)
+                screen.save(sender+"-panel")
+                screen.click("选择文件")
+                select_path(file,sender)
+                screen=wait("待发送",40,True)
+                screen.save(sender+"-source")
+                require(screen.find("zz-test-"+sender) or screen.find(args.nonce+".bin"),"source label")
+                row=screen.find("选择文件")
+                require(row,"file control row")
+                # The explanatory note repeats the button text. Check both enabled buttons on the same row.
+                controls=[(x,y) for x,y,width in file_buttons(screen.image) if abs(y-row[1])<16 and 78<=width<=98]
+                require(len(controls)==2 and 87<controls[1][0]-controls[0][0]<106,"file actions")
+                gui.click(*controls[1])
+                if attempt+1 < rounds:
+                    screen=wait("本地文件传输已停止",120,True)
+                    screen.save("a-declined")
+                    print("Desktop observed rejected transfer",flush=True)
+                    time.sleep(3)
             screen=wait("对方已校验",150,True)
             screen.save(sender+"-ack")
             print("Confirmed by recipient",sender,flush=True)

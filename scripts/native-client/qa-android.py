@@ -21,7 +21,9 @@ def snap(name):
     data=adb("exec-out","screencap","-p")
     assert pkg in focused()
     (out/(name+".png")).write_bytes(data)
-    return Image.open(io.BytesIO(data)).convert("RGB")
+    frame=Image.open(io.BytesIO(data)).convert("RGB")
+    assert frame.size==((720,1280) if small else (1080,2400))
+    return frame.resize((1080,1920)) if small else frame
 stage="chrome"
 try:
     assert "package:" in sh("pm","path","com.android.chrome")
@@ -44,7 +46,18 @@ try:
                 sh("input","tap",str((x+X)//2),str((y+Y)//2))
                 break
     stage="launch"
-    sh("wm","size","1080x3200")
+    profile=os.environ["NAV_PROFILE"]
+    small=profile=="small"
+    ratio=2/3 if small else 1
+    mode="threebutton" if profile=="three" else "gestural"
+    sh("cmd","overlay","enable-exclusive","--category","com.android.internal.systemui.navbar."+mode)
+    if small:
+        sh("wm","size","720x1280")
+        sh("wm","density","293")
+    time.sleep(3)
+    nav=sh("settings","get","secure","navigation_mode").strip()
+    print("System navigation",mode,nav,sh("wm","size"),sh("wm","density"),flush=True)
+    assert nav==("0" if profile=="three" else "2")
     time.sleep(3)
     sh("am","start","-W","-n",pkg+"/com.longbridge.nsh.AppActivity")
     time.sleep(4)
@@ -52,7 +65,7 @@ try:
     pts=[(x,y) for y in range(300,1450,3) for x in range(0,im.width//2,3) if im.getpixel((x,y))[0]>240 and 190<im.getpixel((x,y))[1]<235 and im.getpixel((x,y))[2]<105]
     assert len(pts)>50
     adb("logcat","-c")
-    sh("input","tap",*(str(sum(a)//len(a)) for a in zip(*pts)))
+    sh("input","tap",*(str(int(ratio*sum(a)/len(a))) for a in zip(*pts)))
     time.sleep(8)
     stage="login-page"
     print("Chrome foreground","com.android.chrome" in focused(),flush=True)
@@ -91,7 +104,7 @@ except Exception as exc:
 import csv
 def tap(x,y):
     assert pkg in focused()
-    sh('input','tap',str(int(x)),str(int(y)))
+    sh('input','tap',str(int(x*ratio)),str(int(y*ratio)))
     time.sleep(2)
 def find(name,labels,seconds):
     deadline=time.monotonic()+seconds
@@ -120,7 +133,7 @@ def find(name,labels,seconds):
 nonce=os.environ['ROUND']
 w,h=im.size
 # Select the participant workspace, even if the personal workspace is listed first.
-assert (w,h)==(1080,3200)
+assert (w,h) in [(1080,2400),(1080,1920)]
 workspace=snap("03-workspaces")
 matches=[]
 ys=[y for y in range(650,1600) if workspace.getpixel((715,y))[0]>240 and workspace.getpixel((715,y))[2]<105]
@@ -148,8 +161,17 @@ time.sleep(25)
 tap(*find("08-composer",["输入消息","Enter"],120))
 sh("input","text","84"+nonce)
 time.sleep(2)
-snap("09-draft")
-sh("input","keyevent","66")
+draft=snap("09-draft")
+assert "mInputShown=true" in sh("dumpsys","input_method") or "mIsInputViewShown=true" in sh("dumpsys","input_method")
+def gold(rgb):
+    return rgb[0]>240 and 185<rgb[1]<235 and rgb[2]<105
+rows=[y for y in range(320,h-350) if sum(gold(draft.getpixel((x,y))) for x in range(843,990,3))>32]
+assert len(rows)>65 and max(rows)-min(rows)<115
+tap(920,(min(rows)+max(rows))/2)
+time.sleep(2)
+snap("09-tapped")
+if "mInputShown=true" in sh("dumpsys","input_method"):
+    sh("input","keyevent","111")
 time.sleep(8)
 find("10-exchange",["32"+nonce],100)
 snap("11-result")
@@ -159,16 +181,9 @@ print("Android displays desktop message, peer verifies return",nonce,flush=True)
 import hashlib
 def payload(sender):
     return hashlib.shake_256((sender+nonce).encode()).digest(131071)
-def control(tag,labels):
-    for _ in range(14):
-        try: return find(tag,labels,3)
-        except RuntimeError:
-            sh("input","swipe","930","1950","930","1110","600")
-            time.sleep(1)
-    raise RuntimeError(tag)
 def buttons(im):
     from PIL import ImageChops
-    r,g,b=im.crop((0,1750,1080,2830)).split()
+    r,g,b=im.crop((0,600,1080,h-(300 if profile=="three" else 245))).split()
     mask=ImageChops.multiply(r.point(lambda v:255 if v>240 else 0),b.point(lambda v:255 if v<110 else 0))
     mask=ImageChops.multiply(mask,g.point(lambda v:255 if 185<v<235 else 0))
     def spans(flags):
@@ -181,13 +196,15 @@ def buttons(im):
     for t,b in spans(mask.getprojection()[1]):
         if 65<b-t<100:
             for l,r in spans(mask.crop((0,t,1080,b)).getprojection()[0]):
-                if r-l>130: yield ((l+r)//2,1750+(t+b)//2,r-l)
+                if r-l>130: yield ((l+r)//2,600+(t+b)//2,r-l)
 def action(tag,kind):
     for _ in range(45):
         img=snap(tag)
-        hits=list(buttons(img))
-        if kind=="accept" and len(hits)==3 and 350<hits[1][2]<410 and hits[2][2]<180:
-            return hits[1][:2]
+        hits=[hit for hit in buttons(img) if hit[0]<800]
+        if kind in ("accept","reject") and not any(350<x[2]<410 for x in hits) and _%3==2:
+            sh("input","swipe",str(int(945*ratio)),str(int((h-370)*ratio)),str(int(945*ratio)),str(int((h-1080)*ratio)),"600")
+        if kind in ("accept","reject") and len(hits)==3 and 350<hits[1][2]<410 and hits[2][2]<180:
+            return hits[1 if kind=="accept" else 2][:2]
         if kind=="export" and len(hits)==2 and hits[1][1]>hits[0][1] and hits[1][2]>300:
             return hits[1][:2]
         if kind=="select" and hits and 210<hits[0][2]<250:
@@ -227,6 +244,10 @@ def picker(target):
 if "mInputShown=true" in sh("dumpsys","input_method") or "mIsInputViewShown=true" in sh("dumpsys","input_method"):
     sh("input","keyevent","111")
 time.sleep(1)
+tap(*action("11-reject","reject"))
+time.sleep(3)
+assert not any(350<x[2]<410 for x in buttons(snap("11-rejected")))
+print("Rejected first request",flush=True)
 tap(*action("11-offer","accept"))
 tap(*action("12-received","export"))
 picker("Save")
