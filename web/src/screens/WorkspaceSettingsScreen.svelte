@@ -15,6 +15,7 @@
     addMember,
     loadMembers,
     removeMember,
+    resendActivation,
     updateMemberRole,
     type WorkspaceMember,
   } from "../lib/members-data";
@@ -58,7 +59,7 @@
   let roleDraft = $state<"participant" | "admin">("participant");
   let writing = $state(false);
   let actionError = $state<SettingsIssue | null>(null);
-  let actionOk = $state<"added" | "updated" | "removed" | null>(null);
+  let actionOk = $state<"resent" | "added" | "updated" | "removed" | null>(null);
   let loadedSlug = $state("");
   let summaryPreview = $state<ActivationSummaryV2 | null>(null);
   let summaryWriting = $state(false);
@@ -291,6 +292,19 @@
     roleDraft = "participant";
     actionOk = "added";
     await refresh();
+  }
+
+  async function resend(member: WorkspaceMember) {
+    if (writing || !canManage || !member.pending) return;
+    const slug = workspaceSlug;
+    writing = true;
+    actionError = null;
+    actionOk = null;
+    const accepted = await resendActivation(slug, member.id);
+    writing = false;
+    if (workspaceSlug !== slug) return;
+    if (accepted) actionOk = "resent";
+    else actionError = { key: "memberWrite", detail: copy.workspace.resendFailed };
   }
 
   function isSelf(member: WorkspaceMember): boolean {
@@ -580,7 +594,7 @@
     {#if actionError}
       <p class="action-msg error">{settingsIssueText(actionError, language, copy)}</p>
     {:else if actionOk}
-      <p class="action-msg ok">{copy.workspace[actionOk]}</p>
+      <p class="action-msg ok" role="status">{copy.workspace[actionOk]}</p>
     {/if}
 
     {#if loadError}
@@ -630,6 +644,10 @@
             </div>
             <div class="actions-cell">
               {#if canManage}
+                {#if member.pending}
+                  <button type="button" class="ghost-btn" disabled={writing}
+                    onclick={() => void resend(member)}>{copy.workspace.resend}</button>
+                {/if}
                 <button
                   type="button"
                   class="danger-btn"
@@ -905,7 +923,7 @@
   .list-head,
   .member-row {
     display: grid;
-    grid-template-columns: minmax(240px, 1fr) 150px 110px 70px;
+    grid-template-columns: minmax(0, 1fr) 130px 96px 190px;
     gap: 14px;
   }
 
@@ -986,6 +1004,8 @@
   }
 
   .actions-cell {
+    gap: 8px;
+    flex-wrap: wrap;
     justify-content: flex-end;
   }
 

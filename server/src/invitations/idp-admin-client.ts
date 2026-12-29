@@ -310,13 +310,13 @@ export class HttpIdpAdminClient {
    * 用户可用；IdP 作废旧未消耗 token 并签发新 24h token，一次性返回
    * activation_url。404=用户不存在，409=已激活/已停用（调用方各自映射）。
    */
-  async reissueActivation(userId: string, options: { sendInvitation?: boolean } = {}): Promise<{ user: IdpUser; activationUrl: string | null; emailDelivery?: IdpEmailDelivery }> {
+  async reissueActivation(userId: string, options: { sendInvitation?: boolean; requireEmail?: boolean } = {}): Promise<{ user: IdpUser; activationUrl: string | null; emailDelivery?: IdpEmailDelivery }> {
     const tenantId = await this.resolveTenantId();
     const postReissue = async (sendInvitation: boolean) => this.admin(
       `/admin/tenants/${tenantId}/users/${encodeURIComponent(userId)}/reissue-activation`,
       {
         method: "POST",
-        ...(sendInvitation ? { body: JSON.stringify({ send_invitation: true }) } : {}),
+        ...(sendInvitation ? { body: JSON.stringify({ send_invitation: true, ...(options.requireEmail ? { require_email: true } : {}) }) } : {}),
       },
     );
     let res = await postReissue(options.sendInvitation === true);
@@ -324,6 +324,9 @@ export class HttpIdpAdminClient {
       | { user?: unknown; activation_url?: unknown; error?: unknown; email_delivery?: unknown }
       | null;
     let body = await readBody();
+    if (options.requireEmail && emailDeliveryUnavailable(res, body)) {
+      throw new IdpAdminError("idp-admin-mail-unavailable", "Invitation email unavailable", res.status);
+    }
     if (options.sendInvitation === true && emailDeliveryUnavailable(res, body)) {
       res = await postReissue(false);
       body = await readBody();

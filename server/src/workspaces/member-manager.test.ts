@@ -342,6 +342,16 @@ describe("MemberManager.addMember", () => {
     await expect(manager.addMember({ callerSubject: "admin-sub", slug: "acme", email: "active@example.test", isAdmin: false }))
       .resolves.toEqual({ kind: "added", activationUrl: null, accountState: "existing-active" });
     expect(reissueOptions).toEqual([{ sendInvitation: true }]);
+    state.workspaceUsers.get("ws_acme")!.push({
+      id: "user:pending", subject: null, email: "pending@example.test", is_admin: true, kind: "human", disabled_at: null,
+    });
+    const input = { callerSubject: "admin-sub", slug: "acme", userId: "pending" };
+    expect(await manager.resendActivation({ ...input, callerSubject: "other" })).toEqual({ kind: "forbidden" });
+    expect(await manager.resendActivation(input)).toEqual({ kind: "accepted" });
+    state.indexRows.length = 0;
+    expect(await manager.resendActivation(input)).toEqual({ kind: "accepted" });
+    expect(reissueOptions).toEqual([{ sendInvitation: true }, { sendInvitation: true, requireEmail: true }]);
+    expect(state.workspaceUsers.get("ws_acme")!.at(-1)?.is_admin).toBe(true);
   });
   test("does not reissue when ensureUser loses the creation race to another invitation", async () => {
     const state = createFakeDbState();

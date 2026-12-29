@@ -9,6 +9,10 @@ const fixtures: Plugin = {
     return `export * from "/src/lib/surreal.ts";
       export function getSurreal() { return {
         async query(sql, bindings = {}) {
+          if (sql.startsWith("SELECT id, display_name, email, is_admin, subject FROM user")) return [
+            { id: "user:pending", email: "pending@example.invalid", subject: null },
+            { id: "user:active", email: "active@example.invalid", subject: "fixture" },
+          ];
           // This isolated mobile fixture opens its single existing workbook.
           if (sql === "SELECT id, lifecycle FROM $wb LIMIT 1" && String(bindings.wb) === "workbook:test") {
             return [{ id: bindings.wb, lifecycle: "active" }];
@@ -21,7 +25,7 @@ const fixtures: Plugin = {
   },
   resolveId(source, importer) {
     if (source.endsWith("/surreal")) return "\0mobile-db";
-    if (importer && /\/(WorkspaceScreen|SideNav|WorkspaceSettingsScreen|MeetingScreen|FieldsModal|FieldManagerPanel|GridView|EditorTopbar|InviteMemberDialog)\.svelte$/u.test(importer)
+    if (importer && /\/(WorkspaceScreen|SideNav|MeetingScreen|FieldsModal|FieldManagerPanel|GridView|EditorTopbar|InviteMemberDialog)\.svelte$/u.test(importer)
       && /\/lib\/(workspace-store\.svelte|permissions\.svelte|members-data|workbooks\.svelte|workbook-templates\.svelte)$/u.test(source)) {
       return fileURLToPath(new URL("./mocks/mobile.ts", import.meta.url));
     }

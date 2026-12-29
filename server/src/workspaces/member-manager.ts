@@ -8,7 +8,7 @@ import { env } from "../env";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { toStringRecordId } from "../db/surreal-values";
-import type { HttpIdpAdminClient, IdpUser } from "../invitations/idp-admin-client";
+import { IdpAdminError, type HttpIdpAdminClient, type IdpUser } from "../invitations/idp-admin-client";
 
 export type MemberManagerClient = {
   query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -68,6 +68,7 @@ export type RemoveMemberResult =
   | { kind: "idp-unavailable" };
 
 export interface MemberManager {
+  resendActivation(input: RemoveMemberInput): Promise<{ kind: "accepted" | "forbidden" | "workspace-not-found" | "unavailable" }>;
   addMember(input: AddMemberInput): Promise<AddMemberResult>;
   updateMemberRole(input: UpdateMemberRoleInput): Promise<UpdateMemberRoleResult>;
   removeMember(input: RemoveMemberInput): Promise<RemoveMemberResult>;
@@ -436,6 +437,37 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
         accountState: prepared.accountState,
         ...(prepared.idpUserId ? { idpUserId: prepared.idpUserId } : {}),
       };
+    },
+
+    async resendActivation(input) {
+      const systemDb = await getDbSession(SYSTEM_DATABASE, namespace);
+      const workspace = await resolveWorkspace(systemDb, input.slug);
+      if (!workspace) return { kind: "workspace-not-found" };
+      const workspaceDb = await getDbSession(workspace.dbName, namespace);
+      if (!await callerIsAdmin(workspaceDb, input.callerSubject)) return { kind: "forbidden" };
+      await checkWritable?.(workspace.dbName);
+      const accepted = { kind: "accepted" } as const;
+      const target = firstRow(await workspaceDb.query(
+        "SELECT email FROM $userRecord WHERE kind = 'human' AND disabled_at = NONE AND subject = NONE;",
+        { userRecord: new RecordId("user", input.userId) },
+      ));
+      const email = target && readString(target, "email");
+      if (!email) return accepted;
+      const index = await readIndexMembership(systemDb, workspace, email);
+      if (!index?.idpUserId || index.subject) return accepted;
+      try {
+        const idp = await options.idpAdminSource?.();
+        if (!idp) return { kind: "unavailable" };
+        const user = await idp.findUserByEmail(email);
+        if (user?.status !== "provisioned" || user.id !== index.idpUserId) return accepted;
+        // 禁止限流后退到手工签发。成员管理只回传统一提示。
+        const result = await idp.reissueActivation(user.id, { sendInvitation: true, requireEmail: true });
+        return result.emailDelivery === "failed" ? { kind: "unavailable" } : accepted;
+      } catch (error) {
+        if (error instanceof IdpAdminError && (error.status === 429 ||
+          error.code === "idp-admin-user-not-found" || error.code === "idp-admin-user-not-provisioned")) return accepted;
+        return { kind: "unavailable" };
+      }
     },
 
     async updateMemberRole(input) {
