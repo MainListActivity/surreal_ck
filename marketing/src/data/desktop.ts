@@ -1,9 +1,7 @@
 const tag = "v0.1.4";
-const androidTag = "v0.1.3";
 const releases = "https://github.com/MainListActivity/surreal_ck/releases";
 export const desktopRelease = {
   releaseUrl: `${releases}/tag/${tag}`,
-  androidChecksumUrl: `${releases}/download/${androidTag}/SHA256SUMS.txt`,
   checksumUrl: `${releases}/download/${tag}/SHA256SUMS.txt`,
 } as const;
 export const downloads = [
@@ -17,7 +15,7 @@ const approved: ReadonlySet<Download["id"]> = new Set(["macos", "windows", "linu
 
 export function assetUrl(item: Download): string | undefined {
   if (!approved.has(item.id)) return;
-  return `${releases}/download/${item.id === "android" ? androidTag : tag}/${item.asset}`;
+  return `${releases}/download/${tag}/${item.asset}`;
 }
 
 export function isAppleMobile(ua: string, touchPoints: number, platform: string): boolean {
