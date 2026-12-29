@@ -1,0 +1,246 @@
+"""Hosted synthetic two-party conference. No production media or meeting is reused."""
+import hashlib,json,os,re,subprocess,sys,time,wave,traceback
+from pathlib import Path
+from urllib.parse import urlsplit
+import numpy as np
+from playwright.sync_api import sync_playwright
+linux=sys.platform=="linux"
+rate=48000
+freqs={"a":[440,680,920,1160],"b":[560,800,1040,1280]}
+def signal(role,nonce):
+    rng=np.random.default_rng(int(nonce)*2+(role=="b"))
+    code=rng.integers(0,4,31)
+    t=np.arange(rate//5)/rate
+    pulse=np.minimum(1,np.minimum(t,.2-t)*100)
+    raw=np.concatenate([pulse*np.sin(2*np.pi*freqs[role][i]*t) for i in code])
+    return code,(raw*14000).astype("<i2")
+def save(p,data):
+    with wave.open(str(p),'wb') as f:
+        f.setparams((1,2,rate,0,'NONE',''))
+        f.writeframes(data.tobytes())
+def score(samples,role,nonce):
+    x=samples[:len(samples)//2400*2400].reshape(-1,2400).astype(float)
+    if len(x)<40: return {"short":len(x)}
+    spec=abs(np.fft.rfft(x*np.hanning(2400),axis=1))/600
+    out={"rms":round(float(np.sqrt((x*x).mean())),1)}
+    for r in 'ab':
+        s=spec[:,np.array(freqs[r])//20]
+        code=np.repeat(signal(r,nonce)[0],4)
+        ts=np.arange(len(s))
+        peak=s.max(axis=1)
+        hits=max(np.mean((s.argmax(axis=1)==code[(ts+i)%len(code)]) & (peak>50)) for i in range(len(code)))
+        out[r]=[round(float(np.median(peak)),1),round(float(hits),3)]
+    return out
+
+def start_audio(role,nonce):
+    code,raw=signal(role,nonce)
+    if not linux:
+        p=Path(os.environ['RUNNER_TEMP'])/'input.wav'
+        save(p,raw)
+        return ['--use-fake-device-for-media-stream','--use-file-for-fake-audio-capture='+str(p)],None
+    def pact(*a): subprocess.run(['pactl',*a],check=True,stdout=subprocess.DEVNULL)
+    subprocess.run(['pulseaudio','--start','--exit-idle-time=-1'],check=True)
+    for name in ('stimulus','speaker'):
+        pact('load-module','module-null-sink','sink_name='+name,'rate=48000','channels=1')
+    pact('load-module','module-remap-source','master=stimulus.monitor','source_name=synthetic','channels=1','channel_map=mono','master_channel_map=mono')
+    pact('set-default-source','synthetic')
+    pact('set-default-sink','speaker')
+    os.environ.update(PULSE_SOURCE='synthetic',PULSE_SINK='speaker')
+    player=subprocess.Popen(['pacat','--playback','--device=stimulus','--raw','--channels=1','--format=s16le','--rate=48000'],stdin=subprocess.PIPE)
+    import threading
+    def loop():
+        try:
+            while True: player.stdin.write(raw.tobytes())
+        except BrokenPipeError: pass
+    threading.Thread(target=loop,daemon=True).start()
+    return [],player
+
+def run(args,url,state,account):
+    role=args.role
+    out=args.evidence
+    flags,player=start_audio(role,args.nonce)
+    log=[]
+    def event(kind,**details):
+        row=dict(at=round(time.time(),2),event=kind,**details)
+        print(json.dumps(row),flush=True)
+        log.append(row)
+        (out/'events.json').write_text(json.dumps(log,indent=2))
+    with sync_playwright() as pw:
+        opts=dict(channel="chrome",headless=False,args=flags+['--no-first-run','--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling'])
+        if linux:
+            wrapper=Path.home()/'meeting-chrome'
+            wrapper.write_text('#!/bin/bash\nset -e\necho $$ | sudo tee /sys/fs/cgroup/jiji-audio/cgroup.procs >/dev/null\nexec /usr/bin/google-chrome "$@"\n')
+            wrapper.chmod(0o700)
+            opts.pop('channel')
+            opts['executable_path']=str(wrapper)
+        browser=pw.chromium.launch(**opts)
+        ctx=browser.new_context(locale="zh-CN",storage_state=state,viewport={"width":1420,"height":950})
+        ctx.grant_permissions(["microphone"],origin="https://l.maplayer.top")
+        page=ctx.new_page()
+        page.set_default_timeout(20000)
+        page.on("dialog",lambda d:d.accept() if d.type=="confirm" else d.dismiss())
+        test=page.get_by_test_id
+        def snap(label):
+            if urlsplit(page.url).netloc=="l.maplayer.top" and test('meeting-screen').is_visible():
+                page.screenshot(path=str(out/(label+'.png')),mask=[page.locator(".meeting header h1"),test("meeting-code"),page.locator(".invites")])
+        members=test('meeting-members').locator('li')
+        def roster(label):
+            names=members.all_inner_texts()
+            event(label,count=len(names),labels=[re.sub(r'[^ ]+@[^ ]+','synthetic',v)[:50] for v in names],status=test("meeting-peer").evaluate_all("els=>els.map(el=>el.dataset.status)"))
+            snap(label)
+        def is_on(name):
+            return 'on' in (test(name).get_attribute("class") or "").split()
+        def mic(enable):
+            if test("room-mic").is_visible():
+                if is_on("room-mic")!=enable: test("room-mic").click()
+                page.wait_for_timeout(900)
+                event("microphone",requested=enable,actual=is_on("room-mic"))
+        def net(block):
+            for exe in ("iptables","ip6tables"):
+                if not block:
+                    lines=subprocess.run(["sudo",exe,"-nvxL","OUTPUT"],capture_output=True,text=True).stdout.splitlines()
+                    event("blocked-packets",family=exe,packets=sum(int(row.split()[0]) for row in lines if "jiji-audio" in row))
+                subprocess.run(["sudo",exe,"-I" if block else "-D","OUTPUT","-m","cgroup","--path","jiji-audio","!","-o","lo","-j","DROP"],check=block)
+            event("offline" if block else "online")
+        def record(label,source='speaker.monitor'):
+            if linux:
+                proc=subprocess.Popen(['parec','--device='+source,'--raw','--rate=48000','--format=s16le','--channels=1'],stdout=subprocess.PIPE)
+                try: data=proc.stdout.read(48000*2*7)
+                finally: proc.terminate();proc.wait(timeout=6)
+                raw=np.frombuffer(data,dtype='<i2')
+            else:
+                data=page.evaluate("""async () => {
+                  const el=document.querySelector('[data-testid="meeting-peer"] audio');
+                  if(!el?.srcObject){await new Promise(r=>setTimeout(r,7000));return []}
+                  const c=new AudioContext({sampleRate:48000}); await c.resume();
+                  const source=c.createMediaStreamSource(el.srcObject), tap=c.createScriptProcessor(4096,1,1), a=[];
+                  tap.onaudioprocess=e=>{a.push(...e.inputBuffer.getChannelData(0))};
+                  source.connect(tap);tap.connect(c.destination);
+                  await new Promise(r=>setTimeout(r,7000));tap.disconnect();source.disconnect();await c.close();
+                  return a.map(v=>Math.round(v*32767))
+                }""")
+                raw=np.asarray(data,dtype='<i2')
+            save(out/(label+'.wav'),raw)
+            event(label,score=score(raw,role,args.nonce),audio=page.locator('[data-testid="meeting-peer"] audio').count())
+        def until(seconds):
+            page.wait_for_timeout(max(1,int(1000*(epoch+seconds-time.time()))))
+        try:
+            event("open",platform=sys.platform,device="pulse-speaker-monitor" if linux else "chromium-virtual-input-and-remote-track")
+            page.goto(url,wait_until="domcontentloaded",timeout=90000)
+            for _ in range(105):
+                if page.url==url and test("meeting-code-input").is_visible(): break
+                if urlsplit(page.url).netloc=="l.maplayer.top":
+                    login=page.get_by_role("button",name="登录",exact=True)
+                    if login.count()==1 and login.is_visible(): login.click()
+                if urlsplit(page.url).scheme=="https" and urlsplit(page.url).netloc=="auth.maplayer.top" and urlsplit(page.url).path=="/login/ck":
+                    for sel,key in [('input[autocomplete="username"]','email'),('input[type=password]','password')]:
+                        assert urlsplit(page.url).scheme=="https" and urlsplit(page.url).netloc=="auth.maplayer.top"
+                        page.locator(sel+':visible').fill(account[key])
+                    page.locator('button[type=submit]:visible').click()
+                page.wait_for_timeout(1000)
+            assert page.url==url and test("meeting-code-input").is_visible()
+            event("lobby")
+            if linux:
+                record("local-input","synthetic")
+                record("empty-speaker")
+            snap("lobby")
+            if role=='a':
+                test("meeting-create").click()
+            else:
+                invitations=page.locator(".invites li")
+                invitations.first.wait_for(timeout=200000)
+                assert invitations.count()==1
+                invitations.first.locator("button").click()
+            test("prejoin-enter").wait_for()
+            if not is_on("prejoin-mic"): test("prejoin-mic").click()
+            page.wait_for_timeout(1800)
+            snap('prejoin')
+            test("prejoin-enter").click()
+            test("meeting-room").wait_for(timeout=55000)
+            mic(True)
+            code=test("meeting-code").inner_text().split()[-1]
+            event("entered",room=hashlib.sha256(code.encode()).hexdigest()[:16])
+            roster('joined')
+            if role=='a':
+                assert members.count()==1
+                page.locator('aside.side > button').first.click()
+                checkbox=page.locator('.invite-box input[type=checkbox]')
+                checkbox.first.wait_for()
+                assert checkbox.count()==1
+                checkbox.check()
+                page.locator('.invite-box button.primary').click()
+                event("invited")
+            members.nth(1).wait_for(timeout=220000)
+            roster("both")
+            assert members.count()==2
+            chat=test("meeting-chat-input")
+            if role=='a':
+                page.wait_for_function("()=>document.querySelector('[data-testid=meeting-chat-input]')?.disabled===false",timeout=90000)
+                page.wait_for_timeout(3000)
+                epoch=int(time.time())+15
+                chat.fill('sync'+str(epoch))
+                chat.press('Enter')
+            else:
+                msg=test("meeting-chat").locator('li').filter(has_text='sync').first
+                msg.wait_for(timeout=95000)
+                epoch=int(re.search(r'sync(\d{10})',msg.inner_text())[1])
+                assert -5<epoch-time.time()<30
+            event("synced",epoch=epoch)
+            for sec,label,muted in [(0,"baseline",""),(12,"mute-a","a"),(25,"resume-a",""),(38,"mute-b","b"),(51,"resume-b","")]:
+                until(sec)
+                mic(role!=muted)
+                until(sec+3)
+                record(label)
+                roster(label)
+            until(64)
+            if role=='a':
+                try:
+                    net(True)
+                    until(75);record("cut");roster("during-cut")
+                    until(104)
+                finally:
+                    net(False)
+                event("outage-ended")
+            else:
+                until(75);record("cut");roster("during-cut")
+            for sec in (113,141,173):
+                until(sec)
+                roster('post-'+str(sec))
+                record('recovery-'+str(sec))
+            until(187)
+            if role=='b':
+                if test("room-leave").is_visible(): test('room-leave').click()
+                page.wait_for_timeout(3000)
+                roster('left')
+            else:
+                until(207)
+                roster('after-peer-left')
+            event("done")
+            own=role
+            other="b" if own=="a" else "a"
+            records={e['event']:e['score'] for e in log if 'score' in e}
+            def heard(key,r):
+                value=records[key]
+                return value.get(r,[0,0])[1]>=.75 and value[r][0]>10*value['b' if r=='a' else 'a'][0]
+            if linux:
+                assert heard("local-input",own) and records["empty-speaker"]["rms"]<50
+            for key in ["baseline","mute-"+own,"resume-a","resume-b","recovery-173"]:
+                assert heard(key,other), key
+            for key in ["mute-"+other,"cut"]:
+                assert records[key].get("rms",1e8)<max(50,records['baseline']['rms']*.1), key
+            assert all(e["requested"]==e["actual"] for e in log if e["event"]=="microphone")
+            assert all(e["count"]==2 for e in log if e["event"] in ("both","post-173","baseline") and "count" in e)
+            if role=='a':
+                assert members.count()==1
+                assert sum(e.get('packets',0) for e in log)>0
+            else: assert not test("meeting-room").is_visible()
+            event("validated")
+        except Exception as exc:
+            event("failure",error=type(exc).__name__,line=traceback.extract_tb(exc.__traceback__)[0].lineno)
+            snap('failure')
+            raise
+        finally:
+            if role=='a' and test('room-end').is_visible(): test('room-end').click();page.wait_for_timeout(1800)
+            elif test('room-leave').is_visible(): test('room-leave').click()
+            browser.close()
+            if player: player.terminate()

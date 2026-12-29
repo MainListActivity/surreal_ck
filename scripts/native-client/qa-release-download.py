@@ -1,5 +1,5 @@
 """Check the links served by the public site and keep only verified downloads."""
-import argparse
+import os, argparse
 import hashlib
 import json
 from pathlib import Path
@@ -34,7 +34,7 @@ def main():
     packages.mkdir(exist_ok=True)
     evidence = Path("download-evidence")
     evidence.mkdir(exist_ok=True)
-    release = json.loads(Path("public-release.json").read_text())
+    release=json.loads(Path("public-release.json").read_text(encoding="utf-8-sig"))
     if release["draft"] or release["prerelease"] or release["tag_name"] != TAG:
         raise ValueError("expected a public release")
     records = {asset["name"]: asset for asset in release["assets"]}
@@ -47,7 +47,7 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome")
         for system, (agent, platform, asset) in DEVICES.items():
-            if system not in ("windows","macos"): continue
+            if system not in ([os.environ["TARGET"]] if "TARGET" in os.environ else ["windows","macos"]): continue
             if args.android_only and system != "android":
                 continue
             if args.linux_only and system != "linux":
