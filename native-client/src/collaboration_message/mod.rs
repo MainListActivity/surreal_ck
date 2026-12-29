@@ -119,8 +119,11 @@ fn rail(ui: Presentation) -> impl IntoElement {
                     move || {
                         view()
                             .absolute()
-                            .top(px(-3.))
-                            .right(px(-2.))
+                            .top(px(-4.))
+                            .right(px(-3.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(rgb(SURFACE))
                             .child(badge(move || {
                                 data.get()
                                     .unread_total()
@@ -132,14 +135,21 @@ fn rail(ui: Presentation) -> impl IntoElement {
         );
     }
     let profile = ui.intent_dispatch();
+    let settings = ui.intent_dispatch();
     let resolver = ui.resolve_asset;
     bar.child(when(|| !narrow(), || view().flex_1()))
-        .child(icon_button(
-            "设置",
-            Icon::Settings,
-            &ui,
-            Intent::OpenTool(Tool::Settings),
-        ))
+        .child(
+            button()
+                .accessibility_label("设置")
+                .on_press(move || settings(Intent::OpenTool(Tool::Settings)))
+                .w(px(44.))
+                .h(px(44.))
+                .mb(px(4.))
+                .rounded(px(12.))
+                .items_center()
+                .justify_center()
+                .child(glyph(Icon::Settings, 24.)),
+        )
         .child(when(
             || !narrow(),
             move || {

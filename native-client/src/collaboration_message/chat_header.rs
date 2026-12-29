@@ -178,14 +178,12 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
             ui,
             Intent::OpenTool(Tool::Video),
         ))
-        .child(
-            view().mr(px(-6.)).child(icon_button(
-                "会话详情",
-                Icon::More,
-                ui,
-                Intent::OpenTool(Tool::Details),
-            )),
-        )
+        .child(view().mr(px(-6.)).child(icon_button(
+            "会话详情",
+            Icon::More,
+            ui,
+            Intent::OpenTool(Tool::Details),
+        )))
 }
 
 pub fn announcement(ui: &Presentation) -> impl IntoElement {

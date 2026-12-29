@@ -43,7 +43,24 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
         .border_1()
         .border_color(rgb(0xdedfe4))
         .bg(rgb(0xffffff))
-        .shadow_sm()
+        .shadow([
+            BoxShadow {
+                offset_x: px(0.),
+                offset_y: px(3.),
+                blur: px(15.),
+                spread: px(0.),
+                color: rgba(0x20243e09).into(),
+                inset: false,
+            },
+            BoxShadow {
+                offset_x: px(0.),
+                offset_y: px(1.),
+                blur: px(3.),
+                spread: px(0.),
+                color: rgba(0x20243e05).into(),
+                inset: false,
+            },
+        ])
         .child(
             view()
                 .flex_row()

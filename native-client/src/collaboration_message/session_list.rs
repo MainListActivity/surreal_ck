@@ -242,9 +242,9 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                                                 && entry.get().unread.is_some_and(|n| n > 0)
                                         },
                                         move || {
-                                            badge(move || {
+                                            view().translate_y(px(4.)).child(badge(move || {
                                                 entry.get().unread.unwrap_or_default().to_string()
-                                            })
+                                            }))
                                         },
                                     )),
                             ),
