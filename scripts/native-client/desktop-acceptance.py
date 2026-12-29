@@ -490,6 +490,24 @@ def check_workspace(screen):
 def transfer_pair():
     import hashlib
     from pathlib import Path
+    window_id=subprocess.check_output(["xdotool","getactivewindow"]).strip()
+    subprocess.run(["xdotool","windowmove",window_id,"100","30","windowsize",window_id,"1120","1320"],check=True)
+    time.sleep(1)
+    def wait_offer(sender):
+        deadline=time.monotonic()+180
+        captured=False
+        while time.monotonic()<deadline:
+            screen=Screen()
+            if screen.find("选择位置并接收"):
+                return screen
+            if not captured and (screen.find("对方请求发送文件") or screen.find("接收请求")):
+                screen.save(sender+"-pending")
+                captured=True
+            gui.moveTo(625,1270)
+            gui.scroll(-6)
+            time.sleep(.6)
+        screen.save(sender+"-offer-timeout")
+        raise RuntimeError("offer not visible")
     def select_path(path, label):
         time.sleep(2)
         Screen().save(label+"-dialog")
@@ -527,7 +545,7 @@ def transfer_pair():
             # Click the row of the synthetic file, never a match in chat.
             screen=Screen()
             hits=list(screen.matches(path.name)) or list(screen.matches("131.1 kB"))
-            rows=[(x,y) for x,y in hits if 450<x<1100 and 420<y<605]
+            rows=[(x,y) for x,y in hits if 450<x<1100 and 420<y<1000]
             require(rows,"missing fixture row")
             gui.doubleClick(*max(rows,key=lambda hit:hit[1]),interval=.12)
             time.sleep(2)
@@ -571,7 +589,7 @@ def transfer_pair():
             screen.save(sender+"-ack")
             print("Confirmed by recipient",sender,flush=True)
         else:
-            screen=wait("选择位置并接收",230,True)
+            screen=wait_offer(sender)
             screen.save(sender+"-offer")
             screen.click("选择位置并接收")
             select_path(file,sender)

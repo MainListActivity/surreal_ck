@@ -1,4 +1,4 @@
-name: Verify bidirectional transfers with GTK path paste
+name: Verify bidirectional transfers with expanded file panels
 on:
   push:
     branches: [qa/jiji-gui-1227]
@@ -90,7 +90,7 @@ jobs:
           trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
           printf '%s' "$QA_B" > "$JIJI_FIXTURE_FILE"
           unset QA_B
-          xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/native-client/qa-linux.sh "$ROLE"
+          xvfb-run -n 92 -s '-screen 0 1440x1500x24' dbus-run-session -- bash scripts/native-client/qa-linux.sh "$ROLE"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
