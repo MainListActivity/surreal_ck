@@ -1,10 +1,10 @@
-name: Android private destination gesture tap Linux messages and bidirectional file verification
+name: Android three-button receive and export
 on:
   push:
     branches: [qa/jiji-gui-1227]
     paths: ['.github/workflows/jiji-android-login.yml']
 env:
-  NAV_PROFILE: gesture
+  NAV_PROFILE: three
   FILE_PAIR: "yes"
   ANDROID_INVITES: "1"
   USE_RELAY: "1"

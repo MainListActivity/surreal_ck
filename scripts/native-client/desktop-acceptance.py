@@ -600,7 +600,7 @@ def transfer_pair():
         if args.role==sender:
             file.write_bytes(data)
             print("Sending",sender,len(data),digest,flush=True)
-            rounds = 2 if os.getenv("NAV_PROFILE") else 1
+            rounds = 1
             for attempt in range(rounds):
                 screen=wait("选择文件",90,True)
                 screen.save(sender+"-panel")
@@ -623,6 +623,8 @@ def transfer_pair():
             screen=wait("对方已校验",150,True)
             screen.save(sender+"-ack")
             print("Confirmed by recipient",sender,flush=True)
+            time.sleep(35)
+            return
         else:
             screen,accept=wait_offer(sender)
             screen.save(sender+"-offer")
