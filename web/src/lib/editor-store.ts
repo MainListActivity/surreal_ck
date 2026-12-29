@@ -32,6 +32,7 @@ import {
   type RecordUpdatePatch,
 } from "./data-table-runtime";
 import { isDraftRowId, recordDrafts } from "./record-drafts";
+import type { RowDraftPersistence } from "./workbook-record-draft-session";
 import type { QuotaFailureViewer } from "@surreal-ck/shared/native-quota";
 
 export type TableViewRow = GridRow & { rowNumber: number };
@@ -112,8 +113,9 @@ export type EditorState = {
   columns: GridColumnDef[];
   rows: GridRow[];
   viewParams: ViewParams;
-  /** 按 sheetId 分桶的 draft 行：切 sheet 时保留，离开工作簿时整体丢弃。 */
+  /** 按 sheetId 分桶，持久业务记录与待填齐草稿保持分开。 */
   draftsBySheet: Record<string, GridRow[]>;
+  draftPersistenceFailed: boolean;
 };
 
 /** `.svelte.ts` 镜像进 runes 的快照；不含派生视图（由 runes 层调 buildTableViewAdapter）。 */
@@ -132,6 +134,7 @@ export type EditorSnapshot = {
   rows: GridRow[];
   viewParams: ViewParams;
   draftsBySheet: Record<string, GridRow[]>;
+  draftPersistenceFailed?: boolean;
 };
 
 export type EditorDeps = {
@@ -143,6 +146,7 @@ export type EditorDeps = {
   openRecord?: (id: RecordIdString) => void;
   /** 仅控制 quota error 的客户安全裁剪；授权仍由数据库执行。 */
   getQuotaFailureViewer?: () => QuotaFailureViewer;
+  rowDraftPersistence?: RowDraftPersistence;
 };
 
 const EMPTY_VIEW_PARAMS: ViewParams = {
@@ -169,10 +173,25 @@ export function createEditorStore(deps: EditorDeps) {
     rows: [],
     viewParams: { ...EMPTY_VIEW_PARAMS },
     draftsBySheet: {},
+    draftPersistenceFailed: false,
   };
 
   let runtime: DataTableRuntime | null = null;
   const pendingCreatesBySheet = new Map<string, Map<string, string>>();
+  let rowDraftScope: { namespace: string; workbookId: string } | null = null;
+
+  function persistRowDrafts(): void {
+    if (!deps.rowDraftPersistence) return;
+    const namespace = deps.rowDraftPersistence.namespace();
+    if (!rowDraftScope || rowDraftScope.namespace !== namespace) {
+      state.draftPersistenceFailed = recordDrafts.count(state.draftsBySheet) > 0;
+      return;
+    }
+    state.draftPersistenceFailed = !deps.rowDraftPersistence.save(
+      rowDraftScope.namespace, rowDraftScope.workbookId, state.sheets,
+      { draftsBySheet: state.draftsBySheet, pendingCreatesBySheet },
+    );
+  }
   const legacyWatchers = new Map<(value: LegacyCreditorPresence) => void, () => void>();
 
   function bindLegacyWatchers() {
@@ -211,6 +230,7 @@ export function createEditorStore(deps: EditorDeps) {
       rows: state.rows,
       viewParams: state.viewParams,
       draftsBySheet: state.draftsBySheet,
+      draftPersistenceFailed: state.draftPersistenceFailed,
     });
   }
 
@@ -239,6 +259,7 @@ export function createEditorStore(deps: EditorDeps) {
   /** 把 state.rows 中持久化部分写回 bucket（不动 drafts），保持 rows 与 bucket 一致。 */
   function syncDraftBucket(): void {
     state.draftsBySheet = recordDrafts.syncBucket(state.activeSheetId, state.rows, state.draftsBySheet);
+    if (recordDrafts.count(state.draftsBySheet) || state.draftPersistenceFailed) persistRowDrafts();
   }
 
   function applyRuntimeSnapshot(snapshot: DataTableRuntimeSnapshot): void {
@@ -260,8 +281,15 @@ export function createEditorStore(deps: EditorDeps) {
   /** 读 workbook 下所有 sheet，挑选 active sheet，派生 columns 并加载行 + 订阅 LIVE。 */
   async function loadWorkbook(workbookId: string, sheetId?: string): Promise<void> {
     const generation = ++loadGeneration;
-    const switchingWorkbook = !recordIdentityEquals(state.workbookId, workbookId);
-    if (switchingWorkbook) { state.draftsBySheet = {}; pendingCreatesBySheet.clear(); }
+    const namespace = deps.rowDraftPersistence?.namespace() ?? null;
+    const switchingWorkbook = !recordIdentityEquals(state.workbookId, workbookId)
+      || (deps.rowDraftPersistence && (rowDraftScope?.namespace ?? null) !== namespace);
+    if (switchingWorkbook) {
+      state.draftsBySheet = {};
+      state.draftPersistenceFailed = false;
+      pendingCreatesBySheet.clear();
+      rowDraftScope = null;
+    }
     if (switchingWorkbook || (sheetId && !recordIdentityEquals(sheetId, state.activeSheetId))) clearSaveFailure();
     state.saveConflict = null;
     pendingConflictPatch = null;
@@ -291,6 +319,14 @@ export function createEditorStore(deps: EditorDeps) {
         return;
       }
       state.sheets = sheets;
+      if (switchingWorkbook && namespace && deps.rowDraftPersistence?.namespace() === namespace) {
+        // Use the validated, authenticated workspace and the currently read
+        // workbook sheets. Never bind restored rows to an earlier scope.
+        rowDraftScope = { namespace, workbookId: workbook.id };
+        const restored = deps.rowDraftPersistence.load(namespace, workbook.id, sheets);
+        state.draftsBySheet = restored.draftsBySheet;
+        for (const [id, pending] of restored.pendingCreatesBySheet) pendingCreatesBySheet.set(id, pending);
+      }
       const active = sheets.find((s) => recordIdentityEquals(s.id, sheetId)) ?? sheets[0];
       state.activeSheetId = active.id;
       let pendingCreateIds = pendingCreatesBySheet.get(active.id);
@@ -302,6 +338,9 @@ export function createEditorStore(deps: EditorDeps) {
         query: state.viewParams,
         quotaViewer: deps.getQuotaFailureViewer?.(),
         pendingCreateIds,
+        ...(deps.rowDraftPersistence ? { persistDraftCreateIntent: () => {
+          if (generation === loadGeneration) persistRowDrafts();
+        } } : {}),
         onChange: snapshot => { if (generation === loadGeneration) applyRuntimeSnapshot(snapshot); },
       });
       if (generation !== loadGeneration) {
@@ -631,6 +670,9 @@ export function createEditorStore(deps: EditorDeps) {
       const next = recordDrafts.discardIds(state.activeSheetId, state.rows, state.draftsBySheet, drafts);
       state.rows = next.rows;
       state.draftsBySheet = next.draftsBySheet;
+      const pending = pendingCreatesBySheet.get(state.activeSheetId);
+      for (const id of drafts) pending?.delete(id);
+      persistRowDrafts();
       emit();
     }
 
@@ -676,6 +718,7 @@ export function createEditorStore(deps: EditorDeps) {
     if (!next) return [];
     state.rows = next.rows;
     state.draftsBySheet = next.draftsBySheet;
+    persistRowDrafts();
     emit();
     return next.insertedIds ?? [];
   }
@@ -691,6 +734,7 @@ export function createEditorStore(deps: EditorDeps) {
     if (!next) return false;
     state.rows = next.rows;
     state.draftsBySheet = next.draftsBySheet;
+    persistRowDrafts();
     emit();
     return true;
   }
@@ -707,6 +751,7 @@ export function createEditorStore(deps: EditorDeps) {
     if (!merged) return { promoted: false };
     state.rows = merged.rows;
     state.draftsBySheet = merged.draftsBySheet;
+    persistRowDrafts();
     emit();
 
     state.saving = true;
@@ -730,7 +775,7 @@ export function createEditorStore(deps: EditorDeps) {
       if (active === runtime) failSave(issueFromWriteCause(err, "data", deps.getQuotaFailureViewer?.()));
       return { promoted: false };
     } finally {
-      if (active === runtime) { state.saving = false; emit(); }
+      if (active === runtime) { state.saving = false; persistRowDrafts(); emit(); }
     }
   }
 
@@ -759,7 +804,7 @@ export function createEditorStore(deps: EditorDeps) {
             // Keep each remaining pasted draft's values in the existing bucket,
             // but do not send new writes after a lifecycle refusal/unknown.
             const remaining = recordDrafts.merge(sheetId, state.rows, state.draftsBySheet, edit.draftId, edit.values);
-            if (remaining) { state.rows = remaining.rows; state.draftsBySheet = remaining.draftsBySheet; }
+            if (remaining) { state.rows = remaining.rows; state.draftsBySheet = remaining.draftsBySheet; persistRowDrafts(); }
             continue;
           }
           const promoted = await commitDraftEdit(edit.draftId, edit.values);
@@ -819,6 +864,7 @@ export function createEditorStore(deps: EditorDeps) {
         })),
       ]));
       applyRuntimeSnapshot(current.snapshot);
+      if (recordDrafts.count(state.draftsBySheet) || state.draftPersistenceFailed) persistRowDrafts();
       return true;
     } catch (err) {
       if (current === runtime) failSave(issueFromWriteCause(err, "structure", deps.getQuotaFailureViewer?.()));
@@ -932,6 +978,7 @@ export function createEditorStore(deps: EditorDeps) {
         })),
       ]));
       applyRuntimeSnapshot(current.snapshot);
+      if (recordDrafts.count(state.draftsBySheet) || state.draftPersistenceFailed) persistRowDrafts();
       return true;
     } finally {
       if (current === runtime) { state.saving = false; emit(); }
@@ -976,8 +1023,12 @@ export function createEditorStore(deps: EditorDeps) {
     state.saveConflict = null;
     pendingConflictPatch = null;
     state.viewParams = { ...EMPTY_VIEW_PARAMS };
+    // Leaving the view clears only memory. The same authenticated tab can
+    // restore its workbook-specific rows; explicit sign-out handles removal.
     state.draftsBySheet = {};
+    state.draftPersistenceFailed = false;
     pendingCreatesBySheet.clear();
+    rowDraftScope = null;
     emit();
   }
 

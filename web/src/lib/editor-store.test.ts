@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { StringRecordId } from "surrealdb";
 import type { SurrealConn, LiveMessage } from "./surreal";
 import { createEditorStore, type EditorSnapshot } from "./editor-store";
+import type { RowDraftPersistence, RowDraftSnapshot } from "./workbook-record-draft-session";
 import type { RecordWriteProposal, RowPatchProposal } from "@surreal-ck/shared/dto";
 import { createRowPatchCard, type RowPatchResumeDecision } from "./row-patch-card";
 
@@ -39,6 +40,8 @@ function setup(opts: {
   workbookName?: string;
   workbookTemplateRef?: string;
   updateThrows?: unknown;
+  rowDraftPersistence?: RowDraftPersistence;
+  persistCreates?: boolean;
 } = {}) {
   const rec: Recorder = { queries: [], updates: [], creates: [], deletes: [], transactions: 0, live: null };
   const sheets = opts.sheets ?? [sheetRecord()];
@@ -104,7 +107,9 @@ function setup(opts: {
     createRecord: (async (table: string, data: Record<string, unknown>, key?: string) => {
       rec.creates.push({ table, data });
       createSeq += 1;
-      return { id: `${table}:${key ?? "new"+createSeq}`, ...data };
+      const created = { id: `${table}:${key ?? "new"+createSeq}`, ...data };
+      if (opts.persistCreates) rows.push(created);
+      return created;
     }) as SurrealConn["createRecord"],
     deleteRecord: (async (id: string) => {
       rec.deletes.push(id);
@@ -119,6 +124,7 @@ function setup(opts: {
   const snapshots: EditorSnapshot[] = [];
   const store = createEditorStore({
     getConn: () => conn,
+    rowDraftPersistence: opts.rowDraftPersistence,
     onChange: (snap) => snapshots.push(snap),
   });
 
@@ -979,4 +985,47 @@ test("a retired workbook ignores a late ordinary edit result after restoration",
   expect(store.rows[0]?.values.name).toBe("Restored state");
   expect(store.saveError).toBeNull();
   expect(store.saving).toBe(false);
+});
+
+test("unfinished new row restores in the same workbook and filling it creates exactly one record", async () => {
+  let captured: RowDraftSnapshot = { draftsBySheet: {}, pendingCreatesBySheet: new Map() };
+  const persistence: RowDraftPersistence = {
+    namespace: () => "synthetic-session-workspace",
+    load: () => captured,
+    save: (_scope, _workbook, _sheets, snapshot) => {
+      captured = {
+        draftsBySheet: structuredClone(snapshot.draftsBySheet),
+        pendingCreatesBySheet: structuredClone(snapshot.pendingCreatesBySheet),
+      };
+      return true;
+    },
+  };
+  const { store, rec, snapshots } = setup({
+    sheets: [sheetRecord({ column_defs: [
+      { key: "name", label: "Name", field_type: "text", required: true },
+      { key: "amount", label: "Amount", field_type: "decimal", required: true },
+    ] })],
+    rowDraftPersistence: persistence,
+    persistCreates: true,
+  });
+  await store.loadWorkbook("workbook:wb1");
+  const [draftId] = store.insertBlankRows(null, 1, "end");
+  expect(await store.saveFromSource([{ _id: draftId, name: "Synthetic new row", amount: null }])).toBe(true);
+  expect(rec.creates).toHaveLength(0);
+  expect(captured.draftsBySheet["sheet:s1"]?.[0]).toMatchObject({ id: draftId, values: { name: "Synthetic new row" } });
+  expect(snapshots.at(-1)?.draftPersistenceFailed).toBe(false);
+  store.reset();
+  await store.loadWorkbook("workbook:wb1");
+  expect(store.rows[0]).toMatchObject({ id: draftId, values: { name: "Synthetic new row" } });
+  expect(store.pendingDraftCount).toBe(1);
+  expect(await store.saveFromSource([{ _id: draftId, name: "Synthetic new row", amount: 9 }])).toBe(true);
+  expect(rec.creates).toHaveLength(1);
+  expect(store.pendingDraftCount).toBe(0);
+  expect(captured.draftsBySheet).toEqual({});
+  store.reset();
+  await store.loadWorkbook("workbook:wb1");
+  expect(store.rows).toHaveLength(1);
+  expect(store.rows[0].values).toMatchObject({ name: "Synthetic new row", amount: 9 });
+  expect(rec.creates).toHaveLength(1);
+  store.reset();
 });
