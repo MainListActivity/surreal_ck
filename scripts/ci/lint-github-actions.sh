@@ -5,7 +5,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 tmp="$(mktemp -d "${RUNNER_TEMP:-/tmp}/actionlint-1.7.12.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
 archive="$tmp/actionlint.tgz"
-curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 \
+scripts/ci/retry-network-install.sh actionlint 2 30 -- \
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 25 \
   -o "$archive" 'https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz'
 printf '%s  %s\n' '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' "$archive" | sha256sum -c -
 tar -xzf "$archive" -C "$tmp" actionlint

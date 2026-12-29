@@ -462,6 +462,7 @@
   let draftConflict = $state<{ item: SheetDraftItem; currentText: string } | null>(null);
 
   let draftCapture: ReturnType<typeof createGridDraftCapture> | undefined;
+  let newRecordCaptureUnsafe = $state(false);
 
   function conflictValueText(value: unknown): string {
     if (value === null || value === undefined || value === "") return copy.unfilled;
@@ -655,6 +656,7 @@
 
     draftCapture = createGridDraftCapture(grid, {
       sheetId: () => editorStore.activeSheetId,
+      onNewRecordPreservationFailure: failed => { newRecordCaptureUnsafe = failed; },
       onActiveChange: (edit) => {
         if (edit) {
           frozenGridSourceWhileEdit = gridSource;
@@ -683,6 +685,7 @@
     cleanup = () => {
       draftCapture?.stop();
       draftCapture = undefined;
+      newRecordCaptureUnsafe = false;
       grid.removeEventListener("beforepasteapply", beforePaste);
       grid.removeEventListener("afterpasteapply", afterPaste);
       grid.removeEventListener("contextmenu", onContextMenu, true);
@@ -728,6 +731,7 @@
         editorUi.clipboardStatus = { code: "pasteSaveFailed", detail: editorStore.saveError };
       }
     } finally {
+      if (saved) newRecordCaptureUnsafe = false;
       if (pending) {
         if (saved) pending.confirm();
         else loadSheetDrafts();
@@ -838,7 +842,10 @@
 </script>
 
 <svelte:window bind:innerWidth={viewportWidth} />
-<div class="grid-wrap" class:windowed={windowRows} bind:contentRect={hostContent}>
+<div class="grid-wrap" class:windowed={windowRows} bind:contentRect={hostContent} data-refresh-unsafe={newRecordCaptureUnsafe ? "true" : undefined}>
+  {#if newRecordCaptureUnsafe}
+    <p role="alert">{copy.draftPreservationFailed}</p>
+  {/if}
   <section class="grid-shell" aria-label={copy.gridView}>
     <div class="grid-table" style={tableStyle}>
       <div class="grid-card" use:cellsReady={editableCell}>

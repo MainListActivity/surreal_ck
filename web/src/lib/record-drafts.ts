@@ -1,4 +1,5 @@
 import type { GridColumnDef, GridRow, RecordIdString } from "@surreal-ck/shared/dto";
+import { recordIdentityEquals } from "./record-id";
 
 type DraftBuckets = Record<string, GridRow[]>;
 
@@ -31,14 +32,11 @@ type CommitValidDraftsResult = DraftMutation & {
 };
 
 const DRAFT_PREFIX = "__draft:";
-let draftSeq = 0;
-
 function nextDraftId(): RecordIdString {
-  draftSeq += 1;
-  return `${DRAFT_PREFIX}${Date.now().toString(36)}-${draftSeq}` as RecordIdString;
+  return `${DRAFT_PREFIX}${crypto.randomUUID()}` as RecordIdString;
 }
 
-/** 临时记录只存在于内存中，等必填字段填齐后才晋升为真实记录。 */
+/** 临时记录不是持久业务记录，待必要字段填齐后才晋升。 */
 export function isDraftRowId(id: string | RecordIdString | null | undefined): boolean {
   return typeof id === "string" && id.startsWith(DRAFT_PREFIX);
 }
@@ -162,7 +160,15 @@ function promote(
 ): DraftMutation {
   const nextRows = rows.slice();
   const idx = nextRows.findIndex((row) => row.id === draftId);
-  if (idx !== -1) nextRows[idx] = promoted;
+  if (idx !== -1) {
+    // A restored pending create may already appear in the real table
+    // snapshot; replacing the draft must not display it a second time.
+    const existing = nextRows.findIndex(row => !isDraftRowId(row.id) && recordIdentityEquals(row.id, promoted.id));
+    if (existing !== -1) {
+      nextRows[existing] = promoted;
+      nextRows.splice(idx, 1);
+    } else nextRows[idx] = promoted;
+  }
   return { rows: nextRows, draftsBySheet: syncBucket(sheetId, nextRows, draftsBySheet) };
 }
 

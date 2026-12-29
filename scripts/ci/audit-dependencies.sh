@@ -7,13 +7,17 @@ set -euo pipefail
 VERSION="2.7.1"
 SHA256_LINUX="fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
 BIN="${RUNNER_TEMP:-/tmp}/osv-scanner-${VERSION}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ ! -x "${BIN}" ]; then
-  curl -sfSL --max-time 120 -o "${BIN}" \
+  "$here/retry-network-install.sh" osv-scanner 2 30 -- \
+    curl -sfSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 25 -o "${BIN}" \
     "https://github.com/google/osv-scanner/releases/download/v${VERSION}/osv-scanner_linux_amd64"
   echo "${SHA256_LINUX}  ${BIN}" | sha256sum -c - >/dev/null
   chmod +x "${BIN}"
 fi
+# Even an already installed copy must match the fixed binary digest.
+echo "${SHA256_LINUX}  ${BIN}" | sha256sum -c - >/dev/null
 
 cd "$(dirname "$0")/../.."
 out="$(mktemp)"

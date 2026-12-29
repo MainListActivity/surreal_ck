@@ -143,6 +143,8 @@ export const claimsPortalEn = {
   sending: "Sending…",
   sendReply: "Send reply",
   language: "Language",
+  releaseNotice: "A new version is available. Refresh to update.",
+  releaseRefresh: "Refresh",
   turnstileRetry: "Retry",
   turnstileUnavailable: "Security verification is temporarily unavailable.",
   turnstileError: "Security verification failed. Select Retry to try again.",

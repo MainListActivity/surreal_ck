@@ -126,7 +126,8 @@
   }
 </script>
 
-<header class="doc-topbar" data-refresh-busy={saving} data-unsaved={editorStore.pendingDraftCount > 0 ? "true" : undefined}>
+<header class="doc-topbar" data-refresh-busy={saving} data-unsaved={editorStore.pendingDraftCount > 0 ? "true" : undefined}
+  data-refresh-unsafe={editorStore.draftPersistenceFailed ? "true" : undefined}>
   <button class="icon-btn" aria-label={copy.back} onclick={() => onback?.()}>
     <ChevronLeft size={17} />
   </button>
@@ -198,6 +199,10 @@
       <AlertCircle size={13} />{copy.loadFailed}
     {:else if accessLevel === "readonly" && !quietReconnect}
       <WifiOff size={13} />{copy.readOnly}
+    {:else if editorStore.draftPersistenceFailed}
+      <AlertCircle size={13} /><span role="status">{copy.draftPreservationFailed}</span>
+    {:else if editorStore.pendingDraftCount > 0}
+      <AlertCircle size={13} /><span role="status">{copy.unsavedRecordDrafts}</span>
     {:else if editorStore.saveReadback}
       <Check size={13} /><span role="status">{copy.saveReadback}</span>
     {:else}
