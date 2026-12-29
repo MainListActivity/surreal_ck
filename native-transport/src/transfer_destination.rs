@@ -426,6 +426,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn trusted_proc_fd_fallback_is_same_inode_and_noreplace() {
         let dir = TestDir::new();
         let path = dir.path("received.bin");
