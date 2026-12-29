@@ -28,7 +28,7 @@ async fn production_accept_preserves_existing_file() {
     let chat = Arc::new(chat);
     let (events_tx, mut events) = mpsc::channel(8);
     let transfer = Transfer::new(chat.clone(), events_tx);
-    // 真实协议OFFER，仅测试生产stub，不需要网络成功或调用私有测试后端。
+    // 真实协议OFFER，测试生产接收路径，不需要网络成功或调用私有测试后端。
     let id = [0x42; 16];
     let name = b"gate.bin";
     let mut offer = b"CKF1".to_vec();
@@ -46,7 +46,11 @@ async fn production_accept_preserves_existing_file() {
     else {
         panic!("expected a pending offer");
     };
-    let target = std::env::temp_dir().join(format!(
+    let directory = std::env::temp_dir();
+    // macOS 的 /var 是符号链接，模拟文件选择器返回的真实目录。
+    #[cfg(target_os = "macos")]
+    let directory = directory.canonicalize().unwrap();
+    let target = directory.join(format!(
         "surreal-production-existing-{}-{}.bin",
         std::process::id(),
         id
@@ -56,7 +60,8 @@ async fn production_accept_preserves_existing_file() {
     let result = transfer.accept(&id, target.clone()).await;
     assert_eq!(std::fs::read(&target).unwrap(), b"preserve me");
     std::fs::remove_file(target).unwrap();
-    assert!(result.unwrap_err().contains("destination already exists"));
+    let error = result.unwrap_err();
+    assert!(error.contains("destination already exists"), "{error}");
     transfer.shutdown().await.unwrap();
     drop(chat_events);
     chat.close().await.unwrap();
