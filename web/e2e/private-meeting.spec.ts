@@ -763,3 +763,45 @@ for (const locale of ["zh", "en"]) {
     expect(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
   });
 }
+
+for (const locale of ["zh", "en"] as const) {
+  for (const solo of [true, false]) {
+    test("paper verification " + locale + (solo ? " exception" : " independent"), async ({ page }) => {
+      await page.setViewportSize({ width: solo ? 360 : 390, height: 800 });
+      const outcome = solo ? "exception" : "verified";
+      const reason = solo ? "Only administrator" : "";
+      let saved = false;
+      await page.route("**/api/workspaces/example/claims-portal/paper", async route => {
+        const body = route.request().postDataJSON() as { action: string };
+        if (body.action === "verify") {
+          expect(body).toMatchObject({ outcome, confirm: true, reason, id: "claim_submission:example" });
+          saved = true;
+          return route.fulfill({ json: { saved } });
+        }
+        const check = saved ? { outcome, reason, reviewer: "Reviewer", at: "2026-12-25T12:00:00Z" }
+          : { outcome: "pending", canVerify: !solo, canExcept: solo };
+        return route.fulfill({ json: { today: "2026-12-26", zone: "Asia/Shanghai", history: {
+          check, submission: "claim_submission:example", received: "2026-12-23", at: "2026-12-24T12:00:00Z",
+          stage: "submitted", items: [], staged: [], decision: 0,
+        } } });
+      });
+      await page.goto("/e2e/private-meeting-harness.html?mode=paper-verification&locale=" + locale);
+      const group = page.getByRole("group", { name: /代录内容独立复核|Independent review of paper filing/ });
+      const submit = group.getByRole("button");
+      await expect(submit).toBeDisabled();
+      await group.getByRole("checkbox").check();
+      if (solo) {
+        await expect(submit).toBeDisabled();
+        await group.getByRole("textbox").fill(reason);
+      }
+      await submit.click();
+      const status = solo ? /未经第二人复核|Not reviewed by a second person/ : /已由第二人复核|Reviewed by a second person/;
+      await expect(group.locator("strong")).toHaveText(status);
+      await page.reload();
+      await expect(group.locator("strong")).toHaveText(status);
+      await expect(submit).toHaveCount(0);
+      if (solo) await expect(group).toContainText(reason);
+      expect(await group.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    });
+  }
+}

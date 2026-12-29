@@ -3,7 +3,7 @@ import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { claimObjectionReceiptNo, formatClaimPortalTime, type ClaimPortalAttachment, type ClaimPortalSubmission, type ClaimPortalSupplement } from "@surreal-ck/shared/claims-portal";
 import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from "jose";
-import { StringRecordId, Surreal } from "surrealdb";
+import { RecordId, StringRecordId, Surreal } from "surrealdb";
 import { Hono } from "hono";
 import PDFDocument from "pdfkit";
 import {
@@ -1528,12 +1528,13 @@ forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribu
     CREATE creditor_roster:own SET name="Paper", identity_code="DOC", subject_type="enterprise";
   `).collect();
   let role = "participant";
+  let actor = "operator";
   let writable = true;
   const app = createClaimsPortalRoutes({ service,
-    openCallerSession: async () => login("admin", "operator"),
+    openCallerSession: async () => login("admin", actor),
     workspaceScope: { hasCurrentAdminScope: async () => role === "admin" },
     requireUser: () => async (c, next) => {
-      c.set("user", { subject: "operator", raw: { db: database, ac: role, name: "Manager" }, rawToken: "" });
+      c.set("user", { subject: actor, raw: { db: database, ac: role, name: "Manager" }, rawToken: "" });
       await next();
     },
     assertWorkspaceWritable: async () => { if (!writable) throw new HttpError(409,"read-only","只读"); },
@@ -1612,9 +1613,23 @@ forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribu
   await root.query(`
     CREATE user:fixture_admin SET subject="admin",email="admin@example.test",kind="human",is_admin=true;
     UPDATE $s SET portal_stage="accepted",portal_stage_by="admin";
-    UPDATE $s SET portal_stage="under_review",portal_stage_by="admin";
   `,{s:new StringRecordId(draft.id)}).collect();
   const admin = await login("admin");
+  const verify = { action: "verify", id: draft.id, outcome: "verified", confirm: true };
+  expect((await history()).check).toMatchObject({ outcome: "pending", canExcept: false });
+  expect((await post(verify)).status).toBe(403);
+  expect((await post({ ...verify, outcome: "exception", reason: "No" })).status).toBe(403);
+  actor = "admin";
+  expect((await history()).check?.canVerify).toBe(true);
+  expect((await post({ ...verify, confirm: false })).status).toBe(400);
+  writable = false;
+  expect((await post(verify)).status).toBe(409);
+  writable = true;
+  expect((await post(verify)).status).toBe(200);
+  expect((await post(verify)).status).toBe(409);
+  actor = "operator";
+  expect((await history()).check).toMatchObject({ outcome: "verified", reviewer: "admin" });
+  await root.query('UPDATE $s SET portal_stage="under_review",portal_stage_by="admin"', {s:new StringRecordId(draft.id)}).collect();
   const decide = (version:number) => admin.query(`CREATE claim_decision SET submission_id=$s, version=$version,
     confirmed_principal=33,confirmed_interest=0,confirmed_penalty=0,unconfirmed_amount=0,reason="决定";`,
     {s:new StringRecordId(draft.id),version}).collect();
@@ -1709,3 +1724,49 @@ for (const initial of [119, 120]) {
     expect(result.attachments[0]?.id).toBe(file.id);
   },30000);
 }
+
+forkTest("121 paper check: legacy continuity, separate reviewer and single-admin exception", async () => {
+  const { root, scripts, apply, login } = await fixture(120);
+  const seed = async (key: string) => {
+    const id = new RecordId("claim_submission", key);
+    await root.query(`
+      CREATE $roster SET name="Fixture", identity_code=$key, subject_type="enterprise";
+      CREATE $id SET roster_id=$roster, identity_code=$key, status="draft", paper_actor="admin",
+        paper_name="Operator", paper_received="2024-02-01", paper_source="mail", paper_zone="Asia/Shanghai", paper_review=false;
+      UPDATE $id SET status="submitted", portal_stage="submitted", portal_stage_by="paper-manager", submitted_at=time::now();
+      UPDATE $id SET portal_stage="accepted", portal_stage_by="admin";
+    `, { roster: new RecordId("creditor_roster", key), key, id }).collect();
+    return id;
+  };
+  await root.query('CREATE user:operator SET subject="admin", kind="human", email="admin@example.test", is_admin=true').collect();
+  const legacy = await seed("legacy");
+  await apply(scripts[120]!);
+  const admin = await login("admin");
+  const advance = (id: typeof legacy) => admin.query('UPDATE $id SET portal_stage="under_review", portal_stage_by="admin"', { id }).collect();
+  await advance(legacy);
+  const one = await seed("single");
+  const participant = await login("participant");
+  expect((await participant.query("SELECT * FROM claim_paper_check").collect())[0]).toEqual([]);
+  await participant.query('UPDATE claim_paper_check SET outcome="verified", reviewer="participant", reviewed_at=time::now()').collect().catch(() => {});
+  expect((await root.query('SELECT VALUE outcome FROM claim_paper_check').collect())[0]).toEqual(["pending"]);
+  const two = await seed("pair");
+  const check = (db: Surreal, id: typeof one, reviewer: string, reason?: string) => db.query(
+    'UPDATE claim_paper_check SET reviewer=$reviewer, reviewed_at=time::now(), outcome=$outcome, reason=$reason WHERE submission_id=$id',
+    { id, reviewer, outcome: reason === undefined ? "verified" : "exception", reason }).collect();
+  await expect(advance(one)).rejects.toThrow("paper-check-required");
+  await expect(check(admin, one, "admin")).rejects.toThrow("paper-check-denied");
+  await expect(check(admin, one, "admin", "  ")).rejects.toThrow("paper-check-denied");
+  await check(admin, one, "admin", "Sole administrator");
+  await advance(one);
+  await root.query('CREATE user:second SET subject="second", kind="human", email="second@example.test", is_admin=true').collect();
+  await expect(check(admin, two, "admin", "invalid")).rejects.toThrow("paper-check-denied");
+  await expect(check(admin, two, "second")).rejects.toThrow("paper-check-denied");
+  const second = await login("admin", "second");
+  await expect(check(second, one, "second")).rejects.toThrow("paper-check-denied");
+  await expect(advance(two)).rejects.toThrow("paper-check-required");
+  await check(second, two, "second");
+  await advance(two);
+  expect((await admin.query('SELECT VALUE outcome FROM claim_paper_check ORDER BY outcome').collect())[0])
+    .toEqual(["exception", "verified"]);
+  await expect(admin.query("DELETE claim_paper_check").collect()).rejects.toThrow();
+}, 30000);

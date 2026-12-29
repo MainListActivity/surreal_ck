@@ -1,5 +1,5 @@
 import { StringRecordId, isRetryableConflict } from "surrealdb";
-import type { PaperAddition, PaperHistory, PaperProgress } from "@surreal-ck/shared/claims-portal";
+import type { PaperAddition, PaperCheck, PaperHistory, PaperProgress } from "@surreal-ck/shared/claims-portal";
 import { toIsoDateTimeString, toSurrealNone } from "../db/surreal-values";
 import { HttpError } from "../http-error";
 import type { ClaimsQueryable } from "./service";
@@ -29,17 +29,49 @@ export async function paperProgress(db: ClaimsQueryable, submission: unknown, la
   });
 }
 
+async function readPaperCheck(db: ClaimsQueryable, existing: Row, actor: string): Promise<PaperCheck> {
+  const [row] = await rows(db, "SELECT outcome, reviewer, reason, reviewed_at FROM claim_paper_check WHERE submission_id=$id LIMIT 1", { id: existing.id });
+  if (!row) return { outcome: "legacy" };
+  if (row.outcome === "pending") {
+    if (actor !== existing.paper_actor) return { outcome: "pending", canVerify: true };
+    const others = await rows(db, 'SELECT id FROM user WHERE kind="human" AND is_admin=true AND disabled_at=NONE AND subject!=$actor LIMIT 1', { actor });
+    return { outcome: "pending", canExcept: !others.length };
+  }
+  if (row.outcome !== "verified" && row.outcome !== "exception") throw conflict();
+  return { outcome: row.outcome, reviewer: String(row.reviewer), at: toIsoDateTimeString(row.reviewed_at)!,
+    ...(row.outcome === "exception" ? { reason: String(row.reason) } : {}) };
+}
+
+export async function verifyPaper(db: ClaimsQueryable, existing: Row, actor: string, body: Row) {
+  if (String(existing.id) !== body.id) throw conflict();
+  const exception = body.outcome === "exception";
+  const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+  if (body.confirm !== true || (exception ? !reason || reason.length > 2000 : body.outcome !== "verified" || reason)) throw invalid();
+  try {
+    const result = await rows(db, `UPDATE claim_paper_check SET outcome=$outcome, reviewer=$actor,
+      reason=$reason, reviewed_at=time::now() WHERE submission_id=$id AND outcome="pending" RETURN AFTER`,
+      { id: existing.id, actor, outcome: body.outcome, reason: exception ? reason : toSurrealNone(null) });
+    if (result.length !== 1) throw conflict();
+    return { saved: true };
+  } catch (error) {
+    if (String(error).includes("paper-check-denied")) throw new HttpError(403, "paper-check-denied", "不符合独立复核条件");
+    if (isRetryableConflict(error)) throw conflict();
+    throw error;
+  }
+}
+
 export async function paperHistory(db: ClaimsQueryable, existing: Row, actor: string): Promise<PaperHistory> {
   const submission = existing.id;
-  const [items, staged, decisions] = await Promise.all([
+  const [items, staged, decisions, check] = await Promise.all([
     rows(db, `SELECT *, files.file_name AS names, corrects.sequence_no AS previous,
       (SELECT * FROM claim_paper_disposition WHERE addition=$parent.id LIMIT 1)[0] AS disposition
       FROM claim_paper_addition WHERE submission_id=$submission ORDER BY sequence_no DESC`, { submission }),
     rows(db, `SELECT attachment_id, file_name FROM claim_upload_intent WHERE submission_id=$submission
       AND state="ready" AND paper_addition_actor=$actor AND paper_addition=NONE`, { submission, actor }),
     rows(db, "SELECT version FROM claim_decision WHERE submission_id=$submission ORDER BY version DESC LIMIT 1", { submission }),
+    readPaperCheck(db, existing, actor),
   ]);
-  return { submission: String(submission), received: String(existing.paper_received), at: toIsoDateTimeString(existing.submitted_at)!,
+  return { check, submission: String(submission), received: String(existing.paper_received), at: toIsoDateTimeString(existing.submitted_at)!,
     decision: Number(decisions[0]?.version ?? 0), stage: String(existing.portal_stage),
     staged: staged.map(file => ({ id: String(file.attachment_id), name: String(file.file_name) })),
     items: items.map((item): PaperAddition => {

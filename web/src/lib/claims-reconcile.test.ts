@@ -280,6 +280,15 @@ describe("buildReconciliationCsv", () => {
     expect(lines[0]).toContain("规则版本");
   });
 
+  test("按份区分未记录、例外与独立复核", () => {
+    const sample = rows[0]!;
+    const paper = { received: "2026-01-12", zone: "Asia/Shanghai", review: false };
+    const csv = buildReconciliationCsv([{ ...sample, paper }, { ...sample, paper: { ...paper, check: "exception" } },
+      { ...sample, paper: { ...paper, check: "verified" } }], []);
+    expect(csv.trimEnd().split("\r\n").map(line => line.split(",").at(-1)))
+      .toEqual(["代录内容独立复核", "未记录第二人复核", "未经第二人复核", "已由第二人复核"]);
+  });
+
   test("行内容：债权人 / 三类金额 / 差异类别 / 结论 / 规则版本", () => {
     const csv = buildReconciliationCsv(rows, [{
       identity_code: "D01",

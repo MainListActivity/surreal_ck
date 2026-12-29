@@ -272,6 +272,9 @@ app.post("/__claims_fixture/paper/:stage", async c => {
         getSession: async () => ({ query: (sql, vars) => adminDb.query(sql, vars).collect() }),
       });
       const submission = new StringRecordId(id);
+      await caller.paper(workspaceDb, actor, "PrivatePaperOperator", {
+        rosterId, id, action: "verify", outcome: "exception", confirm: true, reason: "PrivateExceptionReason",
+      });
       await adminDb.query(`
         UPDATE $submission SET portal_stage="accepted", portal_stage_by="admin";
         UPDATE $submission SET portal_stage="under_review", portal_stage_by="admin";

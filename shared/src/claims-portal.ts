@@ -333,7 +333,18 @@ export type PaperAddition = {
   note: string; files: string[]; decision: number; previous?: number; reason?: string;
   review?: { decision: number; request: string; outcome: "return" | "retain" | "reconsider"; by: string; at: string; reason: string };
 };
+export type PaperCheckOutcome = "legacy" | "pending" | "verified" | "exception";
+export type PaperCheck = {
+  outcome: PaperCheckOutcome;
+  canVerify?: boolean;
+  canExcept?: boolean;
+  reviewer?: string;
+  reason?: string;
+  at?: string;
+};
+
 export type PaperHistory = {
+  check?: PaperCheck;
   submission: string; received: string; at: string; decision: number; stage: string;
   staged: { id: string; name: string }[]; items: PaperAddition[];
 };

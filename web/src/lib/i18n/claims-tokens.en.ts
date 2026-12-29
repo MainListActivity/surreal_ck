@@ -1,6 +1,17 @@
 import type { ClaimsTokensMessages } from "./claims-tokens.zh";
 
 export const claimsTokensEn = {
+  initialCheck: "Independent review of paper filing",
+  legacy: "No second review recorded",
+  pending: "Awaiting a second reviewer",
+  verified: "Reviewed by a second person",
+  exception: "Not reviewed by a second person",
+  confirmInitial: "I checked the filing details, amounts and original documents.",
+  confirmException: "I am the only administrator. I understand this filing will be permanently marked as not reviewed by a second person.",
+  exceptionReason: "Reason for the sole administrator exception (required)",
+  allowException: "Confirm exception for this filing",
+  verifyInitial: "Approve filing",
+  needsAnother: "Ask another administrator to check this filing in claim review.",
   additions: "Paper supplements and corrections",
   original: "Original filing",
   recorded: "Recorded",
