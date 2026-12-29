@@ -25,7 +25,8 @@ pub enum Answer {
 impl Answer {
     pub fn text_for(&self, provenance: Provenance) -> Option<&str> {
         match (self, provenance) {
-            (Self::Example(text), Provenance::Example) | (Self::Provided(text), Provenance::Live) => Some(text),
+            (Self::Example(text), Provenance::Example)
+            | (Self::Provided(text), Provenance::Live) => Some(text),
             _ => None,
         }
     }
