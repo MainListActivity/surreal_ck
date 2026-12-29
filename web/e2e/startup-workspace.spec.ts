@@ -2518,15 +2518,24 @@ test.describe("workspace release continuity witnesses", () => {
 
     test(`release witness: normal session ending clears unfinished new records ${lang}`, async ({ page, context, baseURL }) => {
       const fixture = workbookLifecycleFixture("confirmed", { draftColumns: true });
-      // Count only the new record draft type and its virtual cell capture;
-      // no identity material, actual values or other account state is read.
-      const storedCount = (tab: Page) => tab.evaluate(() => Object.keys(sessionStorage)
-        .filter(key => key.startsWith("ckdraft.v1."))
-        .flatMap(key => {
-          try { return JSON.parse(sessionStorage.getItem(key) ?? "{}").entries ?? []; }
-          catch { return []; }
-        })
-        .filter((entry: {kind?: string; value?: {rowId?: string}}) => entry.kind === "grid-row" || (entry.kind === "grid-cell" && entry.value?.rowId?.startsWith("__draft:"))).length);
+      // Read only matching synthetic fields. Never return account data or other draft values.
+      const stored = (tab: Page, suffix = "") => tab.evaluate((id) => {
+        type Entry = { kind: string; value?: { rowId?: string; columnKey?: string; text?: string;
+          sheets?: { rows: { id: string; values: { name?: string } }[] }[] } };
+        const entries = Object.keys(sessionStorage).filter(key => key.startsWith("ckdraft.v1."))
+          .flatMap((key): Entry[] => {
+            const store = JSON.parse(sessionStorage.getItem(key) ?? "{}") as { entries?: Entry[] };
+            return store.entries ?? [];
+          });
+        const rows = entries.filter(entry => entry.kind === "grid-row");
+        const cells = entries.filter(entry => entry.kind === "grid-cell" && entry.value?.rowId?.startsWith("__draft:"));
+        const row = rows.flatMap(entry => entry.value?.sheets ?? []).flatMap(sheet => sheet.rows)
+          .find(item => item.values.name === "Synthetic unfinished record " + id);
+        const note = cells.some(entry => entry.value?.rowId === row?.id && entry.value?.columnKey === "note"
+          && entry.value.text === "Synthetic unfinished cell " + id);
+        return { count: rows.length + cells.length, row: !!row, note };
+      }, suffix);
+      const storedCount = async (tab: Page) => (await stored(tab)).count;
       const second = await context.newPage();
       try {
         // Ordinary sign-out/re-entry does not publish a release. Use the same
@@ -2544,17 +2553,27 @@ test.describe("workspace release continuity witnesses", () => {
           await expect(ordinaryCell(tab)).toBeVisible();
           await expect(tab.locator("html")).toHaveAttribute("data-build-sha", "a".repeat(40));
         }
-        for (const tab of [page, second]) {
+        const tabs = [{ tab: page, id: "A" }, { tab: second, id: "B" }];
+        for (const { tab, id } of tabs) {
           await tab.bringToFront();
           await tab.getByRole("button", { name: lang === "zh" ? "添加新记录" : "Add new record", exact: true }).click();
           const first = tab.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="0"]:not(.disabled)');
           const note = tab.locator('revo-grid .rgCell[data-rgrow="1"][data-rgcol="1"]:not(.disabled)');
+          const name = "Synthetic unfinished record " + id;
           await first.dblclick();
-          await activeInput(tab).fill("Synthetic unfinished record");
+          await activeInput(tab).fill(name);
           await activeInput(tab).press("Enter");
+          // Enter can return while the previous editor is still being replaced.
+          await expect(first).toContainText(name);
+          await expect(activeInput(tab)).toHaveCount(0);
+          await expect.poll(async () => (await stored(tab, id)).row).toBe(true);
           await note.dblclick();
-          await activeInput(tab).fill("Synthetic unfinished cell");
-          await expect.poll(() => storedCount(tab)).toBe(2);
+          await expect(activeInput(tab)).toBeFocused();
+        }
+        await Promise.all(tabs.map(({ tab, id }) => activeInput(tab).fill("Synthetic unfinished cell " + id)));
+        for (const { tab, id } of tabs) {
+          await expect(activeInput(tab)).toHaveValue("Synthetic unfinished cell " + id);
+          await expect.poll(() => stored(tab, id)).toEqual({ count: 2, row: true, note: true });
         }
         // The initiating tab uses the ordinary Home / account action.
         // The receiving tab stays in its editor with an active cell capture.
