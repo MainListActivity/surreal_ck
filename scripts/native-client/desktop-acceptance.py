@@ -534,9 +534,12 @@ def transfer_pair():
         screen.save(sender+"-offer-timeout")
         raise RuntimeError("offer not visible")
     def select_path(path, label):
-        time.sleep(2)
+        for _ in range(30):
+            time.sleep(1)
+            active=subprocess.run(["xdotool","getactivewindow","getwindowname"],capture_output=True,text=True).stdout.strip()
+            if "文件" in active or "Open" in active or "Save" in active:
+                break
         Screen().save(label+"-dialog")
-        active=subprocess.check_output(["xdotool","getactivewindow","getwindowname"],text=True).strip()
         require(active and ("文件" in active or "Open" in active or "Save" in active), "file dialog")
         window=subprocess.check_output(["xdotool","getactivewindow"]).strip()
         def changed():
