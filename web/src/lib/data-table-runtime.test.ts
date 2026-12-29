@@ -1239,3 +1239,46 @@ test("同一个未确认的新建草稿只核对原编号，不再次创建", as
     expect(writes).toBe(1);
   } finally { await original.close(); }
 });
+
+test("preserved grid creation records its intent before sending and restored unknown outcome only reads back that record", async () => {
+  const h = runtimeHarness([]);
+  let writes = 0;
+  const pending = new Map<string, string>();
+  let captured: Map<string, string> | undefined;
+  const draftId = "__draft:synthetic";
+  const originalCreate = h.conn.createRecord.bind(h.conn);
+  const originalQuery = h.conn.query.bind(h.conn);
+  let deferReadback = true;
+  h.conn.createRecord = (async (table: string, data: Record<string, unknown>, key: string) => {
+    writes++;
+    expect(captured?.get(draftId)).toBe(`${table}:${key}`);
+    await originalCreate(table, data, key);
+    throw { code: "workbook-write-unconfirmed" };
+  }) as SurrealConn["createRecord"];
+  h.conn.query = (async (sql: string, bindings?: Record<string, unknown>) => {
+    if (deferReadback && sql === "SELECT * FROM $records") return [];
+    return originalQuery(sql, bindings);
+  }) as SurrealConn["query"];
+  const original = await openDataTableRuntime({
+    conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+    pendingCreateIds: pending, persistDraftCreateIntent: () => { captured = new Map(pending); },
+  });
+  try {
+    const result = await original.promoteDraft({ name: "Synthetic draft", amount: 1 }, draftId);
+    expect(result).toMatchObject({ status: "failed", error: { code: "outcome-unknown" } });
+    expect(writes).toBe(1);
+    expect(captured?.size).toBe(1);
+  } finally { await original.close(); }
+  deferReadback = false;
+  const restoredPending = new Map(captured);
+  const restored = await openDataTableRuntime({
+    conn: h.conn, workbookId: "workbook:w1", dataTableId: "sheet:s1", query: emptyView,
+    pendingCreateIds: restoredPending,
+  });
+  try {
+    const result = await restored.promoteDraft({ name: "Synthetic draft", amount: 1 }, draftId);
+    expect(result).toMatchObject({ status: "promoted", reconciled: true });
+    expect(writes).toBe(1);
+    expect(restoredPending.size).toBe(0);
+  } finally { await restored.close(); }
+});

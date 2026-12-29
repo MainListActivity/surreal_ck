@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import { installUpdateNotice, watchRelease } from "./runtime-update";
+import { installUpdateNotice, requestRefresh, watchRelease } from "./runtime-update";
 
 const sha = "a".repeat(40);
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -149,3 +149,44 @@ test("有 data-unsaved=true 时刷新按钮先请用户确认，取消不刷新�
     expect(reloads).toBe(1);
   } finally { Object.assign(globalThis, previous); }
 });
+
+for (const [locale, warning, busyWarning] of [
+  ["zh-CN", "无法确认当前草稿已保留。请先完成或复制内容后再刷新。", "正在导入或保存，请完成后再刷新。"],
+  ["en", "Draft preservation could not be confirmed. Finish or copy your changes before refreshing.", "Wait for the import or save to finish."],
+] as const) {
+  test(`unconfirmed draft preservation cannot reload (${locale})`, () => {
+    const win = new Window();
+    const previous = { window: globalThis.window, document: globalThis.document };
+    Object.assign(globalThis, { window: win, document: win.document });
+    try {
+      win.document.documentElement.lang = locale;
+      const editor = win.document.createElement("header");
+      editor.dataset.refreshUnsafe = "true";
+      win.document.body.append(editor);
+      const alerts: string[] = [];
+      let confirmed = 0;
+      let reloads = 0;
+      win.alert = message => { alerts.push(String(message)); };
+      win.confirm = () => { confirmed++; return true; };
+      win.location.reload = () => { reloads++; };
+
+      // Preserve the pre-existing busy precedence and prevent the new
+      // unsafe draft state from reaching ordinary confirmation at all.
+      editor.dataset.refreshBusy = "true";
+      requestRefresh();
+      expect(alerts).toEqual([busyWarning]);
+      expect(confirmed).toBe(0);
+      expect(reloads).toBe(0);
+      delete editor.dataset.refreshBusy;
+      requestRefresh();
+      expect(alerts).toEqual([busyWarning, warning]);
+      expect(confirmed).toBe(0);
+      expect(reloads).toBe(0);
+
+      delete editor.dataset.refreshUnsafe;
+      requestRefresh();
+      expect(confirmed).toBe(1);
+      expect(reloads).toBe(1);
+    } finally { Object.assign(globalThis, previous); }
+  });
+}

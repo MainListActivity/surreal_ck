@@ -137,9 +137,15 @@ def download(pin, asset, output):
     require(asset in permitted, "unapproved fork release repository or artifact")
     url = f"https://github.com/{repository}/releases/download/{pin['release_tag']}/{asset}"
     size_limit = ["--max-filesize", str(CI_MEMORY_MANIFEST_LIMIT)] if asset == CI_MEMORY_MANIFEST else []
+    # Bound each acquisition and the whole retry series, without retrying any
+    # digest/manifest verification or falling back to a different artifact.
+    # OCI images have a distinct, larger existing per-transfer budget.
+    attempt_seconds = 180 if asset == OCI_ASSET else 60
     subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--globoff",
-                    "--proto", "=https", "--proto-redir", "=https", "--max-time", "180",
-                    *size_limit, "--output", str(output), url], check=True)
+                    "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10",
+                    "--max-time", str(attempt_seconds), "--retry", "1", "--retry-connrefused",
+                    "--retry-max-time", str(attempt_seconds + 5),
+                    *size_limit, "--output", str(output), url], check=True, timeout=attempt_seconds * 2 + 10)
 
 
 def verify_version(pin, text):

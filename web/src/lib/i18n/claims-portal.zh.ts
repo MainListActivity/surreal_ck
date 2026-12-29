@@ -141,6 +141,8 @@ export const claimsPortalZh = {
   sending: "发送中…",
   sendReply: "发送回复",
   language: "语言",
+  releaseNotice: "有新版本，刷新后生效",
+  releaseRefresh: "刷新",
   turnstileRetry: "重试",
   turnstileUnavailable: "安全验证暂未配置。",
   turnstileError: "安全验证未通过，请点击“重试”",
