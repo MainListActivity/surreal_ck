@@ -25,6 +25,7 @@ pub struct Presentation {
     pub data: Signal<ScreenData>,
     dispatch: Rc<dyn Fn(ScopedIntent)>,
     pub resolve_asset: AssetResolver,
+    history_cap: Option<fn() -> Points>,
     scope: ScreenScope,
 }
 
@@ -39,8 +40,16 @@ impl Presentation {
             data,
             dispatch,
             resolve_asset,
+            history_cap: None,
             scope,
         }
+    }
+
+    /// Retain the formal host's existing narrow-keyboard history reservation.
+    /// Independent design examples do not have a host cap.
+    pub fn with_history_cap(mut self, cap: fn() -> Points) -> Self {
+        self.history_cap = Some(cap);
+        self
     }
 
     /// Bind every UI intent to the mount that created it. The host must reject

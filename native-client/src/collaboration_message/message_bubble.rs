@@ -70,6 +70,7 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                         snapshot.selected().map_or(0, |item| item.messages.len())
                     });
                     let row_ui = ui.clone();
+                    let history_cap = ui.history_cap;
                     virtual_list(
                         move || {
                             data.with(|snapshot| {
@@ -111,6 +112,12 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                     .header(stale_notice(ui.clone(), retry_target))
                     .flex_1()
                     .min_h(px(0.))
+                    .style_when(
+                        move || history_cap.is_some() && narrow() && keyboard_height().0 > 0.,
+                        move |style| {
+                            style.max_h(move || history_cap.map_or(window().height, |cap| cap()))
+                        },
+                    )
                     .into_element()
                 } else {
                     let row_ui = ui.clone();

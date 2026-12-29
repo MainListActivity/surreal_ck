@@ -189,6 +189,16 @@ fn no_asset(_: &str) -> Option<String> {
     None
 }
 
+// When the mobile keyboard opens, retain the previous real message viewport
+// ceiling so the editor/action area remains reachable. The ordinary screen
+// has a flexible history viewport and the standalone previews have no cap.
+fn compact_history_cap() -> Points {
+    let safe = safe_area();
+    let available = window().height.0 - safe.top.0 - safe.bottom.0.max(keyboard_height().0);
+    px(ui::message_list_height(crate::shell::narrow(), available))
+}
+
+
 pub(in crate::identity_ui) fn formal_panel(
     state: Signal<IdentityViewState>,
     commands: async_channel::Sender<Command>,
@@ -211,9 +221,12 @@ pub(in crate::identity_ui) fn formal_panel(
             .iter()
             .map(|invite| invite.id.clone())
             .collect();
-        if !identity.signed_in || identity.phase != Phase::Ready || !identity.directory.can_chat {
-            setup_open.set(false);
-        } else if identity.chat.phase == ChatPhase::Connected && chat_phase != ChatPhase::Connected
+        let binding_opened =
+            identity.chat.phase == ChatPhase::Connected && chat_phase != ChatPhase::Connected;
+        if !identity.signed_in
+            || identity.phase != Phase::Ready
+            || !identity.directory.can_chat
+            || binding_opened
         {
             setup_open.set(false);
         } else if identity.chat.phase == ChatPhase::Listening
@@ -314,7 +327,10 @@ pub(in crate::identity_ui) fn formal_panel(
                         _ => {}
                     }
                 });
-                screen::screen(screen::Presentation::new(data, send, no_asset))
+                screen::screen(
+                    screen::Presentation::new(data, send, no_asset)
+                        .with_history_cap(compact_history_cap),
+                )
             },
         ))
         .child(when(
