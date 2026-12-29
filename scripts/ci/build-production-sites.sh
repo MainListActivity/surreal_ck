@@ -28,7 +28,9 @@ done
 # marketing 后处理（subset-pages-postbuild.mjs）用 Playwright 渲染 zh 页面做
 # 字体归属——构建链的一部分，浏览器依赖必须在链内安装，不允许由调用方另写一步
 # （今天的事故正是「一处装一处不装」）。
-cd web && npx playwright install --with-deps chromium && cd ..
+cd web
+../scripts/ci/retry-network-install.sh chromium-full 2 120 -- npx playwright install --with-deps chromium
+cd ..
 
 pnpm --filter @surreal-ck/web build
 pnpm build:marketing
