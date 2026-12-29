@@ -1,4 +1,4 @@
-name: Windows client network restoration with Linux peer
+name: Windows reconnect after isolated application network loss
 on:
   push:
     branches: [qa/jiji-gui-1227]

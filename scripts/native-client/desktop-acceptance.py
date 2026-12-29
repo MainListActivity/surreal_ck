@@ -690,16 +690,18 @@ def scenario(exe, account, profile):
                     if args.role=="a":
                         print("Interrupt only client traffic",time.time(),flush=True)
                         if PLATFORM=="windows":
-                            subprocess.run(["powershell","-NoProfile","-Command", """$ErrorActionPreference='Stop'
+                            import psutil
+                            program=Path(psutil.Process(proc.pid).exe())
+                            require(program.is_absolute() and program.samefile(exe), "unexpected client binary")
+                            subprocess.run(["netsh.exe","advfirewall","firewall","add","rule","name=JijiQaOffline",
+                                            "dir=out","action=block","program="+str(program),"enable=yes","profile=any"],check=True)
+                            rule=subprocess.run(["powershell","-NoProfile","-Command", """$ErrorActionPreference='Stop'
 if (!(Get-NetFirewallProfile | Where-Object Enabled)) {throw 'firewall unavailable'}
-$program=(Get-Process -Id $env:JIJI_QA_PID -ErrorAction Stop).Path
-if (!$program -or $program -ne $env:JIJI_QA_EXE) {throw 'unexpected client executable'}
-netsh.exe advfirewall firewall add rule name=JijiQaOffline dir=out action=block "program=$program" enable=yes profile=any
-if ($LASTEXITCODE -ne 0) {throw 'client isolation failed'}
 $rule=Get-NetFirewallRule -DisplayName JijiQaOffline -PolicyStore ActiveStore
-if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -ne 'Outbound' -or
-    ($rule | Get-NetFirewallApplicationFilter).Program -ne $program) {throw 'client isolation mismatch'}
-Write-Output 'Outbound client block active'"""],env={**os.environ,"JIJI_QA_EXE":str(exe.resolve(strict=True)),"JIJI_QA_PID":str(proc.pid)},check=True)
+if ($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -ne 'Outbound') {throw 'client isolation mismatch'}
+($rule | Get-NetFirewallApplicationFilter).Program"""],check=True,stdout=subprocess.PIPE,text=True)
+                            require(Path(os.path.expandvars(rule.stdout.strip())).samefile(exe),"rule target mismatch")
+                            print("Outbound client block active",flush=True)
                         else:
                             for tool in ["iptables","ip6tables"]:
                                 subprocess.run(["sudo",tool,"-I","OUTPUT","-m","cgroup","--path","jiji-test","!","-o","lo","-j","DROP"],check=True)
@@ -838,7 +840,7 @@ if __name__ == "__main__":
         require(re.fullmatch(r"qa-jiji-real-[a-z0-9-]{1,25}-" + args.role + r"@qa\.maplayer\.top",
                              account["email"]), "non-test account")
         profile = Path(os.environ["JIJI_TEST_PROFILE"])
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=Path.cwd() if PLATFORM=="windows" else None) as temp:
             exe = install(args.source, Path(temp), args.sha256)
             scenario(exe, {"email": account["email"], "password": account["pass"]}, profile)
         stage = "negative-ui" if os.getenv("NEGATIVE_ONLY")=="yes" else "signed-in-only" if os.environ.get("LOGIN_PROBE") == "1" else ("invitation-accepted" if os.getenv("INVITE_ONLY")=="yes" else "verified-"+next((k for k in ["COMPAT_PAIR","MEETING_PAIR","FILE_PAIR"] if os.getenv(k)=="yes"),"reconnect"))
