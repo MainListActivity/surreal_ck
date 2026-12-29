@@ -52,7 +52,8 @@ export const quotaNoticeEn = {
   trialExpiry: {
     unconfirmed: "Trial expiry status could not be confirmed. Try again.",
     reading: "Checking trial status…",
-    lastConfirmedDate: (date: string) => `Last confirmed end time: ${date} (not updated).`,
+    lastConfirmedHeadline: (headline: string) => `Last shown (may not be up to date): ${headline}`,
+    lastConfirmedDate: (date: string) => `Last confirmed end time: ${date}.`,
     retry: "Retry",
     title: "Trial expiry reminder",
     headline: (days: number) => `Your trial ends within ${days} ${days === 1 ? "day" : "days"}.`,

@@ -1,12 +1,16 @@
 <script module lang="ts">
-  // Per-document, per existing reminder key. Retain only a bounded failed-read
-  // budget across normal view remounts, never business/entitlement data.
+  // Per-document, per existing reminder key: a bounded retry budget and
+  // last *displayed* reminder. This presentation-only snapshot is never used
+  // to determine expiry/entitlements, persisted, or shared across scopes.
   type FailureRound = { attempts: number; due?: number };
+  type DisplayedReminder = { endsAt: string; band: 1 | 3 | 7 };
   const failedRounds = new Map<string, FailureRound>();
-  function rememberRound(key: string, round: FailureRound) {
-    if (failedRounds.size >= 64 && !failedRounds.has(key)) failedRounds.delete(failedRounds.keys().next().value!);
-    failedRounds.set(key, round);
+  const lastDisplayed = new Map<string, DisplayedReminder>();
+  function rememberBounded<T>(map: Map<string, T>, key: string, value: T) {
+    if (map.size >= 64 && !map.has(key)) map.delete(map.keys().next().value!);
+    map.set(key, value);
   }
+  function rememberRound(key: string, round: FailureRound) { rememberBounded(failedRounds, key, round); }
 </script>
 
 <script lang="ts">
@@ -91,11 +95,14 @@
       failedRounds.delete(key);
       if (!data || data.remainingMs <= 0) {
         snapshot = null;
+        lastDisplayed.delete(key);
         return;
       }
       timer = setTimeout(() => void refresh(), nextTrialCheck(data.remainingMs));
       const band = trialReminderBand(data.remainingMs);
       snapshot = band && !trialReminderDismissed(storage(), key, data.endsAt, band) ? { endsAt: data.endsAt, band } : null;
+      if (snapshot) rememberBounded(lastDisplayed, key, { ...snapshot });
+      else lastDisplayed.delete(key);
       // Eligibility is an independent, optional normal read. Its failure must
       // not hide the verified trial status or spend the status retry budget.
       if (snapshot && admin) {
@@ -117,14 +124,21 @@
   function hide() {
     if (!snapshot) return;
     dismissTrialReminder(storage(), key, snapshot.endsAt, snapshot.band);
+    lastDisplayed.delete(key);
     snapshot = null;
   }
 
   onMount(() => {
     const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
     const onDismissedElsewhere = (event: StorageEvent) => {
-      if (event.key === key && snapshot && trialReminderDismissed(storage(), key, snapshot.endsAt, snapshot.band)) snapshot = null;
+      if (event.key === key && snapshot && trialReminderDismissed(storage(), key, snapshot.endsAt, snapshot.band)) {
+        snapshot = null;
+        lastDisplayed.delete(key);
+      }
     };
+    const previous = lastDisplayed.get(key);
+    if (previous && !trialReminderDismissed(storage(), key, previous.endsAt, previous.band)) snapshot = { ...previous };
+    else lastDisplayed.delete(key);
     const remembered = failedRounds.get(key);
     if (remembered) {
       readUnconfirmed = true;
@@ -150,7 +164,15 @@
 
 {#if readUnconfirmed}
   <aside class="trial-expiry-reminder" aria-label={copy.title} lang={localeTag($locale)}>
-    <p role="alert">{copy.unconfirmed}{#if snapshot}<span>{copy.lastConfirmedDate(date)}</span>{/if}{#if reading}<span>{copy.reading}</span>{/if}</p>
+    <p role="alert">{copy.unconfirmed}
+      {#if snapshot}
+        <strong>{copy.lastConfirmedHeadline(copy.headline(snapshot.band))}</strong>
+        <span>{copy.lastConfirmedDate(date)}</span>
+        <span>{copy.noCharge}</span>
+        {#if !admin}<span>{copy.contactAdmin}</span>{:else}<span>{copy.contactBilling}</span>{/if}
+      {/if}
+      {#if reading}<span>{copy.reading}</span>{/if}
+    </p>
     <button type="button" disabled={reading} onclick={() => void refresh(true)}>{copy.retry}</button>
   </aside>
 {:else if snapshot}

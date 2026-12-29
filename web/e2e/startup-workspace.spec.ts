@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { expect, test, type BrowserContext, type CDPSession, type Page, type Route, type WebSocketRoute, type TestInfo } from "@playwright/test";
-import { CborCodec, RecordId, Uuid } from "surrealdb";
+import { CborCodec, RecordId, Table, Uuid } from "surrealdb";
 import { buildRuntimeReleases, chooseReleaseRefresh, detectPublishedRelease, OLD_RELEASE, NEW_RELEASE, type RuntimeReleases } from "./runtime-release-fixture";
 
 // Only browser fixtures on loopback. The routing test does not use a real identity, token or API.
@@ -1264,6 +1264,22 @@ async function prepareLoginProbe(page: Page, origin: string) {
 // a network handshake or authenticated production database duration.
 type ProbeStamp = { label: string; time: number };
 type OrdinaryObservationReply = { rows: unknown[]; reject?: false } | { reject: true };
+const observedLiveTables = ["workspace_write_state", "workspace_member_recheck", "activity_event", "user_notification", "other"] as const;
+type ObservedLiveTable = typeof observedLiveTables[number];
+type PeerLiveEvent = { kind: "opened" | "closed" | "registered" | "released" | "session-attach"; connection: number; time: number; table?: ObservedLiveTable; ordinal?: number };
+
+// Keep the fixture's original aggregate counter, while distinguishing an
+// actual managed LIVE query from the SDK 4.x session-attach RPC. Never log
+// query text, parameters, session identities or server-provided values.
+function observedLiveTable(statement: string, bindings: Readonly<Record<string, unknown>>): ObservedLiveTable {
+  const target = /\bFROM\s+(\$[a-z0-9_]+|[a-z0-9_]+)/iu.exec(statement)?.[1];
+  const value = target?.startsWith("$") ? bindings[target.slice(1)] : target;
+  const table = value instanceof Table ? value.name : typeof value === "string" ? value : "";
+  return observedLiveTables.find(name => name === table) ?? "other";
+}
+function liveTableCounts(): Record<ObservedLiveTable, number> {
+  return { workspace_write_state: 0, workspace_member_recheck: 0, activity_event: 0, user_notification: 0, other: 0 };
+}
 
 async function prepareLoginTimingSocket(context: BrowserContext, populated: boolean, options: { caseTemplate?: boolean; rejectWorkbookRead?: () => boolean; businessRead?: (statement: string) => OrdinaryObservationReply | undefined } = {}) {
   const codec = new CborCodec({});
@@ -1272,7 +1288,40 @@ async function prepareLoginTimingSocket(context: BrowserContext, populated: bool
   let templateReads = 0;
   let workbookRejected = 0;
   let stamps: ProbeStamp[] = [];
+  let connectionSequence = 0;
+  let closedConnections = 0;
+  const liveEvents: PeerLiveEvent[] = [];
+  const registered = liveTableCounts();
+  const released = liveTableCounts();
+  const active = new Map<string, { connection: number; table: ObservedLiveTable; ordinal: number }>();
+  let attachments = 0;
   const liveId = () => new Uuid("00000000-0000-4000-8000-" + String(++liveSequence).padStart(12, "0"));
+  function registerLive(connection: number, table: ObservedLiveTable) {
+    const id = liveId();
+    const ordinal = liveSequence;
+    registered[table]++;
+    active.set(String(id), { connection, table, ordinal });
+    liveEvents.push({ kind: "registered", connection, table, ordinal, time: Date.now() });
+    return id;
+  }
+  function releaseLive(id: string, connection: number) {
+    const entry = active.get(id);
+    if (!entry || entry.connection !== connection) {
+      // A release which cannot be correlated is still an observable change.
+      released.other++;
+      liveEvents.push({ kind: "released", connection, table: "other", time: Date.now() });
+      return;
+    }
+    active.delete(id);
+    released[entry.table]++;
+    liveEvents.push({ kind: "released", ...entry, time: Date.now() });
+  }
+  function liveSnapshot() {
+    const activeCounts = liveTableCounts();
+    for (const entry of active.values()) activeCounts[entry.table]++;
+    return { total: liveSequence, attachments, opened: connectionSequence, closed: closedConnections,
+      registered: { ...registered }, released: { ...released }, active: activeCounts };
+  }
   const workbookName = "Example workbook";
   function queryLabel(statement: string) {
     if (/^\s*SELECT \* FROM workbook WHERE lifecycle = NONE OR lifecycle = 'active' ORDER BY updated_at DESC\s*$/iu.test(statement)) return "firstList";
@@ -1280,8 +1329,8 @@ async function prepareLoginTimingSocket(context: BrowserContext, populated: bool
     if (/workspace_write_state/iu.test(statement)) return /^\s*LIVE\s+SELECT\b/iu.test(statement) ? "writeSubscription" : "writeRead";
     return undefined;
   }
-  function queryResult(statement: string) {
-    if (/^\s*LIVE\s+SELECT\b/iu.test(statement)) return liveId();
+  function queryResult(statement: string, register: () => Uuid) {
+    if (/^\s*LIVE\s+SELECT\b/iu.test(statement)) return register();
     if (options.caseTemplate && /^\s*SELECT \* FROM workbook_template ORDER BY sort_order\s*$/iu.test(statement)) {
       templateReads++;
       return [{ id: new RecordId("workbook_template", "bankruptcy-claims"), key: "bankruptcy-claims",
@@ -1299,6 +1348,13 @@ async function prepareLoginTimingSocket(context: BrowserContext, populated: bool
     }
   }
   await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:18818\/rpc/u, socket => {
+    const connection = ++connectionSequence;
+    liveEvents.push({ kind: "opened", connection, time: Date.now() });
+    socket.onClose(() => {
+      closedConnections++;
+      liveEvents.push({ kind: "closed", connection, time: Date.now() });
+      for (const [id, entry] of active) if (entry.connection === connection) releaseLive(id, connection);
+    });
     const series = stamps;
     const mark = (label: string) => series.push({ label, time: Date.now() });
     mark("socketPeerOpened");
@@ -1312,9 +1368,17 @@ async function prepareLoginTimingSocket(context: BrowserContext, populated: bool
       const observed = (rpc.method === "query_stream" || rpc.method === "query") && options.businessRead
         ? statements.map(statement => /^\s*(?:SELECT|RETURN)\b/iu.test(statement) ? options.businessRead?.(statement) : undefined)
         : [];
+      const bindings = (rpc.params?.[1] ?? {}) as Readonly<Record<string, unknown>>;
       const readRows = (statement: string, index: number) => {
         const reply = observed[index];
-        return reply && !reply.reject ? reply.rows : queryResult(statement);
+        if (/^\s*KILL\b/iu.test(statement)) {
+          // SDK 2.2.2 uses KILL u"<live UUID>" for managed subscriptions.
+          const killId = /^\s*KILL\s+u["']([^"']+)["']\s*$/iu.exec(statement)?.[1];
+          const bound = /^\s*KILL\s+\$([a-z0-9_]+)\s*$/iu.exec(statement)?.[1];
+          releaseLive(killId ?? (bound ? String(bindings[bound]) : ""), connection);
+        }
+        return reply && !reply.reject ? reply.rows
+          : queryResult(statement, () => registerLive(connection, observedLiveTable(statement, bindings)));
       };
       if (rpc.method === "query_stream" || rpc.method === "query") {
         if (observed.some(reply => reply?.reject)) {
@@ -1338,8 +1402,17 @@ async function prepareLoginTimingSocket(context: BrowserContext, populated: bool
         }
         send({ stream: "end", results: statements.length });
       } else {
+        const rpcLive = () => registerLive(connection,
+          observedLiveTable("FROM $target", { target: rpc.params?.[0] }));
+        const attachSession = () => {
+          const id = liveId(); // Preserve the original peer's fixture response/count.
+          attachments++;
+          liveEvents.push({ kind: "session-attach", connection, ordinal: liveSequence, time: Date.now() });
+          return id;
+        };
         const result = rpc.method === "version" ? "surrealdb-4.0.1"
-          : rpc.method === "live" || rpc.method === "attach" ? liveId()
+          : rpc.method === "live" ? rpcLive()
+          : rpc.method === "attach" ? attachSession()
           : rpc.method === "query" ? statements.map((statement, index) => ({ status: "OK", time: "0ns", result: readRows(statement, index) }))
           : null;
         send(result);
@@ -1356,6 +1429,8 @@ async function prepareLoginTimingSocket(context: BrowserContext, populated: bool
     caseTemplateReads: () => templateReads,
     rejectedWorkbookReads: () => workbookRejected,
     liveRegistrations: () => liveSequence,
+    liveSnapshot,
+    liveEvents: () => liveEvents.map(event => ({ ...event })),
     stamps: () => stamps,
     workbookName,
   };
@@ -2575,9 +2650,8 @@ test.describe("workspace release continuity witnesses", () => {
 });
 
 
-// Ordinary read availability observations. This first pass records existing
-// product behavior without changing it. Observations are independent: missing
-// fixture prerequisites are INVALID, not evidence that the product failed.
+// Formal ordinary-read availability regressions for the confirmed scope.
+// Every fixture prerequisite and recovery assertion is strict.
 const pageReadCopy = {
   zh: {
     retry: "重试", caseLoading: "正在读取案件进度…",
@@ -2650,21 +2724,6 @@ async function invalidPageReadObservation(page: Page, info: TestInfo, scenario: 
   } catch (captureError) {
     console.log("PAGE_READ_EVIDENCE_UNAVAILABLE " + JSON.stringify({ scenario, language, reason: ordinaryObservationError(captureError) }));
   }
-}
-
-// A diagnostic assertion is still checked; its failure is an invalid sample,
-// not a product verdict. The old tests above retain their original reporter
-// behavior and the later formal regression will use the ordinary test API.
-function pageReadDiagnostic(title: string, run: (args: { page: Page; context: BrowserContext; browser: import("@playwright/test").Browser; baseURL: string | undefined }, info: TestInfo) => Promise<void>) {
-  test(title, async ({ page, context, browser, baseURL }, info) => {
-    try { await run({ page, context, browser, baseURL }, info); }
-    catch (error) {
-      if (!(error instanceof InvalidPageReadObservation)) {
-        const language = title.includes("(zh") ? "zh" : "en";
-        await invalidPageReadObservation(page, info, title, language, error);
-      }
-    }
-  });
 }
 
 async function requirePageReadFixture(page: Page, info: TestInfo, scenario: string, language: "zh" | "en", check: () => Promise<void>) {
@@ -2811,6 +2870,8 @@ for (const language of ["zh", "en"] as const) {
     const failedReads = reads;
     const unknownBand = await reminder.getAttribute("data-reminder-band");
     const retainedDate = pageText.includes(language === "zh" ? "上次核实的到期时间" : "Last confirmed end time");
+    const retainedHeadline = pageText.includes(language === "zh" ? "试用将在 7 天内到期。" : "Your trial ends within 7 days.");
+    const explicitStale = pageText.includes(language === "zh" ? "可能不是最新" : "may not be up to date");
     await snapshotPageReadObservation(page, info, "trial-reminder", language);
     heal = true;
     await page.waitForTimeout(5_000);
@@ -2823,12 +2884,14 @@ for (const language of ["zh", "en"] as const) {
     } else if (await reminder.count() && await reminder.getAttribute("data-reminder-band") === "3") recovered = true;
     await recordPageReadObservation(page, info, "trial-reminder", language,
       visible && errorVisible && retryAvailable && recovered ? "PASS" : "FAIL",
-      { firstText, visibleAfterFailure: visible, pageText, errorVisible, retryAvailable, failedReads, unknownBand, retainedDate, additionalReadsInFiveSeconds: additionalReads, recovered, finalReads: reads });
+      { firstText, visibleAfterFailure: visible, pageText, errorVisible, retryAvailable, failedReads, unknownBand, retainedDate, retainedHeadline, explicitStale, additionalReadsInFiveSeconds: additionalReads, recovered, finalReads: reads });
     expect(visible).toBe(true);
     expect(errorVisible).toBe(true);
     expect(retryAvailable).toBe(true);
     expect(unknownBand).toBeNull();
     expect(retainedDate).toBe(true);
+    expect(retainedHeadline).toBe(true);
+    expect(explicitStale).toBe(true);
     expect(failedReads).toBe(2);
     expect(additionalReads).toBe(0);
     expect(reads).toBe(3);
@@ -3002,10 +3065,21 @@ test("trial reminder is scoped to the normally selected workspace", async ({ pag
     await expect(reminder.getByRole("alert")).toBeVisible();
     await reminder.getByRole("button", { name: "Retry", exact: true }).click();
     await expect.poll(() => alphaReads).toBe(2);
-    await page.locator("button.workspace-name").click();
+    console.log("PAGE_READ_SCOPE_STEP " + JSON.stringify({ stage: "alpha-retry-inflight", alphaReads }));
+    const navigation = page.locator(".mobile-bar").getByRole("button", { name: "Navigation", exact: true });
+    await expect(navigation).toBeVisible();
+    await navigation.click();
+    const picker = page.locator("button.workspace-name");
+    await expect(picker).toBeVisible();
+    console.log("PAGE_READ_SCOPE_STEP " + JSON.stringify({ stage: "mobile-navigation-open" }));
+    await picker.click();
     await page.locator(`[data-workspace-choice="${beta.slug}"]`).click();
-    await expect(page.locator("button.workspace-name")).toHaveText(beta.name);
+    await expect(picker).toHaveText(beta.name);
+    await expect.poll(() => betaReads).toBe(1);
+    console.log("PAGE_READ_SCOPE_STEP " + JSON.stringify({ stage: "beta-entered", alphaReads, betaReads, selections }));
+    if (await page.locator(".workspace-shell").evaluate(node => node.classList.contains("show-nav"))) await navigation.click();
     await expect(reminder).toHaveAttribute("data-reminder-band", "1");
+    await expect(reminder).toBeVisible();
     old.resolve();
     await page.clock.fastForward(180_000);
     await expect(reminder).toHaveAttribute("data-reminder-band", "1");
@@ -3089,139 +3163,12 @@ for (const network of ["normal", "weak"] as const) {
 // Ordinary case/allowance reads use the same legitimate synthetic workspace
 // and existing SDK peer. The fixture selects fixed display reads only.
 const businessObservationCopy = {
-  zh: {
-    assetTitle: "债务人财产与担保物台账", expenseTotal: "合计", expenseFailure: "暂时无法读取财产与费用台账",
-    assetFee: "当前实际计入／法院核定管理人报酬", refresh: "刷新",
-    reconcileTitle: "债权对账 · 并排差异",
-    reconcileEmpty: "还没有可对账的债权人。请先在首页「案件办理」导入债权人名册，并签发填报链接收集申报。",
-    ask: "问问吉吉", allowance: "本次预计消耗 5 AI 额度 · 可用 42", quotaFailure: "无法核验当前额度来源",
-  },
-  en: {
-    assetTitle: "Debtor assets and collateral ledger", expenseTotal: "Total", expenseFailure: "Could not load the asset and expense ledgers.",
-    assetFee: "Remuneration used in the calculation or approved by the court", refresh: "Refresh",
-    reconcileTitle: "Claims reconciliation · Side-by-side differences",
-    reconcileEmpty: "No creditors to reconcile. Import the creditor roster under Casework, then issue filing links to collect submissions.",
-    ask: "Ask Jiji", allowance: "Estimated cost: 5 AI credits · 42 available", quotaFailure: "Could not verify the current credit source",
-  },
+  zh: { allowance: "本次预计消耗 5 AI 额度 · 可用 42" },
+  en: { allowance: "Estimated cost: 5 AI credits · 42 available" },
 } as const;
-
-function caseObservationRead(statement: string): OrdinaryObservationReply | undefined {
-  if (/^\s*SELECT \* FROM bankruptcy_case:current\b/iu.test(statement)) return { rows: [{
-    id: new RecordId("bankruptcy_case", "current"), case_name: "Example case",
-    case_number: "EXAMPLE", procedure_type: "liquidation", currency_code: "CNY",
-    acceptance_date: "2026-01-01", court_approved_remuneration: 20,
-    updated_at: "2026-01-01T00:00:00Z",
-  }] };
-  if (/^\s*RETURN \[\{\s*employees:/iu.test(statement)) return { rows: [{
-    employees: 0, publicized: 0, openObjections: 0, assets: 1,
-    resolvedAssets: 1, pendingPayouts: 0, batchItems: 0,
-  }] };
-  if (/^\s*SELECT require_partner_approval, currency_code FROM bankruptcy_case:current\b/iu.test(statement)) {
-    return { rows: [{ require_partner_approval: false, currency_code: "CNY" }] };
-  }
-  if (/^\s*SELECT \* FROM estate_asset ORDER BY created_at, id\s*$/iu.test(statement)) return { rows: [{
-    id: new RecordId("estate_asset", "example"), asset_name: "Example asset", category: "other",
-    status: "realized", appraisal_value: 200, realized_net_value: 180, updated_at: "2026-01-01T00:00:00Z",
-  }] };
-  return undefined;
-}
 
 for (const language of ["zh", "en"] as const) {
   const copy = businessObservationCopy[language];
-  pageReadDiagnostic(`observe asset expense read failure (${language})`, async ({ page, context, baseURL }, info) => {
-    await page.setViewportSize({ width: 360, height: 800 });
-    const origin = baseURL!;
-    let failed = true;
-    let reads = 0;
-    let lastRead = 0;
-    await preparePageReadObservation(page, context, origin, language, { caseTemplate: true,
-      businessRead(statement) {
-        if (/^\s*SELECT \* FROM estate_expense ORDER BY created_at, id\s*$/iu.test(statement)) {
-          reads++; lastRead = Date.now();
-          if (failed) return { reject: true };
-          return { rows: [{ id: new RecordId("estate_expense", "example"), title: "Example expense",
-            kind: "bankruptcy_cost", amount: 125, paid: false, updated_at: "2026-01-01T00:00:00Z" }] };
-        }
-        return caseObservationRead(statement);
-      },
-    });
-    const panel = page.locator("section.case-workbench section.ledger").filter({ hasText: copy.assetTitle });
-    await requirePageReadFixture(page, info, "asset-expenses", language, async () => {
-      await enterSessionTab(page);
-      await page.goto(origin + "/w/" + alpha.slug + "/case?step=assets", { waitUntil: "commit" });
-      await expect(panel).toBeVisible();
-      await expect.poll(() => reads).toBeGreaterThan(0);
-      await expect(panel.getByRole("alert").filter({ hasText: copy.expenseFailure })).toBeVisible();
-    });
-    const total = panel.locator(".section > header.toolbar span").first();
-    const totalText = await total.count() ? (await total.innerText()).trim().slice(0, 150) : "";
-    const feeText = (await panel.locator(".fee-facts").innerText()).trim().slice(0, 220);
-    const falseZero = /(?:^|[^\d])0[.,]00(?:[^\d]|$)/u.test(totalText);
-    const refresh = panel.locator("header.toolbar").first().getByRole("button", { name: copy.refresh, exact: true });
-    const retryAvailable = await refresh.count() === 1 && await refresh.isEnabled();
-    await snapshotPageReadObservation(page, info, "asset-expenses", language);
-    let recovered = false;
-    let normalVisibleMs: number | null = null;
-    if (retryAvailable) {
-      failed = false;
-      await refresh.click();
-      try {
-        await expect(panel.getByText("Example expense", { exact: true })).toBeVisible({ timeout: 5_000 });
-        recovered = true; normalVisibleMs = Date.now() - lastRead;
-      } catch { /* retain observation */ }
-    }
-    await recordPageReadObservation(page, info, "asset-expenses", language,
-      !falseZero && retryAvailable && recovered ? "PASS" : "FAIL",
-      { pageText: copy.expenseFailure, totalText, feeText, falseZero, retryAvailable, recovered, finalReads: reads, normalVisibleMs });
-  });
-
-  pageReadDiagnostic(`observe creditor reconciliation read failure (${language})`, async ({ page, context, baseURL }, info) => {
-    await page.setViewportSize({ width: 360, height: 800 });
-    const origin = baseURL!;
-    let failed = true;
-    let reads = 0;
-    let lastRead = 0;
-    await preparePageReadObservation(page, context, origin, language, { caseTemplate: true,
-      businessRead(statement) {
-        if (/^\s*SELECT id, identity_code, name, subject_type, contact_name, contact_channel, transfer_identity_pending\s+FROM creditor_roster\b/iu.test(statement)) {
-          reads++; lastRead = Date.now();
-          if (failed) return { reject: true };
-          return { rows: [{ id: new RecordId("creditor_roster", "example"), name: "Example creditor",
-            identity_code: "EXAMPLE-ONLY", subject_type: "企业" }] };
-        }
-        return caseObservationRead(statement);
-      },
-    });
-    const panel = page.locator("section[aria-labelledby='claims-reconcile-title']");
-    await requirePageReadFixture(page, info, "creditor-reconciliation", language, async () => {
-      await enterSessionTab(page);
-      await page.goto(origin + "/w/" + alpha.slug + "/case?step=review", { waitUntil: "commit" });
-      await expect(panel.getByRole("heading", { name: copy.reconcileTitle, exact: true })).toBeVisible();
-      await expect.poll(() => reads).toBeGreaterThan(0);
-      await expect(panel.getByRole("alert").first()).toBeVisible();
-    });
-    const pageText = (await panel.getByRole("alert").first().innerText()).trim().slice(0, 200);
-    const incorrectEmpty = await panel.getByText(copy.reconcileEmpty, { exact: true }).isVisible();
-    const chips = (await panel.locator(".filters .chip").allInnerTexts()).map(text => text.trim().slice(0, 80));
-    const zeroCounts = chips.some(text => /\b0$/u.test(text));
-    const refresh = panel.locator(".header-actions").getByRole("button", { name: copy.refresh, exact: true });
-    const retryAvailable = await refresh.count() === 1 && await refresh.isEnabled();
-    await snapshotPageReadObservation(page, info, "creditor-reconciliation", language);
-    let recovered = false;
-    let normalVisibleMs: number | null = null;
-    if (retryAvailable) {
-      failed = false;
-      await refresh.click();
-      try {
-        await expect(panel.getByText("Example creditor", { exact: true })).toBeVisible({ timeout: 5_000 });
-        recovered = true; normalVisibleMs = Date.now() - lastRead;
-      } catch { /* retain observation */ }
-    }
-    await recordPageReadObservation(page, info, "creditor-reconciliation", language,
-      !incorrectEmpty && !zeroCounts && retryAvailable && recovered ? "PASS" : "FAIL",
-      { pageText, incorrectEmpty, chips, zeroCounts, retryAvailable, recovered, finalReads: reads, normalVisibleMs });
-  });
-
   for (const prior of [false, true]) {
   test(`AI allowance read failure with ${prior ? "previous" : "no previous"} data (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
     await page.setViewportSize({ width: 360, height: 800 });
@@ -3505,7 +3452,7 @@ for (const language of ["zh", "en"] as const) {
   });
 
   for (const surface of ["dynamic", "dynamic-overview", "risk-inbox"] as const) {
-    test(`ordinary ${surface} read failure is explicit and can recover (${language}, 360px)`, async ({ page, context, baseURL }) => {
+    test(`ordinary ${surface} read failure is explicit and can recover (${language}, 360px)`, async ({ page, context, baseURL }, info) => {
       const origin = baseURL!;
       const failures = new Set<OrdinaryActivityRead>(["feed", "overview", "trend", "riskCount", "riskList", "settings"]);
       const probe = ordinaryActivityProbe(true, failures);
@@ -3513,21 +3460,62 @@ for (const language of ["zh", "en"] as const) {
       const peer = await preparePageReadObservation(page, context, origin, language, { businessRead: probe.read });
       await enterSessionTab(page);
       const panel = await enterMobileActivity(page);
+      // Workspace registration is intentionally staggered, and activity/inbox
+      // each re-read once when their normal LIVE is acknowledged. An enabled
+      // retry button alone is not a barrier for those initial registrations.
+      // Record the original precondition and require all expected normal
+      // subscriptions AND their ordinary initial re-reads before measuring a
+      // Retry. Any extra registration, release or connection still fails.
+      function witness(phase: string) {
+        const observation = { surface, language, phase, time: Date.now(),
+          live: peer.liveSnapshot(), events: peer.liveEvents(), reads: { ...probe.count } };
+        console.log("PAGE_READ_LIVE_WITNESS " + JSON.stringify(observation));
+      }
+      async function awaitInitialLive() {
+        witness("before-initial-registration-barrier");
+        try {
+          const expected = { workspace_write_state: 1, workspace_member_recheck: 1,
+            activity_event: 1, user_notification: surface === "risk-inbox" ? 2 : 1, other: 0 };
+          await expect.poll(() => ({ registered: peer.liveSnapshot().registered, active: peer.liveSnapshot().active }))
+            .toEqual({ registered: expected, active: expected });
+          await expect.poll(() => probe.count.feed).toBeGreaterThanOrEqual(2);
+          await expect.poll(() => probe.count.riskCount).toBeGreaterThanOrEqual(2);
+          if (surface === "risk-inbox") await expect.poll(() => probe.count.riskList).toBeGreaterThanOrEqual(2);
+          const initial = peer.liveSnapshot();
+          expect(initial.released).toEqual(liveTableCounts());
+          expect(initial.opened).toBe(1);
+          expect(initial.closed).toBe(0);
+        } finally {
+          witness("after-initial-registration-barrier");
+        }
+      }
+      function recordRetry(phase: string) {
+        witness(phase);
+        const observation = { surface, language, phase, snapshot: peer.liveSnapshot(), events: peer.liveEvents(), reads: { ...probe.count } };
+        return info.attach(phase, { body: Buffer.from(JSON.stringify(observation)), contentType: "application/json" });
+      }
       if (surface === "dynamic") {
         await expect.poll(() => probe.count.feed).toBeGreaterThan(0);
         const body = panel.locator(".panel-body");
         await expect(body.getByRole("alert")).toContainText(copy.feedError);
         await expect(body.getByText(copy.feedEmpty, { exact: true })).toHaveCount(0);
         await expect(body.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+        await awaitInitialLive();
+        await expect(body.getByRole("alert")).toContainText(copy.feedError);
+        await expect(body.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
         const reads = probe.count.feed;
         const registrations = peer.liveRegistrations();
+        const before = peer.liveSnapshot();
+        await recordRetry("before-retry");
         expect(reads).toBeLessThanOrEqual(4);
         failures.delete("feed");
         await clickReadRetry(body);
         await expect(body.getByText(/Example activity/u).first()).toBeVisible();
         await expect(body.getByRole("alert")).toHaveCount(0);
+        await recordRetry("after-retry");
         expect(probe.count.feed).toBe(reads + 1);
         expect(peer.liveRegistrations()).toBe(registrations);
+        expect(peer.liveSnapshot()).toEqual(before);
         return;
       }
       if (surface === "dynamic-overview") {
@@ -3539,8 +3527,13 @@ for (const language of ["zh", "en"] as const) {
         const body = panel.locator(".panel-body");
         await expect(body.getByRole("alert")).toContainText(copy.feedError);
         await expect(body.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+        await awaitInitialLive();
+        await expect(body.getByRole("alert")).toContainText(copy.feedError);
+        await expect(body.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
         const reads = { overview: probe.count.overview, trend: probe.count.trend };
         const registrations = peer.liveRegistrations();
+        const before = peer.liveSnapshot();
+        await recordRetry("before-retry");
         expect(reads.overview).toBeLessThanOrEqual(2);
         expect(reads.trend).toBeLessThanOrEqual(2);
         failures.delete("overview"); failures.delete("trend");
@@ -3548,9 +3541,11 @@ for (const language of ["zh", "en"] as const) {
         await expect(panel.locator(".insight-stat")).toHaveText("4");
         await expect(panel.locator(".insight-mini-chart .mini-bar")).toHaveCount(7);
         await expect(body.getByRole("alert")).toHaveCount(0);
+        await recordRetry("after-retry");
         expect(probe.count.overview).toBe(reads.overview + 1);
         expect(probe.count.trend).toBe(reads.trend + 1);
         expect(peer.liveRegistrations()).toBe(registrations);
+        expect(peer.liveSnapshot()).toEqual(before);
         return;
       }
 
@@ -3569,8 +3564,16 @@ for (const language of ["zh", "en"] as const) {
       await expect(inbox.getByText(copy.inboxEmpty, { exact: true })).toHaveCount(0);
       await expect(panel.locator(".panel-body > .feed-state").getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
       await expect(inbox.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+      await awaitInitialLive();
+      await expect(unknownBadge).toBeVisible();
+      await expect(inbox.getByRole("alert")).toContainText(copy.inboxError);
+      await expect(inbox.getByRole("alert")).toContainText(copy.settingsError);
+      await expect(panel.locator(".panel-body > .feed-state").getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
+      await expect(inbox.getByRole("button", { name: copy.retry, exact: true })).toBeEnabled();
       const reads = { count: probe.count.riskCount, list: probe.count.riskList, settings: probe.count.settings };
       const registrations = peer.liveRegistrations();
+      const before = peer.liveSnapshot();
+      await recordRetry("before-retry");
       expect(reads.count).toBeLessThanOrEqual(4);
       expect(reads.list).toBeLessThanOrEqual(4);
       expect(reads.settings).toBeLessThanOrEqual(2);
@@ -3583,10 +3586,12 @@ for (const language of ["zh", "en"] as const) {
       await expect(inbox.getByText("Example risk", { exact: true })).toBeVisible();
       await expect(inbox.getByText("Example reminder settings", { exact: true })).toBeVisible();
       await expect(inbox.getByRole("alert")).toHaveCount(0);
+      await recordRetry("after-retry");
       expect(probe.count.riskCount).toBe(reads.count + 1);
       expect(probe.count.riskList).toBe(reads.list + 1);
       expect(probe.count.settings).toBe(reads.settings + 1);
       expect(peer.liveRegistrations()).toBe(registrations);
+      expect(peer.liveSnapshot()).toEqual(before);
     });
   }
 
