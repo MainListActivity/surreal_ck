@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assetUrl, detectDownload, downloads, isAppleMobile } from "../src/data/desktop";
+import { assetUrl, detectDownload, desktopRelease, downloads, isAppleMobile } from "../src/data/desktop";
 
 describe("客户端下载", () => {
   test("苹果移动设备只展示网页版，普通 Mac 保留下载", () => {
@@ -30,10 +30,14 @@ describe("客户端下载", () => {
       expect(detectDownload(ua, touch, platform)).toBe(expected);
     });
   }
-  test("四个平台直链均指向已验收的工作区版本", () => {
+  test("桌面端升级至 v0.1.4，Android 保留 v0.1.3 和对应的校验清单", () => {
     expect(new Set(downloads.map((item) => item.id)).size).toBe(4);
+    expect(desktopRelease.releaseUrl).toEndWith("/tag/v0.1.4");
+    expect(desktopRelease.checksumUrl).toEndWith("/download/v0.1.4/SHA256SUMS.txt");
+    expect(desktopRelease.androidChecksumUrl).toEndWith("/download/v0.1.3/SHA256SUMS.txt");
     for (const item of downloads) {
-      expect(assetUrl(item)).toBe(`https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.3/${item.asset}`);
+      const version = item.id === "android" ? "v0.1.3" : "v0.1.4";
+      expect(assetUrl(item)).toBe(`https://github.com/MainListActivity/surreal_ck/releases/download/${version}/${item.asset}`);
     }
   });
 });

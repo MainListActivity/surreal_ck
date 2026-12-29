@@ -37,7 +37,8 @@ const t = chromeCopy[locale].download;
       <a class="download-history" href={desktopRelease.releaseUrl} target="_blank" rel="noopener noreferrer">
         {t.history} <ArrowUpRight size={13} />
       </a>
-      <a class="download-history" href={desktopRelease.checksumUrl}>SHA256SUMS.txt</a>
+      <a class="download-history" href={desktopRelease.checksumUrl}>{locale === "zh" ? "桌面端" : "Desktop"} SHA256SUMS.txt</a>
+      <a class="download-history" href={desktopRelease.androidChecksumUrl}>Android SHA256SUMS.txt</a>
     </div>
     <div class="download-detail">
       <ul class="platform-list" aria-label={t.platformsLabel}>
