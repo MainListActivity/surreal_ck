@@ -484,13 +484,28 @@ def transfer_pair():
         Screen().save(label+"-dialog")
         active=subprocess.check_output(["xdotool","getactivewindow","getwindowname"],text=True).strip()
         require(active and ("文件" in active or "Open" in active or "Save" in active), "file dialog")
-        gui.hotkey("ctrl","l")
-        time.sleep(.5)
-        gui.hotkey("ctrl","a")
-        gui.write(str(path),interval=.03)
-        time.sleep(.6)
-        gui.press("enter")
-        time.sleep(2)
+        window=subprocess.check_output(["xdotool","getactivewindow"]).strip()
+        if path.exists():
+            # Select the sole synthetic binary by its unique label in the GTK list.
+            hit=Screen().find(args.nonce+".bin")
+            if hit:
+                gui.doubleClick(*hit,interval=.12)
+            else:
+                subprocess.run(["xdotool","key","ctrl+l","sleep","0.5","type","--delay","60",str(path)],check=True)
+                time.sleep(1)
+                gui.press("enter")
+        else:
+            gui.hotkey("ctrl","a")
+            subprocess.run(["xdotool","type","--delay","50",str(path)],check=True)
+            time.sleep(1)
+            gui.press("enter")
+        for _ in range(15):
+            time.sleep(.6)
+            if subprocess.check_output(["xdotool","getactivewindow"]).strip()!=window:
+                time.sleep(1)
+                return
+        Screen().save(label+"-picker-stuck")
+        raise RuntimeError("picker did not close")
     for sender in "ab":
         data=hashlib.shake_256((sender+args.nonce).encode()).digest(131071)
         digest=hashlib.sha256(data).hexdigest()
@@ -503,9 +518,11 @@ def transfer_pair():
             screen.save(sender+"-panel")
             screen.click("选择文件")
             select_path(file,sender)
-            screen=wait("确认发送",40,True)
+            screen=wait("待发送",40,True)
             screen.save(sender+"-source")
-            screen.click("确认发送")
+            row=screen.find("选择文件")
+            require(row,"file control row")
+            screen.click("确认发送","选择文件")
             screen=wait("对方已校验",150,True)
             screen.save(sender+"-ack")
             print("Confirmed by recipient",sender,flush=True)
@@ -650,8 +667,15 @@ def scenario(exe, account, profile):
                     stage="exchange"
                     if args.role=="a":
                         print("Interrupt only client traffic",time.time(),flush=True)
-                        for tool in ["iptables","ip6tables"]:
-                            subprocess.run(["sudo",tool,"-I","OUTPUT","-m","cgroup","--path","jiji-test","!","-o","lo","-j","DROP"],check=True)
+                        if PLATFORM=="windows":
+                            subprocess.run(["powershell","-NoProfile","-Command", """$ErrorActionPreference='Stop'
+if (!(Get-NetFirewallProfile | Where-Object Enabled)) {throw 'firewall unavailable'}
+New-NetFirewallRule -Name JijiQaOffline -DisplayName JijiQaOffline -Program $env:JIJI_QA_EXE -Direction Outbound -Action Block | Out-Null
+Get-NetFirewallRule -Name JijiQaOffline -PolicyStore ActiveStore | Format-Table Name,Enabled,Action,Direction
+if ((Get-NetFirewallRule -Name JijiQaOffline -PolicyStore ActiveStore).Action -ne 'Block') { throw 'missing deny rule' }"""],env={**os.environ,"JIJI_QA_EXE":str(exe)},check=True)
+                        else:
+                            for tool in ["iptables","ip6tables"]:
+                                subprocess.run(["sudo",tool,"-I","OUTPUT","-m","cgroup","--path","jiji-test","!","-o","lo","-j","DROP"],check=True)
                         blocked=time.monotonic()
                     else:
                         time.sleep(9)
@@ -721,9 +745,12 @@ def scenario(exe, account, profile):
                 if turn and args.role=="a":
                     time.sleep(max(1,36-(time.monotonic()-blocked)))
                     Screen().save("auto-queued")
-                    subprocess.run(["sudo","iptables","-nvL","OUTPUT","--line-numbers"],check=True)
-                    for tool in ["iptables","ip6tables"]:
-                        subprocess.run(["sudo",tool,"-D","OUTPUT","-m","cgroup","--path","jiji-test","!","-o","lo","-j","DROP"],check=True)
+                    if PLATFORM=="windows":
+                        subprocess.run(["powershell","-NoProfile","-Command","Remove-NetFirewallRule -Name JijiQaOffline -ErrorAction Stop"],check=True)
+                    else:
+                        subprocess.run(["sudo","iptables","-nvL","OUTPUT","--line-numbers"],check=True)
+                        for tool in ["iptables","ip6tables"]:
+                            subprocess.run(["sudo",tool,"-D","OUTPUT","-m","cgroup","--path","jiji-test","!","-o","lo","-j","DROP"],check=True)
                     print("Restored network",time.time(),flush=True)
                 deadline=time.monotonic()+(210 if turn else 75)
                 while time.monotonic()<deadline:
