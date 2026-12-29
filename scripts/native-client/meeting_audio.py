@@ -82,7 +82,7 @@ def run(args,url,state,account):
         test=page.get_by_test_id
         def snap(label):
             if urlsplit(page.url).netloc=="l.maplayer.top" and test('meeting-screen').is_visible():
-                page.screenshot(path=str(out/(label+'.png')),mask=[page.locator(".meeting header h1"),test("meeting-code"),page.locator(".invites")])
+                page.screenshot(path=str(out/(label+'.png')),mask=[test('meeting-code-input'),page.locator(".meeting header h1"),test("meeting-code"),page.locator(".invites")])
         members=test('meeting-members').locator('li')
         def roster(label):
             names=members.all_inner_texts()
@@ -104,7 +104,7 @@ def run(args,url,state,account):
             event("offline" if block else "online")
         def record(label,source='speaker.monitor'):
             if linux:
-                proc=subprocess.Popen(['parec','--device='+source,'--raw','--rate=48000','--format=s16le','--channels=1'],stdout=subprocess.PIPE)
+                proc=subprocess.Popen(['parec','--latency-msec=50','--device='+source,'--raw','--rate=48000','--format=s16le','--channels=1'],stdout=subprocess.PIPE)
                 try: data=proc.stdout.read(48000*2*7)
                 finally: proc.terminate();proc.wait(timeout=6)
                 raw=np.frombuffer(data,dtype='<i2')
@@ -215,6 +215,23 @@ def run(args,url,state,account):
             else:
                 until(207)
                 roster('after-peer-left')
+            if role=='b':
+                assert test('meeting-finished').is_visible()
+                until(212)
+                test('meeting-finished').locator('button').click()
+                test('meeting-code-input').fill(code)
+                test('meeting-join').click()
+                test('prejoin-enter').click()
+                test('meeting-room').wait_for(timeout=45000)
+                assert test("meeting-code").inner_text().split()[-1]==code
+            else: assert members.count()==1
+            members.nth(1).wait_for(timeout=65000)
+            roster("rejoined")
+            if role=='a':
+                page.wait_for_timeout(8000)
+                test("room-end").click()
+            test("meeting-finished").wait_for(timeout=60000)
+            roster("ended")
             event("done")
             own=role
             other="b" if own=="a" else "a"
@@ -231,9 +248,8 @@ def run(args,url,state,account):
             assert all(e["requested"]==e["actual"] for e in log if e["event"]=="microphone")
             assert all(e["count"]==2 for e in log if e["event"] in ("both","post-173","baseline") and "count" in e)
             if role=='a':
-                assert members.count()==1
                 assert sum(e.get('packets',0) for e in log)>0
-            else: assert not test("meeting-room").is_visible()
+            assert not test("meeting-room").is_visible()
             event("validated")
         except Exception as exc:
             event("failure",error=type(exc).__name__,line=traceback.extract_tb(exc.__traceback__)[0].lineno)
@@ -244,3 +260,39 @@ def run(args,url,state,account):
             elif test('room-leave').is_visible(): test('room-leave').click()
             browser.close()
             if player: player.terminate()
+
+def browser_link(expected):
+    """Only the browser foregrounded by the client on a disposable desktop."""
+    if sys.platform=="win32":
+        import psutil
+        from pywinauto import Desktop
+        desktop=Desktop(backend="uia")
+        def links():
+            for window in desktop.windows(visible_only=True):
+                if window.class_name()!="Chrome_WidgetWin_1": continue
+                if psutil.Process(window.process_id()).name().lower() not in ("chrome.exe","msedge.exe"): continue
+                for doc in window.descendants(control_type="Document"):
+                    try: yield doc.iface_value.CurrentValue
+                    except Exception: continue
+    else:
+        import ApplicationServices as ax
+        from AppKit import NSWorkspace
+        def get(obj,key):
+            status,value=ax.AXUIElementCopyAttributeValue(obj,key,None)
+            return value if not status else None
+        def walk(n,depth=0):
+            if get(n,"AXRole")=="AXWebArea":
+                yield str(get(n,"AXURL"))
+                return
+            if depth<24:
+                for child in get(n,"AXChildren") or []: yield from walk(child,depth+1)
+        def links():
+            app=NSWorkspace.sharedWorkspace().frontmostApplication()
+            if app.bundleIdentifier() not in ("com.apple.Safari","com.google.Chrome","com.microsoft.edgemac"): return
+            window=get(ax.AXUIElementCreateApplication(app.processIdentifier()),"AXFocusedWindow")
+            if window: yield from walk(window)
+    for _ in range(35):
+        time.sleep(1)
+        for value in links():
+            if value==expected: return value
+    raise RuntimeError("system URL was not observed")

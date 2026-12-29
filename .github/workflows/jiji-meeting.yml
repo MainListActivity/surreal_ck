@@ -1,4 +1,4 @@
-name: Conference audio calibration without accounts
+name: Workspace meeting browser handoff on two machines
 on:
   push:
     branches: [qa/jiji-gui-1227]
@@ -26,13 +26,14 @@ jobs:
       matrix:
         include:
           - {role: a, os: ubuntu-24.04, target: linux, key: JIJI_MEETING_A}
+          - {role: b, os: ubuntu-24.04, target: linux, key: JIJI_MEETING_B}
     needs: round
     if: ${{ success() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
     environment: jiji-gui-1227
-    timeout-minutes: 15
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -42,34 +43,93 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.1.4" > public-release.json
-      - name: Prepare disposable desktops
+      - name: Prepare Linux
+        if: matrix.target == 'linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xdotool zenity xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 pulseaudio pulseaudio-utils
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0 numpy==2.2.6
           "$RUNNER_TEMP/qa/bin/python" scripts/native-client/qa-release-download.py
-      - name: Calibrate virtual source and isolated speaker without accounts
+      - name: Prepare Windows test desktop
+        if: matrix.target == 'windows'
         run: |
-          sudo mkdir /sys/fs/cgroup/jiji-audio
-          for exe in iptables ip6tables; do
-            sudo "$exe" -I OUTPUT -m cgroup --path jiji-audio ! -o lo -j DROP
-            sudo "$exe" -D OUTPUT -m cgroup --path jiji-audio ! -o lo -j DROP
+          choco install tesseract --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw 'ocr' }
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP/ocr"
+          foreach ($lang in @("chi_sim", "eng")) {
+            curl.exe --retry 3 --fail --location "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@4.1.0/$lang.traineddata" -o "$dir/$lang.traineddata"
+            if ($LASTEXITCODE -ne 0) { throw 'Missing language data' }
+          }
+          python -m pip install -q pywinauto==0.6.9 psutil pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0 numpy
+          python scripts/native-client/qa-release-download.py
+          if ($LASTEXITCODE -ne 0) { throw 'download' }
+      - name: Prepare isolated Apple desktop
+        if: matrix.target == 'macos'
+        run: |
+          brew install tesseract tesseract-lang
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0 numpy
+          "$RUNNER_TEMP/qa/bin/python" scripts/native-client/qa-release-download.py
+      - name: Prepare disposable desktops
+        shell: bash
+        run: test -s packages/SHA256SUMS.txt
+      - name: Synchronize runners after dependency installation
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in {1..5}; do
+            ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|.steps[]|select(.name=="Prepare disposable desktops" and .conclusion=="success")]|length')
+            if [[ "$ready" == "2" ]]; then
+              start=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|.steps[]|select(.name=="Prepare disposable desktops")|.completed_at|fromdateiso8601]|max')
+              sleep "$((start+670-$(date +%s)))"
+              exit 0
+            fi
+            sleep 610
           done
-          cd scripts/native-client
-          "$RUNNER_TEMP/qa/bin/python" - <<'PY'
-          import meeting_audio as m
-          import subprocess
-          _,player=m.start_audio("a","23456789")
-          for device in ["synthetic","speaker.monitor"]:
-              p=subprocess.Popen(["parec","--device="+device,"--raw","--rate=48000","--format=s16le","--channels=1"],stdout=subprocess.PIPE)
-              samples=m.np.frombuffer(p.stdout.read(672000),dtype="<i2")
-              p.terminate()
-              result=m.score(samples,"a","23456789")
-              print(device,result,flush=True)
-              assert result["a"][1]>.75 if device=="synthetic" else result["rms"]<50
-          player.terminate()
-          PY
+          exit 1
+      - name: Run paired synthetic desktops
+        if: matrix.target == 'linux'
+        env:
+          ROUND: ${{ needs.round.outputs.nonce }}
+          ROLE: ${{ matrix.role }}
+          QA_B: ${{ secrets[matrix.key] }}
+        run: |
+          set -eu
+          umask 077
+          echo "machine $RUNNER_NAME"
+          sha256sum packages/Jiji-linux-x64.tar.gz
+          (cd packages && sha256sum -c SHA256SUMS.txt)
+          sudo mkdir /sys/fs/cgroup/jiji-test /sys/fs/cgroup/jiji-audio
+          if [[ "$ROLE" == a ]]; then sleep 32; fi
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/peer.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA_B" > "$JIJI_FIXTURE_FILE"
+          unset QA_B
+          xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/native-client/qa-linux.sh "$ROLE"
+      - name: Exercise universal DMG
+        if: matrix.target == 'macos'
+        env:
+          QA_A: ${{ secrets[matrix.key] }}
+          ROUND: ${{ needs.round.outputs.nonce }}
+          JIJI_ISOLATED_RUNNER: '1'
+        run: |
+          set -eu
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA_A" > "$JIJI_FIXTURE_FILE"
+          unset QA_A
+          export JIJI_TEST_PROFILE="$RUNNER_TEMP/qa-browser"
+          "$RUNNER_TEMP/qa/bin/python" scripts/native-client/desktop-acceptance.py --source packages --role b --nonce "$ROUND" --sha256 "$(cut -d' ' -f1 packages/SHA256SUMS.txt)" --evidence evidence/b
+
+      - name: Run Windows synthetic meeting
+        if: matrix.target == 'windows'
+        env:
+          QA_B: ${{ secrets[matrix.key] }}
+          ROUND: ${{ needs.round.outputs.nonce }}
+        run: ./scripts/native-client/qa-meeting-windows.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
