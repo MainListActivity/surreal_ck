@@ -8,7 +8,7 @@ env:
 permissions:
   actions: read
   contents: read
-concurrency: jiji-reconnect
+concurrency: jiji-compat
 jobs:
   round:
     environment: jiji-gui-1227
@@ -22,10 +22,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for attempt in {1..12}; do
-            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52341906641/jobs" --jq '.jobs[]|select(.name|startswith("build (linux"))|(.conclusion // .status)')
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52555115179/jobs" --jq '.jobs[]|select(.name|startswith("build (linux"))|(.conclusion // .status)')
             case "$state" in
               success) exit 0 ;;
-              queued|in_progress|waiting|pending) sleep 310 ;;
+              queued|in_progress|waiting|pending) sleep 600 ;;
               *) exit 1 ;;
             esac
           done
@@ -41,7 +41,7 @@ jobs:
     if: ${{ success() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
     runs-on: ubuntu-24.04
     environment: jiji-gui-1227
-    timeout-minutes: 45
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -49,7 +49,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-linux
-          run-id: 52341906641
+          run-id: 52555115179
           github-token: ${{ github.token }}
           path: packages
       - name: Prepare disposable desktops
@@ -66,17 +66,17 @@ jobs:
             ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|select(.name|startswith("linux ("))|.steps[]|select(.name=="Prepare disposable desktops" and .conclusion=="success")]|length')
             if [[ "$ready" == "2" ]]; then
               start=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|select(.name|startswith("linux ("))|.steps[]|select(.name=="Prepare disposable desktops")|.completed_at|fromdateiso8601]|max')
-              sleep "$((start+330-$(date +%s)))"
+              sleep "$((start+630-$(date +%s)))"
               exit 0
             fi
-            sleep 310
+            sleep 600
           done
           exit 1
       - name: Run paired synthetic desktops
         env:
           ROUND: ${{ needs.round.outputs.nonce }}
           ROLE: ${{ matrix.role }}
-          QA_B: ${{ matrix.role == 'a' && secrets.JIJI_QA_A || secrets.JIJI_QA_B }}
+          QA_B: ${{ matrix.role == 'a' && secrets.JIJI_ACCEPT_A || secrets.JIJI_ACCEPT_B }}
         run: |
           set -eu
           umask 077
