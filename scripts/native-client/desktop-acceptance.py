@@ -491,7 +491,7 @@ def transfer_pair():
     import hashlib
     from pathlib import Path
     window_id=subprocess.check_output(["xdotool","getactivewindow"]).strip()
-    subprocess.run(["xdotool","windowmove",window_id,"100","30","windowsize",window_id,"1120","1320"],check=True)
+    subprocess.run(["xdotool","windowmove",window_id,"100","30","windowsize",window_id,"1120","930"],check=True)
     time.sleep(1)
     def wait_offer(sender):
         deadline=time.monotonic()+180
@@ -503,7 +503,7 @@ def transfer_pair():
             if not captured and (screen.find("对方请求发送文件") or screen.find("接收请求")):
                 screen.save(sender+"-pending")
                 captured=True
-            gui.moveTo(625,1270)
+            gui.moveTo(625,875)
             gui.scroll(-6)
             time.sleep(.6)
         screen.save(sender+"-offer-timeout")
