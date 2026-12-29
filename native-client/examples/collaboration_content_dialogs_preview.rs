@@ -1,22 +1,22 @@
 //! Independent Linux debug-only synthetic content-dialog preview.
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-#[path = "../src/collaboration_message/mod.rs"]
-pub mod collaboration_message;
-#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[path = "../src/collaboration_content_dialogs/mod.rs"]
 pub mod collaboration_content_dialogs;
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-#[path = "collaboration_message_preview/demo.rs"]
-mod message_demo;
+#[path = "../src/collaboration_message/mod.rs"]
+pub mod collaboration_message;
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[path = "collaboration_content_dialogs_preview/demo.rs"]
 mod demo;
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+#[path = "collaboration_message_preview/demo.rs"]
+mod message_demo;
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 mod preview {
-    use std::rc::Rc;
-    use nsh_core::prelude::*;
     use crate::{collaboration_content_dialogs, collaboration_message, demo, message_demo};
+    use nsh_core::prelude::*;
+    use std::rc::Rc;
 
     #[component]
     pub fn Preview() -> impl IntoElement {
@@ -48,9 +48,20 @@ mod preview {
             }
         });
 
-        let message_ui = collaboration_message::Presentation::new(messages, dispatch_message, message_demo::asset);
-        let dialog_ui = collaboration_content_dialogs::Presentation::new(dialog, scope, conversation_id, dispatch_dialog, message_demo::asset);
-        view().flex_1()
+        let message_ui = collaboration_message::Presentation::new(
+            messages,
+            dispatch_message,
+            message_demo::asset,
+        );
+        let dialog_ui = collaboration_content_dialogs::Presentation::new(
+            dialog,
+            scope,
+            conversation_id,
+            dispatch_dialog,
+            message_demo::asset,
+        );
+        view()
+            .flex_1()
             .child(collaboration_message::screen(message_ui))
             .child(collaboration_content_dialogs::screen(dialog_ui))
     }

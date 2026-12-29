@@ -25,13 +25,21 @@ pub fn download_icon() -> impl IntoElement {
     .h(px(16.))
 }
 
-pub fn heading(title: impl Fn() -> String + 'static, close: impl Fn() + 'static) -> impl IntoElement {
+pub fn heading(
+    title: impl Fn() -> String + 'static,
+    close: impl Fn() + 'static,
+) -> impl IntoElement {
     view()
         .h(px(34.))
         .flex_row()
         .items_center()
         .justify_between()
-        .child(text(title).text_size(px(17.)).line_height(px(25.)).font_weight(FontWeight::BOLD))
+        .child(
+            text(title)
+                .text_size(px(17.))
+                .line_height(px(25.))
+                .font_weight(FontWeight::BOLD),
+        )
         .child(
             button()
                 .accessibility_label("关闭")
