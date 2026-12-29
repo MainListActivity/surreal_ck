@@ -117,9 +117,17 @@ nonce=os.environ['ROUND']
 w,h=im.size
 # Select the participant workspace, even if the personal workspace is listed first.
 _,workspace_y=find("03-workspaces",["成员"],25)
-tap(w*.78,workspace_y)
-time.sleep(5)
-snap("04-workspace")
+assert (w,h)==(1080,2400)
+for retry in range(3):
+    button_y = 982 if workspace_y>923 else 895
+    print("Participant row", round(workspace_y),button_y,flush=True)
+    tap(810,button_y)
+    time.sleep(6)
+    workspace=snap("04-workspace")
+    if workspace.getpixel((732,1010))[2]>160:
+        break
+else:
+    raise RuntimeError("workspace selection did not complete")
 assert (w,h)==(1080,2400)
 tap(w*.489,h*.206)
 time.sleep(4)
