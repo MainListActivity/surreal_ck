@@ -16,11 +16,18 @@
   import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
   import type { WorkspaceWriteStatus } from "../lib/workspace-write-state";
 
-  let { workspaceName, slug, trial, trialUnavailable = false, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, currentPlan = null, directCheckout = "disabled", resourceUsage, changeEntry, paymentPhase = "none", paymentOrder = "", onverifyPayment, onretry, onportal, writeStatus }: {
+  let { workspaceName, slug, trial, trialUnavailable = false, transcriptionUnavailable = false, entitlementUnavailable = false, usageLoading = false, lastTrial = null, lastTranscription = null, lastAiCredits = null, onretryUsage, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, currentPlan = null, directCheckout = "disabled", resourceUsage, changeEntry, paymentPhase = "none", paymentOrder = "", onverifyPayment, onretry, onportal, writeStatus }: {
     workspaceName: string;
     slug?: string;
     trial?: TrialStatus | null;
     trialUnavailable?: boolean;
+    transcriptionUnavailable?: boolean;
+    entitlementUnavailable?: boolean;
+    usageLoading?: boolean;
+    lastTrial?: TrialStatus | null;
+    lastTranscription?: Usage | null;
+    lastAiCredits?: number | null;
+    onretryUsage?: () => void;
     canManage?: boolean;
     copy: BillingMessages;
     languageTag: string;
@@ -49,6 +56,8 @@
     timeZone: "UTC", timeZoneName: "short",
   }));
   const number = $derived(new Intl.NumberFormat(languageTag));
+  const hours = $derived(new Intl.NumberFormat(languageTag, { maximumFractionDigits: 2 }));
+  const usageFailed = $derived(trialUnavailable || transcriptionUnavailable || entitlementUnavailable);
   const hasPaymentReturn = $derived(paymentPhase !== "none" && state.kind !== "forbidden");
   const waitingForPaymentReturn = $derived(hasPaymentReturn && paymentPhase !== "activated");
   const quotaCopy = $derived(quotaMessages[languageTag.startsWith("zh") ? "zh" : "en"]);
@@ -92,7 +101,21 @@
     {#if trial && !hasPaymentReturn}
       <TrialNotice {trial} language={languageTag.startsWith("zh") ? "zh" : "en"} admin={canManage} details={canManage && state.kind !== "forbidden"} />
     {:else if trialUnavailable && !hasPaymentReturn}
-      <p class="card message" role="status">{quotaCopy.trialError}</p>
+      <p class="card message" role="status">{quotaCopy.trialError}
+        {#if lastTrial}
+          <span>{copy.usageLastRead} {lastTrial.state === "active" ? quotaCopy.trialActive : lastTrial.state === "ended" ? quotaCopy.trialEnded : lastTrial.state === "provisioning" ? quotaCopy.trialProvisioning : lastTrial.state === "converted" ? quotaCopy.trialConverted : copy.unknown}</span>
+        {/if}
+      </p>
+    {/if}
+
+    {#if !waitingForPaymentReturn && (usageFailed || usageLoading)}
+      <div class="card error-card usage-read-state">
+        {#if usageFailed}<p role="alert">{copy.usageReadFailed}</p>{/if}
+        {#if usageLoading}<p role="status">{copy.usageLoading}</p>{/if}
+        {#if usageFailed && onretryUsage}
+          <button class="secondary-btn" type="button" disabled={usageLoading} onclick={onretryUsage}>{copy.retry}</button>
+        {/if}
+      </div>
     {/if}
 
     {#if canManage && state.kind === "ready" && !waitingForPaymentReturn && currentPlan?.planName}
@@ -101,16 +124,28 @@
       </section>
     {/if}
 
-    {#if transcription || aiCredits !== null}
+    {#if transcription || aiCredits !== null || transcriptionUnavailable || entitlementUnavailable}
       <section class="card summary" aria-label={quotaCopy.aria}>
         <div>
           <span>{quotaCopy.aiCredits}</span>
           <strong>{aiCredits === null ? copy.unavailable : quotaCopy.available(number.format(aiCredits))}</strong>
+          {#if entitlementUnavailable && lastAiCredits !== null}
+            <small>{copy.usageLastRead} {quotaCopy.available(number.format(lastAiCredits))}</small>
+          {/if}
           {#if aiCredits === 0 && trial?.state !== "ended"}
             <p role="status">{quotaCopy.aiEmpty}</p>
           {/if}
         </div>
         <TranscriptionUsage usage={transcription} {languageTag} />
+        {#if transcriptionUnavailable}
+          <div>
+            <span>{quotaCopy.transcriptionQuota}</span>
+            <strong>{copy.unavailable}</strong>
+            {#if lastTranscription}
+              <small>{copy.usageLastRead} {quotaCopy.transcriptionHours(lastTranscription.usedHours > 0 && lastTranscription.usedHours < 0.01 ? `<${hours.format(0.01)}` : hours.format(lastTranscription.usedHours), hours.format(lastTranscription.totalHours))}</small>
+            {/if}
+          </div>
+        {/if}
       </section>
     {/if}
 

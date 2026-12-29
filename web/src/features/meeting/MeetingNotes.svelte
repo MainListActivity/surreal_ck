@@ -20,6 +20,9 @@
 
   let notes = $state<MeetingNoteSummary[]>([]);
   let loading = $state(true);
+  let listReading = $state(false);
+  let listReady = $state(false);
+  let listReadFailed = $state(false);
   let error = $state("");
   let selected = $state("");
   let detail = $state<MeetingNoteDetail>();
@@ -48,13 +51,23 @@
   }
 
   async function refreshList() {
+    if (listReading || disposed) return;
+    listReading = true;
+    loading = true;
     try {
-      notes = await listMeetingNotes(getSurreal());
+      const next = await listMeetingNotes(getSurreal());
+      if (disposed) return;
+      notes = next;
+      listReady = true;
+      listReadFailed = false;
       error = "";
     } catch {
-      error = copy.loadFailed;
+      if (!disposed) listReadFailed = true;
     } finally {
-      loading = false;
+      if (!disposed) {
+        loading = false;
+        listReading = false;
+      }
     }
   }
 
@@ -134,14 +147,17 @@
   <header>
     <h2 id="meeting-notes-title">{copy.meetingRecords}</h2>
     <p>{copy.recordsIntro}</p>
-    <button type="button" onclick={() => void refreshList()}>{copy.refresh}</button>
+    <button type="button" disabled={listReading} onclick={() => void refreshList()}>{copy.refresh}</button>
   </header>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if loading}
-    <p class="muted" role="status">{copy.loading}</p>
-  {:else if !notes.length}
+  {#if listReadFailed}
+    <p class="error" role="alert">{copy.loadFailed}</p>
+    {#if listReady}<p class="muted" role="status">{copy.lastListRead}</p>{/if}
+  {/if}
+  {#if loading}<p class="muted" role="status">{copy.loading}</p>{/if}
+  {#if !loading && listReady && !listReadFailed && !notes.length}
     <p class="muted">{copy.empty}</p>
-  {:else}
+  {:else if notes.length}
     <ul class="note-list">
       {#each notes as note (note.room)}
         <li>

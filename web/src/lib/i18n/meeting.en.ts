@@ -389,6 +389,7 @@ export const meetingEn: MeetingMessages = {
     inProgress: "In progress",
     durationMinutes: (value1: string | number) => `${value1} min`,
     loadFailed: "Could not load meeting records. Try again later.",
+    lastListRead: "Showing the last loaded meeting records; they may not be up to date.",
     detailFailed: "Could not load this meeting’s records.",
     generateFailed: "Could not generate meeting minutes",
     saveFailed: "Could not save the meeting name or context. Only the meeting host can edit these.",

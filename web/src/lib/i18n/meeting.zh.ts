@@ -304,6 +304,7 @@ export const meetingZh = {
     inProgress: "未结束",
     durationMinutes: (value1: string | number) => `${value1} 分钟`,
     loadFailed: "无法读取会议记录，请稍后重试。",
+    lastListRead: "以下为上次读取的会议记录，可能不是最新。",
     detailFailed: "无法读取这场会议的记录。",
     generateFailed: "会议纪要生成失败",
     saveFailed: "会议名称或背景保存失败，只有本场主持人可以修改。",
