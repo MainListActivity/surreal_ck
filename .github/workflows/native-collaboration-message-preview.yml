@@ -111,6 +111,8 @@ jobs:
           # settle. The captured PNG is the app's X11 window, not a web page.
           sleep 2
           kill -0 "$pid"
+          capture() {
+          local scene="$1"
           png="$output/$scene.png"
           import -silent -window "$window" "$png"
           dimensions=$(identify -format '%w %h' "$png")
@@ -140,6 +142,27 @@ jobs:
                   "sha256": hashlib.sha256(image.read_bytes()).hexdigest(), "bytes": image.stat().st_size,
               }, ensure_ascii=False) + "\n")
           PY
+          }
+          capture "$scene"
+          if [[ "$scene" == formal-history-* ]]; then
+            # Actual native wheel events and fixture-only incoming snapshots; no
+            # live services, identity, authentication, or transfer commands.
+            xdotool windowfocus "$window"
+            xdotool mousemove --window "$window" "$((width*3/4))" "$((height/2))" click --repeat 15 4
+            sleep 1
+            capture "$scene-older"
+            xdotool key F8
+            sleep 1
+            grep -Fx 'FORMAL_FIXTURE_APPEND rows=49' "$app_home/app.log"
+            capture "$scene-older-after"
+            xdotool click --repeat 40 5
+            sleep 1
+            capture "$scene-end"
+            xdotool key F8
+            sleep 1
+            grep -Fx 'FORMAL_FIXTURE_APPEND rows=50' "$app_home/app.log"
+            capture "$scene-end-after"
+          fi
           CAPTURE
           chmod +x "$RUNNER_TEMP/capture-native-message-window.sh"
           for spec in 'desktop-1440x900 1440 900' 'compact-1024x768 1024 768' 'mobile-360x800 360 800' 'mobile-list-360x800 360 800'; do
@@ -152,21 +175,29 @@ jobs:
             read -r scene width height <<< "$spec"
             timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-message-window.sh" "$binary" "$root" "$scene" "$width" "$height" --formal-fixture
           done
+          for spec in 'formal-history-desktop 1440 900' 'formal-history-compact 1024 768' 'formal-history-mobile 360 800'; do
+            read -r scene width height <<< "$spec"
+            timeout --kill-after=5s 60s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-message-window.sh" "$binary" "$root" "$scene" "$width" "$height" --formal-fixture --formal-history
+          done
           python3 - "$root/manifest.jsonl" <<'PY'
           import json, pathlib, sys
           manifest = pathlib.Path(sys.argv[1])
           rows = [json.loads(line) for line in manifest.read_text().splitlines()]
-          assert len(rows) == 7
-          assert {(row["scene"], row["width"], row["height"]) for row in rows} == {
+          assert len(rows) == 22
+          expected = {
               ("desktop-1440x900", 1440, 922), ("compact-1024x768", 1024, 790),
               ("mobile-360x800", 360, 822), ("mobile-list-360x800", 360, 822),
               ("formal-desktop-1440x900", 1440, 922), ("formal-compact-1024x768", 1024, 790),
               ("formal-mobile-360x800", 360, 822),
           }
+          expected.update((f"formal-history-{name}{suffix}", width, height)
+              for name,width,height in [("desktop",1440,922),("compact",1024,790),("mobile",360,822)]
+              for suffix in ("","-older","-older-after","-end","-end-after"))
+          assert {(row["scene"], row["width"], row["height"]) for row in rows} == expected
           for row in rows:
               assert row["contentRect"] == {"x": 0, "y": 22, "width": row["width"], "height": row["height"] - 22}
               assert row["syntheticMarkerHeight"] == 22 and row["markerColorVerified"]
-          print("Verified seven original native-window PNGs with independent 22px sample bar and full content geometry.")
+          print("Verified 22 original native-window PNGs with independent 22px sample bar and full content geometry.")
           PY
       - name: Preserve only original synthetic images and manifest
         if: always() && steps.screenshots.outcome != 'skipped'

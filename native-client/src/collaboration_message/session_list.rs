@@ -87,14 +87,18 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 .rounded(px(11.))
                 .bg(rgb(SURFACE))
                 .child(glyph_tint(Icon::Search, 17., "#838891"))
-                .child(
+                .child(when(
+                    move || data.get().scope.provenance == Provenance::Live,
+                    || text("历史搜索暂未开通").flex_1().text_size(px(14.)).text_color(rgb(MUTED)),
+                ).otherwise(move || {
+                    let dispatch = dispatch.clone();
                     input()
                         .value(move || data.get().query)
                         .on_change(move |value: &str| dispatch(Intent::Search(value.to_owned())))
-                        .placeholder(move || if data.get().scope.provenance == Provenance::Live { "历史搜索暂未开通" } else { "搜索" })
+                        .placeholder("搜索")
                         .flex_1()
-                        .text_size(px(14.)),
-                )
+                        .text_size(px(14.))
+                }))
                 .child(text("⌘ K").text_size(px(11.)).text_color(rgb(MUTED))),
         )
         .child(
@@ -110,7 +114,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
         )
         .child(when(
             move || data.get().scope.provenance == Provenance::Live,
-            || text("仅当前连接会话 · 群聊、未读、历史搜索暂未开通")
+            || text("仅当前连接会话 · 多会话、群聊、未读暂未开通")
                 .mx(px(19.)).mb(px(8.)).text_size(px(12.)).text_color(rgb(MUTED)),
         ))
         .child(when(

@@ -94,7 +94,9 @@ fn icon_markup(icon: Icon) -> String {
         Icon::Notice => r#"<path d="m3 10 5-2 11-4v14L8 14l-5-2Zm5 4 2 6h3l-2-5"/>"#,
         Icon::Chevron => r#"<path d="m9 6 6 6-6 6"/>"#,
         Icon::Download => r#"<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>"#,
-        Icon::Paper => r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6M8 9h2m-2 4h8m-8 4h8"/>"#,
+        Icon::Paper => {
+            r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6M8 9h2m-2 4h8m-8 4h8"/>"#
+        }
         Icon::Picture => {
             r#"<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m4 18 6-6 4 4 3-3 4 4"/>"#
         }

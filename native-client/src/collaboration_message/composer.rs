@@ -68,7 +68,9 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                     let state = data.get();
                     let h = if state.scope.provenance == Provenance::Live {
                         (window().height.0 - keyboard_height().0).max(132.)
-                    } else { content_height(data) };
+                    } else {
+                        content_height(data)
+                    };
                     px(if state.expanded_composer {
                         (h * 0.35).max(46.)
                     } else {

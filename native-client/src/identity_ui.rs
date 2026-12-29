@@ -779,6 +779,7 @@ pub(crate) fn enterprise_identity(
     page: Signal<crate::first_screen::Page>,
     directory_search: Signal<String>,
     account_open: Signal<bool>,
+    message_visible: impl Fn() -> bool + Copy + 'static,
     navigate: impl Fn(crate::first_screen::Page) + Copy + 'static,
     #[cfg(feature = "experimental-enterprise-meeting")] meeting: &crate::meeting_actor::Bridge,
     #[cfg(feature = "experimental-enterprise-meeting")] prejoin: Signal<
@@ -973,14 +974,15 @@ pub(crate) fn enterprise_identity(
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_state = meeting.state();
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
-    let _ = (account_open, navigate);
+    let _ = (account_open, message_visible, navigate);
     #[cfg(feature = "experimental-enterprise-signaling")]
-    let chat_panel = enterprise_chat::formal_panel(state, commands, account_open, navigate, move || {
-        #[cfg(feature = "experimental-enterprise-files")]
-        files.invalidate();
-        #[cfg(feature = "experimental-enterprise-media")]
-        media.invalidate();
-    });
+    let chat_panel =
+        enterprise_chat::formal_panel(state, commands, account_open, message_visible, navigate, move || {
+            #[cfg(feature = "experimental-enterprise-files")]
+            files.invalidate();
+            #[cfg(feature = "experimental-enterprise-media")]
+            media.invalidate();
+        });
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
     let chat_panel = view();
     let account = ui::card()
@@ -1361,9 +1363,13 @@ pub(crate) fn enterprise_identity(
     // Keep the existing file surface mounted. Hiding it while the keyboard is
     // shown does not dispose the active file binding or change file actions.
     let chat_panel = view().flex_1().min_h(px(0.)).child(chat_panel).child(
-        scroll().keyboard_taps(KeyboardTaps::Handled)
+        scroll()
+            .keyboard_taps(KeyboardTaps::Handled)
             .max_h(px(220.))
-            .style_when(|| crate::shell::narrow() && keyboard_height().0 > 0., |s| s.hidden())
+            .style_when(
+                || crate::shell::narrow() && keyboard_height().0 > 0.,
+                |s| s.hidden(),
+            )
             .child(files.view()),
     );
     IdentityPanels {
@@ -1374,7 +1380,12 @@ pub(crate) fn enterprise_identity(
     }
 }
 
-#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop", feature = "experimental-enterprise-signaling"))]
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
 pub(crate) fn message_formal_fixture() -> impl IntoElement {
     enterprise_chat::formal_fixture()
 }
@@ -1504,11 +1515,10 @@ mod tests {
 /// 实验功能全部在同一文件内隔离；默认构建不创建信令网络或聊天控件。
 #[cfg(feature = "experimental-enterprise-signaling")]
 mod enterprise_chat {
+    #[allow(dead_code)] // Commands are exposed to the collaboration UI in a separate PR.
+    pub(super) mod parallel;
     use super::*;
     mod message_screen;
-    pub(super) use message_screen::formal_panel;
-    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-    pub(super) use message_screen::formal_fixture;
     use crate::collaboration::{
         ConversationId, Direct,
         history::{self, Archive},
@@ -1516,6 +1526,9 @@ mod enterprise_chat {
     use crate::enterprise_peer::{EnterprisePeer, LeaseObserver};
     use crate::first_screen::{self, Delivery, Message};
     use crate::reliable::{Effect, Link, MAGIC};
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::formal_fixture;
+    pub(super) use message_screen::formal_panel;
     use std::collections::BTreeMap;
     use surreal_ck_native_identity::SignalConnection;
     use surreal_ck_native_signaling::Signaling;
@@ -1538,6 +1551,8 @@ mod enterprise_chat {
     pub(super) enum Action {
         #[allow(dead_code)]
         ClearLocal(history::ClearTarget),
+        Parallel(parallel::Port),
+        GroupFrame(Vec<u8>),
         Enable,
         EnableRelay,
         Invite(String),
@@ -1548,6 +1563,8 @@ mod enterprise_chat {
     }
     pub(crate) enum Update {
         Cleared,
+        SupportsGroup,
+        GroupFrame(Vec<u8>),
         Listening(String),
         Inbox(Vec<Invitation>),
         Negotiating(String),
@@ -1950,7 +1967,10 @@ mod enterprise_chat {
                 .await;
             return;
         };
-        if matches!(action, Action::Enable | Action::EnableRelay) {
+        if matches!(
+            action,
+            Action::Enable | Action::EnableRelay | Action::Parallel(_)
+        ) {
             if let Err(error) = shutdown(slot).await {
                 let _ = out
                     .send((
@@ -1976,6 +1996,31 @@ mod enterprise_chat {
             let (commands, requests) = async_channel::bounded(8);
             let (stop, stopped) = oneshot::channel();
             let output = out.clone();
+            if let Action::Parallel(port) = action {
+                let task = tokio::spawn(async move {
+                    let result = parallel::serve(port, session, slug, members, stopped).await;
+                    emit(
+                        &output,
+                        epoch,
+                        generation,
+                        Update::Stopped(
+                            result
+                                .clone()
+                                .err()
+                                .unwrap_or_else(|| "并行会话已关闭".into()),
+                            result.is_ok(),
+                        ),
+                    );
+                    result
+                });
+                slot.worker = Some(Worker {
+                    generation,
+                    commands,
+                    stop,
+                    task,
+                });
+                return;
+            }
             let task = tokio::spawn(run(
                 epoch,
                 generation,
@@ -1986,6 +2031,7 @@ mod enterprise_chat {
                 requests,
                 stopped,
                 matches!(action, Action::EnableRelay),
+                false,
             ));
             slot.worker = Some(Worker {
                 generation,
@@ -2120,6 +2166,7 @@ mod enterprise_chat {
         commands: async_channel::Receiver<Action>,
         mut stop: oneshot::Receiver<()>,
         relay: bool,
+        parallel: bool,
     ) -> Result<Option<String>, String> {
         let connected = tokio::select! {
             biased;
@@ -2156,6 +2203,7 @@ mod enterprise_chat {
         let mut files_attached = false;
         let mut invitations = Vec::<Invitation>::new();
         let mut link = Link::default();
+        let mut group_capable = false;
         let mut archive: Option<Archive> = None;
         let mut outgoing: Option<Message> = None;
         let mut retry = false;
@@ -2353,6 +2401,14 @@ mod enterprise_chat {
                         }
                         Some(PeerEvent::Binary(bytes)) if opened && bytes.starts_with(MAGIC)=>{
                             let Some(active)=peer.as_ref().filter(|p|p.lease_active()) else {retry=true;continue};
+                            if parallel && link.ready && bytes==parallel::PROBE {
+                                group_capable=true;
+                                if !emit(&out,epoch,generation,Update::SupportsGroup){break "会话已关闭".into()}
+                            }
+                            if parallel && group_capable && link.ready && bytes.starts_with(parallel::PREFIX){
+                                if bytes.len()>MAX_TEXT_BYTES || !emit(&out,epoch,generation,Update::GroupFrame(bytes)){break "群聊数据不可用".into()}
+                                continue;
+                            }
                             let frame=match link.input(&bytes){
                                 Some(Effect::Ready)=>{
                                     if archive.is_none() {
@@ -2369,6 +2425,7 @@ mod enterprise_chat {
                                         if !emit(&out,epoch,generation,Update::Bound(direct,rows,active.lease_observer())){break "聊天界面已关闭".into()}
                                         archive=Some(store);
                                     }
+                                    if parallel && active.send_frame(parallel::PROBE).await.is_err(){retry=true;continue}
                                     resuming=false;
                                     timeout_at=None;
                                     if !emit(&out,epoch,generation,Update::Open(active.lease_observer())){break "聊天界面已关闭".into()}
@@ -2380,7 +2437,10 @@ mod enterprise_chat {
                                     let Ok(message)=store.save(row).await else {break "聊天记录保存失败，未发送回执".into()};
                                     let (accepted,receipt)=oneshot::channel();
                                     if !emit(&out,epoch,generation,Update::Incoming(message,active.lease_observer(),accepted)){break "聊天缓冲已满".into()}
-                                    if receipt.await.is_err(){retry=true;continue;}
+                                    tokio::select! {
+                                        _=&mut stop=>break "聊天停止请求已处理。".into(),
+                                        accepted=receipt=>if accepted.is_err(){retry=true;continue;}
+                                    }
                                     Some(link.accepted(id))
                                 }
                                 Some(Effect::Delivered(op,body))=>{
@@ -2450,6 +2510,10 @@ mod enterprise_chat {
                                 Ok(()) => { invitations.retain(|i| i.id != id); if !emit(&out, epoch, generation, Update::Rejected) { break "聊天界面已关闭。".into(); } }
                                 Err(error) => break format!("拒绝未确认：{error}。不会自动重复提交。"),
                             }
+                        }
+                        Action::GroupFrame(frame) if parallel && group_capable && link.ready=>{
+                            let Some(active)=peer.as_ref() else {break "群聊通道已断开".into()};
+                            if active.send_frame(&frame).await.is_err(){retry=true;continue}
                         }
                         Action::Send(operation,row) if link.established=>{
                             let (Some(store),Some(seq))=(&archive,link.next_sequence()) else {break "聊天记录尚未就绪".into()};
@@ -2547,10 +2611,12 @@ mod enterprise_chat {
             return;
         }
         let generation = match &action {
-            Action::Enable | Action::EnableRelay => match next.chat.enable() {
-                Some(value) => value,
-                None => return,
-            },
+            Action::Enable | Action::EnableRelay | Action::Parallel(_) => {
+                match next.chat.enable() {
+                    Some(value) => value,
+                    None => return,
+                }
+            }
             Action::Stop | Action::ClearLocal(_) => next.chat.stop(),
             Action::Send(_, _) => {
                 if next.chat.phase != ChatPhase::Connected || next.chat.busy {
@@ -2860,7 +2926,6 @@ mod enterprise_chat {
                         ))
                 },
             ))
-
     }
 
     #[cfg(test)]

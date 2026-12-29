@@ -689,9 +689,12 @@ pub fn Collaboration() -> impl IntoElement {
         page,
         directory_search,
         account_open,
+        move || page.get() == Page::Messages && team_messages(),
         move |target| {
             #[cfg(feature = "experimental-enterprise-meeting")]
-            if target == Page::Meeting { minimized.set(false); }
+            if target == Page::Meeting {
+                minimized.set(false);
+            }
             page.set(target);
         },
         #[cfg(feature = "experimental-enterprise-meeting")]
@@ -1261,7 +1264,12 @@ pub fn ensure_android_media_linked() {
 
 // Standalone Linux development fixture for the actual message adapter, never a
 // route of App, never included in a release build, and never starts auth/network.
-#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop", feature = "experimental-enterprise-signaling"))]
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
 #[component]
 pub fn CollaborationMessageFixture() -> impl IntoElement {
     apply_theme();

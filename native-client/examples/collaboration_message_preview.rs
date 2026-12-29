@@ -41,7 +41,9 @@ fn main() -> impl std::process::Termination {
     #[cfg(feature = "experimental-enterprise-signaling")]
     let root = if args.iter().any(|arg| arg == "--formal-fixture") {
         nsh_platform_linux::Root::of::<nsh_app_native_client::CollaborationMessageFixture>()
-    } else { root };
+    } else {
+        root
+    };
     nsh_platform_linux::run_app(
         nsh_platform_linux::AppSource::Rust(root),
         nsh_platform_linux::AppOptions {

@@ -23,8 +23,12 @@ impl Mount {
         let conversation = if state.directory.can_chat
             && matches!(chat.phase, ChatPhase::Negotiating | ChatPhase::Connected)
             && chat.direct.as_ref().is_some_and(|direct| {
-                !chat.member_id.is_empty() && direct.local == chat.member_id
-                    && chat.peer.as_ref().is_some_and(|peer| peer.id == direct.peer)
+                !chat.member_id.is_empty()
+                    && direct.local == chat.member_id
+                    && chat
+                        .peer
+                        .as_ref()
+                        .is_some_and(|peer| peer.id == direct.peer)
             }) {
             chat.conversation_id().map(|id| id.as_str().to_owned())
         } else {
@@ -63,7 +67,10 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
     let chat = &state.chat;
     let account = vm::Person {
         id: mount.member.clone(),
-        name: state.directory.members.iter()
+        name: state
+            .directory
+            .members
+            .iter()
             .find(|member| member.id == mount.member)
             .map_or_else(|| "当前账号".to_owned(), |member| member.name.clone()),
         picture: None,
@@ -81,14 +88,18 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
             picture: None,
         };
         let messages: Vec<_> = chat.messages.iter().map(|row| vm::Message {
-            id: vm::MessageId::Stable(row.id.as_str().to_owned()),
+            id: if row.id.as_str().starts_with("local:") {
+                vm::MessageId::LocalPending(row.id.as_str().to_owned())
+            } else { vm::MessageId::Stable(row.id.as_str().to_owned()) },
             sender: if row.mine { account.clone() } else { other.clone() },
             sequence: None,
             time_label: row.time_label(),
             day_label: String::new(), // retain the current time-display contract
             body: row.text.clone(),
             attachment: None, // current file transport is separate; no file history index
-            delivery: if !row.mine { vm::Delivery::Received } else {
+            delivery: if !row.mine {
+                if row.id.as_str().starts_with("local:") { vm::Delivery::ReceivedTransient } else { vm::Delivery::Received }
+            } else {
                 match row.delivery {
                     Delivery::Sending => vm::Delivery::Sending,
                     Delivery::Sent => vm::Delivery::HandedToChannel,
@@ -104,8 +115,12 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
             kind: vm::ConversationKind::Direct,
             members: vec![account.clone(), other],
             member_count: Some(2),
-            summary: messages.last().map_or_else(String::new, |row| row.body.clone()),
-            time_label: messages.last().map_or_else(String::new, |row| row.time_label.clone()),
+            summary: messages
+                .last()
+                .map_or_else(String::new, |row| row.body.clone()),
+            time_label: messages
+                .last()
+                .map_or_else(String::new, |row| row.time_label.clone()),
             unread: None,
             pinned: None,
             muted: None,
@@ -113,9 +128,12 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
             messages,
             thread_phase: if chat.phase == ChatPhase::Connected {
                 vm::ReadPhase::Ready
-            } else { vm::ReadPhase::Loading },
+            } else {
+                vm::ReadPhase::Loading
+            },
             draft: chat.draft.clone(),
-            can_compose: chat.phase == ChatPhase::Connected && !chat.busy
+            can_compose: chat.phase == ChatPhase::Connected
+                && !chat.busy
                 && chat.draft.len() <= MAX_TEXT_BYTES,
         });
     }
@@ -126,8 +144,11 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
         conversations,
         mobile_thread: selected_id.is_some(),
         selected_id,
-        list_phase: if mount.conversation.is_some() { vm::ReadPhase::Ready }
-            else { vm::ReadPhase::Unavailable },
+        list_phase: if mount.conversation.is_some() {
+            vm::ReadPhase::Ready
+        } else {
+            vm::ReadPhase::Unavailable
+        },
         query: String::new(),
         filter: vm::Filter::All,
         expanded_composer: false,
@@ -135,36 +156,59 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
             Some("当前工作区暂不可用。".into())
         } else if !chat.status.is_empty() {
             Some(chat.status.clone())
-        } else { None },
+        } else {
+            None
+        },
     }
 }
 
 fn target_for_retry(chat: &ViewState, id: &vm::MessageId) -> Option<usize> {
-    let vm::MessageId::Stable(id) = id else { return None; };
-    chat.messages.iter().position(|row|
-        row.id.as_str() == id && row.mine && row.delivery == Delivery::Failed)
+    let vm::MessageId::Stable(id) = id else {
+        return None;
+    };
+    chat.messages
+        .iter()
+        .position(|row| row.id.as_str() == id && row.mine && row.delivery == Delivery::Failed)
 }
 
-fn no_asset(_: &str) -> Option<String> { None }
+fn no_asset(_: &str) -> Option<String> {
+    None
+}
 
 pub(in crate::identity_ui) fn formal_panel(
     state: Signal<IdentityViewState>,
     commands: async_channel::Sender<Command>,
     account_open: Signal<bool>,
+    visible: impl Fn() -> bool + Copy + 'static,
     navigate: impl Fn(Page) + Copy + 'static,
     stop_tools: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let setup_open = signal(false);
-    // Only identity/workspace changes close the connection setup. A normal chat
-    // generation transition (e.g. enabling listening) must keep the invitation UI.
+    // Keep the original invitation flow reachable: initial enabling does not
+    // close setup, a new verified invitation is visible, and successful binding
+    // opens the actual thread. The old identity's setup is never restored.
+    let previous = signal((0u64, ChatPhase::Off, Vec::<String>::new()));
     effect(move || {
         let identity = state.get();
-        if !identity.signed_in || identity.phase != Phase::Ready {
+        let (epoch, chat_phase, invitations) = previous.get_untracked();
+        let ids: Vec<_> = identity.chat.invitations.iter().map(|invite| invite.id.clone()).collect();
+        if !identity.signed_in || identity.phase != Phase::Ready || !identity.directory.can_chat {
+            setup_open.set(false);
+        } else if identity.chat.phase == ChatPhase::Connected && chat_phase != ChatPhase::Connected {
+            setup_open.set(false);
+        } else if identity.chat.phase == ChatPhase::Listening
+            && ids.iter().any(|id| epoch != identity.epoch || !invitations.contains(id)) {
+            setup_open.set(true);
+        } else if epoch != identity.epoch {
             setup_open.set(false);
         }
+        let next = (identity.epoch, identity.chat.phase, ids);
+        if previous.get_untracked() != next { previous.set(next); }
     });
     let setup_commands = commands.clone();
-    view().flex_1().min_h(px(0.))
+    view()
+        .flex_1()
+        .min_h(px(0.))
         .child(each(
             move || Mount::current(&state.get()).into_iter().collect::<Vec<_>>(),
             |mount: &Mount| mount.clone(),
@@ -183,31 +227,43 @@ pub(in crate::identity_ui) fn formal_panel(
                     // account/storage backend and never survive scope changes.
                     projected.mobile_thread = previous.mobile_thread;
                     projected.expanded_composer = previous.expanded_composer;
-                    if projected != previous { data.set(projected); }
+                    if projected != previous {
+                        data.set(projected);
+                    }
                 });
                 let commands = commands.clone();
                 let send = Rc::new(move |intent: vm::ScopedIntent| {
                     let snapshot = state.get_untracked();
-                    if !key.accepts(&snapshot, &intent) { return; }
+                    if !key.accepts(&snapshot, &intent) {
+                        return;
+                    }
                     let unavailable = || data.update(|d| d.notice = Some("暂未开通".into()));
                     match intent.action {
                         vm::Intent::OpenConversation(id) if key.owns(&id) => {
                             data.update(|d| d.mobile_thread = true);
                         }
                         vm::Intent::BackToList => data.update(|d| d.mobile_thread = false),
-                        vm::Intent::ChangeDraft { conversation, text } if key.owns(&conversation) => {
+                        vm::Intent::ChangeDraft { conversation, text }
+                            if key.owns(&conversation) =>
+                        {
                             state.update(|s| s.chat.draft = text);
                         }
                         vm::Intent::SubmitDraft { conversation } if key.owns(&conversation) => {
                             submit_message(state, &commands, None);
                         }
-                        vm::Intent::RetryMessage { conversation, id } if key.owns(&conversation) => {
+                        vm::Intent::RetryMessage { conversation, id }
+                            if key.owns(&conversation) =>
+                        {
                             if let Some(index) = target_for_retry(&snapshot.chat, &id) {
                                 submit_message(state, &commands, Some(index));
                             }
                         }
-                        vm::Intent::ToggleComposer => data.update(|d| d.expanded_composer = !d.expanded_composer),
-                        vm::Intent::OpenTool(vm::Tool::NewConversation | vm::Tool::Details) => setup_open.set(true),
+                        vm::Intent::ToggleComposer => {
+                            data.update(|d| d.expanded_composer = !d.expanded_composer)
+                        }
+                        vm::Intent::OpenTool(vm::Tool::NewConversation | vm::Tool::Details) => {
+                            setup_open.set(true)
+                        }
                         vm::Intent::OpenTool(vm::Tool::Meetings) => navigate(Page::Meeting),
                         vm::Intent::OpenTool(vm::Tool::Contacts) => navigate(Page::Members),
                         vm::Intent::OpenTool(vm::Tool::Files) => navigate(Page::Files),
@@ -215,14 +271,21 @@ pub(in crate::identity_ui) fn formal_panel(
                         vm::Intent::OpenTool(vm::Tool::Profile) => account_open.set(true),
                         vm::Intent::OpenTool(vm::Tool::Attach | vm::Tool::Picture) => {
                             if cfg!(feature = "experimental-enterprise-files") {
-                                data.update(|d| d.notice = Some("请使用会话下方的文件收发入口。".into()));
-                            } else { unavailable(); }
+                                data.update(|d| {
+                                    d.notice = Some("请使用会话下方的文件收发入口。".into())
+                                });
+                            } else {
+                                unavailable();
+                            }
                         }
                         vm::Intent::SelectFilter(vm::Filter::All) => {}
                         vm::Intent::DismissNotice => data.update(|d| d.notice = None),
                         // No fabricated unread, groups, search hits, files, AI or delivery state.
-                        vm::Intent::OpenTool(_) | vm::Intent::Search(_) | vm::Intent::SelectFilter(_)
-                        | vm::Intent::RetryRead(_) | vm::Intent::OpenAttachment { .. } => unavailable(),
+                        vm::Intent::OpenTool(_)
+                        | vm::Intent::Search(_)
+                        | vm::Intent::SelectFilter(_)
+                        | vm::Intent::RetryRead(_)
+                        | vm::Intent::OpenAttachment { .. } => unavailable(),
                         _ => {}
                     }
                 });
@@ -231,10 +294,16 @@ pub(in crate::identity_ui) fn formal_panel(
         ))
         .child(when(
             move || Mount::current(&state.get()).is_none(),
-            || view().flex_1().items_center().justify_center().child(text("正在读取工作区会话…")),
+            || {
+                view()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(text("正在读取工作区会话…"))
+            },
         ))
         .child(when(
-            move || setup_open.get() && Mount::current(&state.get()).is_some(),
+            move || visible() && setup_open.get() && Mount::current(&state.get()).is_some(),
             move || {
                 nsh_base::dialog()
                     .on_cancel(move || setup_open.set(false))
@@ -242,6 +311,7 @@ pub(in crate::identity_ui) fn formal_panel(
                         .keyboard_taps(KeyboardTaps::Handled)
                         .max_h(|| px((window().height.0-keyboard_height().0-100.).max(140.)))
                         .child(panel(state, setup_commands.clone(), stop_tools))
+                        .child(ui::note(|| "多会话、群聊、置顶、免打扰、历史搜索和文件汇总暂未开通。".to_owned()))
                         .child(ui::secondary("关闭连接设置", || false, move || setup_open.set(false))))
             },
         ))
@@ -259,9 +329,17 @@ fn fixture() -> IdentityViewState {
     state.chat.phase = ChatPhase::Connected;
     state.chat.member_id = "example-local".into();
     state.chat.peer = Some(MemberChoice {
-        id: "example-peer".into(), name: "示例同事".into(), pending: false,
+        id: "example-peer".into(),
+        name: "示例同事".into(),
+        pending: false,
     });
-    let direct = Direct::new("example-workspace", "example-local", "example-peer", "example-invite").unwrap();
+    let direct = Direct::new(
+        "example-workspace",
+        "example-local",
+        "example-peer",
+        "example-invite",
+    )
+    .unwrap();
     for (mine, seq, body, delivery) in [
         (false, 1, "收到一条示例消息。", Delivery::Sent),
         (true, 1, "收到，稍后整理。", Delivery::Sent),
@@ -269,8 +347,11 @@ fn fixture() -> IdentityViewState {
         (true, 3, "未确认的示例消息。", Delivery::Failed),
     ] {
         state.chat.messages.push(Message {
-            id: direct.message_id(mine,seq), mine, text: body.into(),
-            delivery, at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(9*3600),
+            id: direct.message_id(mine, seq),
+            mine,
+            text: body.into(),
+            delivery,
+            at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(9 * 3600),
         });
     }
     state.chat.direct = Some(direct);
@@ -283,14 +364,52 @@ pub(in crate::identity_ui) fn formal_fixture() -> impl IntoElement {
     // This independent development-only root never invokes start(), opens a
     // database, a history vault or a real peer. The exact live adapter sees
     // synthetic authority state; all outgoing actions terminate in a local queue.
-    let state = signal(fixture());
+    let long_history = std::env::args().any(|arg| arg == "--formal-history");
+    let mut source = fixture();
+    if long_history {
+        let direct = source.chat.direct.as_ref().unwrap();
+        source.chat.messages = (1..=48).map(|sequence| Message {
+            id: direct.message_id(false, sequence),
+            mine: false,
+            text: format!("history-row-{sequence:03} · 合成历史"),
+            delivery: Delivery::Sent,
+            at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(9 * 3600 + sequence),
+        }).collect();
+    }
+    let state = signal(source);
+    if long_history {
+        // The testing host simulates an authoritative incoming snapshot update.
+        // F8 is available only in this independently launched synthetic fixture.
+        on_key("f8", move |_| {
+            state.update(|state| {
+                let sequence = state.chat.messages.len() as u64 + 1;
+                let direct = state.chat.direct.as_ref().unwrap();
+                let row = Message {
+                    id: direct.message_id(false, sequence),
+                    mine: false,
+                    text: format!("history-row-{sequence:03} · 合成历史"),
+                    delivery: Delivery::Sent,
+                    at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(9 * 3600 + sequence),
+                };
+                first_screen::record(&mut state.chat.messages, row);
+                eprintln!("FORMAL_FIXTURE_APPEND rows={}", state.chat.messages.len());
+            });
+        });
+    }
     let (commands, input) = async_channel::unbounded();
     let _input = stored(input);
     let account_open = signal(false);
-    view().flex_1()
-        .child(view().h(px(22.)).bg(rgb(0xffe7a2)).items_center().justify_center()
-            .child(text("示例 · 正式界面夹具 · 不连接真实会话").text_size(px(12.))))
-        .child(formal_panel(state, commands, account_open, |_| {}, || {}))
+    view()
+        .flex_1()
+        .child(
+            view()
+                .h(px(22.))
+                .bg(rgb(0xffe7a2))
+                .items_center()
+                .justify_center()
+                .child(text("示例 · 正式界面夹具 · 不连接真实会话").text_size(px(12.))),
+        )
+        .child(formal_panel(state, commands, account_open, || true, |_| {}, || {}))
 }
 
 #[cfg(test)]
@@ -312,12 +431,17 @@ mod tests {
         assert_eq!(direct.messages[2].delivery, vm::Delivery::Sending);
         assert_eq!(direct.messages[3].delivery, vm::Delivery::Unknown);
         assert_eq!(display.unread_total(), None);
-        assert_eq!((direct.pinned, direct.muted, direct.unread), (None,None,None));
+        assert_eq!(
+            (direct.pinned, direct.muted, direct.unread),
+            (None, None, None)
+        );
         assert!(direct.messages.iter().all(|row| row.attachment.is_none()));
         let mut acknowledged = fixture;
         acknowledged.chat.messages[2].delivery = Delivery::Sent;
-        assert_eq!(project(&acknowledged,&mount).selected().unwrap().messages[2].id,
-                   direct.messages[2].id);
+        assert_eq!(
+            project(&acknowledged, &mount).selected().unwrap().messages[2].id,
+            direct.messages[2].id
+        );
     }
 
     #[test]
@@ -325,8 +449,12 @@ mod tests {
         let mut state = fixture();
         let key = Mount::current(&state).unwrap();
         let cid = key.conversation.clone().unwrap();
-        let intent = vm::ScopedIntent { scope: key.scope(),
-            action: vm::Intent::SubmitDraft { conversation: cid.clone() } };
+        let intent = vm::ScopedIntent {
+            scope: key.scope(),
+            action: vm::Intent::SubmitDraft {
+                conversation: cid.clone(),
+            },
+        };
         assert!(key.accepts(&state, &intent) && key.owns(&cid));
         state.epoch += 1;
         assert!(!key.accepts(&state, &intent));
@@ -358,9 +486,12 @@ mod tests {
                 }
             }
         });
-        view().flex_1()
-            .child(formal_panel(state, commands, signal(false), |_| {}, || {}))
-            .child(text(move || format!("接收命令:{} {}", count.get(), receipt.get())))
+        view()
+            .flex_1()
+            .child(formal_panel(state, commands, signal(false), || true, |_| {}, || {}))
+            .child(text(move || {
+                format!("接收命令:{} {}", count.get(), receipt.get())
+            }))
     }
 
     #[test]
@@ -376,12 +507,29 @@ mod tests {
     }
 
     #[test]
+    fn older_peer_text_is_not_an_archived_stable_id() {
+        let mut source = fixture();
+        first_screen::received(&mut source.chat.messages, "旧端合成消息".into());
+        let display = project(&source, &Mount::current(&source).unwrap());
+        let last = display.selected().unwrap().messages.last().unwrap();
+        assert!(matches!(&last.id, vm::MessageId::LocalPending(id) if id.starts_with("local:")));
+        assert_eq!(last.delivery, vm::Delivery::ReceivedTransient);
+        assert_eq!(source.chat.messages.last().unwrap().id.as_str(),
+            match &last.id { vm::MessageId::LocalPending(id) => id.as_str(), _ => unreachable!() });
+    }
+
+    #[test]
     fn retry_requires_current_failed_own_stable_id() {
         let state = fixture();
         let project = project(&state, &Mount::current(&state).unwrap());
         let rows = &project.selected().unwrap().messages;
         assert_eq!(target_for_retry(&state.chat, &rows[3].id), Some(3));
-        for row in &rows[..3] { assert_eq!(target_for_retry(&state.chat, &row.id), None); }
-        assert_eq!(target_for_retry(&state.chat, &vm::MessageId::Example("example".into())), None);
+        for row in &rows[..3] {
+            assert_eq!(target_for_retry(&state.chat, &row.id), None);
+        }
+        assert_eq!(
+            target_for_retry(&state.chat, &vm::MessageId::Example("example".into())),
+            None
+        );
     }
 }

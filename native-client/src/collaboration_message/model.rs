@@ -19,6 +19,7 @@ pub enum ReadPhase {
 pub enum MessageId {
     /// Authoritative stable ID, including one allocated locally before confirmation.
     Stable(String),
+    /// Local-only row; never an archived or peer-confirmed stable identifier.
     LocalPending(String),
     Example(String),
 }
@@ -26,6 +27,7 @@ pub enum MessageId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
     Received,
+    ReceivedTransient,
     Sending,
     HandedToChannel,
     Failed,
@@ -38,6 +40,7 @@ impl Delivery {
     pub fn label(self) -> Option<&'static str> {
         match self {
             Self::Received | Self::ExampleHistory => None,
+            Self::ReceivedTransient => Some("仅本次会话"),
             Self::Sending => Some("发送中…"),
             Self::HandedToChannel => Some("已送出"),
             Self::Failed => Some("发送失败"),
@@ -186,8 +189,9 @@ impl ScreenData {
             ReadPhase::Loading => "正在读取会话…",
             ReadPhase::Failed => "读取失败，请重试。",
             ReadPhase::Offline => "连接已断开，等待恢复。",
-            ReadPhase::Unavailable if self.scope.provenance == Provenance::Live =>
-                "尚未连接会话。点击 + 连接成员。其他会话暂未开通。",
+            ReadPhase::Unavailable if self.scope.provenance == Provenance::Live => {
+                "尚未连接会话。点击 + 连接成员。其他会话暂未开通。"
+            }
             ReadPhase::Unavailable => "会话功能尚未可用。",
             ReadPhase::Ready if !self.query.trim().is_empty() => "未找到相关消息",
             ReadPhase::Ready
