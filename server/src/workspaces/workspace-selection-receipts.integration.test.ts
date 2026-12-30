@@ -109,12 +109,20 @@ describe.skipIf(!local)("W5 production driver on a disposable real fork", () => 
       if (resumed.kind !== "first") throw Error("missing resumed receipt");
       expect(resumed.receipt.ticket_required).toBeTrue();
       expect(await readProof(resumed.receipt.operation_id)).toEqual(expect.any(String));
+      await system.query("UPDATE quota_subscription:viewer_fixture SET status='past_due',grace_until=time::now()+1h;").collect();
+      expect(await login()).toMatchObject({ kind: "scope", scope: { ...normal, viewerPolicy: true } });
+      await system.query("UPDATE quota_subscription:viewer_fixture SET grace_until=time::now()-5s;").collect();
+      expect(await login()).toMatchObject({ kind: "scope", scope: expected });
       // The natural seven-day trial uses the same authoritative state.
-      await system.query(`UPDATE quota_subscription:viewer_fixture SET source='manual',status='trialing',
+      await system.query(`UPDATE quota_subscription:viewer_fixture SET source='manual',status='trialing',grace_until=NONE,
           trial_start=time::now()-7d,trial_end=time::now()+1h;
         UPDATE quota_subscription_item:viewer_fixture SET product_plan_revision=NONE,effective_until=time::now()+1h;`).collect();
       expect(await renew()).toEqual({ kind: "active", scope: { ...normal, viewerPolicy: true } });
       await system.query("UPDATE quota_subscription:viewer_fixture SET trial_end=time::now()-5s;").collect();
+      expect(await login()).toMatchObject({ kind: "scope", scope: expected });
+      const fresh = await receipts().prepare(user, "startup", request());
+      if (fresh.kind !== "first") throw Error("missing trial receipt");
+      expect(await readProof(fresh.receipt.operation_id)).toMatchObject({ workspaceReadOnly: true });
       expect(await renew()).toEqual({ kind: "active", scope: expected });
     } finally {
       overrideEnv(previous);

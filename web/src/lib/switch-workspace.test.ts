@@ -4,6 +4,7 @@ import {
   createWorkspaceSwitcher,
   currentDbFromToken,
   tokenMatchesWorkspaceScope,
+  tokenMatchesWorkspaceEntry,
   type SwitchDeps,
   type WorkspaceListItem,
 } from "./switch-workspace";
@@ -212,6 +213,27 @@ describe("switchWorkspace", () => {
 });
 
 describe("bootstrapWorkspace — 页面加载/刷新后建立直连", () => {
+  test("只读管理员票可作为新票或已选票进入原工作区", async () => {
+    const identity = { sub: "member-a", iss: "local", exp: Math.floor(Date.now() / 1000) + 300 };
+    const scope = { ...identity, ns: "main", db: "ws_alpha", ac: "admin", RL: ["Viewer"] };
+    const token = jwt(scope);
+    const target = workspaces[0]!;
+    expect(tokenMatchesWorkspaceScope(token, target)).toBe(false);
+    for (const invalid of [
+      { db: "ws_beta" }, { ns: "other" }, { ac: "participant" }, { RL: ["Editor"] },
+      { RL: ["Viewer", "Owner"] }, { RL: "Viewer" }, { RL: [] },
+    ]) expect(tokenMatchesWorkspaceEntry(jwt({ ...scope, ...invalid }), target)).toBe(false);
+    expect(tokenMatchesWorkspaceEntry(jwt({ ...scope, ac: "participant", db: "ws_beta" }), workspaces[1]!)).toBe(false);
+    for (const ticket of [null, { accessToken: token, expiresIn: 299 }]) {
+      const { switcher, calls } = setup({ getToken: () => ticket ? jwt(identity) : token });
+      await expect(switcher.bootstrapWorkspace("alpha", undefined, async () => ({
+        kind: "selected", target, ticket,
+      }))).resolves.toEqual({ ok: true, slug: "alpha" });
+      expect(calls.enter[0]).toMatchObject({ dbName: "ws_alpha", role: "admin", rawToken: token });
+      expect(calls.switch).toHaveLength(0);
+    }
+  });
+
   test("合并启动的一张同行目标票直接连库，之后的用户切库仍走老路径", async () => {
     const identity = { sub: "member-a", iss: "local", exp: Math.floor(Date.now() / 1000) + 300 };
     const token = jwt({ ...identity, ns: "main", db: "ws_beta", ac: "participant", RL: ["Editor"] });
