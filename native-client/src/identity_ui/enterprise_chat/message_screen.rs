@@ -1186,10 +1186,18 @@ mod tests {
             if app.shows(target) {
                 return Ok(());
             }
-            app.scroll(
+            if let Err(boundary) = app.scroll(
                 "id:collaboration-side-panel-scroll",
                 px(if down { 520. } else { -520. }),
-            )?;
+            ) {
+                // Reaching the actual scroll extent is normal while an
+                // asynchronous result is still replacing/appending a page.
+                // The target remains mandatory; use the original bounded
+                // Headless wait and preserve both errors if it never appears.
+                return app
+                    .wait_for(target)
+                    .map_err(|error| format!("{target}: {boundary}; {error}"));
+            }
         }
         app.wait_for(target)
     }
@@ -1206,20 +1214,25 @@ mod tests {
         app.type_text("text:输入关键词", "pager")?;
         app.wait_for("text:分页验证:首页1:续页0:50:true")?;
         app.wait_for("text:pager-052")?;
-        reveal_panel_control(&mut app, "加载更多", true)?;
+        reveal_panel_control(&mut app, "加载更多", true)
+            .map_err(|error| format!("首次续页按钮：{error}"))?;
         app.press("加载更多")?;
         app.wait_for("text:分页验证:首页1:续页1:2:false")?;
-        reveal_panel_control(&mut app, "重试", false)?;
+        reveal_panel_control(&mut app, "重试", false)
+            .map_err(|error| format!("续页失败后重试按钮：{error}"))?;
         app.wait_for("text:读取未完成，请重试。")?;
         app.wait_for("text:显示上次读取的数据 · 可能不是最新")?;
         app.wait_for("text:pager-052")?;
         assert!(!app.shows("text:未找到匹配的本机聊天记录。"));
         app.press("重试")?;
         app.wait_for("text:分页验证:首页2:续页1:50:true")?;
-        reveal_panel_control(&mut app, "加载更多", true)?;
+        reveal_panel_control(&mut app, "加载更多", true)
+            .map_err(|error| format!("重新查询首页后的续页按钮：{error}"))?;
         app.press("加载更多")?;
         app.wait_for("text:分页验证:首页2:续页2:2:false")?;
-        reveal_panel_control(&mut app, "text:pager-001", true)?;
+        reveal_panel_control(&mut app, "text:pager-001", true)
+            .map_err(|error| format!("续页最后一条：{error}"))?;
+        app.wait_for("text:pager-001")?;
         app.wait_for("text:pager-002")?;
         assert!(!app.shows("加载更多"));
         Ok(())
