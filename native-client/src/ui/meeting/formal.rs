@@ -1,0 +1,604 @@
+//! Formal native presentation for W02/D08/D09. The existing MeetingState and
+//! the host still own permission, command, device and authoritative room data.
+use std::rc::Rc;
+
+use nsh_base::{button, dialog, input};
+use nsh_core::{element::ImageSrc, prelude::*};
+use surreal_ck_native_identity::meeting::{valid_code, valid_v2_code};
+
+use super::{DeviceState, EdgeStatus, MeetingCommand, MeetingState, MeetingView};
+use crate::first_screen::{IdentitySummary, MEETING_JOIN, MEETING_START};
+
+const INK: u32 = 0x202127;
+const MUTED: u32 = 0x70737c;
+const SURFACE: u32 = 0xf5f6f8;
+const GOLD: u32 = 0xffda46;
+
+/// The identity pump's observed, authenticated workspace and epoch. The
+/// meeting actor already rejects its own stale generation; this is only the
+/// lifetime of local presentation requests and input, not a new permission.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MeetingUiScope {
+    pub identity_epoch: u64,
+    pub actor_generation: u64,
+    pub workspace: String,
+    pub member_id: String,
+}
+
+impl MeetingUiScope {
+    pub(crate) fn matches(&self, view: &MeetingView) -> bool {
+        view.local_member.as_deref() == Some(self.member_id.as_str())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrejoinRequest {
+    pub scope: MeetingUiScope,
+    pub local_member: Option<String>,
+    pub command: MeetingCommand,
+}
+
+impl PrejoinRequest {
+    pub fn new(scope: MeetingUiScope, view: &MeetingView, command: MeetingCommand) -> Self {
+        Self {
+            scope,
+            local_member: view.local_member.clone(),
+            command,
+        }
+    }
+
+    pub(super) fn valid_for(&self, current: Option<&MeetingUiScope>, view: &MeetingView) -> bool {
+        current == Some(&self.scope)
+            && self.scope.matches(view)
+            && self.local_member == view.local_member
+    }
+
+    pub(super) fn key(&self) -> (MeetingUiScope, Option<String>, String) {
+        (
+            self.scope.clone(),
+            self.local_member.clone(),
+            match &self.command {
+                MeetingCommand::Create => "create".into(),
+                MeetingCommand::CreateFor { member_id } => format!("member:{member_id}"),
+                MeetingCommand::Join { room_code } => format!("join:{room_code}"),
+                _ => "unsupported".into(),
+            },
+        )
+    }
+
+    pub(super) fn title(&self, view: &MeetingView) -> String {
+        match &self.command {
+            MeetingCommand::Create => "发起新会议".into(),
+            MeetingCommand::CreateFor { member_id } => view
+                .contacts
+                .iter()
+                .find(|contact| &contact.member_id == member_id)
+                .map(|contact| format!("与 {} 发起会议", contact.name))
+                .unwrap_or_else(|| "与所选工作区成员发起会议".into()),
+            MeetingCommand::Join { room_code } => format!("加入会议 · {room_code}"),
+            _ => "会议请求未确认".into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct EntryContext {
+    pub scope: Signal<Option<MeetingUiScope>>,
+    pub prejoin: Signal<Option<PrejoinRequest>>,
+    pub invites_ready: Signal<bool>,
+    pub marker: bool,
+}
+
+pub(super) fn normalized_code(draft: &str) -> Option<String> {
+    let code = draft.trim().to_ascii_uppercase();
+    (valid_code(&code) || valid_v2_code(&code)).then_some(code)
+}
+
+pub(crate) fn ready_shell(summary: &IdentitySummary, guest: bool) -> bool {
+    summary.signed_in && !summary.loading && summary.workspace_slug.is_some() && !guest
+}
+
+pub(crate) fn page_width() -> Points {
+    let w = window().width.0;
+    let rail = if crate::shell::narrow() {
+        0.
+    } else if w <= 1140. {
+        72.
+    } else {
+        84.
+    };
+    px((w - rail - w * 0.1).clamp(0., 720.))
+}
+
+pub(crate) fn page_padding() -> Points {
+    px(window().width.0 * 0.05)
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Chat,
+    Video,
+    Users,
+    Folder,
+    Settings,
+}
+
+fn glyph(icon: Icon, size: f32, color: &str) -> impl IntoElement + use<> {
+    let source = match icon {
+        Icon::Chat => include_str!("../../../assets/icons/message-circle-more.svg"),
+        Icon::Video => include_str!("../../../assets/icons/video.svg"),
+        Icon::Users => include_str!("../../../assets/icons/users.svg"),
+        Icon::Folder => include_str!("../../../assets/icons/folder-closed.svg"),
+        Icon::Settings => include_str!("../../../assets/icons/settings.svg"),
+    };
+    image(ImageSrc::svg_markup(&source.replace("#484c55", color)))
+        .w(px(size))
+        .h(px(size))
+}
+
+pub(crate) fn rail(
+    go: impl Fn(&'static str) + Copy + 'static,
+    account: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let narrow = crate::shell::narrow;
+    let mut bar = view()
+        .items_center()
+        .gap(px(13.))
+        .pt(px(18.))
+        .pb(px(24.))
+        .w(|| px(if window().width.0 <= 1140. { 72. } else { 84. }))
+        .style_when(narrow, |s| {
+            s.flex_row().w_full().justify_around().p(px(6.)).gap(px(0.))
+        })
+        .bg(rgb(SURFACE))
+        .child(when(
+            || !crate::shell::narrow(),
+            move || {
+                button()
+                    .accessibility_label("返回消息")
+                    .on_press(move || go("消息"))
+                    .mb(px(19.))
+                    .child(
+                        image(ImageSrc::svg_markup(include_str!("../../../assets/brand.svg")))
+                            .w(px(46.))
+                            .h(px(46.)),
+                    )
+            },
+        ));
+    for (name, icon) in [
+        ("消息", Icon::Chat),
+        ("会议", Icon::Video),
+        ("通讯录", Icon::Users),
+        ("文件", Icon::Folder),
+    ] {
+        let active = name == "会议";
+        bar = bar.child(
+            button()
+                .accessibility_label(name)
+                .on_press(move || go(name))
+                .w(px(58.))
+                .h(px(61.))
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .rounded(px(16.))
+                .bg(rgb(if active { GOLD } else { SURFACE }))
+                .hover(|s| s.opacity(0.9))
+                .child(
+                    view()
+                        .w(px(24.))
+                        .h(px(24.))
+                        .style_when(narrow, |s| s.translate_y(px(-3.)))
+                        .child(glyph(icon, 24., if active { "#202127" } else { "#60636e" })),
+                )
+                .child(
+                    text(name)
+                        .text_size(px(12.))
+                        .text_color(rgb(if active { INK } else { 0x60636e }))
+                        .style_when(active, |s| s.font_weight(FontWeight::SEMIBOLD)),
+                ),
+        );
+    }
+    bar.child(when(|| !crate::shell::narrow(), || view().flex_1()))
+        .child(
+            button()
+                .accessibility_label("设置")
+                .on_press(move || go("设置"))
+                .w(px(44.))
+                .h(px(44.))
+                .mb(px(4.))
+                .rounded(px(12.))
+                .items_center()
+                .justify_center()
+                .child(glyph(Icon::Settings, 24., "#484c55")),
+        )
+        // The host has a verified account, but the shell summary has no
+        // profile photo or online proof. Retain the real account route.
+        .child(when(
+            || !crate::shell::narrow(),
+            move || {
+                button()
+                    .accessibility_label("账号")
+                    .on_press(account)
+                    .w(px(42.))
+                    .h(px(42.))
+                    .rounded(px(21.))
+                    .bg(rgb(0xfff6d3))
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        text("我")
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(18.)),
+                    )
+            },
+        ))
+        .child(
+            view()
+                .absolute()
+                .top(px(0.))
+                .bottom(px(0.))
+                .right(px(0.))
+                .w(px(1.))
+                .bg(rgb(0xeaeaec)),
+        )
+}
+
+pub(super) fn heading() -> impl IntoElement {
+    view()
+        .h(px(36.))
+        .justify_center()
+        .mb(px(12.))
+        .translate_y(px(-2.))
+        .child(
+            text("会议")
+                .text_size(px(24.))
+                .line_height(px(36.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(INK)),
+        )
+}
+
+fn quick_card(
+    label: &'static str,
+    accessibility: &'static str,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    action: impl Fn() + 'static,
+) -> impl IntoElement {
+    view()
+        .w_full()
+        .h(px(192.))
+        .items_center()
+        .justify_center()
+        .gap(px(16.))
+        .mb(px(24.))
+        .rounded(px(18.))
+        .bg(rgb(0xfff8dc))
+        .child(glyph(Icon::Video, 38., "#202127"))
+        .child(
+            text("快速会议")
+                .text_size(px(19.))
+                .line_height(px(29.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(INK)),
+        )
+        .child(
+            button()
+                .accessibility_label(accessibility)
+                .on_press(move || {
+                    if enabled() {
+                        action();
+                    }
+                })
+                .disabled(move || !enabled())
+                .disabled_style(|s| s.bg(rgb(0xffeca1)))
+                .min_w(px(88.))
+                .px(px(12.))
+                .h(px(44.))
+                .rounded(px(10.))
+                .bg(rgb(GOLD))
+                .items_center()
+                .justify_center()
+                .child(
+                    text(label)
+                        .text_size(px(14.))
+                        .text_color(move || rgb(if enabled() { INK } else { MUTED })),
+                ),
+        )
+}
+
+pub(super) fn entry(
+    state: MeetingState,
+    code: Signal<String>,
+    allowed: impl Fn() -> bool + Copy + 'static,
+    create: impl Fn() + 'static,
+    join: impl Fn(String) + 'static,
+) -> impl IntoElement {
+    let can_enter = move || allowed() && state.get().can_enter();
+    let can_join = move || can_enter() && normalized_code(&code.get()).is_some();
+    view()
+        .child(quick_card("发起会议", MEETING_START, can_enter, create))
+        .child(
+            view().h(px(25.)).justify_center().mb(px(12.)).child(
+                text(MEETING_JOIN)
+                    .text_size(px(17.))
+                    .line_height(px(25.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(INK)),
+            ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(44.))
+                        .px(px(16.))
+                        .rounded(px(10.))
+                        .bg(rgb(0xf4f5f7))
+                        .focus_within(|s| {
+                            s.shadow([BoxShadow {
+                                offset_x: px(0.),
+                                offset_y: px(0.),
+                                blur: px(0.),
+                                spread: px(1.),
+                                color: rgba(0xe3bd3bff).into(),
+                                inset: false,
+                            }])
+                        })
+                        .child(
+                            input()
+                                .test_id("formal-meeting-code")
+                                .value(move || code.get())
+                                .on_change(move |value: &str| code.set(value.to_owned()))
+                                .placeholder("输入会议号")
+                                .flex_1()
+                                .text_size(px(14.))
+                                .text_color(rgb(INK)),
+                        ),
+                )
+                .child(
+                    button()
+                        .accessibility_label("加入")
+                        .on_press(move || {
+                            if can_enter()
+                                && let Some(code) = normalized_code(&code.get_untracked())
+                            {
+                                join(code);
+                            }
+                        })
+                        .disabled(move || !can_join())
+                        .disabled_style(|s| s.bg(rgb(0xffeca1)))
+                        .w(px(60.))
+                        .h(px(44.))
+                        .rounded(px(10.))
+                        .bg(move || rgb(if can_join() { GOLD } else { 0xffeca1 }))
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            text("加入")
+                                .text_size(px(14.))
+                                .text_color(move || rgb(if can_join() { INK } else { MUTED })),
+                        ),
+                ),
+        )
+}
+
+/// Feature-off builds still use the existing authorized Web route. There is
+/// no pretend native code field or native create/join button.
+pub(crate) fn web_only_entry(
+    enabled: impl Fn() -> bool + Copy + 'static,
+    open: impl Fn() + 'static,
+    notice: impl Fn() -> String + 'static,
+) -> impl IntoElement {
+    view()
+        .gap(px(12.))
+        .child(heading())
+        .child(quick_card(
+            "打开网页版会议",
+            "在浏览器打开工作区会议",
+            enabled,
+            open,
+        ))
+        .child(
+            text("当前版本的原生会议暂未开放")
+                .text_size(px(17.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(INK)),
+        )
+        .child(text(notice).text_size(px(13.)).text_color(rgb(MUTED)))
+}
+
+pub(super) fn action_button(
+    label: &'static str,
+    accessibility: &'static str,
+    gold: bool,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .accessibility_label(accessibility)
+        .on_press(press)
+        .disabled(disabled)
+        .h(px(44.))
+        .min_w(px(88.))
+        .px(px(12.))
+        .rounded(px(10.))
+        .bg(rgb(if gold { GOLD } else { SURFACE }))
+        .disabled_style(|s| s.bg(rgb(0xffeca1)))
+        .items_center()
+        .justify_center()
+        .child(text(label).text_size(px(14.)).text_color(rgb(INK)))
+}
+
+/// Actual prejoin card. All callbacks point at the existing scoped host.
+pub(super) fn prejoin_frame(
+    title: String,
+    marker: bool,
+    content: impl IntoElement + 'static,
+    footer: impl IntoElement + 'static,
+    close: impl Fn() + 'static,
+) -> impl IntoElement {
+    let close: Rc<dyn Fn()> = Rc::new(close);
+    let cancel = close.clone();
+    let backdrop = close.clone();
+    let escape = close.clone();
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        },
+        move |_| escape(),
+    );
+    dialog().on_cancel(move || cancel()).child(
+        view()
+            .flex_1()
+            .child(when(move || marker, || view().h(px(22.))))
+            .child(
+                view()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(0x12162445).to_hsla())
+                    .child(
+                        button()
+                            .absolute()
+                            .inset_0()
+                            .accessibility_label("关闭会前检查背景")
+                            .on_press(move || backdrop()),
+                    )
+                    .child(
+                        view()
+                            .w(|| px((window().width.0 * 0.94).min(440.)))
+                            .p(px(22.))
+                            .gap(px(14.))
+                            .rounded(px(18.))
+                            .bg(rgb(0xffffff))
+                            .text_color(rgb(INK))
+                            .shadow([BoxShadow {
+                                offset_x: px(0.),
+                                offset_y: px(8.),
+                                blur: px(48.),
+                                spread: px(0.),
+                                color: rgba(0x19192126).into(),
+                                inset: false,
+                            }])
+                            .child(
+                                view()
+                                    .h(px(44.))
+                                    .mt(px(-5.))
+                                    .mb(px(-5.))
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        text("会前检查")
+                                            .text_size(px(17.))
+                                            .line_height(px(25.))
+                                            .font_weight(FontWeight::BOLD),
+                                    )
+                                    .child(
+                                        button()
+                                            .accessibility_label("关闭会前检查")
+                                            .on_press(move || close())
+                                            .w(px(44.))
+                                            .h(px(44.))
+                                            .mr(px(-5.))
+                                            .rounded(px(9.))
+                                            .items_center()
+                                            .justify_center()
+                                            .hover(|s| s.bg(rgb(SURFACE)))
+                                            .child(
+                                                image(ImageSrc::svg_markup(
+                                                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#484c55" stroke-width="1.75" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>"##,
+                                                ))
+                                                .w(px(21.))
+                                                .h(px(21.)),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                text(title)
+                                    .text_size(px(20.))
+                                    .line_height(px(28.))
+                                    .font_weight(FontWeight::BOLD),
+                            )
+                            .child(
+                                scroll()
+                                    .keyboard_taps(KeyboardTaps::Handled)
+                                    .max_h(|| {
+                                        px((window().height.0 - keyboard_height().0 - 210.)
+                                            .max(100.))
+                                    })
+                                    .child(content),
+                            )
+                            .child(footer),
+                    ),
+            ),
+    )
+}
+
+/// No device image or "camera on" preference is invented. A genuine active
+/// local device check remains below this card, in the old host's controls.
+pub(super) fn prejoin_stage() -> impl IntoElement {
+    view()
+        .w_full()
+        .h(px(150.))
+        .gap(px(16.))
+        .items_center()
+        .justify_center()
+        .rounded(px(18.))
+        .bg(rgb(0x222222))
+        .child(glyph(Icon::Video, 38., "#ffffff"))
+        .child(
+            text("摄像头默认关闭")
+                .text_size(px(14.))
+                .text_color(rgb(0xffffff)),
+        )
+        .child(
+            text("本机设备检测须主动选择")
+                .text_size(px(13.))
+                .text_color(rgb(0xd8d8db)),
+        )
+}
+
+pub(super) fn edge_notice(view: &MeetingView) -> Option<&'static str> {
+    if !view.active() {
+        return None;
+    }
+    let room = view.room.as_ref()?;
+    if room
+        .members
+        .iter()
+        .any(|m| !m.is_local && matches!(&m.edge, EdgeStatus::Connecting))
+    {
+        Some("有参会成员正在连接，音视频连通尚未确认。")
+    } else if room
+        .members
+        .iter()
+        .any(|m| !m.is_local && matches!(&m.edge, EdgeStatus::Failed { .. }))
+    {
+        Some("有参会成员连接失败，请查看实际连接状态。")
+    } else {
+        None
+    }
+}
+
+/// Remote capture labels are observations in the local playback projection,
+/// not proof of a remote system permission or that another person hears you.
+pub(super) fn observed_media(state: DeviceState) -> &'static str {
+    match state {
+        DeviceState::Off => "未观测到媒体",
+        DeviceState::On => "已观测到媒体",
+        DeviceState::Starting => "启动中",
+        DeviceState::Stopping => "停止中",
+        DeviceState::StopUnconfirmed => "停止未确认",
+    }
+}

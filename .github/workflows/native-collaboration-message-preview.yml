@@ -33,6 +33,9 @@ on:
       - 'native-client/src/collaboration_input_menus/**'
       - 'native-client/src/collaboration_assistant_dialog/**'
       - 'native-client/examples/collaboration_assistant_dialog_preview.rs'
+      - 'native-client/src/ui/meeting/**'
+      - 'native-client/examples/collaboration_meeting_formal_preview.rs'
+      - 'scripts/native-client/capture-meeting-formal-preview.sh'
       - 'web/src/collaboration/**'
 
 permissions:
@@ -2065,5 +2068,82 @@ jobs:
             ${{ runner.temp }}/native-input-menus-preview/selection/*.png
             ${{ runner.temp }}/native-input-menus-preview/guard/*.png
             ${{ runner.temp }}/native-input-menus-preview/manifest.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+
+  linux-meeting-formal-preview:
+    name: Linux NSH formal meeting entry and checks (isolated)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify native host and checked-out revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-meeting-formal-preview-target" >> "$GITHUB_ENV"
+      - name: Install bounded Linux native and virtual display dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends             clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev             xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+      - name: Fetch locked Rust dependencies (bounded)
+        shell: bash
+        run: |
+          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 --             cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Test actual meeting presentation and build feature-on/off fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib ui::meeting::
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --example collaboration_meeting_formal_preview
+          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_meeting_formal_preview"
+          cp "$binary" "$RUNNER_TEMP/native-meeting-feature-on"
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop --example collaboration_meeting_formal_preview
+          cp "$binary" "$RUNNER_TEMP/native-meeting-feature-off"
+      - name: Capture actual feature-on presentation and feature-off browser fallback
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/native-meeting-formal-preview"
+          mkdir -p "$output"
+          export SCREENSHOT_REVISION="$EXPECTED_HEAD"
+          export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
+          for size in 'desktop 1440 900' 'compact 1024 768' 'mobile 360 800'; do
+            read -r label width height <<< "$size"
+            for mode in on off; do
+              timeout --kill-after=5s 120s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' bash scripts/native-client/capture-meeting-formal-preview.sh "$RUNNER_TEMP/native-meeting-feature-$mode" "$output" "$label-${width}x$height-$mode" "$width" "$height" "$mode"
+            done
+          done
+          test "$(wc -l < "$output/manifest.jsonl")" -eq 39
+      - name: Upload original native meeting fixture evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-collaboration-meeting-formal-preview
+          path: |
+            ${{ runner.temp }}/native-meeting-formal-preview/*.png
+            ${{ runner.temp }}/native-meeting-formal-preview/*.log
+            ${{ runner.temp }}/native-meeting-formal-preview/manifest.jsonl
           if-no-files-found: warn
           retention-days: 7

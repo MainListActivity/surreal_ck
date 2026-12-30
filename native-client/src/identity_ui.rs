@@ -810,9 +810,7 @@ pub(crate) fn enterprise_identity(
     >,
     files_visible: impl Fn() -> bool + Copy + 'static,
     #[cfg(feature = "experimental-enterprise-meeting")] meeting: &crate::meeting_actor::Bridge,
-    #[cfg(feature = "experimental-enterprise-meeting")] prejoin: Signal<
-        Option<crate::ui::meeting::MeetingCommand>,
-    >,
+    #[cfg(feature = "experimental-enterprise-meeting")] meeting_entry: crate::ui::meeting::EntryContext,
     #[cfg(all(
         any(target_os = "linux", target_os = "android"),
         feature = "experimental-native-roster-sfu"
@@ -827,6 +825,40 @@ pub(crate) fn enterprise_identity(
     } = message_navigation;
     let available = identity_available();
     let state = signal(IdentityViewState::new(available));
+    #[cfg(feature = "experimental-enterprise-meeting")]
+    let meeting_receipt = signal(None::<(u64, u64)>);
+    #[cfg(feature = "experimental-enterprise-meeting")]
+    let meeting_view = meeting.state();
+    #[cfg(feature = "experimental-enterprise-meeting")]
+    effect(move || {
+        let current = state.get();
+        let receipt = meeting_receipt.get();
+        let actor = meeting_view.get();
+        // The real event pump already rejects wrong identity epochs and the
+        // Bridge rejects stale meeting actor generations. A workspace summary
+        // alone is not enough to reopen an old prejoin.
+        let next = receipt
+            .filter(|(epoch, _)| {
+                *epoch == current.epoch
+                    && current.signed_in
+                    && current.phase == Phase::Ready
+                    && actor.capability == crate::ui::meeting::Capability::Available
+            })
+            .and_then(|(identity_epoch, actor_generation)| {
+                Some(crate::ui::meeting::MeetingUiScope {
+                    identity_epoch,
+                    actor_generation,
+                    workspace: current.directory.selected_slug?,
+                    member_id: actor.local_member.filter(|id| !id.is_empty())?,
+                })
+            });
+        if meeting_entry.scope.get_untracked() != next {
+            meeting_entry.scope.set(next);
+            // The existing actor is responsible for device cleanup. Only the
+            // old presentation request is discarded here.
+            meeting_entry.prejoin.set(None);
+        }
+    });
     #[cfg(not(all(target_os = "android", feature = "android-native-oauth")))]
     let browser_url = signal(None::<String>);
     effect(move || {
@@ -863,7 +895,29 @@ pub(crate) fn enterprise_identity(
             #[cfg(feature = "experimental-enterprise-meeting")]
             if let Event::Meeting(generation, update) = event {
                 if state.get_untracked().epoch == id {
+                    use crate::ui::meeting::{Capability, MeetingUpdate};
+                    let available = matches!(&update, MeetingUpdate::Capability(Capability::Available));
+                    let unavailable = matches!(&update, MeetingUpdate::Capability(Capability::Unavailable { .. }));
+                    let invitations = matches!(&update, MeetingUpdate::Invitations(_));
+                    let new_scope = available
+                        && meeting_receipt.get_untracked() != Some((id, generation));
                     meeting_bridge.apply(generation, update);
+                    if new_scope && meeting_view.get().capability == Capability::Available {
+                        // Scope-local display caches must not reappear for
+                        // a new workspace before its actual actor replies.
+                        meeting_view.0.update(|v| {
+                            v.invitations.clear();
+                            v.contacts.clear();
+                            v.recently_ended.clear();
+                        });
+                        meeting_entry.invites_ready.set(false);
+                        meeting_receipt.set(Some((id, generation)));
+                    } else if unavailable {
+                        meeting_entry.invites_ready.set(false);
+                        meeting_receipt.set(None);
+                    } else if invitations && meeting_receipt.get_untracked() == Some((id, generation)) {
+                        meeting_entry.invites_ready.set(true);
+                    }
                 }
                 continue;
             }
@@ -1275,7 +1329,10 @@ pub(crate) fn enterprise_identity(
         };
         let local = local.strip_prefix("user:").unwrap_or(local);
         let target = member.id.strip_prefix("user:").unwrap_or(&member.id);
-        meeting.can_enter() && !member.pending && local != target
+        meeting_entry.scope.get().is_some_and(|scope| scope.matches(&meeting))
+            && meeting.can_enter()
+            && !member.pending
+            && local != target
     };
     #[cfg(not(feature = "experimental-enterprise-meeting"))]
     let member_meeting_allowed = |_: &DirectoryMember| false;
@@ -1323,11 +1380,22 @@ pub(crate) fn enterprise_identity(
             }
             #[cfg(feature = "experimental-enterprise-meeting")]
             Action::Meeting(id) if id == member.id && member_meeting_allowed(&member) => {
+                let Some(scope) = meeting_entry.scope.get_untracked().filter(|scope| {
+                    scope.identity_epoch == current.epoch
+                        && current.directory.selected_slug.as_ref() == Some(&scope.workspace)
+                        && scope.matches(&meeting_state.get())
+                }) else {
+                    return;
+                };
                 member_dialog.set(None);
                 page.set(crate::first_screen::Page::Meeting);
-                prejoin.set(Some(crate::ui::meeting::MeetingCommand::CreateFor {
-                    member_id: member.id,
-                }));
+                meeting_entry.prejoin.set(Some(crate::ui::meeting::PrejoinRequest::new(
+                    scope,
+                    &meeting_state.get(),
+                    crate::ui::meeting::MeetingCommand::CreateFor {
+                        member_id: member.id,
+                    },
+                )));
             }
             _ => {}
         }
