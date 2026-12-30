@@ -11,10 +11,11 @@ use std::{
 };
 use tempfile::NamedTempFile;
 mod activity;
-#[cfg(feature = "experimental-enterprise-files")]
-pub(crate) mod files;
 mod vault;
 use vault::Vault;
+
+#[cfg(feature = "experimental-enterprise-files")]
+pub(crate) mod files;
 
 #[derive(Clone)]
 #[allow(dead_code)]

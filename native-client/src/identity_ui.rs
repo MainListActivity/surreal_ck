@@ -1911,12 +1911,6 @@ mod enterprise_chat {
         slot: &mut Slot,
         out: &async_channel::Sender<(u64, Event)>,
     ) {
-        #[cfg(feature = "experimental-enterprise-files")]
-        if let Action::Files(query, reply) = action {
-            abort(&mut slot.file_query);
-            slot.file_query = files::start(directory, query, reply);
-            return;
-        }
         if let Action::ClearLocal(target) = action {
             let Some(directory) = directory.filter(|d| d.session.ensure_current().is_ok()) else {
                 let _ = out
@@ -1948,6 +1942,12 @@ mod enterprise_chat {
                 }
             };
             let _ = out.send((epoch, Event::Chat(generation, update))).await;
+            return;
+        }
+        #[cfg(feature = "experimental-enterprise-files")]
+        if let Action::Files(query, reply) = action {
+            abort(&mut slot.file_query);
+            slot.file_query = files::start(directory, query, reply);
             return;
         }
         if matches!(action, Action::Stop) {
