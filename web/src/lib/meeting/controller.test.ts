@@ -92,7 +92,7 @@ type Harness = {
   clock: { now: number };
 };
 
-function harness(ice: MeetingIce = { direct: [], relay: [{ urls: ["turn:t"], username: "u", credential: "c" }], expiresAtMs: 10 ** 13 }): Harness {
+function harness(ice: MeetingIce = { direct: [], relay: [{ urls: ["turn:t"], username: "u", credential: "c" }], expiresAtMs: 10 ** 13 }, recoverV1Seat = false): Harness {
   let members = [ME];
   let status: "open" | "ended" = "open";
   const clock = { now: 1_000_000 };
@@ -147,6 +147,7 @@ function harness(ice: MeetingIce = { direct: [], relay: [{ urls: ["turn:t"], use
     localTrack: () => null,
     randomId: () => (seq++ === 0 ? ME : String(seq).padStart(64, "a")),
     now: () => clock.now,
+    recoverV1Seat,
     onTerminated: (phase) => terminated.push(phase),
     autoTick: false,
   });
@@ -576,4 +577,41 @@ test("日常会议跨过两次 45 秒租期仍在会，每轮只续租一次", a
   h.clock.now += 46_000;
   await h.controller.tick();
   expect(h.controller.view.phase).toBe("ended");
+});
+
+test("V1 短睡后按原会议号重新授权，离开后不会复活", async () => {
+  const h = harness(undefined, true);
+  await h.controller.create();
+  h.rpc.renew = async () => { throw new MeetingRpcError("not_found"); };
+  let calls = 0;
+  h.rpc.join = async (code, join) => {
+    calls++;
+    expect(code).toBe("CODE");
+    expect(join).not.toBe(ME);
+    h.setMembers([join, HIGH]);
+    return { ...await h.rpc.snapshot("room", join), local_join: join };
+  };
+  h.clock.now += 52_000;
+  await h.controller.tick();
+  expect(h.controller.view.phase).toBe("live");
+  expect(h.controller.view.peers).toHaveLength(1);
+  await h.controller.leave();
+  h.clock.now += 60_000;
+  h.controller.wake();
+  await h.controller.tick();
+  expect(calls).toBe(1);
+  expect(h.controller.view.phase).toBe("left");
+});
+
+test("V1 明确拒绝、正常移除或长时间挂起不自动重入", async () => {
+  for (const [gap, code] of [[50_000, "denied"], [1_000, "not_found"], [180_000, "expired"]] as const) {
+    const h = harness(undefined, true);
+    await h.controller.create();
+    h.rpc.renew = async () => { throw new MeetingRpcError(code); };
+    let joins = 0;
+    h.rpc.join = async () => { joins++; throw new MeetingRpcError("denied"); };
+    h.clock.now += gap;
+    await h.controller.tick();
+    expect(joins).toBe(0);
+  }
 });

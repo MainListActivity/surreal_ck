@@ -206,6 +206,10 @@
     }
   }
 
+  function wakeMeeting(): void {
+    if (document.visibilityState === "visible") controller?.wake();
+  }
+
   onMount(() => {
     if (support.kind !== "supported") return;
     const params = new URLSearchParams(window.location.search);
@@ -217,6 +221,12 @@
     refreshMembers();
     stopInvitations = startIdleRefresh("invitations", refreshInvitations);
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("online", wakeMeeting);
+    document.addEventListener("visibilitychange", wakeMeeting);
+    return () => {
+      window.removeEventListener("online", wakeMeeting);
+      document.removeEventListener("visibilitychange", wakeMeeting);
+    };
   });
 
   onDestroy(() => {
@@ -363,6 +373,7 @@
     lobbyError = null;
     const v2 = pending.kind === "create" ? pending.external : isV2MeetingCode(pending.code.trim().toUpperCase());
     const next = new MeetingController({
+      recoverV1Seat: !v2,
       rpc: v2 ? createMeetingV2Rpc("member", undefined, () => controller?.view.media?.generation ?? 0) : rpc,
       fetchIce: fetchMeetingIce,
       ...(v2 ? { releaseForHandoff: () => media.releaseForHandoff(), acknowledgeHandoff: (room: string, join: string, gen: number) => dailyMediaApi("member", room, join).ack(gen) } : {}),
