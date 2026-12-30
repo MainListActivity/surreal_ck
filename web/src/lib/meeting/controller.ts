@@ -109,6 +109,7 @@ type PeerEntry = {
   recoveringRelay: boolean;
 };
 
+const RENEW_INTERRUPTED = Symbol();
 const MAX_CHAT_HISTORY = 200;
 
 export class MeetingController {
@@ -379,7 +380,7 @@ export class MeetingController {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           snapshot = await Promise.race([renewal, new Promise<never>((_, reject) => {
-            this.#interruptRenew = () => reject(new Error("renew interrupted"));
+            this.#interruptRenew = () => reject(RENEW_INTERRUPTED);
             timer = setTimeout(this.#interruptRenew, 5_000);
           })]);
         } finally {
@@ -689,6 +690,7 @@ export class MeetingController {
   }
 
   #handleError(error: unknown): void {
+    if (error === RENEW_INTERRUPTED) return;
     const code = meetingErrorCode(error);
     if (code === "not_found" || code === "expired") {
       this.#terminate(code === "expired" ? "ended" : "removed");
