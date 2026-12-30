@@ -12,11 +12,13 @@ fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl 
     let dispatch = ui.intent_dispatch();
     button()
         .accessibility_label(move || {
-            if value == Filter::Group && data.get().scope.provenance == Provenance::Live {
-                "在线群聊"
-            } else {
-                title
-            }
+            Some(SharedString::from(
+                if value == Filter::Group && data.get().scope.provenance == Provenance::Live {
+                    "在线群聊"
+                } else {
+                    title
+                },
+            ))
         })
         .on_press(move || dispatch(Intent::SelectFilter(value)))
         .rounded(px(9.))
@@ -235,7 +237,12 @@ pub fn list(ui: Presentation) -> impl IntoElement {
             move |entry, _| {
                 let send = row_dispatch.clone();
                 button()
-                    .accessibility_label(move || format!("打开会话 {}", entry.get().title))
+                    .accessibility_label(move || {
+                        Some(SharedString::from(format!(
+                            "打开会话 {}",
+                            entry.get().title
+                        )))
+                    })
                     .on_press(move || send(Intent::OpenConversation(entry.get_untracked().id)))
                     .flex_row()
                     .items_center()

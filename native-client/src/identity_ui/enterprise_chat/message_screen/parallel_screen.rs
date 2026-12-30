@@ -1189,7 +1189,7 @@ impl Controller {
                                                     .map(|m| (m.id, m.name)).collect::<Vec<_>>()
                                             }, |member| member.0.clone(), move |member, _| {
                                                 let scope = own.clone();
-                                                nsh_base::button().accessibility_label(move || format!("邀请{}", member.get().1))
+                                                nsh_base::button().accessibility_label(move || Some(SharedString::from(format!("邀请{}", member.get().1))))
                                                     .on_press(move || {
                                                         let (id, _) = member.get_untracked();
                                                         let snapshot = self.snapshot.get_untracked();
@@ -1244,7 +1244,7 @@ impl Controller {
                         self.state.get().directory.chat_members.into_iter().filter(|m| !m.pending && m.id != snapshot.local && group_peer_ready(&snapshot, &m.id)).map(|m| (m.id, m.name)).collect::<Vec<_>>()
                     }, |m| m.0.clone(), move |member, _| {
                         let controller = select_key.clone();
-                        nsh_base::button().accessibility_label(move || format!("选择群聊成员 {}", member.get().1))
+                        nsh_base::button().accessibility_label(move || Some(SharedString::from(format!("选择群聊成员 {}", member.get().1))))
                             .on_press(move || {
                                 let (id, _) = member.get_untracked();
                                 let snapshot = self.snapshot.get_untracked();
