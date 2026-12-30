@@ -197,7 +197,9 @@ def run(args,url,state,account):
             }""")
             assert re.fullmatch(r"/assets/main-[a-zA-Z0-9_-]+[.]js",entry)
             event("lobby",version=version,entry=entry,match=match,via="desktop" if role=="a" else "browser")
-            assert match and version=="f9d8233948d63223b06c9afbfcf15a7dbaeb5d44"
+            assert match and version in ['bf3261e45a062961011af5100dad73c48b5e00e4', 'c6e2571818874342a444fb5bdd724f52cce98275', 'f9d8233948d63223b06c9afbfcf15a7dbaeb5d44', 'efe0632b36168f7bf8d2646ded516c6625d8ccfe']
+            for exe in ("iptables","ip6tables"):
+                subprocess.run(["sudo",exe,"-I","OUTPUT","-m","cgroup","--path","jiji-audio","!","-o","lo","-p","udp","--dport","10000:65535","-j","DROP"],check=True)
             if linux:
                 record("local-input","synthetic")
                 record("empty-speaker")
@@ -264,6 +266,9 @@ def run(args,url,state,account):
                 player.wait()
                 pattern=np.tile(stimulus,10)
                 clip=np.concatenate([pattern[:10*rate],speech,pattern])
+                if label.startswith("solo"):
+                    quiet=np.zeros(10*rate,dtype="<i2")
+                    clip=np.concatenate([quiet,speech if label[-1]==role else np.zeros_like(speech),quiet,quiet,quiet,quiet,quiet,quiet,quiet])
                 player=subprocess.Popen(["pacat","--device=stimulus","--playback","--latency-msec=60","--raw","--channels=1","--rate=48000","--format=s16le"],stdin=subprocess.PIPE)
                 import threading
                 def play(proc):
@@ -313,7 +318,9 @@ def run(args,url,state,account):
                     event("media-states",states=page.evaluate("()=>window.mediaStates"))
             assert test("meeting-code").inner_text().split()[-1]==code
             assert members.count()==2
-            until(295)
+            measure("solo-a",295)
+            measure("solo-b",324)
+            until(353)
             if role=="a": test("room-end").click()
             test("meeting-finished").wait_for(timeout=60000)
             event("capture-complete")

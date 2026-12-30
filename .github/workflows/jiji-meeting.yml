@@ -1,4 +1,4 @@
-name: Synchronized speech measurements in isolated synthetic meeting
+name: Relay recovery and isolated speech in isolated synthetic meeting
 on:
   push:
     branches: [qa/jiji-gui-1227]
