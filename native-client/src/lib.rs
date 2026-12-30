@@ -11,6 +11,7 @@ mod bridge;
 mod call_bridge;
 mod call_ui;
 pub mod collaboration;
+pub mod collaboration_contacts;
 #[cfg(feature = "experimental-enterprise-signaling")]
 pub mod collaboration_message;
 #[cfg(feature = "experimental-enterprise-files")]
@@ -709,22 +710,11 @@ pub fn Collaboration() -> impl IntoElement {
         ))]
         roster_host,
     );
+    let contacts_page = move || page.get() == Page::Members;
     let members_page = view()
-        .gap_4()
-        .style_when(move || page.get() != Page::Members, |style| style.hidden())
-        .child(ui::page_header("通讯录", move || {
-            identity.get().workspace_line()
-        }))
-        .child(when(
-            move || identity.get().members == 0,
-            move || {
-                ui::empty_state(
-                    Icon::People,
-                    move || first_screen::members_empty(&identity.get()).0.to_owned(),
-                    move || first_screen::members_empty(&identity.get()).1,
-                )
-            },
-        ))
+        .flex_1()
+        .min_h(px(0.))
+        .style_when(move || !contacts_page(), |style| style.hidden())
         .child(directory);
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_diagnostics =
@@ -1122,7 +1112,7 @@ pub fn Collaboration() -> impl IntoElement {
                 .min_h(px(0.))
                 .pb(|| px((keyboard_height().0 - safe_area().bottom.0).max(0.)))
                 .style_when(onboarding, |style| style.hidden())
-                .child(when(move || wide() && !team_message_page(), nav))
+                .child(when(move || wide() && !team_message_page() && !contacts_page(), nav))
                 .child(when(
                     move || wide() && page.get().shows_conversation_column() && !team_messages(),
                     move || {
@@ -1148,7 +1138,7 @@ pub fn Collaboration() -> impl IntoElement {
                                 .keyboard_taps(KeyboardTaps::Handled)
                                 .flex_1()
                                 .style_when(
-                                    move || !page.get().uses_content_scroll(),
+                                    move || !page.get().uses_content_scroll() || contacts_page(),
                                     |style| style.hidden(),
                                 )
                                 .child(
@@ -1169,7 +1159,6 @@ pub fn Collaboration() -> impl IntoElement {
                                             },
                                         ))
                                         .child(meeting_page)
-                                        .child(members_page)
                                         .child(
                                             view()
                                                 .gap_4()
@@ -1193,6 +1182,7 @@ pub fn Collaboration() -> impl IntoElement {
                                         .child(diagnostics_page),
                                 ),
                         )
+                        .child(members_page)
                         .child(
                             view()
                                 .flex_1()
@@ -1216,7 +1206,7 @@ pub fn Collaboration() -> impl IntoElement {
         )
         .child(meeting_mini_bar)
         .child(account_panel)
-        .child(when(move || !wide() && !onboarding() && !team_message_page() && keyboard_height().0 == 0., nav))
+        .child(when(move || !wide() && !onboarding() && !team_message_page() && !contacts_page() && keyboard_height().0 == 0., nav))
 }
 
 fn bubble_fill(mine: bool) -> AdaptiveColor {
@@ -1276,4 +1266,14 @@ pub fn ensure_android_media_linked() {
 pub fn CollaborationMessageFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::message_formal_fixture()
+}
+
+
+// Standalone Linux contacts fixture for the exact presentation adapter. Not a
+// route of App and never compiled into a release build.
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+#[component]
+pub fn CollaborationContactsFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::contacts_formal_fixture()
 }

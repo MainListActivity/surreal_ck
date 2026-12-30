@@ -6,11 +6,12 @@ use super::{Presentation, model::Intent, parts::*};
 pub fn directory(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
     let resolve = ui.resolve_asset;
+    let live = data.get_untracked().scope.provenance == super::model::Provenance::Live;
     let query = ui.intent_dispatch();
     let select = ui.intent_dispatch();
     let retry = ui.intent_dispatch();
     let retry_old = ui.intent_dispatch();
-    scroll().flex_1().child(
+    scroll().keyboard_taps(KeyboardTaps::Handled).flex_1().child(
         view()
             .w_full()
             .items_center()
@@ -23,6 +24,7 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                         view()
                             .h(px(36.))
                             .justify_center()
+                            .style_when(live, |s| s.flex_row().items_center().justify_between())
                             .mb(px(24.))
                             .translate_y(px(-2.))
                             .child(
@@ -30,7 +32,17 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                     .text_size(px(24.))
                                     .line_height(px(36.))
                                     .font_weight(FontWeight::BOLD),
-                            ),
+                            )
+                            .child(when(
+                                move || data.get().workspace_label.is_some(),
+                                move || {
+                                    text(move || data.get().workspace_label.unwrap_or_default())
+                                        .max_w(|| px((window().width.0 * 0.48).min(330.)))
+                                        .text_size(px(12.))
+                                        .text_color(rgb(MUTED))
+                                        .truncate()
+                                },
+                            )),
                     )
                     .child(
                         view()
@@ -49,7 +61,7 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                     .on_change(move |value: &str| {
                                         query(Intent::Search(value.to_owned()))
                                     })
-                                    .placeholder("搜索团队成员")
+                                    .placeholder(if live { "按姓名或邮箱搜索" } else { "搜索团队成员" })
                                     .flex_1()
                                     .text_size(px(14.)),
                             ),
@@ -79,7 +91,13 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                             .py_1()
                                             .rounded(px(8.))
                                             .bg(rgb(TINT))
-                                            .child(text("重试").text_size(px(13.)))
+                                            .child(text(move || {
+                                                if data.get().scope.provenance == super::model::Provenance::Live {
+                                                    "选择工作区后重试"
+                                                } else {
+                                                    "重试"
+                                                }
+                                            }).text_size(px(13.)))
                                     },
                                 ))
                         },
@@ -98,6 +116,12 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                         .text_color(rgb(MUTED)),
                                 )
                                 .child(when(
+                                    move || data.get().empty_detail.is_some(),
+                                    move || text(move || data.get().empty_detail.unwrap_or_default())
+                                        .text_size(px(13.))
+                                        .text_color(rgb(MUTED)),
+                                ))
+                                .child(when(
                                     move || data.get().can_retry() && !data.get().has_old_data(),
                                     move || {
                                         let send = send.clone();
@@ -107,7 +131,13 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                             .py_1()
                                             .rounded(px(8.))
                                             .bg(rgb(TINT))
-                                            .child(text("重试").text_size(px(13.)))
+                                            .child(text(move || {
+                                                if data.get().scope.provenance == super::model::Provenance::Live {
+                                                    "选择工作区后重试"
+                                                } else {
+                                                    "重试"
+                                                }
+                                            }).text_size(px(13.)))
                                     },
                                 ))
                         },
@@ -120,6 +150,14 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                             button()
                                 .on_press(move || {
                                     send(Intent::OpenProfile(member.get_untracked().id))
+                                })
+                                .disabled(move || data.get().phase != super::model::ReadPhase::Ready)
+                                .accessibility_label(move || {
+                                    let contact = member.get();
+                                    Some(SharedString::from(contact.email.as_ref().map_or_else(
+                                        || contact.name.clone(),
+                                        |email| format!("{} · {}", contact.name, email),
+                                    )))
                                 })
                                 .flex_row()
                                 .items_center()
@@ -143,7 +181,14 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                         .flex_1()
                                         .min_w(px(0.))
                                         .child(
-                                            text(move || member.get().name)
+                                            text(move || {
+                                                let contact = member.get();
+                                                if contact.pending {
+                                                    format!("{} · 待加入", contact.name)
+                                                } else {
+                                                    contact.name
+                                                }
+                                            })
                                                 .text_size(px(15.))
                                                 .line_height(px(22.))
                                                 .truncate(),

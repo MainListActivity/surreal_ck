@@ -11,14 +11,17 @@ pub enum MemberId {
     /// Opaque authoritative member identifier, never a display name.
     Live(String),
     Example(u32),
+    /// The host has no authoritative local member ID yet. Never a target.
+    UnresolvedAccount,
 }
 
 impl MemberId {
     fn matches(&self, source: Provenance) -> bool {
-        matches!(
-            (self, source),
-            (Self::Live(_), Provenance::Live) | (Self::Example(_), Provenance::Example)
-        )
+        match (self, source) {
+            (Self::Live(id), Provenance::Live) => !id.is_empty(),
+            (Self::Example(_), Provenance::Example) => true,
+            _ => false,
+        }
     }
 }
 
@@ -46,6 +49,8 @@ pub struct Contact {
     pub name: String,
     /// Not available from every directory API. Never infer a job or role.
     pub job: Option<String>,
+    pub email: Option<String>,
+    pub pending: bool,
     /// An already-authorized, opaque presentation asset reference.
     pub picture: Option<String>,
 }
@@ -63,6 +68,8 @@ pub struct ScreenData {
     /// Missing authority means unknown; never infer an online account.
     pub account_online: Option<bool>,
     pub notice: Option<String>,
+    pub workspace_label: Option<String>,
+    pub empty_detail: Option<String>,
 }
 
 impl ScreenData {
@@ -70,7 +77,10 @@ impl ScreenData {
         let mut seen = std::collections::HashSet::new();
         &self.scope == scope
             && self.account.id == scope.account_id
-            && scope.account_id.matches(scope.provenance)
+            && (scope.account_id.matches(scope.provenance)
+                || (scope.provenance == Provenance::Live
+                    && scope.account_id == MemberId::UnresolvedAccount))
+            && (!scope.workspace_id.is_empty() || self.contacts.is_empty())
             && self
                 .contacts
                 .iter()
@@ -84,7 +94,12 @@ impl ScreenData {
         let query = self.query.trim().to_lowercase();
         self.contacts
             .iter()
-            .filter(|member| member.name.to_lowercase().contains(&query))
+            .filter(|member| {
+                member.name.to_lowercase().contains(&query)
+                    || member.email.as_ref().is_some_and(|email| {
+                        email.to_lowercase().contains(&query)
+                    })
+            })
             .cloned()
             .collect()
     }
@@ -132,6 +147,7 @@ pub enum Intent {
     Search(String),
     ReadAgain,
     OpenProfile(MemberId),
+    OpenAccount,
     Navigate(Destination),
     DismissNotice,
 }
