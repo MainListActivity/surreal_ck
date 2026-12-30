@@ -2265,6 +2265,8 @@ mod tests {
         let mut app =
             nsh_testing::Headless::start(EngineConfig::new(Root::of::<NewMemberDialogFixture>()))
                 .map_err(|error| error.to_string())?;
+        app.set_viewport(Size::new(px(1440.), px(900.)))?;
+        app.wait_for("新建会话")?;
         app.press("新建会话")?;
         app.wait_for("id:member-dialog-search")?;
         app.type_text("id:member-dialog-search", "member-8@example.invalid")?;
