@@ -197,7 +197,7 @@ def run(args,url,state,account):
             }""")
             assert re.fullmatch(r"/assets/main-[a-zA-Z0-9_-]+[.]js",entry)
             event("lobby",version=version,entry=entry,match=match,via="desktop" if role=="a" else "browser")
-            assert match and version.startswith(("1794369e","04419be8","7b5b5b67"))
+            assert match and version=="f9d8233948d63223b06c9afbfcf15a7dbaeb5d44"
             if linux:
                 record("local-input","synthetic")
                 record("empty-speaker")
@@ -286,6 +286,9 @@ def run(args,url,state,account):
                     save(out/(label+'-'+name+'.wav'),pcm)
                 event(label,begin=begin,end=end,scores={k:score(v[:7*rate],role,args.nonce) for k,v in samples.items()})
                 roster("roster-"+label)
+            def monitor_recovery():
+                with (out/"return.pcm").open("wb") as stream:
+                    return subprocess.Popen(["parec","--device=speaker.monitor","--latency-msec=50","--raw","--channels=1","--rate=48000","--format=s16le"],stdout=stream)
             until(12)
             mic(role!="a")
             until(25)
@@ -294,11 +297,20 @@ def run(args,url,state,account):
             until(83)
             if outage and role=='a':
                 try:
-                    net(True);until(123)
+                    net(True);until(121)
+                    monitor=monitor_recovery()
+                    until(123)
                 finally: net(False)
-            else: until(123)
+            else:
+                until(121)
+                monitor=monitor_recovery()
+                until(123)
             for sec in (136,175,218,263):
                 measure("t"+str(sec),sec)
+                if sec==175:
+                    monitor.terminate();monitor.wait()
+                    save(out/"return.wav",np.fromfile(out/"return.pcm",dtype="<i2"))
+                    event("media-states",states=page.evaluate("()=>window.mediaStates"))
             assert test("meeting-code").inner_text().split()[-1]==code
             assert members.count()==2
             until(295)

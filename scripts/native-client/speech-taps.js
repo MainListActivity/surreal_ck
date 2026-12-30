@@ -2,9 +2,16 @@
 // Do not export session descriptions, addresses, device names or track IDs.
 if (location.origin === "https://l.maplayer.top") {
   const pcs = [];
+  window.mediaStates = [];
   const Original = window.RTCPeerConnection;
   window.RTCPeerConnection = class extends Original {
-    constructor(...args) { super(...args); pcs.push(this); }
+    constructor(...args) {
+      super(...args);
+      const index = pcs.push(this)-1;
+      const report = () => window.mediaStates.push({time: Date.now(), index, state:this.connectionState, route:this.getConfiguration().iceTransportPolicy});
+      report();
+      this.addEventListener("connectionstatechange", report);
+    }
   };
   const fields = ["packetsLost","packetsReceived","packetsSent","bytesSent","bytesReceived","concealedSamples","silentConcealedSamples","concealmentEvents","totalSamplesReceived","jitter","jitterBufferDelay","jitterBufferEmittedCount","totalAudioEnergy","totalSamplesDuration","insertedSamplesForDeceleration","removedSamplesForAcceleration"];
   async function stats() {
