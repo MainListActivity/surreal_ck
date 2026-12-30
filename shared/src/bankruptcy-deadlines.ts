@@ -1,4 +1,4 @@
-import { displayTimeZone } from "./date-format";
+import { displayTimeZone } from "./time-zone";
 
 const DAY_MS = 86_400_000;
 export const BANKRUPTCY_DEADLINE_STATUS_LABELS = {
