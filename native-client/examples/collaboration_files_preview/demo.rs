@@ -15,9 +15,6 @@ pub fn data() -> ScreenData {
         file_name: name.into(),
         size_label: Some(size.into()),
         kind,
-        availability: Availability::Available,
-        can_preview: true,
-        can_download: true,
     };
     ScreenData {
         scope: Scope {
@@ -66,16 +63,6 @@ pub fn handle(data: &mut ScreenData, intent: ScopedIntent) {
     match intent.action {
         Intent::Search(text) => data.query = text,
         Intent::ReadAgain => data.notice = Some("仅为本地示例，未发起真实读取。".into()),
-        Intent::Preview(id) => {
-            if data.can_open(&id, false) {
-                data.notice = Some("仅为示例 · 未读取文件，文件详情弹窗尚未接入。".into());
-            }
-        }
-        Intent::Download(id) => {
-            if data.can_open(&id, true) {
-                data.notice = Some("仅为示例 · 未下载、未保存任何文件。".into());
-            }
-        }
         Intent::OpenProfile(id) => {
             if id == data.account.id {
                 data.notice = Some("仅为示例 · 未连接真实成员资料。".into());
@@ -138,10 +125,8 @@ mod tests {
         let visible = sample.visible();
         assert_eq!(visible.len(), 2);
         assert_ne!(visible[0].id, visible[1].id);
-        handle(&mut sample, wrap(Intent::Preview(visible[1].id.clone())));
-        assert!(sample.notice.as_ref().unwrap().contains("未读取文件"));
-        handle(&mut sample, wrap(Intent::Download(visible[0].id.clone())));
-        assert!(sample.notice.as_ref().unwrap().contains("未下载、未保存"));
+        // File rows do not create any action or synthetic success receipt.
+        assert!(sample.notice.is_none());
         let before = sample.clone();
         let mut old = scope.clone();
         old.generation += 1;
@@ -160,23 +145,10 @@ mod tests {
     }
 
     #[test]
-    fn read_failure_and_unknown_file_do_not_replay_or_claim_success() {
+    fn read_failure_and_unknown_metadata_do_not_claim_success() {
         let mut sample = data();
-        let target = sample.entries[0].id.clone();
-        assert!(sample.can_open(&target, true));
-        sample.entries[0].availability = Availability::Unknown;
-        assert!(!sample.can_open(&target, false));
-        assert!(!sample.can_open(&target, true));
-        let before = sample.clone();
-        let scope = sample.scope.clone();
-        handle(
-            &mut sample,
-            ScopedIntent {
-                scope,
-                action: Intent::Download(target),
-            },
-        );
-        assert_eq!(sample, before);
+        sample.entries[0].size_label = None;
+        assert!(sample.entries[0].size_label.is_none());
         sample.phase = ReadPhase::Failed;
         sample.has_snapshot = false;
         assert!(sample.visible().is_empty());
@@ -184,9 +156,25 @@ mod tests {
         sample.has_snapshot = true;
         assert!(sample.has_old_data());
         assert_eq!(sample.visible().len(), 2);
-        assert!(!sample.can_open(&sample.entries[1].id, true));
+        assert!(sample.notice.is_none());
         sample.phase = ReadPhase::Ready;
         sample.entries.clear();
         assert_eq!(sample.empty_label(), "暂无文件");
     }
+
+    #[test]
+    fn file_example_renders_read_only_rows_without_unavailable_controls() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app = nsh_testing::Headless::start(
+            EngineConfig::new(Root::of::<crate::preview::Preview>()),
+        )
+        .map_err(|error| error.to_string())?;
+        app.wait_for("text:吉吉协作主视觉.webp")?;
+        app.wait_for("text:吉吉协作 · 视觉设计方案.pdf")?;
+        assert!(!app.shows("下载文件"));
+        assert!(!app.shows("预览文件"));
+        assert!(!app.shows("打开文件"));
+        Ok(())
+    }
+
 }

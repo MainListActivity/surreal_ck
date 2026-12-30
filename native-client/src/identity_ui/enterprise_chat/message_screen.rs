@@ -202,7 +202,7 @@ fn compact_history_cap() -> Points {
 }
 
 // Preserve the existing isolated message fixtures and their original
-// assertions. They do not open settings unless a guard is explicitly tested.
+// assertions. They do not open settings or the real file index unless tested.
 #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
 fn formal_panel(
     state: Signal<IdentityViewState>,
@@ -213,16 +213,15 @@ fn formal_panel(
     stop_tools: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     formal_panel_with_submit_guard(
-        state,
-        commands,
-        account_open,
-        visible,
-        || true,
-        navigate,
-        stop_tools,
+        state, commands, account_open, visible, || true, navigate, stop_tools,
     )
 }
 
+#[cfg(any(
+    not(feature = "experimental-enterprise-files"),
+    test,
+    all(debug_assertions, target_os = "linux", feature = "desktop")
+))]
 pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
     state: Signal<IdentityViewState>,
     commands: async_channel::Sender<Command>,
@@ -232,6 +231,36 @@ pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
     navigate: impl Fn(Page) + Copy + 'static,
     stop_tools: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    formal_panel_impl(
+        state, commands, account_open, visible, navigate, stop_tools, (allow_submit, false),
+    )
+}
+
+#[cfg(feature = "experimental-enterprise-files")]
+pub(in crate::identity_ui) fn formal_panel_with_index(
+    state: Signal<IdentityViewState>,
+    commands: async_channel::Sender<Command>,
+    account_open: Signal<bool>,
+    visible: impl Fn() -> bool + Copy + 'static,
+    allow_submit: impl Fn() -> bool + Copy + 'static,
+    navigate: impl Fn(Page) + Copy + 'static,
+    stop_tools: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    formal_panel_impl(
+        state, commands, account_open, visible, navigate, stop_tools, (allow_submit, true),
+    )
+}
+
+fn formal_panel_impl(
+    state: Signal<IdentityViewState>,
+    commands: async_channel::Sender<Command>,
+    account_open: Signal<bool>,
+    visible: impl Fn() -> bool + Copy + 'static,
+    navigate: impl Fn(Page) + Copy + 'static,
+    stop_tools: impl Fn() + Copy + 'static,
+    options: (impl Fn() -> bool + Copy + 'static, bool),
+) -> impl IntoElement {
+    let (allow_submit, file_index_enabled) = options;
     let setup_open = signal(false);
     // Keep the original invitation flow reachable: initial enabling does not
     // close setup, a new verified invitation is visible, and successful binding
@@ -306,6 +335,8 @@ pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
                     }
                 });
                 let panel_commands = commands.clone();
+                #[cfg(feature = "experimental-enterprise-files")]
+                let file_commands = commands.clone();
                 let commands = commands.clone();
                 let send_panels = panels.clone();
                 let message_key = key.clone();
@@ -477,11 +508,43 @@ pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
                             && (window().width.0 > 820. || current.mobile_thread)
                     },
                     move || {
-                        panels_ui::screen(panels_ui::Presentation::new(
+                        let ui = panels_ui::Presentation::new(
                             pane_data,
                             dispatch_panel.clone(),
                             no_asset,
-                        ))
+                        );
+                        #[cfg(feature = "experimental-enterprise-files")]
+                        let ui = if file_index_enabled {
+                            let file_commands = file_commands.clone();
+                            ui.with_confirmed_index(move || {
+                                // The panel's verified direct mount, not the
+                                // displayed name or a guessed conversation ID.
+                                let source = state.get_untracked();
+                                let target = source
+                                    .chat
+                                    .conversation_id()
+                                    .filter(|id| id.as_str() == pane_data.get_untracked().conversation_id)
+                                    .cloned();
+                                confirmed_file_index::side_surface(
+                                    state,
+                                    file_commands.clone(),
+                                    move || {
+                                        let panel = pane_data.get();
+                                        let messages = data.get();
+                                        visible()
+                                            && panel.kind == Some(pane::PanelKind::Files)
+                                            && messages.scope == panel.scope
+                                            && messages.selected_id.as_ref() == Some(&panel.conversation_id)
+                                            && (window().width.0 > 820. || messages.mobile_thread)
+                                    },
+                                    target,
+                                )
+                                .into_element()
+                            })
+                        } else {
+                            ui
+                        };
+                        panels_ui::screen(ui)
                     },
                 )
             },
@@ -509,9 +572,12 @@ pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
                                 || px((window().height.0 - keyboard_height().0 - 100.).max(140.)),
                             )
                             .child(panel(state, setup_commands.clone(), stop_tools))
-                            .child(ui::note(|| {
-                                "多会话、群聊、置顶、免打扰、历史搜索和文件汇总暂未开通。"
-                                    .to_owned()
+                            .child(ui::note(move || {
+                                if file_index_enabled {
+                                    "多会话、群聊、置顶、免打扰和跨会话历史搜索暂未开通。"
+                                } else {
+                                    "多会话、群聊、置顶、免打扰、历史搜索和文件汇总暂未开通。"
+                                }.to_owned()
                             }))
                             .child(ui::secondary(
                                 "关闭连接设置",
@@ -774,6 +840,125 @@ fn panels_fixture_inner(diagnostics: bool) -> impl IntoElement {
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 pub(in crate::identity_ui) fn panels_formal_fixture() -> impl IntoElement {
     panels_fixture_inner(false)
+}
+
+#[cfg(all(
+    feature = "experimental-enterprise-files",
+    any(test, all(debug_assertions, target_os = "linux", feature = "desktop"))
+))]
+fn file_index_fixture_source() -> IdentityViewState {
+    let mut source = fixture();
+    source.directory.members = [
+        ("example-local", "示例本人"),
+        ("example-peer", "示例同事"),
+        ("example-other", "示例另一成员"),
+    ]
+    .into_iter()
+    .map(|(id, name)| DirectoryMember {
+        id: id.into(),
+        name: name.into(),
+        email: format!("{id}@example.invalid"),
+        admin: false,
+        pending: false,
+    })
+    .collect();
+    source
+}
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop", feature = "experimental-enterprise-files"))]
+pub(in crate::identity_ui) fn file_index_preview_fixture() -> impl IntoElement {
+    // Development-only actor responses of the #1422 contract. These are
+    // explicitly synthetic receipt projections, not real transfers or a
+    // production login. The formal UI controller and scope guards are used.
+    let args: Vec<String> = std::env::args().collect();
+    let side = args.iter().any(|arg| arg == "--side");
+    let empty = args.iter().any(|arg| arg == "--empty");
+    let failed = args.iter().any(|arg| arg == "--failed");
+    let source = file_index_fixture_source();
+    let direct = source.chat.direct.as_ref().unwrap().clone();
+    let other = Direct::new(
+        "example-workspace",
+        "example-local",
+        "example-other",
+        "example-other-invite",
+    )
+    .unwrap();
+    let state = signal(source);
+    let (commands, input) = async_channel::unbounded();
+    spawn(async move {
+        while let Ok(command) = input.recv().await {
+            let Command::Chat(7, 4, Action::Files(query, reply)) = command else {
+                continue;
+            };
+            let valid = query.limit == 50
+                && query.before.is_none()
+                && if side {
+                    query.conversation.as_ref() == Some(&direct.conversation)
+                } else {
+                    query.conversation.is_none()
+                };
+            if !valid {
+                let _ = reply.send(Err("合成夹具的查询范围不正确".into()));
+                continue;
+            }
+            let rows = if empty || failed {
+                Vec::new()
+            } else {
+                [
+                    (&direct, 2, "项目资料.pdf", true, 4096),
+                    (if side { &direct } else { &other }, 1, "进度截图.png", false, 32779),
+                ]
+                .into_iter()
+                .filter(|(_, _, name, _, _)| name.to_lowercase().contains(&query.text.to_lowercase()))
+                .map(|(direct, seq, name, sent, size)| crate::collaboration::history::files::Row {
+                    id: format!("isolated-confirmed-{seq}"),
+                    transfer_id: format!("isolated-transfer-{seq}"),
+                    conversation: direct.conversation.clone(),
+                    peer: direct.peer.clone(),
+                    name: name.into(),
+                    size,
+                    sent,
+                    at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(seq),
+                })
+                .collect()
+            };
+            eprintln!(
+                "file-index-fixture:scope={},query={},rows={},failure={failed}",
+                if side { "conversation" } else { "workspace" },
+                query.text,
+                rows.len(),
+            );
+            let _ = reply.send(if failed {
+                Err("文件索引不可访问，请检查会话权限或解锁系统密钥库".into())
+            } else {
+                Ok(files::Page { rows, next: None })
+            });
+        }
+    });
+    let main_commands = commands.clone();
+    view()
+        .flex_1()
+        .child(
+            view()
+                .h(px(22.))
+                .bg(rgb(0xffe7a2))
+                .items_center()
+                .justify_center()
+                .child(text("示例 · 已确认文件索引夹具 · 未连接真实服务").text_size(px(12.))),
+        )
+        .child(when(
+            move || side,
+            move || formal_panel_with_index(state, commands.clone(), signal(false), || true, || true, |_| {}, || {}),
+        ).otherwise(move || {
+            file_screen::formal_panel_with_index(
+                state,
+                signal(false),
+                || true,
+                |_| {},
+                |_| crate::collaboration_files::model::TransferState::Unknown,
+                main_commands.clone(),
+            )
+        }))
 }
 
 #[cfg(test)]
@@ -1095,7 +1280,7 @@ mod tests {
         app.wait_for("text:职务未提供")?;
         app.press("会话文件")?;
         app.wait_for("text:会话文件汇总暂未开通。")?;
-        assert!(app.press("下载会话文件").is_err());
+        assert!(!app.shows("下载会话文件"));
         app.press("关闭侧栏")?;
         app.wait_for("text:example-panel-row-1048")?;
         app.press("会话详情")?;
@@ -1333,4 +1518,210 @@ mod tests {
         assert!(!app.shows("加载更多"));
         Ok(())
     }
+
+    #[cfg(feature = "experimental-enterprise-files")]
+    #[component]
+    fn ConfirmedIndexHeadlessFixture() -> impl IntoElement {
+        // Local encrypted receipt fixture; no network and no actual transfer.
+        // The controller receives pages from the real index collecting code.
+        use surreal_ck_peer_transport::transfer::TransferReceipt;
+        let source = file_index_fixture_source();
+        let direct = source.chat.direct.as_ref().unwrap().clone();
+        let other = Direct::new(
+            "example-workspace", "example-local", "example-other", "example-other-invite"
+        ).unwrap();
+        let state = signal(source);
+        let on_side = signal(false);
+        let (commands, input) = async_channel::unbounded();
+        let (events, witness) = async_channel::unbounded::<String>();
+        std::thread::spawn(move || {
+            let directory = tempfile::tempdir().expect("isolated confirmed file archive");
+            let archive = Archive::isolated_ui_test_archive(
+                directory.path(), "synthetic-file-ui-owner", direct.clone(),
+            );
+            let second = archive.isolated_ui_file_peer("synthetic-file-ui-owner", other.clone());
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all().build().expect("isolated index runtime");
+            runtime.block_on(async move {
+                archive.restore().await.unwrap();
+                second.restore().await.unwrap();
+                for seq in 1..=52 {
+                    let store = if seq % 2 == 0 { &archive } else { &second };
+                    store.index(vec![TransferReceipt {
+                        id: format!("{seq:032x}"),
+                        name: format!("pager-{seq:03}.PDF"),
+                        size: 32000 + seq,
+                        sent: seq % 2 == 0,
+                        at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(seq),
+                    }]).await.unwrap();
+                }
+                for (seq, name, store) in [
+                    (60, "currentonly.pdf", &archive),
+                    (61, "otheronly.pdf", &second),
+                    (62, "slow-proof.pdf", &archive),
+                    (63, "new-proof.png", &archive),
+                ] {
+                    store.index(vec![TransferReceipt {
+                        id: format!("{seq:032x}"),
+                        name: name.into(),
+                        size: 31,
+                        sent: true,
+                        at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(seq),
+                    }]).await.unwrap();
+                }
+                let mut failed_more = false;
+                while let Ok(Ok(Command::Chat(epoch,generation,Action::Files(query, reply)))) =
+                    tokio::time::timeout(std::time::Duration::from_secs(40), input.recv()).await
+                {
+                    let key = query.text.clone();
+                    let range = if query.conversation.is_some() {"会话"} else {"工作区"};
+                    let append = query.before.is_some();
+                    if epoch != 7 || generation != 4 || query.limit != 50
+                        || query.conversation.as_ref().is_some_and(|id| id != &direct.conversation)
+                    {
+                        let _ = reply.send(Err("成员不可用".into()));
+                        continue;
+                    }
+                    if key == "denied" {
+                        let _ = reply.send(Err("文件索引不可访问，请检查会话权限或解锁系统密钥库".into()));
+                        continue;
+                    }
+                    let result = archive.isolated_ui_file_page(
+                        "synthetic-file-ui-owner", "example-local", "example-workspace",
+                        vec!["example-peer".into(), "example-other".into()], query,
+                    ).map_err(|_| "无法读取文件索引，请重新查询。原文件已保留。".to_owned());
+                    let marker = match &result {
+                        Ok(page) => format!("索引回执:{range}:{key}:{append}:{}:{}",page.rows.len(),page.next.is_some()),
+                        Err(_) => "索引夹具读取失败".into(),
+                    };
+                    let _ = events.send(marker).await;
+                    if key == "slow" {
+                        let events = events.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                            let _ = reply.send(result);
+                            let _ = events.send("旧查询已回".into()).await;
+                        });
+                    } else if append && !failed_more {
+                        failed_more = true;
+                        let _ = reply.send(Err("无法读取文件索引，请重新查询。原文件已保留。".into()));
+                    } else {
+                        let _ = reply.send(result);
+                    }
+                }
+            });
+        });
+        let receipt = signal(String::new());
+        let late = signal(false);
+        spawn(async move {
+            while let Ok(message) = witness.recv().await {
+                if message == "旧查询已回" {
+                    late.set(true);
+                } else {
+                    receipt.set(message);
+                }
+            }
+        });
+        let home = commands.clone();
+        view()
+            .flex_1()
+            .child(button().accessibility_label("切换到会话夹具").on_press(move || on_side.set(true))
+                .child(text("切换到会话夹具")))
+            .child(text(move || receipt.get()))
+            .child(text(move || if late.get() { "旧查询已回" } else { "" }))
+            .child(
+                when(
+                    move || on_side.get(),
+                    move || formal_panel_with_index(state, commands.clone(), signal(false), || true, || true, |_| {}, || {}),
+                ).otherwise(move || {
+                    file_screen::formal_panel_with_index(state, signal(false), || true,
+                        move |page| if page == Page::Messages { on_side.set(true) },
+                        |_| crate::collaboration_files::model::TransferState::NoChannel,
+                        home.clone())
+                }),
+            )
+    }
+
+    #[cfg(feature = "experimental-enterprise-files")]
+    fn reveal_file_control(app: &mut nsh_testing::Headless, target: &str, down: bool) -> Result<(), String> {
+        for _ in 0..24 {
+            if app.shows(target) { return Ok(()); }
+            if let Err(boundary) = app.scroll("id:confirmed-file-index-scroll", px(if down {520.} else {-520.})) {
+                return app.wait_for(target).map_err(|error| format!("{target}: {boundary}; {error}"));
+            }
+        }
+        app.wait_for(target)
+    }
+
+    #[cfg(feature = "experimental-enterprise-files")]
+    #[test]
+    fn confirmed_file_index_real_paging_failure_and_late_filter() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<ConfirmedIndexHeadlessFixture>()))
+            .map_err(|error| error.to_string())?;
+        app.set_viewport(Size::new(px(1440.), px(900.)))?;
+        app.wait_for("text:索引回执:工作区::false:50:true")?;
+        app.wait_for("text:new-proof.png")?;
+        assert!(!app.shows("下载文件"));
+        assert!(!app.shows("预览文件"));
+        app.type_text("text:搜索文件", "pager")?;
+        app.wait_for("text:索引回执:工作区:pager:false:50:true")?;
+        reveal_file_control(&mut app, "加载更多文件记录", true)?;
+        app.press("加载更多文件记录")?;
+        app.wait_for("text:索引回执:工作区:pager:true:2:false")?;
+        reveal_file_control(&mut app, "重新查询文件记录", true)?;
+        reveal_file_control(&mut app, "text:已保留上次成功记录 · 可能不是最新", false)?;
+        assert!(!app.shows("text:没有匹配的文件传输"));
+        app.wait_for("text:pager-052.PDF")?;
+        reveal_file_control(&mut app, "重新查询文件记录", true)?;
+        app.press("重新查询文件记录")?;
+        app.wait_for("text:索引回执:工作区:pager:false:50:true")?;
+        reveal_file_control(&mut app, "加载更多文件记录", true)?;
+        app.press("加载更多文件记录")?;
+        app.wait_for("text:索引回执:工作区:pager:true:2:false")?;
+        reveal_file_control(&mut app, "text:pager-001.PDF", true)?;
+        app.wait_for("text:pager-001.PDF")?;
+        assert!(!app.shows("加载更多文件记录"));
+        reveal_file_control(&mut app, "text:搜索文件", false)?;
+        app.type_text("text:搜索文件", "nomatch")?;
+        app.wait_for("text:没有匹配的文件传输")?;
+        app.type_text("text:搜索文件", "denied")?;
+        app.wait_for("text:文件索引不可访问，请检查会话权限或解锁系统密钥库")?;
+        assert!(!app.shows("text:没有匹配的文件传输"));
+        app.type_text("text:搜索文件", "slow")?;
+        app.wait_for("text:索引回执:工作区:slow:false:1:false")?;
+        app.type_text("text:搜索文件", "new")?;
+        app.wait_for("text:new-proof.png")?;
+        app.wait_for("text:旧查询已回")?;
+        assert!(!app.shows("text:slow-proof.pdf"));
+        Ok(())
+    }
+
+    #[cfg(feature = "experimental-enterprise-files")]
+    #[test]
+    fn confirmed_file_sidebar_reuses_only_current_conversation() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<ConfirmedIndexHeadlessFixture>()))
+            .map_err(|error| error.to_string())?;
+        app.set_viewport(Size::new(px(1440.), px(900.)))?;
+        app.wait_for("text:索引回执:工作区::false:50:true")?;
+        app.press("切换到会话夹具")?;
+        app.wait_for("会话详情")?;
+        app.press("会话详情")?;
+        app.wait_for("会话文件")?;
+        app.press("会话文件")?;
+        app.wait_for("text:索引回执:会话::false:29:false")?;
+        app.wait_for("text:new-proof.png")?;
+        app.type_text("text:搜索文件", "otheronly")?;
+        app.wait_for("text:没有匹配的文件传输")?;
+        app.type_text("text:搜索文件", "currentonly")?;
+        app.wait_for("text:currentonly.pdf")?;
+        assert!(!app.shows("text:otheronly.pdf"));
+        assert!(!app.shows("下载会话文件"));
+        assert!(!app.shows("预览会话文件"));
+        app.press("关闭侧栏")?;
+        assert!(!app.shows("text:currentonly.pdf"));
+        Ok(())
+    }
+
 }

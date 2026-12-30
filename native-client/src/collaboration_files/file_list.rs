@@ -17,13 +17,95 @@ fn compact(data: Signal<ScreenData>) -> bool {
 }
 
 pub fn file_list(ui: Presentation) -> impl IntoElement {
+    let live = ui.clone();
+    let legacy = ui.clone();
+    when(
+        move || ui.confirmed_index.is_some(),
+        move || confirmed_list(live.clone()),
+    )
+    .otherwise(move || legacy_file_list(legacy.clone()))
+}
+
+fn confirmed_list(ui: Presentation) -> impl IntoElement {
+    let index = ui.confirmed_index.clone().expect("confirmed index presentation");
+    scroll()
+        .keyboard_taps(KeyboardTaps::Handled)
+        .test_id("confirmed-file-index-scroll")
+        .flex_1()
+        .child(
+            view().w_full().items_center().pt(page_padding).pb(page_padding).child(
+                view()
+                    .w(page_width)
+                    .child(
+                        view()
+                            .h(px(36.))
+                            .justify_center()
+                            .mb(px(24.))
+                            .translate_y(px(-2.))
+                            .child(
+                                text("文件")
+                                    .text_size(px(24.))
+                                    .line_height(px(36.))
+                                    .font_weight(FontWeight::BOLD),
+                            ),
+                    )
+                    .child(view().mb(px(24.)).child(super::confirmed::search_box(index.clone())))
+                    .child(super::confirmed::contents(index, false))
+                    .child(view().mt(px(16.)).child(transfer_card(ui))),
+            ),
+        )
+}
+
+fn transfer_card(ui: Presentation) -> impl IntoElement {
+    let data = ui.data;
+    let transfers = ui.intent_dispatch();
+    when(
+        move || data.get().current_transfer.is_some(),
+        move || {
+            let send = transfers.clone();
+            view()
+                .w_full()
+                .gap_3()
+                .p_4()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(rgb(0xe5e6ea))
+                .child(text("当前会话文件传输").font_weight(FontWeight::MEDIUM))
+                .child(
+                    text(move || {
+                        data.get().current_transfer
+                            .map_or("当前文件通道状态未确认。", |state| state.label())
+                    })
+                    .text_size(px(14.))
+                    .text_color(rgb(MUTED)),
+                )
+                .child(
+                    text("连接成员后，在消息页选择文件或确认接收。单文件上限：桌面 1 GiB，Android 256 MiB。")
+                        .text_size(px(13.))
+                        .text_color(rgb(MUTED)),
+                )
+                .child(
+                    button()
+                        .accessibility_label("前往消息收发文件")
+                        .on_press(move || send(Intent::Navigate(super::model::Destination::Messages)))
+                        .min_h(px(44.))
+                        .px_3()
+                        .rounded(px(9.))
+                        .bg(rgb(GOLD))
+                        .items_center()
+                        .justify_center()
+                        .child(text("前往消息收发文件").text_size(px(14.))),
+                )
+        },
+    )
+}
+
+fn legacy_file_list(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
     let query = ui.intent_dispatch();
-    let preview = ui.intent_dispatch();
-    let download = ui.intent_dispatch();
     let retry = ui.intent_dispatch();
     let retry_old = ui.intent_dispatch();
-    let transfers = ui.intent_dispatch();
+    let original_transfer = ui.clone();
     scroll().keyboard_taps(KeyboardTaps::Handled).flex_1().child(
         view()
             .w_full()
@@ -135,51 +217,11 @@ pub fn file_list(ui: Presentation) -> impl IntoElement {
                                 ))
                         },
                     ))
-                    .child(when(
-                        move || data.get().current_transfer.is_some(),
-                        move || {
-                            let send = transfers.clone();
-                            view()
-                                .w_full()
-                                .gap_3()
-                                .p_4()
-                                .rounded(px(12.))
-                                .border_1()
-                                .border_color(rgb(0xe5e6ea))
-                                .child(text("当前会话文件传输").font_weight(FontWeight::MEDIUM))
-                                .child(
-                                    text(move || {
-                                        data.get().current_transfer
-                                            .map_or("当前文件通道状态未确认。", |state| state.label())
-                                    })
-                                    .text_size(px(14.))
-                                    .text_color(rgb(MUTED)),
-                                )
-                                .child(
-                                    text("连接成员后，在消息页选择文件或确认接收。单文件上限：桌面 1 GiB，Android 256 MiB。")
-                                        .text_size(px(13.))
-                                        .text_color(rgb(MUTED)),
-                                )
-                                .child(
-                                    button()
-                                        .accessibility_label("前往消息收发文件")
-                                        .on_press(move || send(Intent::Navigate(super::model::Destination::Messages)))
-                                        .min_h(px(44.))
-                                        .px_3()
-                                        .rounded(px(9.))
-                                        .bg(rgb(GOLD))
-                                        .items_center()
-                                        .justify_center()
-                                        .child(text("前往消息收发文件").text_size(px(14.))),
-                                )
-                        },
-                    ))
+                    .child(transfer_card(original_transfer))
                     .child(view().gap(px(22.)).child(each(
                         move || data.get().visible(),
                         |file| file.id.clone(),
                         move |file, _| {
-                            let open = preview.clone();
-                            let save = download.clone();
                             view()
                                 .child(
                                     view().h(px(21.)).mb(px(12.)).justify_center().child(
@@ -217,17 +259,7 @@ pub fn file_list(ui: Presentation) -> impl IntoElement {
                                             inset: false,
                                         }])
                                         .child(
-                                            button()
-                                                .accessibility_label("预览文件")
-                                                .on_press(move || {
-                                                    let id = file.get_untracked().id;
-                                                    if data.get_untracked().can_open(&id, false) {
-                                                        open(Intent::Preview(id));
-                                                    }
-                                                })
-                                                .disabled(move || {
-                                                    !data.get().can_open(&file.get().id, false)
-                                                })
+                                            view()
                                                 .flex_row()
                                                 .items_center()
                                                 .flex_1()
@@ -324,37 +356,9 @@ pub fn file_list(ui: Presentation) -> impl IntoElement {
                                                         ),
                                                 ),
                                         )
-                                        .child(
-                                            button()
-                                                .accessibility_label("下载文件")
-                                                .on_press(move || {
-                                                    let id = file.get_untracked().id;
-                                                    if data.get_untracked().can_open(&id, true) {
-                                                        save(Intent::Download(id));
-                                                    }
-                                                })
-                                                .disabled(move || {
-                                                    !data.get().can_open(&file.get().id, true)
-                                                })
-                                                .items_center()
-                                                .justify_center()
-                                                .w(px(32.))
-                                                .h(px(32.))
-                                                .rounded_full()
-                                                .bg(rgb(SURFACE))
-                                                .hover(|s| s.bg(rgb(0xffec9b)))
-                                                .child(glyph(Icon::Download, 17., "#484c55")),
-                                        ),
+
                                 )
-                                .child(when(
-                                    move || file.get().status_label().is_some(),
-                                    move || {
-                                        text(move || file.get().status_label().unwrap_or_default())
-                                            .text_color(rgb(MUTED))
-                                            .text_size(px(13.))
-                                            .pt(px(4.))
-                                    },
-                                ))
+
                         },
                     ))),
             ),

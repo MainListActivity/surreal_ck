@@ -70,8 +70,6 @@ pub struct FileRow {
     pub name: String,
     pub size_label: Option<String>,
     pub kind: AttachmentKind,
-    pub can_open: bool,
-    pub can_download: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,8 +187,6 @@ pub enum Intent {
     Open(PanelKind),
     OpenMember(String),
     OpenConnectionSettings,
-    PreviewFile(AttachmentRef),
-    DownloadFile(AttachmentRef),
     SearchHistory(String),
     LoadMoreHistory,
     LocateMessage(MessageId),
