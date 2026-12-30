@@ -681,7 +681,7 @@ def scenario(exe):
         stage="workspace"
         print(phase,role,"callback",flush=True)
         marker=chat.parent/".local-chat-notice-dismissed"
-        if phase=="restart":print("NOTICE retained",role,marker.is_file(),flush=True)
+        if phase in ("restart","reboot"):print("NOTICE retained",role,marker.is_file(),flush=True)
         for i in range(22):
             time.sleep(1)
             s=Screen()
@@ -795,7 +795,7 @@ def scenario(exe):
             s=Screen();s.save("after-reconnect")
             assert not s.find("3223456789") and not s.find("8423456789")
             print("OLD_REOPEN",role,"prior messages absent",flush=True)
-        if phase=="restart":
+        if phase in ("restart","reboot"):
             for text in ["32"+os.environ["ROUND"],"84"+os.environ["ROUND"]]:require(s.find(text),"missing restart")
             print("RESTORED",role,flush=True)
             if os.getenv("PHONE")=="true":time.sleep(45)
@@ -855,12 +855,12 @@ def scenario(exe):
         if proc.poll() is None:proc.terminate();proc.wait(15)
         audit()
 fail=[]
-for phase in (["new","restart"] if os.getenv("RECORDS")=="true" else ["old","old_restart"] if baseline else ["new"] if keycheck else ["old","new","restart"]):
+for phase in (["new","restart","reboot"] if os.getenv("PHONE")=="true" and os.getenv("RECORDS")=="true" else ["new","restart"] if os.getenv("RECORDS")=="true" else ["old","old_restart"] if baseline else ["new"] if keycheck else ["old","new","restart"]):
     args=SimpleNamespace(role=role,nonce=("23456789" if phase=="old" else os.environ["ROUND"]),evidence=Path("evidence")/role/phase)
     args.evidence.mkdir(parents=True)
     source=Path("old" if phase=="old" else "packages")
     digest=(source/"SHA256SUMS.txt").read_text().split()[0].lower()
-    if phase not in ("restart","old_restart"):exe=install(source,where,digest)
+    if phase not in ("restart","old_restart","reboot"):exe=install(source,where,digest)
     if phase!="old" and PLATFORM=="linux" and not paired:
         for sender in "ab":
             saved=home/("zz-test-"+sender+"-23456789.bin")

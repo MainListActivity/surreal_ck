@@ -39,8 +39,23 @@ fi
 bash "$script_dir/verify-app-link.sh" > "$evidence/new-link"
 python scripts/candidate38/phone.py new
 adb shell am force-stop top.maplayer.collaboration
+if adb shell pidof top.maplayer.collaboration; then exit 1; fi
+echo "Confirmed process stopped"
 sleep 5
 python scripts/candidate38/phone.py restart
+before=$(adb shell cat /proc/sys/kernel/random/boot_id)
+adb reboot
+bounded 150 adb wait-for-device
+for i in {1..120};do
+  if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]];then break;fi
+  sleep 2
+done
+test "$before" != "$(adb shell cat /proc/sys/kernel/random/boot_id)"
+echo "Confirmed emulator reboot"
+adb shell wm dismiss-keyguard
+sleep 10
+bash "$script_dir/verify-app-link.sh" > "$evidence/reboot-link"
+python scripts/candidate38/phone.py reboot
 test "$old_ok" = true
 """
     p.write_text(s)

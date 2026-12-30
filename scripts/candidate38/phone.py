@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted"
 acct=json.loads((Path(os.environ["RUNNER_TEMP"])/"phone.json").read_text())
 phase=sys.argv[1]
-assert phase in ("old","new","restart")
+assert phase in ("old","new","restart","reboot")
 assert acct["email"]=="qa-jiji-cand-1230-c@qa.maplayer.top"
 out=Path(os.environ["RUNNER_TEMP"])/"accepted"/phase
 out.mkdir(parents=True)
@@ -195,7 +195,7 @@ except RuntimeError:
     if phase=="old":raise
     tap(*find("session",["1230a","1230A"],20))
     x,y=find("opened",["输入消息","Enter"],30)
-if phase!="restart":
+if phase in ("old","new"):
     tap(x,y)
     sh("input","text","84"+nonce)
     time.sleep(2)
