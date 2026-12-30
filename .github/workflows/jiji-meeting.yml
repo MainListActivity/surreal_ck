@@ -1,4 +1,4 @@
-name: Candidate heartbeat check on official desktop handoff
+name: Validated candidate heartbeat check on official desktop handoff
 on:
   push:
     branches: [qa/jiji-gui-1227]

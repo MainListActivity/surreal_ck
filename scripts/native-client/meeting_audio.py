@@ -74,7 +74,7 @@ def run(args,url,state,account):
             opts.pop('channel')
             opts['executable_path']=str(wrapper)
         browser=pw.chromium.launch(**opts)
-        ctx=browser.new_context(locale="zh-CN",storage_state=state,viewport={"width":1420,"height":950})
+        ctx=browser.new_context(locale="zh-CN",storage_state=state,service_workers="block",viewport={"width":1420,"height":950})
         ctx.grant_permissions(["microphone"],origin="https://l.maplayer.top")
         root=Path("candidate/web/dist").resolve()
         def preview(route):
@@ -182,7 +182,12 @@ def run(args,url,state,account):
                     page.locator('button[type=submit]:visible').click()
                 page.wait_for_timeout(1000)
             assert page.url==url and test("meeting-code-input").is_visible()
-            event("lobby",candidate=page.evaluate("()=>Array.from(document.scripts).some(s=>s.src.includes('/assets/main-') && s.src.endsWith('.js'))"),local_script=any((root/Path(urlsplit(src).path).relative_to("/")).exists() for src in page.locator("script[src]").evaluate_all("els=>els.map(e=>e.src)") if urlsplit(src).path.startswith('/assets/main-')))
+            page.reload(wait_until="domcontentloaded")
+            test("meeting-code-input").wait_for(timeout=60000)
+            sources=page.locator("script[src]").evaluate_all("els=>els.map(e=>e.src)")
+            local=any((root/urlsplit(src).path.lstrip("/")).is_file() for src in sources if urlsplit(src).path.startswith("/assets/main-"))
+            event("lobby",local_script=local)
+            assert local
             if linux:
                 record("local-input","synthetic")
                 record("empty-speaker")
