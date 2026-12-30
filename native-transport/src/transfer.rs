@@ -108,6 +108,15 @@ pub struct CommittedFile {
     pub id: String,
     pub destination: Option<PathBuf>,
 }
+/// Path-free description of a saved file or acknowledged send.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TransferReceipt {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub sent: bool,
+    pub at: SystemTime,
+}
 /// 只在所有登记工作实际退出后返回；committed 不会被取消或删除。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CloseReport {
@@ -125,6 +134,9 @@ enum FilePhase {
 }
 #[derive(Default)]
 struct LifeState {
+    // Bounded by the same 256 admissions as the receipt ledger. Never retain source paths.
+    descriptions: HashMap<Id, (String, u64)>,
+    completed_at: HashMap<Id, SystemTime>,
     stopped: bool,
     jobs: usize,
     per_file_jobs: HashMap<Id, usize>,
@@ -201,6 +213,10 @@ impl Lifecycle {
             life: self.clone(),
             id,
         })
+    }
+    fn describe(&self, id: Id, name: &str, size: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.descriptions.insert(id, (name.to_owned(), size));
     }
     fn register(&self, id: Id) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -309,6 +325,7 @@ impl Lifecycle {
         };
         if let FilePhase::Completed(destination) = &phase {
             state.committed.insert(id, destination.clone());
+            state.completed_at.entry(id).or_insert_with(SystemTime::now);
         }
         state.files.insert(id, phase);
         drop(state);
@@ -322,6 +339,7 @@ impl Lifecycle {
         ) {
             state.files.insert(id, FilePhase::Completed(None));
             state.committed.insert(id, None);
+            state.completed_at.entry(id).or_insert_with(SystemTime::now);
         }
         drop(state);
         self.wake();
@@ -927,6 +945,9 @@ impl Transfer {
             awaiting_receipt: false,
         });
         drop(state);
+        self.inner
+            .lifecycle
+            .describe(id, &metadata.name, metadata.size);
         let mut payload = Vec::with_capacity(42 + metadata.name.len());
         payload.extend_from_slice(&metadata.size.to_be_bytes());
         payload.extend_from_slice(&metadata.hash);
@@ -1136,6 +1157,7 @@ impl Transfer {
                     return Ok(());
                 }
                 self.inner.lifecycle.register(id)?;
+                self.inner.lifecycle.describe(id, name, size);
                 state.incoming = Some(Incoming::Pending(Metadata {
                     id,
                     name: name.to_string(),
@@ -1425,6 +1447,29 @@ impl Transfer {
     pub fn known_committed(&self) -> Vec<CommittedFile> {
         self.inner.lifecycle.known_committed()
     }
+    /// Only committed rows. Progress and offers are never evidence of completion.
+    pub fn receipts(&self) -> Vec<TransferReceipt> {
+        let state = self
+            .inner
+            .lifecycle
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state
+            .committed
+            .iter()
+            .filter_map(|(id, destination)| {
+                let (name, size) = state.descriptions.get(id)?;
+                Some(TransferReceipt {
+                    id: id_string(*id),
+                    name: name.clone(),
+                    size: *size,
+                    sent: destination.is_none(),
+                    at: *state.completed_at.get(id)?,
+                })
+            })
+            .collect()
+    }
     /// 同步停止准入，不等待hash/state锁；宿主还应立即独立关闭Chat以阻断网络。
     pub fn request_stop(&self) {
         self.inner.lifecycle.stop();
@@ -1657,10 +1702,19 @@ mod tests {
             let held = wait_held(&ag).await;
             while let Ok(event) = ar.try_recv() { assert!(matches!(event, Event::Progress { .. })); }
             assert!(tokio::time::timeout(Duration::from_millis(75), ar.recv()).await.is_err());
+            assert!(a.receipts().is_empty());
+            assert_eq!(b.receipts().len(),1);
+            assert!(!b.receipts()[0].sent);
+            assert_eq!(b.receipts()[0].name,"真实文件.bin");
             ag.hold_complete.store(false, Ordering::SeqCst); b_chat.send_binary(&held).await.unwrap();
             assert_eq!(terminal(&mut ar).await, Event::Completed { id, destination: None });
             destination_dir.no_partials();
 
+            let sent = a.receipts();
+            assert_eq!(sent.len(),1);
+            assert!(sent[0].sent);
+            assert_eq!(sent[0].size,data.len() as u64);
+            assert_eq!(sent[0].id,b.receipts()[0].id);
             // 拒绝没有磁盘副作用，也没有发送任何 chunk。
             let chunks = bg.chunks.load(Ordering::SeqCst);
             let id = a.offer(source.clone()).await.unwrap(); assert!(matches!(next(&mut br).await, Event::Offer { .. }));

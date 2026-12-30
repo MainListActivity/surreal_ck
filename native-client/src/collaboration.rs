@@ -49,6 +49,7 @@ impl Capability {
             {
                 Ok(())
             }
+            Self::FileIndex if cfg!(feature = "experimental-enterprise-files") => Ok(()),
             _ => Err(Unavailable),
         }
     }

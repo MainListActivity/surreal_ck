@@ -370,7 +370,7 @@ impl Hub {
                         stop,
                         task,
                     }),
-                    close_error: None,
+                    ..Slot::default()
                 },
                 lease: None,
                 supports: false,
