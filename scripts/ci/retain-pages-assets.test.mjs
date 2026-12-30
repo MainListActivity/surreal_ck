@@ -351,3 +351,31 @@ test(">72h chunks are pruned from the published directory and from the next mani
   const manifest = JSON.parse(readFileSync(join(archiveDir, MANIFEST_FILE), "utf8"));
   assert.equal("Gone-cccccccc.js" in manifest.files, false);
 });
+
+test("download retries only transient failures and never merges a partial attempt", t => {
+  for (const scenario of ["recover", "timeout", "forbidden"]) {
+    const target = temp(t);
+    const dirs = [];
+    const delays = [];
+    const restore = () => retain(target, repo, (...args) => {
+      if (args[0] === "api") return JSON.stringify(args[1].endsWith("/artifacts")
+        ? { artifacts: [{ name: "app-chunks-2" }] } : { workflow_runs: [run] });
+      const dir = args.at(-1);
+      dirs.push(dir);
+      if (scenario === "forbidden") throw new Error("HTTP 403");
+      if (scenario === "recover" && dirs.length === 3) {
+        writeFileSync(join(dir, "Final-abcdefgh.js"), "ok");
+        return;
+      }
+      writeFileSync(join(dir, "Partial-abcdefgh.js"), "broken");
+      throw Object.assign(new Error("download failed"), dirs.length === 1
+        ? { code: "ETIMEDOUT" } : { stderr: "TLS handshake timeout" });
+    }, { now, pause: ms => delays.push(ms) });
+    if (scenario === "recover") assert.equal(restore().added, 1);
+    else assert.throws(restore, /Unable to retain/);
+    assert.equal(existsSync(join(target, "Partial-abcdefgh.js")), false);
+    assert.equal(dirs.length, scenario === "forbidden" ? 1 : 3);
+    assert.deepEqual(delays, scenario === "forbidden" ? [] : [1000, 2000]);
+    assert.ok(dirs.every(dir => !existsSync(dir)));
+  }
+});

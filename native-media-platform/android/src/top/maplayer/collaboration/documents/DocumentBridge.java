@@ -11,6 +11,42 @@ import org.json.JSONObject;
 /** Explicit, bounded SAF operations. No storage permission or guessed shared-storage path. */
 public final class DocumentBridge {
     private DocumentBridge() {}
+
+    /** Wrap a random history key using a non-exportable Android Keystore key. */
+    public static synchronized byte[] historyKey(byte[] wrapped) throws Exception {
+        String alias = "top.maplayer.collaboration.history.v2";
+        java.security.KeyStore store = java.security.KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        if (!store.containsAlias(alias)) {
+            if (wrapped.length != 0) throw new java.security.KeyStoreException("Missing key");
+            javax.crypto.KeyGenerator gen = javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore");
+            gen.init(new android.security.keystore.KeyGenParameterSpec.Builder(alias,
+                    android.security.keystore.KeyProperties.PURPOSE_ENCRYPT |
+                    android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                    .setKeySize(256).setBlockModes("GCM").setEncryptionPaddings("NoPadding").build());
+            gen.generateKey();
+        }
+        java.security.Key master = store.getKey(alias, null);
+        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        byte[] key;
+        if (wrapped.length == 0) {
+            key = new byte[32];
+            new java.security.SecureRandom().nextBytes(key);
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, master);
+            if (cipher.getIV().length != 12) throw new java.security.GeneralSecurityException();
+            wrapped = java.nio.ByteBuffer.allocate(60).put(cipher.getIV()).put(cipher.doFinal(key)).array();
+        } else {
+            if (wrapped.length != 60) throw new java.security.GeneralSecurityException();
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, master,
+                    new javax.crypto.spec.GCMParameterSpec(128, wrapped, 0, 12));
+            key = cipher.doFinal(wrapped, 12, 48);
+        }
+        try {
+            return java.nio.ByteBuffer.allocate(92).put(key).put(wrapped).array();
+        } finally {
+            java.util.Arrays.fill(key, (byte) 0);
+        }
+    }
     static final long MAX_BYTES = 256L * 1024 * 1024;
     private static final AtomicLong NEXT = new AtomicLong(1);
     private static final ConcurrentHashMap<Long, String> RESULTS = new ConcurrentHashMap<>();

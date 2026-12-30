@@ -1,6 +1,4 @@
-// Desktop messaging and Android sign-in verified with the published artifacts.
-// Keep release notes on the current workspace release until the next one ships.
-const tag = "v0.1.3";
+const tag = "v0.1.4";
 const releases = "https://github.com/MainListActivity/surreal_ck/releases";
 export const desktopRelease = {
   releaseUrl: `${releases}/tag/${tag}`,

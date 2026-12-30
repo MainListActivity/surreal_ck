@@ -58,6 +58,7 @@ export type FrontendReadiness = {
   minimumSchemaVersion: number; stable: boolean; inventoryDigest: string | null;
   pass: boolean; issues: ReadinessIssue[]; databases: ReadinessDatabase[];
   ignoredUnregistered: number;
+  reserveWaitExpired?: boolean;
 };
 export type PublicFrontendReadiness = {
   minimumSchemaVersion: number; stable: boolean; inventoryDigest: string | null;
@@ -158,8 +159,10 @@ export async function checkWorkspaceFrontendReadiness(
       // The reserve producer atomically registers its one unfinished builder
       // together with its physical DB; other unready records are not evidence
       // of that normal path. Identity verification below still applies.
+      // A builder may have registered before the new release. Its target
+      // version is not an admission check until the reserve is sealed.
       db.normalProvisioning = row.id.table.name === "workspace_reserve" && row.id.id === "builder"
-        && row.version >= minimumSchemaVersion && matching.length === 1;
+        && matching.length === 1;
     }
     if (matching.length !== 1) { add("implicated-database-missing"); continue; }
     const physical = matching[0]!;
@@ -234,9 +237,14 @@ export async function waitForWorkspaceFrontendReadiness(
   // implying version coverage. In-flight SDK reads are never retried in parallel.
   const unconfirmed = (): FrontendReadiness => ({ minimumSchemaVersion, stable: false, inventoryDigest: null,
     pass: false, issues: ["read-failed"], databases: [], ignoredUnregistered: 0 });
+  function expired(result: FrontendReadiness): FrontendReadiness {
+    const building = (round: FrontendReadiness | undefined) => round?.databases.some(db =>
+      db.kind === "reserve" && db.normalProvisioning && db.issues.includes("pending-registration"));
+    return building(result) || building(last) ? { ...result, pass: false, reserveWaitExpired: true } : result;
+  }
   for (;;) {
     const remaining = deadline - now();
-    if (remaining <= 0) return last ?? unconfirmed();
+    if (remaining <= 0) return expired(last ?? unconfirmed());
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let round: FrontendReadiness | undefined;
@@ -248,13 +256,13 @@ export async function waitForWorkspaceFrontendReadiness(
         checkWorkspaceFrontendReadiness(source, minimumSchemaVersion, excludedDatabases, controller.signal), timeout,
       ]);
     } finally { if (timer !== undefined) clearTimeout(timer); }
-    if (!round) return unconfirmed();
+    if (!round) return expired(unconfirmed());
     // A result resolving after the deadline is not usable, even if complete.
-    if (now() >= deadline) return round.pass ? unconfirmed() : round;
+    if (now() >= deadline) return expired(round.pass ? unconfirmed() : round);
     if (round.pass || !canReadinessWait(round, last !== undefined)) return round;
     last = round;
     const sleepRemaining = deadline - now();
-    if (sleepRemaining <= 0) return last;
+    if (sleepRemaining <= 0) return expired(last);
     await sleep(Math.min(pollMs, sleepRemaining));
   }
 }

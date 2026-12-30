@@ -37,8 +37,15 @@ fn main() -> impl std::process::Termination {
         Some(pair) if pair[1] == "360x800" => (360, 822),
         _ => (1440, 922),
     };
+    let root = nsh_platform_linux::Root::of::<preview::Preview>();
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    let root = if args.iter().any(|arg| arg == "--formal-fixture") {
+        nsh_platform_linux::Root::of::<nsh_app_native_client::CollaborationMessageFixture>()
+    } else {
+        root
+    };
     nsh_platform_linux::run_app(
-        nsh_platform_linux::AppSource::Rust(nsh_platform_linux::Root::of::<preview::Preview>()),
+        nsh_platform_linux::AppSource::Rust(root),
         nsh_platform_linux::AppOptions {
             title: "吉吉消息 · 设计预览（非生产）".into(),
             app_id: "local.jiji.message-design-preview".into(),

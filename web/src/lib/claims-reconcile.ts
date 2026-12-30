@@ -14,6 +14,7 @@ import {
   isClaimNature,
   OPEN_CLAIM_OBJECTION_STATUSES,
   publicClaimStage,
+  type PaperCheckOutcome,
   type ClaimAttachmentType,
   type ClaimItem,
   type ClaimItemDecision,
@@ -81,6 +82,7 @@ export type SubmissionInput = {
   paper_received?: unknown;
   paper_zone?: unknown;
   paper_review?: unknown;
+  paper_check?: PaperCheckOutcome;
   portal_stage?: unknown;
   submitted_at?: unknown;
   created_at?: unknown;
@@ -165,7 +167,7 @@ export type ReconRow = {
   declared_penalty: number | null;
   declared_status: string | null;
   claim_items: ReconClaimItem[];
-  paper?: { received: string; zone: string; review: boolean };
+  paper?: { received: string; zone: string; review: boolean; check?: PaperCheckOutcome };
   portal_stage: ClaimProgressStage | null;
   submitted_at: string | null;
   manager_note: string | null;
@@ -504,7 +506,7 @@ export function assembleReconciliation(input: {
       declared_status: text(submission?.status),
       claim_items: claimItems(submission?.claim_items),
       ...(typeof submission?.paper_received === "string" && typeof submission.paper_zone === "string"
-        ? { paper: { received: submission.paper_received, zone: submission.paper_zone, review: submission.paper_review === true } } : {}),
+        ? { paper: { received: submission.paper_received, zone: submission.paper_zone, review: submission.paper_review === true, check: submission.paper_check ?? "legacy" } } : {}),
       portal_stage: publicClaimStage(submission?.portal_stage, submission?.status),
       submitted_at: isoTime(submission?.submitted_at) ?? isoTime(submission?.created_at),
       manager_note: text(submission?.manager_note),
@@ -569,6 +571,7 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
     conn.query<SubmissionInput>(
       `SELECT id, roster_id, identity_code, principal, fixed_interest, penalty, claim_items,
               interest_start, interest_end, interest_method, status, portal_stage,
+              (SELECT VALUE outcome FROM claim_paper_check WHERE submission_id=$parent.id LIMIT 1)[0] AS paper_check,
               paper_received, paper_zone, paper_review, submitted_at, created_at, manager_note, is_late_supplement, supplement_fee_status, supplement_fee_note
        FROM claim_submission;`,
     ),
@@ -1011,6 +1014,10 @@ export function buildUndisputedClaimsCsv(rows: readonly ReconRow[]): string {
 
 // ── CSV 导出 ────────────────────────────────────────────────────────────────
 
+export function paperCheckLabel(check: PaperCheckOutcome = "legacy"): string {
+  return { legacy: "未记录第二人复核", verified: "已由第二人复核", exception: "未经第二人复核", pending: "待第二人复核" }[check];
+}
+
 const CSV_HEADER = [
   "识别码", "债权人名称", "主体类型",
   "申报本金", "申报违约金", "申报状态",
@@ -1077,7 +1084,8 @@ export function buildReconciliationCsv(
     const code = text(f.identity_code);
     if (code) findingByCode.set(code, f);
   }
-  const lines = [CSV_HEADER.map(claimCsvCell).join(",")];
+  const hasPaper = rows.some(row => row.paper);
+  const lines = [(hasPaper ? [...CSV_HEADER, "代录内容独立复核"] : CSV_HEADER).map(claimCsvCell).join(",")];
   for (const row of rows) {
     const finding = findingByCode.get(row.identity_code);
     const calc = row.calculation;
@@ -1098,6 +1106,7 @@ export function buildReconciliationCsv(
       claimCsvCell(row.categories.map((c) => RECON_CATEGORY_LABELS[c]).join("；")),
       claimCsvCell(findingState === null ? null : FINDING_STATE_LABELS[findingState] ?? findingState),
       claimCsvCell(text(finding?.manager_note)),
+      ...(hasPaper ? [claimCsvCell(row.paper ? paperCheckLabel(row.paper.check) : null)] : []),
     ].join(","));
   }
   return "﻿" + lines.join("\r\n") + "\r\n";

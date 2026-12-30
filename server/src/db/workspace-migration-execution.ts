@@ -27,7 +27,9 @@ export const WORKBOOK_TRASH_INDEX_MIGRATION_VERSION = 107;
 export const WORKBOOK_ENTITY_LIFECYCLE_MIGRATION_VERSION = 119;
 export const WORKSPACE_WRITE_STATE_MIGRATION_VERSION = 92;
 export const PARTICIPANT_PERMISSION_BOUNDARY_MIGRATION_VERSION = 104;
+const PAPER_ASSIGNMENTS_VERSION = 122;
 const runtimeMigrationVersions = new Set([
+  PAPER_ASSIGNMENTS_VERSION,
   LEGACY_QUOTA_CLEANUP_MIGRATION_VERSION,
   RECORD_UPDATE_ACTIVITY_MIGRATION_VERSION,
   LEGACY_QUOTA_GUARD_RESIDUAL_MIGRATION_VERSION,
@@ -226,11 +228,36 @@ async function materializeWorkbookEntityLifecycle(db: WorkspaceMigrationExecutio
  * Materialize migrations whose DDL needs runtime identifiers. All ordinary
  * migrations return their checked-in SQL unchanged.
  */
+const paperTeamTables = new Set([
+  "creditor_roster", "enterprise_ledger", "reconciliation_finding", "interest_calculation",
+  "claim_access_token", "claim_submission", "claim_attachment", "claim_supplement",
+  "claim_progress_event", "claim_decision", "claim_decision_draft", "claim_objection",
+  "claim_portal_audit", "claim_transfer_record", "creditor_payout_account",
+]);
+
+// Preserve all existing DML, gateway and workspace state conditions.
+async function scopePaperTeam(db: WorkspaceMigrationExecutionClient, sql: string): Promise<string> {
+  const [{ tables }] = tableCatalog.parse(await db.query("INFO FOR DB STRUCTURE;"));
+  const alters = tables.filter(table => paperTeamTables.has(table.name)).map(({ name, permissions }) => {
+    const clauses = dml.map(action => {
+      const current = permissions[action];
+      if (current === false) return `FOR ${action} NONE`;
+      const team = "fn::paper_team_access()";
+      const condition = current === true ? team : current.includes(team) ? current : `${team} AND (${current})`;
+      return `FOR ${action} WHERE ${condition}`;
+    });
+    return `ALTER TABLE ${escapeIdent(name)} PERMISSIONS ${clauses.join(" ")};`;
+  });
+  if (alters.length !== paperTeamTables.size) throw new Error("Incomplete paper workspace schema");
+  return `BEGIN TRANSACTION;\n${sql}\n${alters.join("\n")}\nCOMMIT TRANSACTION;`;
+}
+
 export async function materializeWorkspaceMigrationSql(
   db: WorkspaceMigrationExecutionClient,
   script: WorkspaceTemplateScript,
 ): Promise<string> {
   if (!isRuntimeWorkspaceMigration(script.version)) return script.sql;
+  if (script.version === PAPER_ASSIGNMENTS_VERSION) return scopePaperTeam(db, script.sql);
   if (script.version === WORKBOOK_ENTITY_LIFECYCLE_MIGRATION_VERSION) {
     return materializeWorkbookEntityLifecycle(db, script.sql);
   }

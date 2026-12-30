@@ -142,9 +142,10 @@ export function trustedRuns(runs, repo, now = Date.now(), retentionMs = RETENTIO
 
 export function ghRunner(args, options = {}) {
   const { deadline = Infinity, exec = execFileSync } = options;
-  if (Date.now() >= deadline) throw new Error("history deadline");
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error("history deadline");
   return exec("gh", args, {
-    timeout: 15_000,
+    timeout: Math.min(15_000, remaining),
     encoding: "utf8",
     maxBuffer: GH_MAX_BUFFER,
     stdio: ["ignore", "pipe", "pipe"],
@@ -171,6 +172,22 @@ export function listSuccessfulRuns(repo, gh, now = Date.now(), retentionMs = RET
   throw new Error("workflow run history exceeds " + MAX_RUN_PAGES + " pages within the retention window");
 }
 
+function downloadChunks(gh, repo, id, name, dir, pause) {
+  for (let attempt = 1; ; attempt++) {
+    const destination = join(dir, String(attempt));
+    mkdirSync(destination);
+    try {
+      gh("run", "download", String(id), "--repo", repo, "--name", name, "--dir", destination);
+      return destination;
+    } catch (error) {
+      const transient = /ETIMEDOUT|ECONNRESET|EAI_AGAIN|timed? out|timeout|unexpected EOF|connection reset|HTTP (429|5\d\d)\b/i;
+      if (attempt >= 3 || !transient.test([error?.code, error?.message, error?.stderr].join(" "))) throw error;
+      console.warn("Web chunk download interrupted, retry %d/2", attempt);
+      pause(attempt * 1000);
+    }
+  }
+}
+
 export function retain(target, repo, gh, options = {}) {
   const {
     now = Date.now(),
@@ -179,6 +196,7 @@ export function retain(target, repo, gh, options = {}) {
     maxBytes = MAX_RETAINED_BYTES,
     maxFileBytes = MAX_SINGLE_FILE_BYTES,
     timestamps = seedCurrentBuild(target, now),
+    pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   } = options;
   const runs = listSuccessfulRuns(repo, gh, now, retentionMs);
   let totalAdded = 0;
@@ -193,9 +211,9 @@ export function retain(target, repo, gh, options = {}) {
     try {
       const { artifacts } = JSON.parse(gh("api", prefix + "/artifacts"));
       if (!artifacts.some(a => !a.expired && a.name === name)) continue;
-      gh("run", "download", String(run.id), "--repo", repo, "--name", name, "--dir", dir);
+      const download = downloadChunks(gh, repo, run.id, name, dir, pause);
       const fallbackTimestamp = Date.parse(run.created_at);
-      const result = mergeAssets(dir, target, {
+      const result = mergeAssets(download, target, {
         now, fallbackTimestamp, retentionMs, maxFiles, maxBytes, maxFileBytes, timestamps,
       });
       totalAdded += result.added;

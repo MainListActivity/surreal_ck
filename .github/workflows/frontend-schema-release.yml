@@ -141,9 +141,14 @@ jobs:
           trap 'rm -f "$raw"' EXIT
           # Existing installed release and environment only. No staging, service
           # restart, migration, source transfer or catalog mutation is performed.
-          if ! timeout --kill-after=5s 960s ssh -T -o BatchMode=yes -o ConnectTimeout=20 origin \
+          readback_status=0
+          timeout --kill-after=5s 960s ssh -T -o BatchMode=yes -o ConnectTimeout=20 origin \
             "root=\${ORIGIN_ROOT:-/home/ubuntu/surreal_ck}; env_file=\${ORIGIN_ENV_FILE:-/etc/surreal-ck/server.env}; bun_bin=\${ORIGIN_BUN_BIN:-\$HOME/.bun/bin/bun}; cd \"\$root/current/server\" && \"\$bun_bin\" run --env-file=\"\$env_file\" src/db/workspace-frontend-readiness-cli.ts --sha '$RELEASE_SHA' --deployment-id '$DEPLOYMENT_ID' --minimum '$MINIMUM'" \
-            > "$raw" 2>/dev/null; then
+            > "$raw" 2>/dev/null || readback_status=$?
+          if (( readback_status != 0 )); then
+            if (( readback_status == 3 )); then
+              echo '::error title=Reserve provisioning timed out::Reserve preparation exceeded the release wait budget. Check the builder before retrying.'
+            fi
             python3 scripts/deploy/frontend-schema-contract.py diagnostic-summary --repo . --sha "$RELEASE_SHA" --deployment-id "$DEPLOYMENT_ID" --receipt "$raw" 2>/dev/null || true
             echo '::error::actual workspace schema readback failed or needs operator review'
             exit 1

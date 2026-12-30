@@ -35,6 +35,13 @@
   let portalIssue = $state<BillingPortalIssue | null>(null);
   let trial = $state<TrialStatus | null>(null);
   let trialUnavailable = $state(false);
+  let transcriptionUnavailable = $state(false);
+  let entitlementUnavailable = $state(false);
+  let usagePending = $state({ trial: true, transcription: true, entitlement: true });
+  // Previous successful reads are display snapshots only, never entitlement inputs.
+  let lastTrial = $state<TrialStatus | null>(null);
+  let lastTranscription = $state<TranscriptionUsage | null>(null);
+  let lastAiCredits = $state<number | null>(null);
   let transcription = $state<TranscriptionUsage | null>(null);
   let aiCredits = $state<number | null>(null);
   let entitlementBase = $state<string | null>(null);
@@ -135,19 +142,31 @@
   async function loadUsage(signal = lifetime.signal) {
     const current = ++usageRevision;
     const fresh = () => !signal.aborted && current === usageRevision;
+    usagePending = { trial: true, transcription: true, entitlement: true };
+    const settled = (key: keyof typeof usagePending) => {
+      if (!lifetime.signal.aborted && current === usageRevision) usagePending[key] = false;
+    };
     // No metered transcription on some trials. Never hide the AI ledger behind that result.
-    void loadTranscriptionUsage(slug, signal).catch(() => null).then(usage => {
-      if (fresh()) transcription = usage;
-    });
+    void loadTranscriptionUsage(slug, signal).then(usage => {
+      if (!fresh()) return;
+      transcription = usage;
+      lastTranscription = usage;
+      transcriptionUnavailable = false;
+    }).catch(() => {
+      if (!fresh()) return;
+      transcription = null;
+      transcriptionUnavailable = true;
+    }).finally(() => settled("transcription"));
     void loadTrialStatus(slug, signal).then(value => {
       if (!fresh()) return;
       trial = value;
+      lastTrial = value;
       trialUnavailable = false;
     }).catch(() => {
       if (!fresh()) return;
       trial = null;
       trialUnavailable = true;
-    });
+    }).finally(() => settled("trial"));
     try {
       const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug } }, { init: { signal } });
       if (!response.ok) throw new Error("entitlement-unavailable");
@@ -155,13 +174,23 @@
       if (!fresh()) return;
       currentPlan = baseSource;
       aiCredits = ai.ledger === "ok" ? ai.consumableAllowance : null;
+      lastAiCredits = aiCredits;
+      entitlementUnavailable = false;
       entitlementBase = typeof baseSource?.kind === "string" ? baseSource.kind : null;
     } catch {
       if (!fresh()) return;
       aiCredits = null;
       entitlementBase = null;
       currentPlan = null;
+      entitlementUnavailable = true;
+    } finally {
+      settled("entitlement");
     }
+  }
+
+  function retryUsage() {
+    if (usagePending.trial || usagePending.transcription || usagePending.entitlement) return;
+    void loadUsage();
   }
 
   let billingRevision = 0;
@@ -217,6 +246,13 @@
   {slug}
   {trial}
   {trialUnavailable}
+  {transcriptionUnavailable}
+  {entitlementUnavailable}
+  usageLoading={usagePending.trial || usagePending.transcription || usagePending.entitlement}
+  {lastTrial}
+  {lastTranscription}
+  {lastAiCredits}
+  onretryUsage={retryUsage}
   {canManage}
   writeStatus={getWorkspaceWriteStatus()}
   {claimEntry}

@@ -79,6 +79,8 @@ export const claimsReviewEn = {
   recordAndLock: "Record the order and lock selected claims",
   recordAndLockHint: "After receiving the court confirmation order, record its reference and date. Saving locks the selected filings and their published decisions.",
   loading: "Loading…",
+  readUnconfirmed: "Could not load the reconciliation data. It is not confirmed.",
+  lastRead: "Showing the last successfully loaded data; it may not be up to date.",
   empty: "No creditors to reconcile. Import the creditor roster under Casework, then issue filing links to collect submissions.",
   select: "Select ",
   creditor: "Creditor",

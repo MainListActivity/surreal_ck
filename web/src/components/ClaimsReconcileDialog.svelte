@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { paperTime } from "../lib/paper-time";
+  import PaperAdditions from "./PaperAdditions.svelte";
   import { writeIssueText, type WriteIssue } from "../lib/write-issue";
   import { caseMoney } from "../lib/i18n/case-money";
   import { claimLabels, localizedClaimIdentityHint } from "../lib/i18n/claim-labels";
@@ -13,7 +15,6 @@
   import { roundCents } from "@surreal-ck/shared/claims-interest";
   import {
     type SupplementFeeStatus,
-    formatClaimPortalTime,
     formatClaimPrioritySummary,
     type ClaimItemDecision,
   } from "@surreal-ck/shared/claims-portal";
@@ -78,8 +79,10 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
   let loadedForDb = $state("");
+  let reconciliationReadFailed = $state(false);
   const connectionState = $derived(getConnectionState());
   const workspaceDb = $derived(getCurrentWorkspace()?.dbName ?? "");
+  const reconciliationReady = $derived(workspaceDb !== "" && loadedForDb === workspaceDb);
   let rows = $state<ReconRow[]>([]);
   let findings = $state<ReconFinding[]>([]);
   let supplements = $state<ClaimSupplement[]>([]);
@@ -456,7 +459,9 @@
         }
         if (itemsChanged || (requirePartnerApproval && !preserveDecision)) resetDecision(selected);
       }
+      reconciliationReadFailed = false;
     } catch (cause) {
+      reconciliationReadFailed = true;
       error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
     } finally {
       busy = false;
@@ -764,6 +769,10 @@
       </div>
     </header>
 
+    {#if reconciliationReady}
+    {#if reconciliationReadFailed}
+      <p class="hint" role="status">{reviewCopy.lastRead}</p>
+    {/if}
     <p class="hint">
       {reviewCopy.comparisonHint(rows.length)}
     </p>
@@ -795,6 +804,7 @@
         </select>
       </label>
     </div>
+    {/if}
 
     {#if error}
       <div class="status error" role="alert">{error}</div>
@@ -815,7 +825,7 @@
           <button type="button" class="secondary sm" disabled={busy || actionBusy || !checkedRows.length || checkedRows.some((row) => row.portal_stage !== "submitted")}
             onclick={() => void batchProgress("accepted")}>{reviewCopy.batchAccept}</button>
           <button type="button" class="secondary sm" disabled={busy || actionBusy || !checkedRows.length
-            || checkedRows.some((row) => row.portal_stage !== "accepted" && row.portal_stage !== "needs_info")}
+            || checkedRows.some((row) => row.paper?.check === "pending" || (row.portal_stage !== "accepted" && row.portal_stage !== "needs_info"))}
             onclick={() => void batchProgress("under_review")}>{reviewCopy.batchReview}</button>
           <button type="button" class="ghost sm" disabled={busy || actionBusy || !checkedRows.length}
             onclick={() => { checkedIds = []; }}>{reviewCopy.clearSelection}</button>
@@ -847,8 +857,10 @@
       </section>
     {/if}
 
-    <section class="panel">
-      {#if busy && rows.length === 0}
+    <section class="panel results">
+      {#if !reconciliationReady}
+        <p class="muted" role="status">{reconciliationReadFailed ? reviewCopy.readUnconfirmed : reviewCopy.loading}</p>
+      {:else if busy && rows.length === 0}
         <p class="muted">{reviewCopy.loading}</p>
       {:else if filteredRows.length === 0}
         <p class="muted">{reviewCopy.empty}</p>
@@ -934,6 +946,11 @@
             <p><strong>{reviewCopy.paperLabel}</strong> · {reviewCopy.paperReceived} {selected.paper.received} ({selected.paper.zone})
               {#if selected.paper.review} · {reviewCopy.paperReview}{/if}</p>
           {/if}
+          {#if reconciliationReady && selected.paper && selected.roster_id && isAdmin && slug && selected.portal_stage}
+            {#key slug + selected.submission_id}
+              <PaperAdditions allowVerification {slug} roster={selected.roster_id} submission={selected.submission_id} onupdated={()=>void reload(true)} />
+            {/key}
+          {/if}
           <h4 id="claim-items-heading">{reviewCopy.claimItems}</h4>
           {#if selected.claim_items.length > 0}
             <div class="claim-items">
@@ -981,7 +998,7 @@
                     {attachment.attachment_type ? labels.attachment[attachment.attachment_type] : reviewCopy.otherAttachment}
                     · {fmtFileSize(attachment.byte_size)}
                     {#if attachment.uploaded_at}
-                      · <time datetime={attachment.uploaded_at}>{formatClaimPortalTime(attachment.uploaded_at)}{reviewCopy.beijingTime}</time>
+                      · <time datetime={attachment.uploaded_at}>{paperTime(attachment.uploaded_at,language)}</time>
                     {/if}
                   </span>
                 </span>
@@ -1001,7 +1018,7 @@
           <div>
             <h4>{reviewCopy.rateSegments} {selected.calculation ? reviewCopy.ruleVersion(selected.calculation.rule_version) : ""}</h4>
             {#if selected.calculation?.segments?.length}
-              <table class="segments">
+              <div class="rate-segments"><table class="segments">
                 <thead>
                   <tr>{#if selected.calculation.inputs.mode === "per_item"}<th>{reviewCopy.item}</th>{/if}<th>{reviewCopy.start}</th><th>{reviewCopy.endExclusive}</th><th class="num">{reviewCopy.days}</th><th class="num">{reviewCopy.basis}</th><th class="num">{reviewCopy.annualRate}</th><th class="num">{reviewCopy.interest}</th></tr>
                 </thead>
@@ -1018,7 +1035,7 @@
                     </tr>
                   {/each}
                 </tbody>
-              </table>
+              </table></div>
               <p class="muted">
                 {reviewCopy.interest} {fmtAmount(selected.calculation.total_interest)} {reviewCopy.plusPenalty} {fmtAmount(selected.calculation.penalty_amount)}
                 = {fmtAmount(selected.calculation.total_amount)} · {fmtTime(selected.calculation.calculated_at)}
@@ -1181,7 +1198,7 @@
               </div>
             {/if}
             {#if nextStage && isAdmin}
-              <button type="button" class="secondary sm" disabled={actionBusy} onclick={() => void updateProgress()}>
+              <button type="button" class="secondary sm" disabled={actionBusy || (nextStage === "under_review" && selected.paper?.check === "pending")} onclick={() => void updateProgress()}>
                 {nextStage === "accepted" ? reviewCopy.accept : reviewCopy.moveToReview}
               </button>
             {/if}
@@ -1392,6 +1409,9 @@
   .choice { display: flex; align-items: center; gap: 6px; }
   input[type="checkbox"] { width: auto; }
   .dialog.page-layout {
+    box-sizing: border-box;
+    min-width: 0;
+    overflow-wrap: anywhere;
     width: 100%;
     max-width: none;
     max-height: none;
@@ -1557,7 +1577,7 @@
     border-color: rgb(34 197 94 / 0.35);
   }
 
-  .claim-items { overflow-x: auto; }
+  .results, .claim-items, .rate-segments { overflow-x: auto; }
   .claim-items table { min-width: 630px; overflow-wrap: anywhere; }
   .claim-items tbody tr { cursor: default; }
   .claim-items .num { white-space: nowrap; }
@@ -1581,6 +1601,19 @@
   .detail-grid > div { min-width: 0; }
   .item-rate { width: 6.5em; }
   .item-recalc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+
+  @media (max-width: 720px) {
+    .dialog.page-layout { padding: 12px; }
+    .detail-grid { grid-template-columns: minmax(0, 1fr); }
+    .form-row, .claim-files li { flex-wrap: wrap; }
+    .form-row label, .form-row select, input, button, .filters label, .file-info {
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+    button { white-space: normal; }
+    .batch { grid-template-columns: minmax(0, 1fr); }
+  }
 
   .form-row {
     display: flex;

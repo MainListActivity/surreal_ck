@@ -154,3 +154,26 @@ pub fn release_import(path: &str) -> Result<(), String> {
         }
     }
 }
+
+#[cfg(feature = "experimental-enterprise-signaling")]
+pub(crate) fn history_key(reference: &[u8]) -> Option<Vec<u8>> {
+    let host = HOST.get()?;
+    let mut env = host.vm.attach_current_thread().ok()?;
+    let result = (|| -> jni::errors::Result<Vec<u8>> {
+        let class: &JClass<'_> = host.class.as_obj().into();
+        let input = env.byte_array_from_slice(reference)?;
+        let bytes = env
+            .call_static_method(
+                class,
+                "historyKey",
+                "([B)[B",
+                &[JValue::Object(input.as_ref())],
+            )?
+            .l()?;
+        env.convert_byte_array(jni::objects::JByteArray::from(bytes))
+    })();
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+    result.ok()
+}

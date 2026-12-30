@@ -31,6 +31,12 @@ impl Signaling {
         self.connection.ensure_current()?;
         Ok(())
     }
+    /// Public invitation identifier, never the resume secret or SDP.
+    pub fn invitation_id(&self) -> Option<&str> {
+        self.active
+            .as_ref()
+            .map(|active| active.binding.id.as_str())
+    }
     pub fn database(&self) -> &str {
         self.connection.database()
     }

@@ -504,6 +504,8 @@ export const editorZh = {
   clearRecordSelection: "清除",
   loadingRecords: "加载中…",
   noMatchingRecords: "无匹配记录",
+  recordSearchFailed: "暂时无法读取候选记录，请重试。",
+  retryRecordSearch: "重试",
   recordsSelectedPrefix: "已选",
   doneSelectingRecords: "完成",
   deletedReferenceLabel: "已删除的记录",

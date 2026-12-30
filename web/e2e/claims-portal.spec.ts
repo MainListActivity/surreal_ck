@@ -1350,3 +1350,25 @@ for (const locale of ["zh", "en"] as const) {
     expect(await records(page)).toEqual(confirmedRows);
   });
 }
+
+for (const locale of ["zh", "en"] as const) {
+  test("paper supplement public projection " + locale, async ({ page, context, baseURL, portal, request }) => {
+    await context.addCookies([{ name: "mp_lang", value: locale, url: baseURL! }]);
+    await page.setViewportSize({ width: locale === "zh" ? 360 : 390, height: 800 });
+    await expect(await request.post(fixturePath + "/paper/returned")).toBeOK();
+    const authorization = await openPortal(page, portal, locale);
+    const response = await page.request.get(portal.apiPath + "/submission", { headers: { authorization } });
+    await expect(response).toBeOK();
+    const body: unknown = await response.json();
+    const privateFields = /PrivateWorkspaceName|admin@fixture\.test|PrivatePaperOperator|PrivateExceptionReason|PrivateReviewer|InternalReviewReason|InternalPaperNote|fixture-admin|fixture-reviewer/u;
+    expect(JSON.stringify(body)).not.toMatch(privateFields);
+    const additions = (body as { submission?: { paper?: { additions?: unknown } } }).submission?.paper?.additions;
+    expect(additions).toEqual([
+      { version: 1, status: "requested", request: "请补交收据", received: "2024-02-02", at: expect.any(String) },
+    ]);
+    const panel = page.getByRole("region", { name: locale === "zh" ? "管理人代录" : "Recorded by the administrator" });
+    await expect(panel).toContainText(locale === "zh" ? "需要补充" : "More information needed");
+    await expect(panel).toContainText("请补交收据");
+    expect(await page.content()).not.toMatch(privateFields);
+  });
+}

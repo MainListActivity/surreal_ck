@@ -31,6 +31,8 @@ pub fn data() -> ScreenData {
             id: MemberId::Example(i as u32),
             name: (*name).to_owned(),
             job: Some(JOBS[i].to_owned()),
+            email: None,
+            pending: false,
             picture: Some(format!("person{i}")),
         })
         .collect();
@@ -49,6 +51,8 @@ pub fn data() -> ScreenData {
         unread_total: Some(6),
         account_online: Some(true),
         notice: None,
+        workspace_label: None,
+        empty_detail: None,
     }
 }
 
@@ -70,6 +74,9 @@ pub fn handle(data: &mut ScreenData, intent: ScopedIntent) {
                     person.name
                 ));
             }
+        }
+        Intent::OpenAccount => {
+            data.notice = Some("此入口仅为示例资料，不连接真实账号。".into());
         }
         Intent::Navigate(Destination::Contacts) => {
             data.query.clear();

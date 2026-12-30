@@ -14,6 +14,8 @@ import datetime as dt
 import hashlib
 import hmac
 import io
+import zipfile
+import zlib
 import json
 import os
 from pathlib import Path
@@ -218,9 +220,11 @@ def run_gitleaks(gitleaks: str, argv: list[str], report: Path, timeout: int = 18
         if proc.returncode not in (0, 1):
             raise ScanError(f"gitleaks-exit-{proc.returncode}")
         if not report.exists() or not report.read_text(encoding="utf-8").strip():
-            return []
+            raise ScanError("gitleaks-report-missing")
         rows = json.loads(report.read_text(encoding="utf-8"))
-        return rows if isinstance(rows, list) else []
+        if not isinstance(rows, list) or (proc.returncode == 1 and not rows):
+            raise ScanError("gitleaks-report-invalid")
+        return rows
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ScanError("gitleaks-report-invalid") from error
     finally:
@@ -417,8 +421,6 @@ def suppress_finding(row: dict, package_root: Path | None = None) -> bool:
         redacted_match = match
     if "PUBLIC_PADDLE_CLIENT_TOKEN" in redacted_match:
         return True
-    if "claim_access_token" in redacted_match and ("127.0.0.1" in redacted_match or "localhost" in redacted_match):
-        return True
     if DIGEST_RE.search(redacted_match):
         return True
     if ID_LABEL_RE.search(redacted_match):
@@ -433,7 +435,7 @@ def public_finding(row: dict, fallback_commit: str) -> dict:
     commit = str(row.get("Commit") or fallback_commit or "unknown")
     file_name = str(row.get("File") or "unknown")
     file_name = re.sub(r"^.*?(?=input\.zip!)", "", file_name)
-    return {"file": file_name[:500], "commit": commit[:80], "rule_id": str(row.get("RuleID") or "unknown")[:120]}
+    return {**({"line": row["StartLine"]} if type(row.get("StartLine")) is int else {}), "file": file_name[:500], "commit": commit[:80], "rule_id": str(row.get("RuleID") or "unknown")[:120]}
 
 
 def scan_git(root: Path, gitleaks: str, state: dict, work: Path, deadline: float) -> tuple[list[dict], dict]:
@@ -457,14 +459,54 @@ def scan_git(root: Path, gitleaks: str, state: dict, work: Path, deadline: float
     return findings, {"head_sha": head, "commits": count}
 
 
+def fixture_trace(row: dict, archive: Path) -> bool:
+    if row.get("RuleID") != "generic-api-key":
+        return False
+    path = re.search(r'(?:^|/)input\.zip!/?(claims-portal-[^!/]+/trace\.zip)!/?(\d+-trace\.(trace|network))$', str(row.get("File", "")))
+    line = row.get("StartLine")
+    value = str(row.get("Secret", ""))
+    if not path or type(line) is not int or line != row.get("EndLine") or not 1 <= line <= 20000:
+        return False
+    upload = path[3] == "trace"
+    if not re.fullmatch(r"[0-9a-f]{64}" if upload else r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", value):
+        return False
+    try:
+        with zipfile.ZipFile(archive) as outer:
+            if outer.namelist().count(path[1]) != 1 or outer.getinfo(path[1]).file_size > 32 << 20:
+                return False
+            data = outer.read(path[1])
+        with zipfile.ZipFile(io.BytesIO(data)) as inner:
+            if inner.namelist().count(path[2]) != 1 or inner.getinfo(path[2]).file_size > 32 << 20:
+                return False
+            lines = inner.read(path[2]).splitlines()
+        raw = lines[line-1].decode()
+        if raw.count(value) != 1:
+            return False
+        event = json.loads(raw)
+        if upload:
+            if event["type"] != "log" or not re.fullmatch(r"\s*-?\s*(?i:Idempotency-Key):\s*" + value, event["message"]):
+                return False
+            for previous in reversed(lines[max(0, line-30):line-1]):
+                log = json.loads(previous)
+                if log.get("callId") == event["callId"] and log.get("type") == "log" and "POST " in log["message"]:
+                    return re.fullmatch(r"\s*→ POST http://127\.0\.0\.1:18763/api/claims-portal/[^/\s]+/[^/\s]+/attachments", log["message"]) is not None
+            return False
+        request = event["snapshot"]["request"]
+        return (event["type"] == "resource-snapshot" and request["url"].startswith("http://127.0.0.1:18763/")
+                and re.search(r"claim_access_token:(?:" + value + r"\b|⟨" + value + "⟩)", raw) is not None)
+    except (ValueError, OSError, KeyError, IndexError, TypeError, zipfile.BadZipFile, RuntimeError):
+        return False
+
+
 def scan_zip(gitleaks: str, zip_path: Path, fallback_commit: str, work: Path, deadline: float,
-             package_root: Path | None = None) -> list[dict]:
+             package_root: Path | None = None, *, portal_fixture: bool = False) -> list[dict]:
     scan_dir = work / "scan-input"
     scan_dir.mkdir()
     stable = scan_dir / "input.zip"
     shutil.move(str(zip_path), stable)
     rows = run_gitleaks(gitleaks, ["dir", "--max-archive-depth", "3", str(scan_dir)], work / "dir-report.json", timeout=max(1, min(1800, int(deadline - time.monotonic()))), redact=0 if package_root else 100)
-    return [public_finding(row, fallback_commit) for row in rows if not suppress_finding(row, package_root)]
+    return [public_finding(row, fallback_commit) for row in rows if not suppress_finding(row, package_root)
+            and not (portal_fixture and fixture_trace(row, stable))]
 
 
 def list_new_runs(token: str, repo: str, cursor_id: int) -> list[dict]:
@@ -520,7 +562,34 @@ def retry_entries(section: dict) -> list[int]:
             values.append(int(raw))
         except (TypeError, ValueError):
             pass
-    return sorted(set(values))[:1000]
+    return sorted(set(values))
+
+
+def archive_status(token: str, repo: str, run: dict, receipts: dict) -> str:
+    rid, attempt = int(run["id"]), int(run.get("run_attempt", 1))
+    if f"{rid}:{attempt}" in receipts:
+        return "previous"
+    jobs = api_json(token, f"{API}/repos/{repo}/actions/runs/{rid}/attempts/{attempt}/jobs?per_page=1")
+    count = jobs.get("total_count")
+    if type(count) is not int or count < 0:
+        raise ScanError("job-count-invalid")
+    if count == 0 and jobs.get("jobs") == [] and (
+            run.get("conclusion") in EXPECTED_NO_LOG_CONCLUSIONS or
+            (str(run.get("name", "")).startswith(".github/workflows/")
+             and run.get("created_at") and run["created_at"] == run.get("updated_at"))):
+        return "empty"
+    return "unconfirmed"
+
+
+def unpack_receipts(section: dict) -> dict:
+    if not section.get("receipts"):
+        return {}
+    return json.loads(zlib.decompress(base64.b64decode(section["receipts"], validate=True)))
+
+
+def pack_receipts(receipts: dict) -> str:
+    raw = json.dumps(receipts, separators=(",", ":")).encode()
+    return base64.b64encode(zlib.compress(raw, 9)).decode()
 
 
 def process_runs(token: str, repo: str, gitleaks: str, state: dict, root_tmp: Path, deadline: float,
@@ -528,7 +597,10 @@ def process_runs(token: str, repo: str, gitleaks: str, state: dict, root_tmp: Pa
     section = dict(state.get("runs") or {})
     cursor = int(section.get("cursor_id") or 0)
     permanent = {int(x) for x in section.get("permanent_gap_ids") or [] if str(x).isdigit()}
-    retries = set(retry_entries(section))
+    receipts = unpack_receipts(section)
+    stats = dict(scanned=0, empty=0, previous=0, unconfirmed=0)
+    missing = []
+    retries = set(retry_entries(section)) | permanent
     findings: list[dict] = []
     errors: list[str] = []
     try:
@@ -548,13 +620,10 @@ def process_runs(token: str, repo: str, gitleaks: str, state: dict, root_tmp: Pa
     # 先把这个窗口全部放入 retry，成功后才移除：受控超时/中断不会越过 cursor 丢扫。
     retries.update(by_id)
     scanned_max = cursor
-    for index, (rid, run) in enumerate(sorted(by_id.items()), 1):
+    for rid, run in sorted(by_id.items()):
         if time.monotonic() > deadline:
             errors.append("run-scan-deadline")
             break
-        if rid in permanent:
-            retries.discard(rid)
-            continue
         if str(run.get("status") or "") not in {"completed", "success"}:
             # 进行中的 run 可能只能提供部分日志；必须等 completed 后扫完整日志。
             retries.add(rid)
@@ -563,28 +632,33 @@ def process_runs(token: str, repo: str, gitleaks: str, state: dict, root_tmp: Pa
         item_tmp.mkdir()
         zip_path = item_tmp / "runlogs.zip"
         try:
-            download_zip(token, f"{API}/repos/{repo}/actions/runs/{rid}/logs", zip_path)
+            attempt = int(run.get("run_attempt", 1))
+            download_zip(token, f"{API}/repos/{repo}/actions/runs/{rid}/attempts/{attempt}/logs", zip_path)
             found = scan_zip(gitleaks, zip_path, str(run.get("head_sha") or "unknown"), item_tmp, deadline)
-            findings.extend(found)
+            stats["scanned"] += 1
+            receipts[f"{rid}:{attempt}"] = os.environ.get("GITHUB_RUN_ID") or iso_now()
+            permanent.discard(rid)
+            findings.extend(dict(row, run=rid) for row in found)
             retries.discard(rid)
             scanned_max = max(scanned_max, rid)
         except DownloadGone:
-            conclusion = str(run.get("conclusion") or "")
-            status = str(run.get("status") or "")
+            try:
+                result = archive_status(token, repo, run, receipts)
+            except ScanError as error:
+                errors.append(f"run-metadata:{error}")
+                continue
+            stats[result] += 1
+            if result == "unconfirmed":
+                missing.append(f"{rid}:{attempt}")
+            permanent.discard(rid)
             retries.discard(rid)
             scanned_max = max(scanned_max, rid)
-            if status not in {"completed", "success"}:
-                # 进行中的 run 稍后会有日志；不能因为 cursor 越过而永久漏扫。
-                retries.add(rid)
-                continue
-            if conclusion in EXPECTED_NO_LOG_CONCLUSIONS:
-                continue
-            permanent.add(rid)
-            errors.append("run-log-expired")
         except ScanError as error:
             retries.add(rid)
             errors.append(f"run-log:{error}")
-    section.update({"cursor_id": scanned_max, "retry_ids": sorted(retries), "permanent_gap_ids": sorted(permanent), "scanned_count": int(section.get("scanned_count") or 0) + len(by_id) - len(retries)})
+    section.update(cursor_id=scanned_max, retry_ids=sorted(retries), permanent_gap_ids=sorted(permanent),
+                   receipts=pack_receipts(receipts), last_counts=stats, _notify=missing,
+                   scanned_count=int(section.get("scanned_count") or 0) + stats["scanned"])
     return findings, errors, section
 
 
@@ -626,8 +700,9 @@ def process_artifacts(token: str, repo: str, gitleaks: str, state: dict, root_tm
         commit = str(run_info.get("head_sha") or "unknown")
         try:
             download_zip(token, f"{API}/repos/{repo}/actions/artifacts/{aid}/zip", zip_path)
-            found = scan_zip(gitleaks, zip_path, commit, item_tmp, deadline, package_root)
-            findings.extend(found)
+            found = scan_zip(gitleaks, zip_path, commit, item_tmp, deadline, package_root,
+                             portal_fixture=artifact.get("name") == "claims-portal-browser")
+            findings.extend(dict(row, run=run_info.get("id"), artifact=aid) for row in found)
             retries.discard(aid)
             scanned_max = max(scanned_max, aid)
         except DownloadGone:
@@ -676,6 +751,49 @@ def rpc_request(url: str, headers: dict[str, str], method: str, params: object) 
     return payload.get("result")
 
 
+def checked_pending(items: dict) -> dict:
+    if not isinstance(items, dict):
+        raise ScanError("review-state-invalid")
+    for key, value in items.items():
+        if not (re.fullmatch(r"[a-f0-9]{32}", key) and isinstance(value, list) and len(value) == 2
+                and all(isinstance(x, str) for x in value)
+                and re.fullmatch(r"[\w.-]{1,75}", value[0], re.ASCII)
+                and re.fullmatch(r"(?:[0-9a-f]{40}|run-[0-9]{1,20}|unknown)", value[1])):
+            raise ScanError("review-state-invalid")
+    return dict(items)
+
+
+def reconcile_reviews(root: Path, state: dict, findings: list[dict]) -> list[dict]:
+    pending = checked_pending(state.get("open_reviews", {}))
+    path = root / ".github/security-scan-reviews.json"
+    reviews = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not isinstance(reviews, dict) or any(not re.fullmatch(r"[0-9a-f]{32}", key)
+            or value not in ("fixed", "false-positive", "revoked") for key, value in reviews.items()):
+        raise ScanError("review-decisions-invalid")
+    for row in findings:
+        info = [row["rule_id"], row["commit"], row["file"], row.get("line"), row.get("run"), row.get("artifact")]
+        review = hashlib.sha256(json.dumps(info).encode()).hexdigest()[:32]
+        location = "run-" + str(row["run"]) if row.get("run") else row["commit"]
+        pending[review] = [row["rule_id"], location]
+    for key in reviews:
+        pending.pop(key, None)
+    checked_pending(pending)
+    if pending or "open_reviews" in state:
+        state["open_reviews"] = pending
+    return [{"rule_id": rule, "commit": location, "review": key} for key, (rule, location) in pending.items()]
+
+
+def review_title(repo: str, row: dict, errors: list[str]) -> str:
+    kind = "发现及执行错误" if errors and row else "执行错误" if errors else "待复核"
+    location = str(row.get("commit", ""))
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|run-[0-9]{1,20}|unknown)", location):
+        location = ""
+    rule = str(row.get("rule_id", ""))
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,75}", rule):
+        rule = ""
+    return f"security-scan {kind} {repo} {rule} {location} {row.get('review', '')}"[:200]
+
+
 def send_ops_alert(repo: str, findings: list[dict], errors: list[str]) -> None:
     url = os.environ.get("OPS_ALERT_COMPANY_URL", "").strip()
     key = os.environ.get("OPS_ALERT_COMPANY_KEY", "").strip()
@@ -703,11 +821,20 @@ def send_ops_alert(repo: str, findings: list[dict], errors: list[str]) -> None:
         },
         "occurred_at": iso_now(),
     }
-    result = rpc_request(url, {"Authorization": f"Bearer {token}", "surreal-ns": ns, "surreal-db": db},
-                         "query", ["fn::ops_alert_report($source, $key, $severity, $title, $detail, <datetime>$occurred_at)",
-                                    {name: alert[name] for name in ("source", "key", "severity", "title", "detail", "occurred_at")}])
-    if not isinstance(result, list) or not result or result[0].get("status") != "OK":
-        raise ScanError("ops-alert-write-failed")
+    for row in findings or [{}]:
+        alert["title"] = review_title(repo_slug, row, errors)
+        alert["key"] = f"security-scan:{repo_slug}:{today}:{row.get('review', 'execution')}"[:200]
+        if row.get("coverage"):
+            ref = row["coverage"]
+            alert.update(key=f"security-scan:{repo_slug}:log:{ref}",
+                         title=f"security-scan {repo_slug} 待核对日志 run:attempt {ref} 无扫描回执",
+                         severity="warning", detail={"count":1,"failures":0,"attempts":1,"exitCode":0})
+        result = rpc_request(url, {"Authorization": f"Bearer {token}", "surreal-ns": ns, "surreal-db": db},
+                             "query", ["fn::ops_alert_report($source, $key, $severity, $title, $detail, <datetime>$occurred_at)",
+                                        {name: alert[name] for name in ("source", "key", "severity", "title", "detail", "occurred_at")}])
+        if not isinstance(result, list) or not result or result[0].get("status") != "OK":
+            raise ScanError("ops-alert-write-failed")
+
 
 
 def parse_args() -> argparse.Namespace:
@@ -773,9 +900,21 @@ def main_inner() -> int:
                 state[kind] = section
             except Exception as error:
                 errors.append(f"{kind}:{type(error).__name__}")
+    runs = state.get("runs", {})
+    missing = runs.pop("_notify", [])
+    counts = runs.get("last_counts", {})
+    print("security-scan logs scanned={} no_jobs={} expired={} previous={} review={}".format(
+        counts.get("scanned", 0), counts.get("empty", 0),
+        counts.get("previous", 0) + len(missing), counts.get("previous", 0), len(missing)))
+    if missing:
+        print("::warning title=Log review::Operator review requested")
+        send_ops_alert(args.repo, [{"coverage": item} for item in missing], [])
+    findings = reconcile_reviews(root, state, findings)
+    if findings:
+        print(f"::error title=Security findings::Open reviews: {len(findings)}")
+    if errors:
+        print(f"::error title=Scan execution errors::Errors: {len(errors)}")
     print(f"security-scan summary findings={len(findings)} errors={len(errors)}")
-    for row in findings:
-        print(json.dumps({"file": row["file"], "commit": row["commit"], "rule_id": row["rule_id"]}, ensure_ascii=False))
     for error in errors:
         safe = re.sub(r"[^A-Za-z0-9:_.-]+", "-", str(error))[:160]
         print(f"security-scan error {safe}")
