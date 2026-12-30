@@ -590,6 +590,7 @@ stage="setup"
 role=sys.argv[1]
 assert role in ("a","b") and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
 account=json.loads(Path(os.environ.pop("JIJI_FIXTURE_FILE")).read_text())
+keycheck=os.getenv("KEYCHECK")=="true"
 paired=os.getenv("PAIR")=="true"
 partner=os.environ.get("PEER","c")
 assert account["email"]=="qa-jiji-cand-1230-"+("a" if role=="a" else partner)+"@qa.maplayer.top"
@@ -672,6 +673,16 @@ def scenario(exe):
             require(any(s.find(n) for n in ("cand测试a","cand1230a","测试a","1230a")),"sender")
             s.click("接受已选邀请")
         stage="exchange"
+        if keycheck:
+            time.sleep(12)
+            for i in range(8):
+                s=Screen();s.save("key-error-"+str(i))
+                if s.find("secrettool") or s.find("libsecret"):
+                    require(not (chat/".vault").exists(),"unexpected key")
+                    print("KEY_ERROR",role,flush=True)
+                    return
+                time.sleep(3)
+            raise RuntimeError("guidance")
         if phase!="old":
             time.sleep(7)
             s=Screen();s.save("accepted")
@@ -708,7 +719,7 @@ def scenario(exe):
         if proc.poll() is None:proc.terminate();proc.wait(15)
         audit()
 fail=[]
-for phase in ["old","new","restart"]:
+for phase in (["new"] if keycheck else ["old","new","restart"]):
     args=SimpleNamespace(role=role,nonce=("23456789" if phase=="old" else os.environ["ROUND"]),evidence=Path("evidence")/role/phase)
     args.evidence.mkdir(parents=True)
     source=Path("old" if phase=="old" else "packages")
