@@ -1,3 +1,4 @@
+import { displayTimeZone } from "@surreal-ck/shared/date-format";
 import type { AssertWorkspaceWritable } from "../workspaces/workspace-write-access";
 import { PUBLIC_ACTION, ROSTER_VERIFY_MAX_BYTES, ROSTER_VERIFY_PATH } from "@surreal-ck/shared/public-entry";
 import { publicClientIp, publicProtection } from "../public-entry/protection";
@@ -359,7 +360,7 @@ export function createMeetingRosterRoutes(options: Options) {
     c.json(await service.vote(rosterCookie(c), param(c, "poll"), await input(c, castVoteSchema))));
   app.get(publicPath + "/polls/:poll/receipt.pdf", async (c) => {
     const language = c.req.query("lang") === "en" ? "en" : "zh";
-    const pdf = await renderVoteReceipt(await service.voteReceipt(rosterCookie(c), param(c, "poll")), language);
+    const pdf = await renderVoteReceipt(await service.voteReceipt(rosterCookie(c), param(c, "poll")), language, displayTimeZone(c.req.header("X-Display-Time-Zone")));
     return c.body(new Uint8Array(pdf), 200, {
       "Content-Type": "application/pdf",
       "Content-Language": language === "en" ? "en-US" : "zh-CN",

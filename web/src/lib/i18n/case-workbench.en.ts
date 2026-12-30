@@ -48,7 +48,7 @@ export const caseWorkbenchEn = {
   reviewAdmin: "Workspace admin access is required to reconcile claims.",
   openMeeting: "Latest not-closed meeting:",
   upcomingMeeting: "Before scheduled start:",
-  meetingTimeZone: "Beijing time",
+  meetingTimeZone: "local time",
   manageMeetings: "Open creditors’ meeting management",
   meetingAdmin: "Workspace admin access is required to schedule and host roster meetings.",
   reorganizationHistory: "Reorganization history and deposit handling",

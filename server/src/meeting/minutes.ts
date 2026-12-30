@@ -22,6 +22,7 @@ export type MinutesCase = {
   procedureType?: string; acceptanceDate?: string; filingDeadline?: string; bankruptcyDeclaredAt?: string;
 };
 export type MinutesInput = {
+  timeZone?: string;
   uiLocale?: "zh" | "en";
   title: string;
   kind: "private" | "roster";
@@ -75,7 +76,7 @@ const SYSTEM_INSTRUCTION = `你是律师事务所与破产管理人团队的会�
 3. 金额、数量、比例、案号必须与原话一致，不得四舍五入、合计、推算、换算单位或补上原话没有的单位、币种；原话用「万元」「亿元」等单位说的金额照原单位写（如「128万元」不得改成「1,280,000元」）；只有原话本身就以「元」为单位、且是七位数以上的阿拉伯数字时，正文才加千分位（如 12865000元 写作 12,865,000元），只改写法不改数值；会上出现的每一个金额、案号、比例都在 checks 中列一条 kind=amount，写「转写为……」（发言记录是语音转写，不是经核实的原话），提示对照录音和申报材料核实；同一金额前后写法不一致的，合并为一条并指出。
 4. 发言人按参会设备的麦克风音轨识别：同一台设备旁可能坐着多人，因此标注的发言人不一定是实际说话人。「会议信息」写明了本场有几个音轨；只有一个音轨而发言内容涉及多人时，在 checks 中写一条 kind=speaker，说明全部发言来自同一设备、无法区分实际说话人。判断某人是否参会时，参会人列表和主持人补充的背景只要任一处出现就算列明，不要误报「未列出」。内容与标注发言人明显不符时用「有参会人提出」等中性表述。标为「未设置姓名」的发言人没有登记真实姓名，不要把它当作人名写进纪要，用「主持人」或「有参会人」指代，并在 checks 中写一条 kind=speaker 提示补全姓名。债权人会议中发言人显示的是名册登记的单位名称；发言中自报代理人身份的（如「我是某公司的代理人张律师」），纪要中写成「某公司（代理人张律师）」，并在 checks 中写一条 kind=speaker，提示与名册登记的代理人核对。
 5. decisions 只收录会议作出的决定：有人提出并得到明确表态同意，或主持人以会议名义宣布确定的事项。只有一人发言、没有他人表态同意的指示，不是决定，除非主持人明确以会议名义宣布「决定」「定下来」。主持人给具体人员布置工作（谁在何时前做什么、按什么口径做）只写入 actionItems，不要再写成决定；转述法律规定、既有事实或工作要求的，也不是决定。确实是决定的写 status=decided，decidedBy 写宣布人或表态同意的人；提出了但没有明确定下来的写 status=pending。不得把个别人的观点写成集体决定。参会人（如债权人及其代理人）提出的请求、主张或异议，一律写入 requests，不写入 decisions。
-6. 待办事项：只有会上明确由谁负责的才填写 owner（用会上的称呼），否则为 null。dueSaid 原样抄写会上说的期限原话（如「下周三之前」「月底前」「12月15日」），未提期限为 null。due 写按会议日期（北京时间，见「会议信息」）换算出的具体日期，格式 YYYY-MM-DD；原话已是具体日期的直接转写；「N日内」按自然日、从会议次日起算；「N个工作日内」从会议次日起按周一至周五顺延计算，并在 checks 中写一条 kind=date，提示未扣除法定节假日和调休、需确认；同一份纪要里的相对期限都要按这个口径换算，不能有的换算有的不换算；无法确定的为 null。原话是「之前」「前」「内」而没有说明是否含当天的，在 checks 中写一条 kind=date，提示确认截止日是否含当日。主持人或管理人在会上答应要做的事（如「管理人会对差额进行复核」）也是待办，owner 写管理人（或会上的称呼），没说期限的 dueSaid、due 为 null。不要自行补充会上没有提到的任务。
+6. 待办事项：只有会上明确由谁负责的才填写 owner（用会上的称呼），否则为 null。dueSaid 原样抄写会上说的期限原话（如「下周三之前」「月底前」「12月15日」），未提期限为 null。due 写按会议日期（时区见「会议信息」）换算出的具体日期，格式 YYYY-MM-DD；原话已是具体日期的直接转写；「N日内」按自然日、从会议次日起算；「N个工作日内」从会议次日起按周一至周五顺延计算，并在 checks 中写一条 kind=date，提示未扣除法定节假日和调休、需确认；同一份纪要里的相对期限都要按这个口径换算，不能有的换算有的不换算；无法确定的为 null。原话是「之前」「前」「内」而没有说明是否含当天的，在 checks 中写一条 kind=date，提示确认截止日是否含当日。主持人或管理人在会上答应要做的事（如「管理人会对差额进行复核」）也是待办，owner 写管理人（或会上的称呼），没说期限的 dueSaid、due 为 null。不要自行补充会上没有提到的任务。
 7. requests 记录参会各方提出的请求、主张、异议，一项诉求一条：同一方一次提出多项请求的，每项单独列一条、各自判定回应状态，不要合并；party 写提出方（如「某某有限公司（代理人李律师）」），content 写诉求内容；回应必须针对这项诉求本身：主持人或管理人对诉求的每一部分都作了答复的，status=answered；只答复了其中一部分的，status=partial，并在 response 里写明答复了什么、哪部分没有答复；只就相关事项另作安排（如要求对方补交材料）而没有答复诉求本身的，不算回应，status=unanswered，response 可写明会上的相关安排。待办事项里区分「承诺」与「要求」：发言人自己承诺要做的事写明是其承诺，主持人要求某方做的写明是主持人要求，不要把一方自己的承诺说成主持人布置的。
 8. 不得添加原话没有的程度、评价或修饰，例如会上只说「下次再议」，就写「留待下次会议讨论」，不要写「未作深入讨论」「经充分讨论」。summary 中只说会上实际发生的事，没有讨论过程的不要写「讨论了」，可写「会议布置了」「会议提出」。
 9. 每条要点、决定、待办、诉求、问题和核对项都要在 refs 中列出所依据的发言编号（方括号中 # 后的数字），只引用真实存在、且直接包含该内容的发言；不要因为话题相关就顺带引用别的发言，例如某方自己承诺的事项，不引用主持人对另一方的安排。
@@ -85,14 +86,14 @@ const SYSTEM_INSTRUCTION = `你是律师事务所与破产管理人团队的会�
 
 常用术语（供识别转写错误）：管理人、债权人会议、债权人委员会、债权申报、债权审查、债权确认、债权表、无异议债权、异议债权、债权确认之诉、有财产担保债权、别除权、取回权、抵销权、职工债权、税款债权、普通债权、劣后债权、共益债务、破产费用、破产财产、财产变价方案、财产分配方案、提存、重整计划（草案）、和解协议、表决、表决组、出资人组、清偿率、受理裁定、宣告破产、终结破产程序、管理人报告、审计报告、评估报告、受理法院、合议庭、债务人、投资人、招募。`;
 
-function time(date: Date): string {
-  return date.toLocaleTimeString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" });
+function time(date: Date, timeZone = "Asia/Shanghai"): string {
+  return date.toLocaleTimeString("zh-CN", { hour12: false, timeZone });
 }
 
 /** 北京时间「2026年12月2日 星期三 10:00」；自行拼接，避免不同 ICU 版本的格式差异。 */
-function dateTime(date: Date): string {
+function dateTime(date: Date, timeZone = "Asia/Shanghai"): string {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai", year: "numeric", month: "numeric", day: "numeric", weekday: "long",
+    timeZone, year: "numeric", month: "numeric", day: "numeric", weekday: "long",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   }).formatToParts(date).map((part) => [part.type, part.value]));
   return `${parts.year}年${parts.month}月${parts.day}日 ${parts.weekday} ${parts.hour}:${parts.minute}`;
@@ -139,7 +140,7 @@ export function buildMinutesPrompt(input: MinutesInput): string {
     "## 会议信息",
     `- 会议名称：${input.title}`,
     `- 会议类型：${input.kind === "roster" ? "债权人会议（名册会议，参会者为核验身份后的债权人等）" : "团队内部会议（工作区成员）"}`,
-    `- 会议时间：${dateTime(input.startedAt)} 开始，约 ${minutesBetween(input.startedAt, end)} 分钟（北京时间）`,
+    `- 会议时间：${dateTime(input.startedAt, input.timeZone)} 开始，约 ${minutesBetween(input.startedAt, end)} 分钟（${input.timeZone ?? "北京时间"}）`,
     `- 发言音轨：${speakers.size} 个（每个参会设备一个音轨）`,
     "- 参会人（括号内为会议角色）：",
     ...counted,
@@ -156,7 +157,7 @@ export function buildMinutesPrompt(input: MinutesInput): string {
     `## 发言记录（共 ${utterances.length} 条，语音自动转写，可能有错字）`,
     ...utterances.map((item, index) => {
       const role = roleOf.get(item.speakerId);
-      return `[#${index + 1} ${time(item.at)}] ${shown(item.speakerName)}${role ? `（${role}）` : ""}：${item.text}`;
+      return `[#${index + 1} ${time(item.at, input.timeZone)}] ${shown(item.speakerName)}${role ? `（${role}）` : ""}：${item.text}`;
     }),
   );
   return sections.join("\n");

@@ -693,7 +693,9 @@
     busy = true;
     error = null;
     try {
-      const response = await fetchPortal("/submission.pdf", { signal: pageRequest.signal });
+      const response = await fetchPortal("/submission.pdf", { signal: pageRequest.signal,
+        headers: { "X-Display-Time-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone },
+      });
       if (!response.ok) {
         error = await readError(response);
         return;

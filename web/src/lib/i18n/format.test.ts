@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { formatFor } from "./format";
 
-test("日期和时间默认标注 UTC，也可按指定时区跨日展示同一时间点", () => {
+test("日期和时间默认按本地时区，也可按指定时区跨日展示同一时间点", () => {
   const en = formatFor("en");
   const utc = "2026-12-04T00:15:00Z";
-  expect(en.datetime(utc)).toMatch(/^Dec 4, 2026(?:,| at) 12:15 AM UTC$/u);
+  expect(en.datetime(utc)).toBe(en.datetime(utc, Intl.DateTimeFormat().resolvedOptions().timeZone));
+  expect(en.datetime(utc, "UTC")).toMatch(/^Dec 4, 2026(?:,| at) 12:15 AM UTC$/u);
   expect(en.datetime(new Date(utc), "America/Los_Angeles")).toMatch(/^Dec 3, 2026(?:,| at) 4:15 PM PST$/u);
   expect(en.date(Date.parse(utc), "America/Los_Angeles")).toMatch(/^Dec 3, 2026(?:,| at) PST$/u);
   expect(en.date("2026-12-04")).toMatch(/^Dec 4, 2026(?:,| at) UTC$/u);

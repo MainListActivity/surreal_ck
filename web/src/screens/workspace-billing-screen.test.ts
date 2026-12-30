@@ -1,3 +1,4 @@
+import { trialFormat } from "../lib/i18n/workspace";
 import { expect, mock, test } from "bun:test";
 import { validateWebRuntimeConfig, type WebRuntimeConfig } from "@surreal-ck/shared/web-runtime-config";
 import { readFileSync } from "node:fs";
@@ -424,12 +425,12 @@ test("到期的成员仍能核对共享额度；管理员保留工作区升级�
   expect(member).not.toMatch(/synthetic-only|private-label|100|href=|升级此工作区/);
   const admin = renderLimit(true);
   expect(admin).toContain("导出业务数据");
-  expect(admin).toContain("2026-01-10T00:00:00Z");
-  expect(member).not.toContain("2026-01-10T00:00:00Z");
+  expect(admin).toContain(trialFormat("zh").datetime(trial.endsAt));
+  expect(member).not.toContain(trialFormat("zh").datetime(trial.endsAt));
   const active = renderLimit(true, { ...trial, state: "active", remainingSeconds: 86400 });
   expect(active).toContain("共享 Pro 试用");
-  expect(active).toContain("2026-01-10T00:00:00Z");
-  expect(renderLimit(false, { ...trial, state: "active", remainingSeconds: 86400 })).not.toContain("2026-01-10T00:00:00Z");
+  expect(active).toContain(trialFormat("zh").datetime(trial.endsAt));
+  expect(renderLimit(false, { ...trial, state: "active", remainingSeconds: 86400 })).not.toContain(trialFormat("zh").datetime(trial.endsAt));
   expect(admin).toContain('href="/w/example/admin"');
   expect(renderLimit(true, { ...trial, state: "converted" })).not.toContain("试用已到期");
   expect(renderLimit(true, { ...trial, state: "active" })).toContain("试用已到期");
@@ -481,7 +482,9 @@ test("实际渲染只在已启用时直达当前工作区；成员与待核对�
   const state = { kind: "ready", billing: { subscription: null, transactions: [], canManageSubscription: false } } satisfies BillingState;
   const props = { copy: billingEn, languageTag: "en-US", workspaceName: "Fixture", slug: "fixture", state };
   const draw = (overrides: Record<string, unknown>) => render(Details, { props: { ...props, ...overrides } }).body;
-  const eligible = draw({ canManage: true, directCheckout: "available" });
+  const eligible = draw({ canManage: true, directCheckout: "available", checkoutPlans: ["team_usd_monthly", "business_cny_annual_once"] });
+  expect(eligible).toContain("49.00");
+  expect(eligible).toContain("3,280.00");
   expect(eligible).toContain('href="/w/fixture/admin#workspace-checkout"');
   expect(eligible).not.toContain("maplayer.top/pricing");
   const blocked = draw({ canManage: false, directCheckout: "available" });

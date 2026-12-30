@@ -1,9 +1,8 @@
 <script lang="ts">
-  import { withBeijingZone } from "../../lib/beijing-time-display";
+  import { localInputDate, localTimestamp } from "../../lib/local-time";
   import { meetingCatalog, rosterIdentityHintText, rosterSettlementIssueText } from "../../lib/i18n/meeting";
   import { shellCatalog } from "../../lib/i18n/shell";
   import type { RosterMeetingCommand } from "@surreal-ck/shared";
-  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { rosterDisplayStatus } from "../../lib/meeting/roster-display";
   import { onDestroy, onMount } from "svelte";
   import { ArchiveSaveError, archiveSaveMessage, requireCompleteTar, saveArchive } from "../../lib/save-business-archive";
@@ -314,7 +313,7 @@
   async function create(event: SubmitEvent) {
     event.preventDefault();
     await run(async () => {
-      const input: RosterMeetingInput = { title, scheduled_at: new Date(`${scheduled}+08:00`).toISOString(), sheet_id: sheetId };
+      const input: RosterMeetingInput = { title, scheduled_at: localInputDate(scheduled).toISOString(), sheet_id: sheetId };
       if (presetKey) input.preset_key = presetKey;
       else {
         input.display_field = displayField;
@@ -480,7 +479,7 @@
           <span class="meeting-title">{item.title}</span>
           <span class="meeting-meta">
             <span class="status-chip" class:open={displayStatus === "open" || displayStatus === "earlyRoom"}>{copy[displayStatus]}</span>
-            <span>{copy.scheduledTime}{" "}<time datetime={item.scheduled_at}>{formatBeijingTime(item.scheduled_at)}</time></span>
+            <span>{copy.scheduledTime}{" "}<time datetime={item.scheduled_at}>{localTimestamp(item.scheduled_at)}</time></span>
           </span>
         </button>
       {/each}
@@ -625,7 +624,7 @@
                 <span class="hint-badge">{item.kind === "question" ? copy.question : copy.statement}</span>
                 <strong>{item.attendee_name}</strong>
                 {#if item.identity_hint}<span class="identity-badge">{item.identity_hint}</span>{/if}
-                <time class="hint" datetime={item.created_at}>{withBeijingZone(formatBeijingTime(item.created_at))}</time>
+                <time class="hint" datetime={item.created_at}>{localTimestamp(item.created_at)}</time>
               </div>
               <p class="statement-content">{item.content}</p>
             </li>

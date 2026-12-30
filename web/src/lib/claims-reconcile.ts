@@ -1,3 +1,4 @@
+import { localTimestamp } from "./local-time";
 // 债权对账：三列并排（债权人申报 / 企业账面 / 系统重算）、四类差异、
 // 差异结论与补充往返、CSV 导出。全部浏览器直连；差异判定为确定性纯函数，
 // 金额比较以「分」为粒度（|差| > 0.005 视为不一致），不引入浮点歧义。
@@ -1053,23 +1054,27 @@ export async function buildClaimCorrespondenceCsv(conn: SurrealConn, submissionI
         ORDER BY created_at ASC, id ASC; /* redact */`, params,
     ),
   ]);
+  const eventTime = (value: unknown) => {
+    if (!value) return null;
+    return localTimestamp(value instanceof DateTime ? value.toDate() : idStr(value));
+  };
   const objectionHeaders = ["关联申报", "异议类型", "异议提出人", "异议状态", "争议请求金额",
-    "管理人回复", "复核时间（UTC）", "关联诉讼案号"];
+    "管理人回复", "复核时间", "关联诉讼案号"];
   const emptyObjectionCells = objectionHeaders.map(() => null);
   const lines = [
-    ["识别码", "债权人名称", "时间（UTC）", "类型", "记录", "关联补正请求", "截止时间（UTC）", "关联附件",
+    ["识别码", "债权人名称", "时间", "类型", "记录", "关联补正请求", "截止时间", "关联附件",
       "结论版本", "确认本金", "确认利息", "确认违约金", "未确认金额", "正文或理由", ...objectionHeaders],
-    ...supplements.map((row) => [row.identity_code, row.name, idStr(row.created_at),
+    ...supplements.map((row) => [row.identity_code, row.name, eventTime(row.created_at),
       row.direction === "manager_request" ? "补正要求" : "补正回复",
-      idStr(row.id), idStr(row.request_id), idStr(row.due_at), row.attachment_names?.join("；"),
+      idStr(row.id), idStr(row.request_id), eventTime(row.due_at), row.attachment_names?.join("；"),
       null, null, null, null, null, row.body, ...emptyObjectionCells]),
-    ...decisions.map((row) => [row.identity_code, row.name, idStr(row.published_at), "审查结论",
+    ...decisions.map((row) => [row.identity_code, row.name, eventTime(row.published_at), "审查结论",
       idStr(row.id), null, null, null, row.version, row.confirmed_principal, row.confirmed_interest,
       row.confirmed_penalty, row.unconfirmed_amount, row.reason, ...emptyObjectionCells]),
-    ...objections.map((row) => [row.identity_code, row.name, idStr(row.created_at), "异议",
+    ...objections.map((row) => [row.identity_code, row.name, eventTime(row.created_at), "异议",
       idStr(row.id), null, null, null, null, null, null, null, null, row.grounds,
       idStr(row.target_submission_id), row.kind === "self" ? "本人异议" : "他户异议", row.objector_name,
-      CLAIM_OBJECTION_STATUS_LABELS[row.status], row.requested_amount, row.manager_reply, idStr(row.replied_at), row.lawsuit_case_no]),
+      CLAIM_OBJECTION_STATUS_LABELS[row.status], row.requested_amount, row.manager_reply, eventTime(row.replied_at), row.lawsuit_case_no]),
   ];
   return "\uFEFF" + lines.map((row) => row.map(claimCsvCell).join(",")).join("\r\n") + "\r\n";
 }

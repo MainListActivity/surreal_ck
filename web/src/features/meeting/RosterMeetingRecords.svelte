@@ -1,9 +1,8 @@
 <script lang="ts">
-  import { withBeijingZone } from "../../lib/beijing-time-display";
+  import { localInputDate, localTimestamp } from "../../lib/local-time";
   import { ballotChoiceText, meetingCatalog, tallyText } from "../../lib/i18n/meeting";
   import { onMount } from "svelte";
   import { createMeetingLeaveGuard, refreshBusyAttribute } from "../../lib/meeting/meeting-refresh-guard";
-  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { isEntityWorkbookTable } from "@surreal-ck/shared/workbook-system-specs";
   import {
     canonicalRosterWeightField, defaultResolutionThreshold, employeeOfflineBallotSchema, rosterVotingSettingsSchema,
@@ -117,7 +116,7 @@
   const evaluations = $derived(archived && !archivedBasis && archivedResults?.size
     ? new Map([...voting.evaluations, ...archivedResults]) : voting.evaluations);
   const archivedHint = $derived(!archived || votingSourceLoading ? undefined
-    : archivedBasis?.correction ? copy.archiveCorrected(archivedBasis.correction.version, withBeijingZone(formatBeijingTime(archivedBasis.correction.correctedAt)))
+    : archivedBasis?.correction ? copy.archiveCorrected(archivedBasis.correction.version, localTimestamp(archivedBasis.correction.correctedAt))
     : archivedBasis ? copy.archiveFixed
     : archivedReadFailed ? copy.archiveFixedUnavailable
     : !archivedResults ? copy.archiveFixedLoading
@@ -234,7 +233,7 @@
       unapprovedCount: voting.unapprovedCount,
       weightBasis: voting.weightBasis,
       polls: noted,
-    }, $meetingCatalog.messages);
+    }, $meetingCatalog.messages, localTimestamp);
     resolutionDialogOpen = true;
   }
 
@@ -340,8 +339,8 @@
   async function createPoll(event: SubmitEvent) {
     event.preventDefault();
     if (creating || meeting.status !== "open") return;
-    const deadlineAt = `${deadline}+08:00`;
-    if (isPollClosed(deadlineAt, Date.now())) { createError = copy.deadlineInvalid; return; }
+    const deadlineAt = localInputDate(deadline);
+    if (!Number.isFinite(deadlineAt.valueOf()) || isPollClosed(deadlineAt.toISOString(), Date.now())) { createError = copy.deadlineInvalid; return; }
     const trimmed = options.map(({ key, label }) => ({ key, label: label.trim() }));
     if (!title.trim() || trimmed.length < 2 || trimmed.some(({ label }) => !label)
         || new Set(trimmed.map(({ label }) => label)).size !== trimmed.length) {
@@ -352,7 +351,7 @@
     createError = "";
     revision++;
     try {
-      await api.createPoll(meeting.id, { title: title.trim(), deadline: new Date(deadlineAt).toISOString(), options: trimmed, allowChange, matterType });
+      await api.createPoll(meeting.id, { title: title.trim(), deadline: deadlineAt.toISOString(), options: trimmed, allowChange, matterType });
       title = deadline = agendaIndex = "";
       matterType = "other";
       allowChange = false;
@@ -721,7 +720,7 @@
       </div>
       <p>{meeting.status === "closed" || isPollClosed(poll.deadline, now) ? copy.closed : copy.open}
         · {poll.allowChange ? copy.canRevote : copy.cannotRevote}</p>
-      <p>{copy.deadline}{" "}<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
+      <p>{copy.deadline}{" "}<time datetime={poll.deadline}>{localTimestamp(poll.deadline)}</time></p>
       <div class="actions">
         <label>{copy.yesOption}
           <select value={assessment.approveKey} disabled={archived || approveKeyFrozen(poll.id)} onchange={(event) => {
@@ -737,7 +736,7 @@
       {#if notice}
         <div class="tally-notice" role="note">
           <strong>{tallyNoticeLabel(notice, noticeCopy)}</strong>
-          {#if notice.capturedAt}<p class="hint">{noticeCopy.capturedAt(withBeijingZone(formatBeijingTime(notice.capturedAt)))}</p>{/if}
+          {#if notice.capturedAt}<p class="hint">{noticeCopy.capturedAt(localTimestamp(notice.capturedAt))}</p>{/if}
           {#if notice.differences.length}
             <details ontoggle={(event) => { if (event.currentTarget.open) openedNotices[poll.id] = true; }}>
               <summary>{noticeCopy.differences(notice.differenceTotal ?? notice.differences.length)}</summary>
@@ -876,7 +875,7 @@
                       <td>{ballotChoiceText(ballot.label, annotation?.ineligibleReason, exportCopy)}</td>
                       <td>{annotation ? formatVotingAmount(annotation.effectiveWeight) : ballot.weight}</td>
                       <td class="ballot-note">{ballot.note || "—"}</td>
-                      <td><time datetime={ballot.at}>{formatBeijingTime(ballot.at)}</time></td>
+                      <td><time datetime={ballot.at}>{localTimestamp(ballot.at)}</time></td>
                       <td><code>{ballot.version}</code></td><td>{ballot.revision}</td><td>{ballot.receiptNo}</td>
                     </tr>
                   {/each}

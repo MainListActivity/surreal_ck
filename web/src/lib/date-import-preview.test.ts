@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { dateImportHasTime, dateImportPreviewValue, dateImportTimeHint } from "./date-import-preview";
 import { parseImportedDate } from "./csv-import";
-import { withBeijingZone } from "./beijing-time-display";
+import { localInputDate, localMinute, localTimestamp } from "./local-time";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 
 describe("导入预览不截断时刻", () => {
@@ -23,13 +23,11 @@ describe("导入预览不截断时刻", () => {
   });
 });
 
-describe("北京时间界面标签不改共享原始格式", () => {
-  test("时区标签中英文、原时间不变并避免空值显示为时间", () => {
-    const raw = formatBeijingTime("2026-12-24T16:00:00Z");
-    expect(raw).toBe("2026-12-25 00:00:00");
-    expect(withBeijingZone(raw, "zh")).toBe("2026-12-25 00:00:00（北京时间 UTC+8）");
-    expect(withBeijingZone(raw, "en")).toBe("2026-12-25 00:00:00 (Beijing time, UTC+8)");
-    expect(withBeijingZone("—", "zh")).toBe("—");
-    expect(formatBeijingTime("2026-12-24T16:00:00Z")).toBe(raw);
-  });
+test("本地输入、时间显示与文书原格式分离", () => {
+  const date = new Date(2026, 11, 24, 16, 10);
+  expect(localMinute(date)).toBe("2026-12-24T16:10");
+  expect(localInputDate(localMinute(date))).toEqual(date);
+  expect(localTimestamp(date.toISOString())).toMatch(/^2026-12-24 16:10:00 UTC[+-]\d{2}:\d{2}$/u);
+  expect(localTimestamp(null)).toBe("—");
+  expect(formatBeijingTime("2026-12-24T16:00:00Z")).toBe("2026-12-25 00:00:00");
 });

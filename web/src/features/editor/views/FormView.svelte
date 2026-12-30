@@ -270,7 +270,7 @@
         {#if lastSavedAt}
           <span class="saved-tip">{copy.savedWithDate} {$editorCatalog.language === "zh"
             ? lastSavedAt.toLocaleTimeString()
-            : lastSavedAt.toLocaleTimeString("en-US", { timeZone: "UTC", timeZoneName: "short" })}</span>
+            : lastSavedAt.toLocaleTimeString("en-US", { timeZoneName: "short" })}</span>
         {/if}
       </header>
 

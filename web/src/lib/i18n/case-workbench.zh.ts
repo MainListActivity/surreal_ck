@@ -46,7 +46,7 @@ export const caseWorkbenchZh = {
   reviewAdmin: "审查对账需要工作区管理员权限。",
   openMeeting: "最近未关闭会议：",
   upcomingMeeting: "未开始（计划时间未到）：",
-  meetingTimeZone: "北京时间",
+  meetingTimeZone: "本地时间",
   manageMeetings: "进入债权人会议管理",
   meetingAdmin: "安排和主持名册会议需要工作区管理员权限。",
   reorganizationHistory: "重整历史与保证金处置",

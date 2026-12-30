@@ -1,3 +1,4 @@
+import { displayTimeZone } from "@surreal-ck/shared/date-format";
 /**
  * 会议纪要生成：主持人请求后，服务端用其调用者会话读取 meeting_note 与逐条发言、案件背景，
  * 调 Gemini 生成结构化纪要并写回 meeting_note。生成可能超过边缘代理的响应时限，
@@ -127,6 +128,7 @@ export function createMeetingNotesRoutes(options: Options) {
       ).collect();
       if (!utterances.length) throw new HttpError(409, "meeting-note-empty", "本场会议还没有转写文字，无法生成纪要");
       input = {
+        timeZone: displayTimeZone(c.req.header("X-Display-Time-Zone")),
         uiLocale: c.req.header("accept-language") === "en" ? "en" : "zh",
         title: row.title, kind: row.kind, context: row.context, startedAt: toDate(row.started_at),
         endedAt: row.ended_at ? toDate(row.ended_at) : undefined, participants: row.participants ?? [],

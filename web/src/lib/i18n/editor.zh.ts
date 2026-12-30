@@ -301,7 +301,7 @@ export const editorZh = {
     otherColumns: "备注、联系方式等列有改动，或没有实际变化；这些列不保留前后值。",
     sources: { sheet: "表格", bulk: "批量更改", ai: "AI 助手", import: "导入", review: "债权审查", sync: "职工债权同步", direct: "未标明来源" },
     columns: { voting_weight: "表决权数额", reorg_group_summary: "重整分组", transfer_identity_pending: "受让人待绑定", employee_claim_id: "职工债权" },
-    csv: ["时间（UTC）", "操作人", "记录", "动作", "来源", "导入批次", "列", "原值", "新值"],
+    csv: ["时间（本地时间）", "操作人", "记录", "动作", "来源", "导入批次", "列", "原值", "新值"],
     fileName: "改动历史",
   },
   recentChanges: "最近变更",

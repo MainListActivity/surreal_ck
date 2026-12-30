@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { localTimestamp } from "../lib/local-time";
   import { paperTime } from "../lib/paper-time";
   import PaperAdditions from "./PaperAdditions.svelte";
   import { writeIssueText, type WriteIssue } from "../lib/write-issue";
@@ -236,8 +237,8 @@
   }
 
   function fmtTime(value: unknown): string {
-    if (value instanceof DateTime) return value.toDate().toISOString().replace("T", " ").slice(0, 19);
-    if (typeof value === "string") return value.replace("T", " ").slice(0, 19);
+    if (value instanceof DateTime) return localTimestamp(value.toDate());
+    if (typeof value === "string") return localTimestamp(value);
     return "—";
   }
 
@@ -906,7 +907,7 @@
                     —
                   {/each}
                   {#if reminder?.dueAt}
-                    <time class="meta" datetime={reminder.dueAt}>{fmtTime(reminder.dueAt)} UTC</time>
+                    <time class="meta" datetime={reminder.dueAt}>{fmtTime(reminder.dueAt)}</time>
                   {/if}
                 </td>
                 <td class="num">{row.submission_id ? fmtAmount(row.declared_principal) : reviewCopy.notFiled}</td>
@@ -1183,12 +1184,12 @@
               <div class="decision-box">
                 <div class="meta">
                   {reviewCopy.latestPublished}{decision.version}
-                  {#if decision.published_at}· {fmtTime(decision.published_at)} UTC{/if}
+                  {#if decision.published_at}· {fmtTime(decision.published_at)}{/if}
                 </div>
                 <p>
                   {reviewCopy.publishedPrincipal} {fmtAmount(decision.confirmed_principal)} {reviewCopy.publishedInterest} {fmtAmount(decision.confirmed_interest)} {reviewCopy.publishedPenalty} {fmtAmount(decision.confirmed_penalty)} {reviewCopy.publishedTotal} {fmtAmount(decision.confirmed_principal + decision.confirmed_interest + decision.confirmed_penalty)} {reviewCopy.publishedUnconfirmed} {fmtAmount(decision.unconfirmed_amount)}
                 </p>
-                {#if decision.approved_by}<p class="muted">{reviewCopy.reviewed} {fmtTime(decision.approved_at)} UTC</p>{/if}
+                {#if decision.approved_by}<p class="muted">{reviewCopy.reviewed} {fmtTime(decision.approved_at)}</p>{/if}
                 {#if decision.reason}
                   <p class="muted">{reviewCopy.reason}{decision.reason}</p>
                 {/if}
@@ -1319,7 +1320,7 @@
                       </div>
                       <div class="body">{msg.body}</div>
                       {#if msg.due_at}
-                        <div class="meta">{reviewCopy.supplementDeadline}{fmtTime(msg.due_at)} UTC</div>
+                        <div class="meta">{reviewCopy.supplementDeadline}{fmtTime(msg.due_at)}</div>
                       {/if}
                     </li>
                   {/each}

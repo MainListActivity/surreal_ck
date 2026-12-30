@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { trialFormat } from "../../lib/i18n/workspace";
   import { quotaMessages } from "../../lib/i18n/quota";
   import { trialText } from "../../lib/i18n/trial-text";
   import type { Locale } from "../../lib/i18n/locale";
@@ -12,6 +13,7 @@
     details?: boolean;
   } = $props();
   const copy = $derived(quotaMessages[language]);
+  const deadline = $derived(trialFormat(language).datetime(trial.endsAt));
   const ended = $derived(trial.state === "ended" || (trial.state === "active" && trial.remainingSeconds === 0));
   const active = $derived(trial.state === "active" && trial.remainingSeconds > 0);
 </script>
@@ -19,7 +21,7 @@
 {#if ended}
   <aside role="status" class="trial-notice ended">
     <strong>{copy.trialEnded}</strong>
-    {#if details}<span>{copy.trialDeadline(trial.endsAt)}</span>{/if}
+    {#if details}<span>{copy.trialDeadline(deadline)}</span>{/if}
     <span>{copy.trialImpact}</span>
     <span>{admin ? copy.trialAdmin : copy.trialMember}</span>
   </aside>
@@ -28,7 +30,7 @@
     {#if details}
       <strong>{copy.trialActive}</strong>
       {#if trial.fixture}<span>{copy.trialFixture}</span>{/if}
-      <span>{copy.trialTime(trial.endsAt, formatQuotaCount(Math.ceil(trial.remainingSeconds / 3600), language), formatQuotaCount(trial.allowance, language))}</span>
+      <span>{copy.trialTime(deadline, formatQuotaCount(Math.ceil(trial.remainingSeconds / 3600), language), formatQuotaCount(trial.allowance, language))}</span>
       <span>{copy.trialContent(trial.collections.map(c => trialText(c.label, language)).join(copy.listSeparator))}</span>
     {/if}
     {#if trial.reminder}<span role="status">{copy.trialReminder}</span>{/if}

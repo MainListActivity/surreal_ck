@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { localTimestamp } from "../lib/local-time";
   import { caseMoney } from "../lib/i18n/case-money";
   import { claimLabels } from "../lib/i18n/claim-labels";
   import { claimsInterestErrorsEn } from "../lib/i18n/claims-interest-errors.en";
@@ -56,8 +57,8 @@
   }
 
   function fmtTime(value: unknown): string {
-    if (value instanceof DateTime) return value.toDate().toISOString().replace("T", " ").slice(0, 19);
-    if (typeof value === "string") return value.replace("T", " ").slice(0, 19);
+    if (value instanceof DateTime) return localTimestamp(value.toDate());
+    if (typeof value === "string") return localTimestamp(value);
     return "—";
   }
 

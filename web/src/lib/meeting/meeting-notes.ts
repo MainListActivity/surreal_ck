@@ -26,8 +26,8 @@ export type MeetingMinutes = {
   caveats: string[];
 };
 
-/** 会议记录统一按北京时间展示，与纪要换算期限所用的会议日期一致。 */
-export const MEETING_TIME_ZONE = "Asia/Shanghai";
+/** 新展示和下载跟随浏览器时区，纪要内已有的日期原文保持不变。 */
+export const MEETING_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 export type MeetingNoteSummary = {
   room: string;
   title: string;
@@ -165,7 +165,7 @@ export async function requestMinutes(room: string, language: Locale = "zh"): Pro
   if (!token) throw new MinutesRequestError(401, meetingZh.feedback.minutesRequest["oidc-expired"], "oidc-expired");
   const response = await fetch(`${getWebRuntimeConfig()?.apiBaseUrl ?? ""}/api/meeting/notes/${encodeURIComponent(room)}/minutes`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Accept-Language": language },
+    headers: { Authorization: `Bearer ${token}`, "Accept-Language": language, "X-Display-Time-Zone": MEETING_TIME_ZONE },
     cache: "no-store",
     signal: AbortSignal.timeout(20_000),
   });

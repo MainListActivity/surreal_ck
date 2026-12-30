@@ -743,6 +743,13 @@ forkTest("留存 PDF 只含会话本人提出的异议，令牌作废后拒绝�
       "异议书面理由：本人对他户申报有异议", "异议书面理由：本人申报金额有异议",
       "关联诉讼案号：测试确权案号", "管理人回复：已转确权诉讼", "复核时间：2026-12-02 10:00:00 (UTC+8)",
     ]));
+    const localized = await app.request(path(own.tokenPlaintext), {
+      headers: { ...request.headers, "X-Display-Time-Zone": "America/Phoenix" },
+    });
+    expect(localized.status).toBe(200);
+    const localizedLines = drawText.mock.calls.slice(lines.length).map(([line]) => String(line));
+    expect(localizedLines).toContain("复核时间：2026-12-01 19:00:00 (GMT-07:00)");
+    expect(localizedLines.join("\n")).not.toContain("(UTC+8)");
     expect(lines.join("\n")).not.toMatch(/他人申报材料|他人审查理由|他人针对|内部笔记|CLM-other/u);
   } finally {
     drawText.mockRestore();

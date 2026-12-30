@@ -182,3 +182,26 @@ export function isValidDateFormat(format: string): boolean {
     return false;
   }
 }
+
+/** 只使用 Intl 识别的规范时区，不能把未经检查的请求头放入文书。 */
+export function displayTimeZone(zone: string | undefined): string | undefined {
+  if (!zone || zone.length > 80) return undefined;
+  try {
+    return new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone;
+  } catch {
+    return undefined;
+  }
+}
+
+export function documentTime(zone: string) {
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone, hourCycle: "h23", timeZoneName: "longOffset",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  return (value: string | null | undefined) => {
+    const at = value ? Date.parse(value) : NaN;
+    if (!Number.isFinite(at)) return "—";
+    const parts = Object.fromEntries(formatter.formatToParts(at).map(part => [part.type, part.value]));
+    return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} (${parts.timeZoneName})`;
+  };
+}

@@ -45,14 +45,14 @@ export function trialFormat(language: Locale) {
   const tag = localeTag(language);
   const datetime = new Intl.DateTimeFormat(tag, {
     year: "numeric", month: "short", day: "numeric",
-    hour: "numeric", minute: "2-digit", timeZone: "UTC", timeZoneName: "short",
+    hour: "numeric", minute: "2-digit", timeZoneName: "short",
   });
   const number = new Intl.NumberFormat(tag);
   const list = new Intl.ListFormat(tag);
   return {
     datetime: (value: string) => {
       const time = Date.parse(value);
-      return language === "zh" || !Number.isFinite(time) ? value : datetime.format(time);
+      return !Number.isFinite(time) ? value : datetime.format(time);
     },
     number: (value: number) => language === "zh" ? String(value) : number.format(value),
     list: (values: string[]) => language === "zh" ? values.join("、") : list.format(values),
