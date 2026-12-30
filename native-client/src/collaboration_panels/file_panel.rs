@@ -1,13 +1,10 @@
-use nsh_base::button;
 use nsh_core::prelude::*;
 
-use super::{Presentation, model::Intent, parts::*};
+use super::{Presentation, parts::*};
 use crate::collaboration_message::model::{AttachmentKind, Provenance, ReadPhase};
 
 pub fn files(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
-    let preview = ui.intent_dispatch();
-    let download = ui.intent_dispatch();
     view()
         .gap(px(6.))
         .child(when(
@@ -40,9 +37,6 @@ pub fn files(ui: Presentation) -> impl IntoElement {
             move || data.get().display_files(),
             |row| row.reference.clone(),
             move |row, _| {
-                let open = preview.clone();
-                let save = download.clone();
-                let fresh = move || data.get().files.phase == ReadPhase::Ready;
                 let compact = move || {
                     let height = window().height.0
                         - if data.get().scope.provenance == Provenance::Example {
@@ -65,15 +59,7 @@ pub fn files(ui: Presentation) -> impl IntoElement {
                     .border_color(rgb(0xe5e6ea))
                     .bg(rgb(0xffffff))
                     .child(
-                        button()
-                            .accessibility_label("预览会话文件")
-                            .on_press(move || {
-                                let file = row.get_untracked();
-                                if fresh() && file.can_open {
-                                    open(Intent::PreviewFile(file.reference));
-                                }
-                            })
-                            .disabled(move || !fresh() || !row.get().can_open)
+                        view()
                             .flex_row()
                             .items_center()
                             .flex_1()
@@ -144,25 +130,6 @@ pub fn files(ui: Presentation) -> impl IntoElement {
                                         .text_color(rgb(0x888c96)),
                                     ),
                             ),
-                    )
-                    .child(
-                        button()
-                            .accessibility_label("下载会话文件")
-                            .on_press(move || {
-                                let file = row.get_untracked();
-                                if fresh() && file.can_download {
-                                    save(Intent::DownloadFile(file.reference));
-                                }
-                            })
-                            .disabled(move || !fresh() || !row.get().can_download)
-                            .items_center()
-                            .justify_center()
-                            .w(px(32.))
-                            .h(px(32.))
-                            .rounded_full()
-                            .bg(rgb(SURFACE))
-                            .hover(|s| s.bg(rgb(0xffec9b)))
-                            .child(glyph(Icon::Download, 17., "#484c55")),
                     )
             },
         ))

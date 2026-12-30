@@ -4,6 +4,7 @@ use std::rc::Rc;
 use nsh_base::button;
 use nsh_core::prelude::*;
 
+pub mod confirmed;
 mod file_list;
 pub mod model;
 mod parts;
@@ -18,6 +19,7 @@ pub struct Presentation {
     pub data: Signal<ScreenData>,
     dispatch: Rc<dyn Fn(ScopedIntent)>,
     pub resolve_asset: AssetResolver,
+    pub confirmed_index: Option<confirmed::Presentation>,
     scope: Scope,
 }
 
@@ -32,8 +34,14 @@ impl Presentation {
             data,
             dispatch,
             resolve_asset,
+            confirmed_index: None,
             scope,
         }
+    }
+
+    pub fn with_confirmed_index(mut self, index: confirmed::Presentation) -> Self {
+        self.confirmed_index = Some(index);
+        self
     }
 
     pub fn intent_dispatch(&self) -> Rc<dyn Fn(Intent)> {

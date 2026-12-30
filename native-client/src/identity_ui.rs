@@ -1,7 +1,10 @@
 //! 只使用构建时固定的企业端点。令牌留在后台内存，不交给 UI、不写日志或磁盘。
 use crate::ui;
+#[cfg(feature = "experimental-enterprise-files")]
+mod confirmed_file_index;
 mod directory_screen;
 mod file_screen;
+mod member_dialog_screen;
 use nsh_core::element::AnyElement;
 use nsh_core::prelude::*;
 use std::sync::Arc;
@@ -789,9 +792,10 @@ pub(crate) struct IdentityPanels {
 }
 
 /// Presentation-only navigation callbacks; no identity or business authority.
-pub(crate) struct MessageNavigation<Visible, Navigate> {
+pub(crate) struct MessageNavigation<Visible, AllowSubmit, Navigate> {
     pub account_open: Signal<bool>,
     pub visible: Visible,
+    pub allow_submit: AllowSubmit,
     pub navigate: Navigate,
 }
 
@@ -800,6 +804,7 @@ pub(crate) fn enterprise_identity(
     page: Signal<crate::first_screen::Page>,
     directory_search: Signal<String>,
     message_navigation: MessageNavigation<
+        impl Fn() -> bool + Copy + 'static,
         impl Fn() -> bool + Copy + 'static,
         impl Fn(crate::first_screen::Page) + Copy + 'static,
     >,
@@ -817,6 +822,7 @@ pub(crate) fn enterprise_identity(
     let MessageNavigation {
         account_open,
         visible: message_visible,
+        allow_submit,
         navigate,
     } = message_navigation;
     let available = identity_available();
@@ -988,22 +994,23 @@ pub(crate) fn enterprise_identity(
     #[cfg(feature = "experimental-enterprise-signaling")]
     let contact_commands = commands.clone();
     #[cfg(feature = "experimental-enterprise-signaling")]
-    let contact_chat = signal(None::<directory_screen::Selection>);
+    let contact_chat = signal(None::<(u64, directory_screen::Selection)>);
     #[cfg(feature = "experimental-enterprise-signaling")]
     effect(move || {
-        if let Some(target) = contact_chat.get() {
+        if let Some((generation, target)) = contact_chat.get() {
             let current = state.get();
-            let member = target
-                .member(&current)
-                .filter(|member| !member.pending && !current.chat.is_local(&member.id));
+            let member = target.member(&current);
             if member.is_none()
+                || current.chat.generation != generation
                 || !current.directory.can_chat
                 || current.chat.contact_request_failed()
             {
                 contact_chat.set(None);
             } else if current.chat.can_choose() {
                 contact_chat.set(None);
-                if let Some(member) = member {
+                if let Some(member) = member
+                    && member_dialog_screen::can_invite_now(&current, &member.id)
+                {
                     enterprise_chat::send_action(
                         state,
                         &contact_commands,
@@ -1018,16 +1025,36 @@ pub(crate) fn enterprise_identity(
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_state = meeting.state();
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
-    let _ = (account_open, message_visible, navigate);
-    #[cfg(feature = "experimental-enterprise-signaling")]
-    let chat_panel = enterprise_chat::formal_panel(
+    let _ = (account_open, message_visible, allow_submit, navigate);
+    #[cfg(feature = "experimental-enterprise-files")]
+    let file_commands = commands.clone();
+    #[cfg(all(
+        feature = "experimental-enterprise-signaling",
+        not(feature = "experimental-enterprise-files")
+    ))]
+    let chat_panel = enterprise_chat::formal_panel_with_submit_guard(
         state,
         commands,
         account_open,
         message_visible,
+        move || allow_submit() && member_dialog.get_untracked().is_none(),
         navigate,
         move || {
             #[cfg(feature = "experimental-enterprise-files")]
+            files.invalidate();
+            #[cfg(feature = "experimental-enterprise-media")]
+            media.invalidate();
+        },
+    );
+    #[cfg(feature = "experimental-enterprise-files")]
+    let chat_panel = enterprise_chat::formal_panel_with_index(
+        state,
+        commands,
+        account_open,
+        message_visible,
+        move || allow_submit() && member_dialog.get_untracked().is_none(),
+        navigate,
+        move || {
             files.invalidate();
             #[cfg(feature = "experimental-enterprise-media")]
             media.invalidate();
@@ -1240,6 +1267,71 @@ pub(crate) fn enterprise_identity(
                 )
         },
     ));
+    #[cfg(feature = "experimental-enterprise-meeting")]
+    let member_meeting_allowed = move |member: &DirectoryMember| {
+        let meeting = meeting_state.get();
+        let Some(local) = meeting.local_member.as_deref() else {
+            return false;
+        };
+        let local = local.strip_prefix("user:").unwrap_or(local);
+        let target = member.id.strip_prefix("user:").unwrap_or(&member.id);
+        meeting.can_enter() && !member.pending && local != target
+    };
+    #[cfg(not(feature = "experimental-enterprise-meeting"))]
+    let member_meeting_allowed = |_: &DirectoryMember| false;
+    let profile_visible = move || page.get() == crate::first_screen::Page::Members;
+    let profile_action = std::rc::Rc::new(move |target: directory_screen::Selection, action| {
+        use crate::collaboration_member_dialogs::model::Action;
+        let current = state.get_untracked();
+        let Some(member) = target.member(&current) else {
+            return;
+        };
+        match action {
+            Action::Close => member_dialog.set(None),
+            Action::Account
+                if member_dialog_screen::scope(&current)
+                    .and_then(|scope| scope.local)
+                    .as_ref()
+                    == Some(&member.id) =>
+            {
+                member_dialog.set(None);
+                account_open.set(true);
+            }
+            #[cfg(feature = "experimental-enterprise-signaling")]
+            Action::Invite(id)
+                if id == member.id && member_dialog_screen::can_contact(&current, &member.id) =>
+            {
+                member_dialog.set(None);
+                page.set(crate::first_screen::Page::Messages);
+                if member_dialog_screen::can_invite_now(&current, &member.id) {
+                    enterprise_chat::send_action(
+                        state,
+                        &contact_start,
+                        enterprise_chat::Action::Invite(member.id),
+                    );
+                } else {
+                    // Preserve the existing connect-first flow. The deferred
+                    // UI selection rechecks the authenticated local member and
+                    // exact chat generation before sending any invitation.
+                    enterprise_chat::send_action(
+                        state,
+                        &contact_start,
+                        enterprise_chat::Action::Enable,
+                    );
+                    contact_chat.set(Some((state.get_untracked().chat.generation, target)));
+                }
+            }
+            #[cfg(feature = "experimental-enterprise-meeting")]
+            Action::Meeting(id) if id == member.id && member_meeting_allowed(&member) => {
+                member_dialog.set(None);
+                page.set(crate::first_screen::Page::Meeting);
+                prejoin.set(Some(crate::ui::meeting::MeetingCommand::CreateFor {
+                    member_id: member.id,
+                }));
+            }
+            _ => {}
+        }
+    });
     let directory = view()
         .flex_1()
         .min_h(px(0.))
@@ -1247,97 +1339,17 @@ pub(crate) fn enterprise_identity(
             state,
             directory_search,
             account_open,
-            move || page.get() == crate::first_screen::Page::Members,
+            profile_visible,
             navigate,
             move |target| member_dialog.set(Some(target)),
         ))
-        .child(when(
-            move || {
-                page.get() == crate::first_screen::Page::Members
-                    && directory_screen::selected_member(&state.get(), member_dialog.get())
-                        .is_some()
-            },
-            move || {
-                #[cfg(feature = "experimental-enterprise-signaling")]
-                let contact_start = contact_start.clone();
-                let card = directory_screen::profile_fields(state, member_dialog);
-                #[cfg(feature = "experimental-enterprise-signaling")]
-                let card = card.child(ui::action(
-                    "发消息",
-                    move || {
-                        let current = state.get();
-                        !current.directory.can_chat
-                            || !current.chat.can_contact()
-                            || directory_screen::selected_member(&current, member_dialog.get())
-                                .is_none_or(|member| {
-                                    member.pending || current.chat.is_local(&member.id)
-                                })
-                    },
-                    move || {
-                        let current = state.get_untracked();
-                        if let Some(target) = member_dialog.get_untracked()
-                            && let Some(member) = target.member(&current)
-                            && current.directory.can_chat
-                            && current.chat.can_contact()
-                            && !member.pending
-                            && !current.chat.is_local(&member.id)
-                        {
-                            member_dialog.set(None);
-                            page.set(crate::first_screen::Page::Messages);
-                            if current.chat.can_choose() {
-                                enterprise_chat::send_action(
-                                    state,
-                                    &contact_start,
-                                    enterprise_chat::Action::Invite(member.id),
-                                );
-                            } else {
-                                enterprise_chat::send_action(
-                                    state,
-                                    &contact_start,
-                                    enterprise_chat::Action::Enable,
-                                );
-                                contact_chat.set(Some(target));
-                            }
-                        }
-                    },
-                ));
-                #[cfg(feature = "experimental-enterprise-meeting")]
-                let card = card.child(ui::secondary(
-                    "发起会议",
-                    move || {
-                        let meeting = meeting_state.get();
-                        !meeting.can_enter()
-                            || directory_screen::selected_member(&state.get(), member_dialog.get())
-                                .is_none_or(|member| {
-                                    member.pending
-                                        || meeting.local_member.as_ref() == Some(&member.id)
-                                })
-                    },
-                    move || {
-                        let meeting = meeting_state.get();
-                        if let Some(member) = directory_screen::selected_member(
-                            &state.get_untracked(),
-                            member_dialog.get_untracked(),
-                        ) && meeting.can_enter()
-                            && !member.pending
-                            && meeting.local_member.as_ref() != Some(&member.id)
-                        {
-                            member_dialog.set(None);
-                            page.set(crate::first_screen::Page::Meeting);
-                            prejoin.set(Some(crate::ui::meeting::MeetingCommand::CreateFor {
-                                member_id: member.id,
-                            }));
-                        }
-                    },
-                ));
-                nsh_base::dialog()
-                    .on_cancel(move || member_dialog.set(None))
-                    .child(card.child(ui::secondary(
-                        "关闭资料卡",
-                        || false,
-                        move || member_dialog.set(None),
-                    )))
-            },
+        .child(member_dialog_screen::profile_surface(
+            state,
+            member_dialog,
+            profile_visible,
+            false,
+            member_meeting_allowed,
+            profile_action,
         ));
     #[cfg(feature = "experimental-enterprise-files")]
     let channel = move |current: &IdentityViewState| {
@@ -1350,6 +1362,16 @@ pub(crate) fn enterprise_identity(
     #[cfg(not(feature = "experimental-enterprise-files"))]
     let channel =
         |_: &IdentityViewState| crate::collaboration_files::model::TransferState::Unavailable;
+    #[cfg(feature = "experimental-enterprise-files")]
+    let file_directory = file_screen::formal_panel_with_index(
+        state,
+        account_open,
+        files_visible,
+        navigate,
+        channel,
+        file_commands,
+    );
+    #[cfg(not(feature = "experimental-enterprise-files"))]
     let file_directory =
         file_screen::formal_panel(state, account_open, files_visible, navigate, channel);
     let diagnostics = view().gap_2();
@@ -1393,6 +1415,16 @@ pub(crate) fn contacts_formal_fixture() -> impl IntoElement {
     feature = "desktop",
     feature = "experimental-enterprise-signaling"
 ))]
+pub(crate) fn assistant_dialog_formal_fixture() -> impl IntoElement {
+    enterprise_chat::assistant_dialog_formal_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
 pub(crate) fn message_formal_fixture() -> impl IntoElement {
     enterprise_chat::formal_fixture()
 }
@@ -1405,6 +1437,30 @@ pub(crate) fn message_formal_fixture() -> impl IntoElement {
 ))]
 pub(crate) fn panels_formal_fixture() -> impl IntoElement {
     enterprise_chat::panels_formal_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+pub(crate) fn confirmed_file_index_fixture() -> impl IntoElement {
+    enterprise_chat::file_index_preview_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+pub(crate) fn member_dialogs_formal_fixture() -> impl IntoElement {
+    if std::env::args().any(|arg| arg == "--new") {
+        enterprise_chat::member_new_formal_fixture().into_element()
+    } else {
+        member_dialog_screen::formal_fixture().into_element()
+    }
 }
 
 #[cfg(test)]
@@ -1549,8 +1605,24 @@ mod enterprise_chat {
     use crate::first_screen::{self, Delivery, Message};
     use crate::reliable::{Effect, Link, MAGIC};
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::assistant_dialog_formal_fixture;
+    #[cfg(all(
+        debug_assertions,
+        target_os = "linux",
+        feature = "desktop",
+        feature = "experimental-enterprise-files"
+    ))]
+    pub(super) use message_screen::file_index_preview_fixture;
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::formal_fixture;
-    pub(super) use message_screen::formal_panel;
+    #[cfg(feature = "experimental-enterprise-files")]
+    pub(super) use message_screen::formal_panel_with_index;
+    #[cfg(not(feature = "experimental-enterprise-files"))]
+    pub(super) use message_screen::formal_panel_with_submit_guard;
+    #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
+    pub(super) use message_screen::member_fixture_source;
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::member_new_formal_fixture;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::panels_formal_fixture;
     use std::collections::BTreeMap;

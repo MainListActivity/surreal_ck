@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """计算 origin server 运行时产物内容指纹。
 
-用法：origin-runtime-fingerprint.py --archive <release.tar.gz> [--env-additions <path>]
+用法：origin-runtime-fingerprint.py --archive <release.tar.gz> --bun-version <x.y.z> [--env-additions <path>]
 
 指纹范围（宁多勿少：集合内任何字节变化都必须重启 hono 才生效或影响激活结果）：
   - server/（含迁移执行器、schema 漂移检查器；不含已知纯测试及 server/runtime-release.json——
@@ -13,6 +13,7 @@
     skills-lock.json bunfig.toml .npmrc
     scripts/deploy/origin-pre-start.sh（激活期执行的主机钩子）
     scripts/deploy/origin-runtime-fingerprint.py（本工具自身：语义变化必须使旧指纹失效）
+  - 主服务 Bun 版本（来自发布脚本选定的可执行文件）
   - env 增改文件内容（合成条目 <env-additions>）：env 变化必须重启才生效
 
 排除 server/shared/deployer 中以 .test.ts 结尾的测试文件，以及下列明确的 server/test/ 夹具。
@@ -29,10 +30,11 @@ emit，与 origin 激活无关。
 
 import argparse
 import hashlib
+import re
 import sys
 import tarfile
 
-FORMAT_VERSION = "v2"
+FORMAT_VERSION = "v3"
 
 PREFIXES = ("server/", "shared/", "deployer/", "patches/")
 EXACT_FILES = {
@@ -84,7 +86,9 @@ def included(name: str) -> bool:
     return any(name.startswith(prefix) for prefix in PREFIXES)
 
 
-def fingerprint_archive(archive_path: str, env_additions: str | None) -> str:
+def fingerprint_archive(archive_path: str, env_additions: str | None, bun_version: str) -> str:
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", bun_version):
+        raise SystemExit("invalid Bun version")
     entries: dict[str, str] = {}
     with tarfile.open(archive_path, "r:gz") as tar:
         for member in tar:
@@ -118,6 +122,7 @@ def fingerprint_archive(archive_path: str, env_additions: str | None) -> str:
     manifest = "".join(
         f"{entries[name]}  {name}\n" for name in sorted(entries)
     )
+    manifest += f"bun  {bun_version}\n"
     manifest += f"format  {FORMAT_VERSION}\n"
     return hashlib.sha256(manifest.encode()).hexdigest()
 
@@ -126,8 +131,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--archive", required=True)
     parser.add_argument("--env-additions", default=None)
+    parser.add_argument("--bun-version", required=True)
     args = parser.parse_args()
-    print(fingerprint_archive(args.archive, args.env_additions))
+    print(fingerprint_archive(args.archive, args.env_additions, args.bun_version))
     return 0
 
 

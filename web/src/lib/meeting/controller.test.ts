@@ -615,3 +615,36 @@ test("V1 明确拒绝、正常移除或长时间挂起不自动重入", async ()
     expect(joins).toBe(0);
   }
 });
+
+test.each([false, true])("中继同伴更换席位，保留直连首轮并限制快速重试次数，过期=%s", async (expired) => {
+  const h = harness(undefined, true);
+  await h.controller.create();
+  h.setMembers([ME, HIGH]);
+  await h.controller.tick();
+  h.clock.now += ATTEMPT_TTL_MS;
+  await h.controller.tick();
+  h.clock.now += RELAY_RETRY_MS;
+  await h.controller.tick();
+  h.edges[1]!.connect();
+  h.setMembers([ME]);
+  await h.controller.tick();
+  h.clock.now += expired ? 160_000 : 40_000;
+  h.setMembers([ME, "9" + "8".repeat(63)]);
+  await h.controller.tick();
+  expect(h.edges[2]!.route).toBe("direct");
+  h.clock.now += 5_000;
+  await h.controller.tick();
+  expect(h.edges[2]!.closed).toBe(!expired);
+  if (expired) return;
+  h.clock.now += RELAY_RETRY_MS;
+  await h.controller.tick();
+  expect(h.edges[3]!.route).toBe("relay");
+  h.edges[3]!.options.events.onState("failed");
+  h.clock.now += RELAY_RETRY_MS;
+  await h.controller.tick();
+  expect(h.edges[4]!.route).toBe("relay");
+  h.edges[4]!.options.events.onState("failed");
+  h.clock.now += RELAY_RETRY_MS;
+  await h.controller.tick();
+  expect(h.edges).toHaveLength(5);
+});

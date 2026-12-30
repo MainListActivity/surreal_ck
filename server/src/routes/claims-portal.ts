@@ -153,17 +153,21 @@ export function createClaimsPortalRoutes(
       const abort = () => { void close(); };
       const timer = setTimeout(abort, 15 * 60_000);
       c.req.raw.signal.addEventListener("abort", abort, { once: true });
-      const stream = new ReadableStream<Uint8Array>({
+      const stream = new ReadableStream<NodeJS.BufferSource>({
         async pull(controller) {
           try {
             if (done) throw new Error();
             const chunk = await iterator.next();
             if (done) throw new Error();
-            if (!chunk.done) controller.enqueue(chunk.value);
-            else { controller.close(); await close(); }
+            if (!chunk.done) {
+              const bytes = chunk.value;
+              controller.enqueue(bytes.buffer instanceof ArrayBuffer
+                ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+                : Uint8Array.from(bytes));
+            } else { controller.close(); await close(); }
           } catch (cause) {
             if (supportsChangeTrailer && !done && cause instanceof BusinessArchiveChanged) {
-              controller.enqueue(businessArchiveChangedTrailer());
+              controller.enqueue(Uint8Array.from(businessArchiveChangedTrailer()));
               controller.close();
             } else controller.error(new Error("workspace-export-incomplete"));
             await close();
@@ -171,10 +175,18 @@ export function createClaimsPortalRoutes(
         },
         cancel: close,
       });
-      return new Response(stream, { headers: {
+      // Only compress for clients that explicitly accept gzip. Keep the saved TAR unchanged.
+      const gzip = supportsChangeTrailer && c.req.header("accept-encoding")?.split(",").some(entry => {
+        const match = /^gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/iu.exec(entry.trim());
+        return match && Number(match[1] ?? 1) > 0;
+      });
+      const headers = new Headers({
         "content-type": "application/x-tar", "cache-control": "private, no-store, no-transform",
         "x-content-type-options": "nosniff", "content-disposition": 'attachment; filename="workspace.tar"',
-      } });
+        vary: "Accept-Encoding, X-Workspace-Export-Format",
+      });
+      if (gzip) headers.set("content-encoding", "gzip");
+      return new Response(gzip ? stream.pipeThrough(new CompressionStream("gzip")) : stream, { headers });
     } catch (err) {
       exporting.delete(db);
       throw err;

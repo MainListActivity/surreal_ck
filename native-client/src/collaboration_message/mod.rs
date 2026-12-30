@@ -4,11 +4,16 @@ use std::rc::Rc;
 use nsh_base::button;
 use nsh_core::prelude::*;
 
+// The actual module lives with the shared composer presentation so even the
+// independent #[path] examples compile the same optional hook boundary.
+#[path = "../collaboration_input_menus/mod.rs"]
+pub mod input_menus;
 pub mod model;
 
 mod chat_header;
 mod composer;
 mod empty_state;
+mod first_chat;
 mod message_bubble;
 mod parts;
 mod session_list;
@@ -27,6 +32,7 @@ pub struct Presentation {
     pub resolve_asset: AssetResolver,
     history_cap: Option<fn() -> Points>,
     history_ref: Option<ElementRef>,
+    input_menu_hooks: Option<input_menus::Hooks>,
     scope: ScreenScope,
 }
 
@@ -43,6 +49,7 @@ impl Presentation {
             resolve_asset,
             history_cap: None,
             history_ref: None,
+            input_menu_hooks: None,
             scope,
         }
     }
@@ -58,6 +65,12 @@ impl Presentation {
     /// after the host verifies a search hit belongs to this exact mount.
     pub fn with_history_ref(mut self, history_ref: ElementRef) -> Self {
         self.history_ref = Some(history_ref);
+        self
+    }
+
+    /// Optional real-host toolbar anchor and scoped local input-menu callbacks.
+    pub fn with_input_menu_hooks(mut self, hooks: input_menus::Hooks) -> Self {
+        self.input_menu_hooks = Some(hooks);
         self
     }
 
@@ -526,32 +539,37 @@ where
 {
     let data = ui.data;
     let scope = ui.scope.clone();
-    view().flex_1().child(
-        when(
-            move || data.get().scope == scope && data.get().account.id == scope.account_id,
-            move || {
-                let open = open.clone();
-                let panel = panel.clone();
-                screen_shell(ui.clone(), move |ui| {
-                    let original = ui.clone();
+    view()
+        .flex_1()
+        .child(first_chat::banner(scope.provenance))
+        .child(
+            when(
+                move || data.get().scope == scope && data.get().account.id == scope.account_id,
+                move || {
                     let open = open.clone();
                     let panel = panel.clone();
-                    view().flex_1().min_w(px(0.)).child(
-                        when(
-                            move || data.get().selected_id.is_some(),
-                            move || live_thread_with_panel(ui.clone(), open.clone(), panel.clone()),
+                    screen_shell(ui.clone(), move |ui| {
+                        let original = ui.clone();
+                        let open = open.clone();
+                        let panel = panel.clone();
+                        view().flex_1().min_w(px(0.)).child(
+                            when(
+                                move || data.get().selected_id.is_some(),
+                                move || {
+                                    live_thread_with_panel(ui.clone(), open.clone(), panel.clone())
+                                },
+                            )
+                            .otherwise(move || thread(original.clone())),
                         )
-                        .otherwise(move || thread(original.clone())),
-                    )
-                })
-            },
+                    })
+                },
+            )
+            .otherwise(|| {
+                text("当前会话范围已失效，请重新打开消息。")
+                    .text_color(rgb(MUTED))
+                    .p_3()
+            }),
         )
-        .otherwise(|| {
-            text("当前会话范围已失效，请重新打开消息。")
-                .text_color(rgb(MUTED))
-                .p_3()
-        }),
-    )
 }
 
 fn live_thread_with_panel<P, E>(

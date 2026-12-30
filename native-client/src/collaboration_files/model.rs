@@ -70,13 +70,6 @@ pub enum FileKind {
     Other,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Availability {
-    Available,
-    Unavailable,
-    Unknown,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileEntry {
     pub id: FileRef,
@@ -84,28 +77,6 @@ pub struct FileEntry {
     pub file_name: String,
     pub size_label: Option<String>,
     pub kind: FileKind,
-    /// A host-provided confirmed view of eligibility, not an authorization.
-    pub availability: Availability,
-    pub can_preview: bool,
-    pub can_download: bool,
-}
-
-impl FileEntry {
-    pub fn preview_enabled(&self) -> bool {
-        self.availability == Availability::Available && self.can_preview
-    }
-
-    pub fn download_enabled(&self) -> bool {
-        self.availability == Availability::Available && self.can_download
-    }
-
-    pub fn status_label(&self) -> Option<&'static str> {
-        match self.availability {
-            Availability::Available => None,
-            Availability::Unavailable => Some("文件暂不可用"),
-            Availability::Unknown => Some("文件状态未确认"),
-        }
-    }
 }
 
 /// Only the current transfer channel, never an index or a save receipt.
@@ -173,18 +144,6 @@ impl ScreenData {
         self.phase == ReadPhase::Ready || self.has_snapshot
     }
 
-    pub fn can_open(&self, target: &FileRef, download: bool) -> bool {
-        self.phase == ReadPhase::Ready
-            && self.entries.iter().any(|entry| {
-                &entry.id == target
-                    && if download {
-                        entry.download_enabled()
-                    } else {
-                        entry.preview_enabled()
-                    }
-            })
-    }
-
     pub fn has_old_data(&self) -> bool {
         self.phase != ReadPhase::Ready && self.has_snapshot
     }
@@ -233,8 +192,6 @@ pub enum Destination {
 pub enum Intent {
     Search(String),
     ReadAgain,
-    Preview(FileRef),
-    Download(FileRef),
     OpenProfile(Id),
     OpenAccount,
     Navigate(Destination),

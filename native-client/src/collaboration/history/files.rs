@@ -199,6 +199,36 @@ fn collect(
     })
 }
 
+// Test-only bridge for real encrypted index UI tests. It reuses the
+// already-isolated Archive fixture key; production list/Vault are unchanged.
+#[cfg(test)]
+impl Archive {
+    pub(crate) fn isolated_ui_file_peer(&self, owner: &str, direct: Direct) -> Self {
+        let mut peer = Self::new(&self.root, owner, direct);
+        peer.vault = self.vault.clone();
+        peer
+    }
+
+    pub(crate) fn isolated_ui_file_page(
+        &self,
+        owner: &str,
+        local: &str,
+        db: &str,
+        peers: Vec<String>,
+        query: Query,
+    ) -> io::Result<Page> {
+        collect(
+            &self.root.join("chat"),
+            owner,
+            local,
+            db,
+            peers,
+            query,
+            self.vault.get(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
