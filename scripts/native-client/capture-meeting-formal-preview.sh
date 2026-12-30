@@ -9,7 +9,14 @@ env -i HOME="$app_home" PATH="$PATH" DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY"
 pid=$!
 cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
 trap cleanup EXIT
-fail() { echo "$1 ($prefix)" >&2; cat "$app_home/app.log" >&2; exit 1; }
+fail() {
+  echo "$1 ($prefix)" >&2
+  if [[ -f "$app_home/app.log" ]]; then
+    cp "$app_home/app.log" "$output/$prefix-witness-failure.log"
+    cat "$app_home/app.log" >&2
+  fi
+  exit 1
+}
 window=''
 for _ in $(seq 1 100); do
   kill -0 "$pid" 2>/dev/null || fail 'Native fixture exited'
@@ -52,12 +59,13 @@ expect_latest() {
 locate() {
   local png=$1 color=$2 minw=$3 maxw=$4 minh=$5 maxh=$6
   local low=${7:-25} high=${8:-$height} pick=${9:-largest} format=${10:-center}
+  local xlow=${11:-0} xhigh=${12:-$width} pointx=${13:--1} pointy=${14:--1}
   convert "$png" -depth 8 rgb:"$app_home/pixels.rgb"
-  python3 - "$app_home/pixels.rgb" "$width" "$height" "$color" "$minw" "$maxw" "$minh" "$maxh" "$low" "$high" "$pick" "$format" <<'PY'
+  python3 - "$app_home/pixels.rgb" "$width" "$height" "$color" "$minw" "$maxw" "$minh" "$maxh" "$low" "$high" "$pick" "$format" "$xlow" "$xhigh" "$pointx" "$pointy" <<'PY'
 import sys
 from collections import deque
-path,w,h,color,minw,maxw,minh,maxh,low,high,pick,fmt=sys.argv[1:]
-w,h,minw,maxw,minh,maxh,low,high=map(int,(w,h,minw,maxw,minh,maxh,low,high))
+path,w,h,color,minw,maxw,minh,maxh,low,high,pick,fmt,xlow,xhigh,pointx,pointy=sys.argv[1:]
+w,h,minw,maxw,minh,maxh,low,high,xlow,xhigh,pointx,pointy=map(int,(w,h,minw,maxw,minh,maxh,low,high,xlow,xhigh,pointx,pointy))
 data=open(path,'rb').read(); rgb=bytes.fromhex(color)
 assert len(data)==w*h*3
 points={i//3 for i in range(0,len(data),3) if data[i:i+3]==rgb}
@@ -75,10 +83,16 @@ while points:
         for n in candidates:
             if n in points: points.remove(n); todo.append(n)
     bw,bh=x1-x0+1,y1-y0+1
-    if minw<=bw<=maxw and minh<=bh<=maxh and low<=y0 and y1<high:
+    if minw<=bw<=maxw and minh<=bh<=maxh and low<=y0 and y1<high and xlow<=x0 and x1<xhigh:
         boxes.append((bw*bh,x0,y0,bw,bh))
-assert boxes, (color,minw,maxw,minh,maxh,low,high,pick)
-_,x,y,bw,bh=min(boxes,key=lambda b:(b[2],b[1],-b[0])) if pick=='top' else max(boxes)
+if pick=='encloses':
+    boxes=[b for b in boxes if b[1]<=pointx<b[1]+b[3] and b[2]<=pointy<b[2]+b[4]]
+assert boxes, (color,minw,maxw,minh,maxh,low,high,xlow,xhigh,pick)
+if pick=='unique': assert len(boxes)==1, (color,boxes)
+if pick=='top': chosen=min(boxes,key=lambda b:(b[2],b[1],-b[0]))
+elif pick=='encloses': chosen=min(boxes)
+else: chosen=max(boxes)
+_,x,y,bw,bh=chosen
 if fmt=='bounds': print(x,y,bw,bh)
 else: print(x+bw//2,y+bh//2)
 PY
@@ -178,9 +192,27 @@ record D09-connecting synthetic-authoritative-room-actual-connecting-state
 xdotool key F10
 expect_latest edge 'Failed { retryable: true }'
 record D09-failed synthetic-authoritative-room-actual-failed-state
-# Real Retry inside the actual dark stage, never a fake keyboard command.
-read -r stage_x stage_y stage_w stage_h <<< "$(locate "$output/$prefix-D09-failed.png" 222222 200 720 100 700 25 "$height" largest bounds)"
-click_color "$output/$prefix-D09-failed.png" f5f6f8 80 110 38 44 "$stage_y" "$((stage_y + stage_h))" top
+# Real Retry inside the actual dark stage, not a fixed design width.
+# The previous real desktop image proves the responsive button stretches
+# to its member card (212x44), so locate the sole exact 44px neutral fill
+# within the measured stage and independently validate its enclosing card.
+failed_png="$output/$prefix-D09-failed.png"
+stage_rect=$(locate "$failed_png" 222222 200 720 100 700 25 "$height" largest bounds) || fail 'Actual failed-stage rectangle missing'
+read -r stage_x stage_y stage_w stage_h <<< "$stage_rect"
+retry_rect=$(locate "$failed_png" f5f6f8 80 "$stage_w" 44 44 "$stage_y" "$((stage_y + stage_h))" unique bounds "$stage_x" "$((stage_x + stage_w))") || fail 'Unique real 44px Retry control missing inside actual stage'
+read -r retry_x retry_y retry_w retry_h <<< "$retry_rect"
+retry_center_x=$((retry_x + retry_w / 2))
+retry_center_y=$((retry_y + retry_h / 2))
+member_rect=$(locate "$failed_png" 222222 80 "$((stage_w - 1))" 44 "$((stage_h - 1))" "$stage_y" "$((stage_y + stage_h))" encloses bounds "$stage_x" "$((stage_x + stage_w))" "$retry_center_x" "$retry_center_y") || fail 'Actual enclosing member card missing'
+read -r member_x member_y member_w member_h <<< "$member_rect"
+# The real member card p_2 is 8px on each side; require the measured
+# button to remain in that exact responsive inner frame (1px AA tolerance).
+test "$((retry_x - member_x))" -ge 7 && test "$((retry_x - member_x))" -le 9 || fail 'Retry left inner frame mismatch'
+test "$((member_x + member_w - retry_x - retry_w))" -ge 7 && test "$((member_x + member_w - retry_x - retry_w))" -le 9 || fail 'Retry right inner frame mismatch'
+test "$retry_h" = 44 || fail 'Retry touch target not 44px'
+printf 'meeting-fixture:retry-observed-stage=%s member=%s button=%s actual-click=%s,%s\n' "$stage_rect" "$member_rect" "$retry_rect" "$retry_center_x" "$retry_center_y" >> "$app_home/app.log"
+xdotool mousemove --window "$window" "$retry_center_x" "$retry_center_y" click 1
+sleep .3
 expect_latest commands 2
 grep -Fq 'meeting-fixture:command=RetryEdge { member_id: "fixture-remote-member", join_id: "fixture-remote-join" }:synthetic-only' "$app_home/app.log" || fail 'Actual Retry command missing'
 xdotool key F10

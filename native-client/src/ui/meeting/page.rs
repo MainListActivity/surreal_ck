@@ -962,18 +962,20 @@ pub fn meeting_page_in_shell(
                                                     },
                                                     move || {
                                                         let send = send.clone();
-                                                        super::formal::action_button(
-                                                            "重试连接",
-                                                            "重试连接",
-                                                            false,
-                                                            || false,
-                                                            move || {
-                                                                let m = member.get();
-                                                                send(MeetingCommand::RetryEdge {
-                                                                    member_id: m.member_id,
-                                                                    join_id: m.join_id,
-                                                                });
-                                                            },
+                                                        view().w_full().mt(px(4.)).child(
+                                                            super::formal::action_button(
+                                                                "重试连接",
+                                                                "重试连接",
+                                                                false,
+                                                                || false,
+                                                                move || {
+                                                                    let m = member.get();
+                                                                    send(MeetingCommand::RetryEdge {
+                                                                        member_id: m.member_id,
+                                                                        join_id: m.join_id,
+                                                                    });
+                                                                },
+                                                            ),
                                                         )
                                                     },
                                                 ))
