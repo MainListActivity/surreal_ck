@@ -87,9 +87,11 @@ def run(args,url,state,account):
         ctx.add_init_script(path=Path(__file__).with_name("speech-taps.js"))
         page=ctx.new_page()
         def track(ws):
+            event("ws-open")
+            ws.on("close",lambda *_:event("ws-close"))
             def sent(data):
                 if isinstance(data,str): data=data.encode()
-                for action in ("snapshot","renew","join","poll_offers","poll_answers"):
+                for action in ("snapshot","renew","join","poll_offers","poll_answers","post_offer","post_answer"):
                     if ("fn::meeting_"+action+"(").encode() in data:
                         event("wire",op=action)
             ws.on("framesent",sent)
@@ -197,7 +199,7 @@ def run(args,url,state,account):
             }""")
             assert re.fullmatch(r"/assets/main-[a-zA-Z0-9_-]+[.]js",entry)
             event("lobby",version=version,entry=entry,match=match,via="desktop" if role=="a" else "browser")
-            assert match and version in ['bf3261e45a062961011af5100dad73c48b5e00e4', 'c6e2571818874342a444fb5bdd724f52cce98275', 'f9d8233948d63223b06c9afbfcf15a7dbaeb5d44', 'efe0632b36168f7bf8d2646ded516c6625d8ccfe']
+            assert match and version=="2798e08c761821ae669a1d02a774f30b9065345a"
             for exe in ("iptables","ip6tables"):
                 subprocess.run(["sudo",exe,"-I","OUTPUT","-m","cgroup","--path","jiji-audio","!","-o","lo","-p","udp","--dport","10000:65535","-j","DROP"],check=True)
             if linux:
@@ -228,8 +230,8 @@ def run(args,url,state,account):
                 checkbox.first.wait_for()
                 page.wait_for_timeout(2500)
                 labels=page.locator('.invite-box label')
-                guest=labels.filter(has_text=re.compile(r"(合成.*[Bb]$|1230s-b@)",re.I))
-                host=labels.filter(has_text=re.compile(r"(合成.*[Aa]$|1230s-a@)",re.I))
+                guest=labels.filter(has_text=re.compile(r"(合成.*[Bb]$|1230r-b@)",re.I))
+                host=labels.filter(has_text=re.compile(r"(合成.*[Aa]$|1230r-a@)",re.I))
                 event("candidates",count=labels.count(),host=host.count(),guest=guest.count())
                 assert guest.count()==1
                 guest.locator("input").check()
@@ -245,82 +247,41 @@ def run(args,url,state,account):
                 if test("meeting-finished").is_visible(): raise RuntimeError("premature finish")
                 page.wait_for_timeout(4000)
             assert time.time()-epoch<8
-            import base64
-            outage=os.environ["OUTAGE"]=="yes"
-            event("synced",epoch=epoch,outage=outage)
-            voice=Path(os.environ["RUNNER_TEMP"])/"sentence.wav"
-            phrase=("Please bring the blue folder to the library on Friday morning. The train leaves at nine. We will meet by the river." if role=="a" else "The green bus stops by the school on Monday afternoon. Please call the office at five. We will meet at the market.")
-            subprocess.run(["flite","-voice","slt" if role=="a" else "rms","-t",phrase,"-o",str(voice)],check=True)
-            with wave.open(str(voice)) as f:
-                speech=np.frombuffer(f.readframes(f.getnframes()),dtype="<i2")
-                speed=max(1,len(speech)/f.getframerate()/11.5)
-                event("voice",duration=len(speech)/f.getframerate(),speed=speed)
-                speech=np.interp(np.arange(12*rate)*f.getframerate()*speed/rate,np.arange(len(speech)),speech,right=0)
-            speech=(speech*20000/max(abs(speech))).astype("<i2")
-            save(out/"reference.wav",speech)
-            assert np.max(abs(speech[-4800:]))<100
-            def measure(label,sec):
-                nonlocal player
-                until(sec-1)
-                player.terminate()
-                player.wait()
-                pattern=np.tile(stimulus,10)
-                clip=np.concatenate([pattern[:10*rate],speech,pattern])
-                if label.startswith("solo"):
-                    quiet=np.zeros(10*rate,dtype="<i2")
-                    clip=np.concatenate([quiet,speech if label[-1]==role else np.zeros_like(speech),quiet,quiet,quiet,quiet,quiet,quiet,quiet])
-                player=subprocess.Popen(["pacat","--device=stimulus","--playback","--latency-msec=60","--raw","--channels=1","--rate=48000","--format=s16le"],stdin=subprocess.PIPE)
-                import threading
-                def play(proc):
-                    try: proc.stdin.write(clip.tobytes());proc.stdin.close()
-                    except BrokenPipeError: pass
-                threading.Thread(target=play,args=(player,),daemon=True).start()
+            event("synced",epoch=epoch)
+            page.evaluate("""()=>{
+              window.notices=[];
+              let previous="";
+              setInterval(()=>{
+                const msg=document.querySelector('[data-testid=meeting-reconnecting]');
+                const list=document.querySelector('[data-testid=meeting-members]');
+                const state={online:navigator.onLine, banner:msg?.innerText.includes('正在重新连接，对方暂时听不到你')??false, peer:list?.innerText.includes('正在重新连接')??false, count:list?.children.length??0};
+                if(JSON.stringify(state)!==previous){previous=JSON.stringify(state);window.notices.push({time:Date.now(),...state})}
+              },100)
+            }""")
+            for mode,sec in [('silent',20),('network',140)]:
                 until(sec)
-                procs=[]
-                for name,device in [('input','synthetic'),('output','speaker.monitor')]:
-                    with (out/(label+name+'.pcm')).open('wb') as stream:
-                        procs.append(subprocess.Popen(['parec','--device='+device,'--latency-msec=50','--raw','--channels=1','--rate=48000','--format=s16le'],stdout=stream))
-                begin=page.evaluate("()=>window.startTrace()")
-                until(sec+22)
-                end=page.evaluate("()=>window.stopTrace()")
-                for proc in procs: proc.terminate();proc.wait()
-                samples=dict(zip(("send","decode"),[np.frombuffer(base64.b64decode(v),dtype='<i2') for v in end.pop("audio")]))
-                for name in ['input','output']:
-                    samples[name]=np.fromfile(out/(label+name+'.pcm'),dtype='<i2')
-                for name,pcm in samples.items():
-                    save(out/(label+'-'+name+'.wav'),pcm)
-                event(label,begin=begin,end=end,scores={k:score(v[:7*rate],role,args.nonce) for k,v in samples.items()})
-                roster("roster-"+label)
-            def monitor_recovery():
-                with (out/"return.pcm").open("wb") as stream:
-                    return subprocess.Popen(["parec","--device=speaker.monitor","--latency-msec=50","--raw","--channels=1","--rate=48000","--format=s16le"],stdout=stream)
-            until(12)
-            mic(role!="a")
-            until(25)
-            mic(True)
-            measure("before",35)
-            until(83)
-            if outage and role=='a':
+                roster('pre-'+mode)
                 try:
-                    net(True);until(121)
-                    monitor=monitor_recovery()
-                    until(123)
-                finally: net(False)
-            else:
-                until(121)
-                monitor=monitor_recovery()
-                until(123)
-            for sec in (136,175,218,263):
-                measure("t"+str(sec),sec)
-                if sec==175:
-                    monitor.terminate();monitor.wait()
-                    save(out/"return.wav",np.fromfile(out/"return.pcm",dtype="<i2"))
-                    event("media-states",states=page.evaluate("()=>window.mediaStates"))
-            assert test("meeting-code").inner_text().split()[-1]==code
-            assert members.count()==2
-            measure("solo-a",295)
-            measure("solo-b",324)
-            until(353)
+                    if role=='a':
+                        net(True)
+                        if mode=='network':ctx.set_offline(True)
+                    until(sec+37)
+                    with (out/(mode+".pcm")).open('wb') as stream:
+                        monitor=subprocess.Popen(["parec","--device=speaker.monitor","--latency-msec=50","--raw","--channels=1","--rate=48000","--format=s16le"],stdout=stream)
+                    event("monitor-"+mode)
+                    until(sec+40)
+                finally:
+                    if role=='a':
+                        net(False)
+                        if mode=='network':ctx.set_offline(False)
+                until(sec+104)
+                monitor.terminate();monitor.wait()
+                pcm=np.fromfile(out/(mode+".pcm"),dtype="<i2")
+                save(out/(mode+".wav"),pcm)
+                event(mode,score=score(pcm[-7*rate:],role,args.nonce),states=page.evaluate("()=>window.mediaStates"),notices=page.evaluate("()=>window.notices"))
+                roster("post-"+mode)
+                assert test("meeting-code").inner_text().split()[-1]==code and members.count()==2
+            until(250)
             if role=="a": test("room-end").click()
             test("meeting-finished").wait_for(timeout=60000)
             event("capture-complete")
@@ -377,12 +338,12 @@ if __name__=="__main__":
     from types import SimpleNamespace
     assert linux and os.environ.get("JIJI_ISOLATED_RUNNER")=="1"
     account=json.loads(Path(os.environ.pop("JIJI_FIXTURE_FILE")).read_text())
-    assert account["email"]=="qa-jiji-real-1230s-b@qa.maplayer.top"
+    assert account["email"]=="qa-jiji-real-1230r-b@qa.maplayer.top"
     out=Path("evidence/b")
     out.mkdir(parents=True)
     args=SimpleNamespace(role="b",nonce=os.environ["ROUND"],evidence=out)
     try:
-        run(args,"https://l.maplayer.top/w/jiji-real-1230s-a/meeting",None,dict(email=account["email"],password=account["pass"]))
+        run(args,"https://l.maplayer.top/w/jiji-real-1230r-a/meeting",None,dict(email=account["email"],password=account["pass"]))
     except Exception as e:
         print("Browser stopped",type(e).__name__,flush=True)
         sys.exit(1)

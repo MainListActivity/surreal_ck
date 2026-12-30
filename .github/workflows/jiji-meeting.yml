@@ -1,4 +1,4 @@
-name: Relay recovery and isolated speech in isolated synthetic meeting
+name: Timed production meeting recovery and participant notices
 on:
   push:
     branches: [qa/jiji-gui-1227]
@@ -27,8 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {role: a, os: ubuntu-24.04, target: linux, key: JIJI_SPEECH_A}
-          - {role: b, os: ubuntu-24.04, target: linux, key: JIJI_SPEECH_B}
+          - {role: a, os: ubuntu-24.04, target: linux, key: JIJI_RETURN_A}
+          - {role: b, os: ubuntu-24.04, target: linux, key: JIJI_RETURN_B}
     needs: round
     if: ${{ success() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
     runs-on: ${{ matrix.os }}
