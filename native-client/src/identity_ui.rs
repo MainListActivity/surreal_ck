@@ -2561,8 +2561,7 @@ mod enterprise_chat {
                                         let store = Archive::new(&root, session.subject(), direct.clone());
                                         let rows=match store.restore().await{
                                             Ok(rows)=>rows,
-                                            Err(e) if e.kind()==std::io::ErrorKind::PermissionDenied=>break "系统密钥库不可用、密钥丢失或记录验证失败。请解锁密钥库或恢复密钥，原文件已保留。无法恢复时可清除本机记录。".into(),
-                                            Err(_)=>break "本机聊天记录无法读取，原文件已保留".into()
+                                            Err(e)=>break history::restore_error(&e),
                                         };
                                         if !active.lease_active() || session.ensure_current().is_err() { break "成员会话已失效".into() }
                                         if !emit(&out,epoch,generation,Update::Bound(direct,rows,active.lease_observer())){break "聊天界面已关闭".into()}

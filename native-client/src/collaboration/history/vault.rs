@@ -14,6 +14,71 @@ pub(super) fn unavailable() -> io::Error {
     )
 }
 
+#[cfg(target_os = "linux")]
+const TOOL: &str = "/usr/bin/secret-tool";
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+enum LinuxKeyringError {
+    ToolMissing,
+    Unavailable,
+}
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for LinuxKeyringError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if matches!(self, Self::ToolMissing) {
+            "未找到 /usr/bin/secret-tool。请安装 libsecret-tools（Ubuntu/Debian）和系统密钥环，解锁后重新连接。原记录已保留。"
+        } else {
+            "无法访问聊天密钥。请启动系统密钥环（Secret Service），解锁登录密钥环后重新连接。若密钥已丢失，请恢复原密钥。原记录已保留。"
+        })
+    }
+}
+#[cfg(target_os = "linux")]
+impl std::error::Error for LinuxKeyringError {}
+
+#[cfg(target_os = "linux")]
+fn platform_error(error: io::Error) -> io::Error {
+    let reason = match error.kind() {
+        io::ErrorKind::NotFound => LinuxKeyringError::ToolMissing,
+        _ => LinuxKeyringError::Unavailable,
+    };
+    io::Error::new(io::ErrorKind::PermissionDenied, reason)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn platform_error(_: io::Error) -> io::Error {
+    unavailable()
+}
+
+pub(crate) fn restore_error(error: &io::Error) -> String {
+    #[cfg(target_os = "linux")]
+    if let Some(reason) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<LinuxKeyringError>())
+    {
+        return reason.to_string();
+    }
+    if error.kind() == io::ErrorKind::PermissionDenied {
+        "系统密钥库不可用、密钥丢失或记录验证失败。请解锁密钥库或恢复密钥，原文件已保留。无法恢复时可清除本机记录。".into()
+    } else {
+        "本机聊天记录无法读取，原文件已保留".into()
+    }
+}
+
+#[cfg(all(target_os = "linux", test))]
+#[test]
+fn unavailable_keyring_explains_recovery_without_suggesting_deletion() {
+    let missing = restore_error(&platform_error(io::ErrorKind::NotFound.into()));
+    assert!(missing.contains("secret-tool") && missing.contains("安装"));
+    for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::TimedOut] {
+        let text = restore_error(&platform_error(kind.into()));
+        assert!(text.contains("解锁") && text.contains("Secret Service"));
+        assert!(text.contains("保留") && !text.contains("清除"));
+    }
+    assert!(!restore_error(&unavailable()).contains("secret-tool"));
+}
+
 pub(super) struct Vault(aead::LessSafeKey);
 impl Vault {
     #[cfg(test)]
@@ -46,8 +111,8 @@ impl Vault {
             })?;
         let (secret, wrapped) = receive
             .recv_timeout(std::time::Duration::from_secs(20))
-            .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())?;
+            .map_err(|_| platform_error(io::ErrorKind::TimedOut.into()))?
+            .map_err(platform_error)?;
         let key = aead::UnboundKey::new(&aead::AES_256_GCM, &secret).map_err(|_| unavailable())?;
         if create {
             let mut tmp = tempfile::NamedTempFile::new_in(root)?;
@@ -141,7 +206,7 @@ fn platform(data: Option<&[u8]>) -> Material {
     let id = reference_id(data)?;
     let args = ["application", "top.maplayer.collaboration", "vault", &id];
     if data.is_none() {
-        let mut child = Command::new("/usr/bin/secret-tool")
+        let mut child = Command::new(TOOL)
             .args(["store", "--label=吉吉本机聊天记录"])
             .args(args)
             .stdin(Stdio::piped())
@@ -158,10 +223,7 @@ fn platform(data: Option<&[u8]>) -> Material {
             return Err(unavailable());
         }
     }
-    let output = Command::new("/usr/bin/secret-tool")
-        .arg("lookup")
-        .args(args)
-        .output()?;
+    let output = Command::new(TOOL).arg("lookup").args(args).output()?;
     let bytes = Zeroizing::new(output.stdout);
     let value = std::str::from_utf8(&bytes)
         .map_err(|_| invalid())?
