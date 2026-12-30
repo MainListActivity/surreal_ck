@@ -2956,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-app-native-client"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-channel",
  "bytes",
