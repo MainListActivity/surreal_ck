@@ -98,6 +98,24 @@ class Screen:
 
     @staticmethod
     def recognize(buf, mode):
+        if PLATFORM=="macos":
+            import Vision
+            from Foundation import NSData
+            from PIL import Image
+            w,h=Image.open(io.BytesIO(buf.getvalue())).size
+            request=Vision.VNRecognizeTextRequest.alloc().init()
+            request.setRecognitionLanguages_(["zh-Hans","en-US"])
+            request.setUsesLanguageCorrection_(False)
+            data=NSData.dataWithBytes_length_(buf.getvalue(),len(buf.getvalue()))
+            handler=Vision.VNImageRequestHandler.alloc().initWithData_options_(data,{})
+            ok,_=handler.performRequests_error_([request],None)
+            require(ok,"Vision")
+            lines={}
+            for i,obs in enumerate(request.results()):
+                x,y=obs.boundingBox().origin
+                width,height=obs.boundingBox().size
+                lines[i]=[dict(text=str(obs.topCandidates_(1)[0].string()),left=int(x*w),top=int((1-y-height)*h),width=int(width*w),height=int(height*h))]
+            return lines
         result = subprocess.run(["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", mode, "-c", "tessedit_create_tsv=1"],
                                 input=buf.getvalue(), capture_output=True, check=True, timeout=45)
         lines = {}
