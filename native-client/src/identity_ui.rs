@@ -1525,6 +1525,8 @@ mod tests {
 mod enterprise_chat {
     #[allow(dead_code)] // Commands are exposed to the collaboration UI in a separate PR.
     pub(super) mod parallel;
+    #[allow(dead_code)] // Separate UI integration.
+    pub(super) mod search;
     use super::*;
     mod message_screen;
     use crate::collaboration::{
@@ -1559,6 +1561,8 @@ mod enterprise_chat {
     pub(super) enum Action {
         #[allow(dead_code)]
         ClearLocal(history::ClearTarget),
+        #[allow(dead_code)]
+        Search(search::Query, search::Reply),
         Parallel(parallel::Port),
         Change(ConversationId, Change),
         GroupFrame(Vec<u8>),
@@ -1869,11 +1873,13 @@ mod enterprise_chat {
     }
     #[derive(Default)]
     pub(super) struct Slot {
+        lookup: Option<JoinHandle<()>>,
         worker: Option<Worker>,
         // 只有本地关闭未确认会锁住新连接；远端 end 失败只提示，不阻止切换。
         close_error: Option<String>,
     }
     pub(super) async fn shutdown(slot: &mut Slot) -> Result<Option<String>, String> {
+        abort(&mut slot.lookup);
         let mut remote_warning = None;
         if let Some(worker) = slot.worker.take() {
             let _ = worker.stop.send(());
@@ -1924,6 +1930,11 @@ mod enterprise_chat {
         slot: &mut Slot,
         out: &async_channel::Sender<(u64, Event)>,
     ) {
+        if let Action::Search(query, reply) = action {
+            abort(&mut slot.lookup);
+            slot.lookup = search::start(directory, query, reply);
+            return;
+        }
         if let Action::ClearLocal(target) = action {
             let Some(directory) = directory.filter(|d| d.session.ensure_current().is_ok()) else {
                 let _ = out
@@ -2654,6 +2665,7 @@ mod enterprise_chat {
                 }
             }
             Action::Stop | Action::ClearLocal(_) => next.chat.stop(),
+            Action::Search(..) => next.chat.generation,
             Action::Change(id, _) => {
                 if next.chat.conversation_id() != Some(id) || next.chat.activity().is_none() {
                     return;
@@ -3229,7 +3241,7 @@ mod enterprise_chat {
                     stop,
                     task,
                 }),
-                close_error: None,
+                ..Slot::default()
             };
             let result = shutdown(&mut slot).await;
             assert_eq!(result, Ok(Some("远端邀请已过期".into())));
@@ -3286,7 +3298,7 @@ mod enterprise_chat {
                     stop,
                     task,
                 }),
-                close_error: None,
+                ..Slot::default()
             };
             assert!(shutdown(&mut slot).await.is_err());
             assert!(cleaned.load(Ordering::SeqCst));

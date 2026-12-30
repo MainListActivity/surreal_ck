@@ -11,6 +11,8 @@ use std::{
 };
 use tempfile::NamedTempFile;
 mod activity;
+#[allow(dead_code)] // Consumed by the separate history panel.
+pub(crate) mod search;
 mod vault;
 use vault::Vault;
 
@@ -139,6 +141,23 @@ impl Archive {
         }
     }
     pub async fn restore(&self) -> io::Result<Vec<Message>> {
+        self.scan(|rows: &mut Vec<Message>, row| {
+            rows.push(row);
+            if rows.len() >= 2 * MESSAGE_LIMIT {
+                trim(rows);
+            }
+            Ok(())
+        })
+        .await
+        .map(|(mut rows, _)| {
+            trim(&mut rows);
+            rows
+        })
+    }
+    async fn scan<T: Default + Send + 'static>(
+        &self,
+        mut add: impl FnMut(&mut T, Message) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<(T, Vec<u8>)> {
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
             let _lock = lock(&store.root)?;
@@ -150,12 +169,13 @@ impl Archive {
                 let _ = store.vault.set(Vault::load(&chat)?);
             }
             let vault = store.vault.get().ok_or_else(invalid)?;
-            let rows = read_window(&store.dir, vault)?;
+            let mut rows = T::default();
+            visit(&store.dir, vault, |row| add(&mut rows, row))?;
             let marker = fs::read(store.dir.join(".v2"))?;
             if store.generation.get_or_init(|| marker.clone()) != &marker {
                 return Err(invalid());
             }
-            Ok(rows)
+            Ok((rows, marker))
         })
         .await?
     }
@@ -211,17 +231,17 @@ fn read(path: &Path, vault: &Vault, legacy: bool) -> io::Result<Message> {
     }
     Ok(row)
 }
-fn read_window(dir: &Path, vault: &Vault) -> io::Result<Vec<Message>> {
+fn visit(
+    dir: &Path,
+    vault: &Vault,
+    mut accept: impl FnMut(Message) -> io::Result<()>,
+) -> io::Result<()> {
     let marker = dir.join(".v2");
     let legacy = !marker.try_exists()?;
-    let mut rows = Vec::new();
     for entry in fs::read_dir(dir)? {
         let file = entry?.path();
         if file.extension().is_some_and(|s| s == "json") {
-            rows.push(read(&file, vault, legacy)?);
-            if rows.len() >= 2 * MESSAGE_LIMIT {
-                trim(&mut rows);
-            }
+            accept(read(&file, vault, legacy)?)?;
         }
     }
     if legacy {
@@ -235,8 +255,7 @@ fn read_window(dir: &Path, vault: &Vault) -> io::Result<Vec<Message>> {
         tmp.as_file().sync_all()?;
         tmp.persist_noclobber(marker)?;
     }
-    trim(&mut rows);
-    Ok(rows)
+    Ok(())
 }
 fn trim(rows: &mut Vec<Message>) {
     rows.sort_by(|a, b| a.at.cmp(&b.at).then(a.id.cmp(&b.id)));
@@ -421,5 +440,100 @@ mod tests {
         }
         assert_eq!(old.len(), 4);
         assert_eq!(&old[1..], original);
+    }
+    #[tokio::test]
+    async fn search_beyond_window_and_page_ties_without_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let direct = Direct::new("db", "a", "b", "old").unwrap();
+        let store = fixture(dir.path(), "subject", direct.clone());
+        fs::create_dir_all(&store.dir).unwrap();
+        for n in 0..=MESSAGE_LIMIT as u64 {
+            let mut row = message(&direct, n);
+            if n <= 1 {
+                row.text = "你好 Rust".into();
+                row.at = UNIX_EPOCH;
+            }
+            let path = store.dir.join(format!("{}.json", row.id.as_str()));
+            fs::write(path, serde_json::to_vec(&(1, row)).unwrap()).unwrap();
+        }
+        let first = store
+            .search(None, " 你好 rUst ".into(), None, 1)
+            .await
+            .unwrap();
+        assert_eq!(first.conversation, direct.conversation);
+        assert_eq!(first.hits.len(), 1);
+        assert_eq!(first.hits[0].sender, "b");
+        let cursor = first.next.unwrap();
+        let second = store
+            .search(None, "你好 rust".into(), Some(cursor.clone()), 1)
+            .await
+            .unwrap();
+        assert!(second.next.is_none());
+        assert!(first.hits[0].row.id > second.hits[0].row.id);
+        assert!(!store.restore().await.unwrap().contains(&second.hits[0].row));
+        assert!(
+            store
+                .search(None, "同文".into(), Some(cursor.clone()), 1)
+                .await
+                .is_err()
+        );
+        assert!(store.search(None, " ".into(), None, 1).await.is_err());
+        assert!(store.search(None, "x".into(), None, 101).await.is_err());
+        let newer = message(&direct, 9999);
+        store.record(newer).await.unwrap();
+        let before = store.activity().await.unwrap();
+        assert_eq!(before.unread, 1);
+        assert_eq!(
+            store
+                .search(None, "同文".into(), None, 100)
+                .await
+                .unwrap()
+                .hits
+                .len(),
+            100
+        );
+        assert_eq!(store.activity().await.unwrap(), before);
+        let other = fixture(dir.path(), "other", direct.clone());
+        assert!(
+            other
+                .search(None, "同文".into(), None, 10)
+                .await
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+        clear(
+            dir.path(),
+            "subject",
+            ClearTarget::Conversation(direct.conversation.clone(), direct.local.clone()),
+        )
+        .unwrap();
+        let fresh = fixture(dir.path(), "subject", direct);
+        assert!(
+            fresh
+                .search(None, "你好 rust".into(), Some(cursor), 1)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn group_search_uses_only_body_and_rejects_bad_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let ids = vec!["a".into(), "b".into(), "c".into()];
+        let d = Direct::group("db", "a", &ids);
+        let store = fixture(dir.path(), "subject", d.clone());
+        store.restore().await.unwrap();
+        let mut row = message(&d, 1);
+        row.text = serde_json::to_string(&("c", "内容.*")).unwrap();
+        let id = row.id.clone();
+        store.record(row).await.unwrap();
+        let find = |word: &str| store.search(Some(ids.clone()), word.into(), None, 5);
+        assert!(find("c").await.unwrap().hits.is_empty());
+        let result = find(".*").await.unwrap();
+        assert_eq!(result.hits[0].sender, "c");
+        assert_eq!(result.hits[0].row.text, "内容.*");
+        fs::write(store.dir.join(format!("{}.json", id.as_str())), b"broken").unwrap();
+        assert!(find("absent").await.is_err());
     }
 }
