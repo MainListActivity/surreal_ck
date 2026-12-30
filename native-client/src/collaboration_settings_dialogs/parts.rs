@@ -51,21 +51,27 @@ pub fn navigation(
         .on_press(open)
         .w_full()
         .h(px(44.))
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .px(px(10.))
-        .rounded(px(9.))
-        .hover(|s| s.bg(rgb(SURFACE)))
-        .child(when(
-            move || with_brand,
-            || {
-                image(ImageSrc::svg_markup(include_str!("../../assets/brand.svg")))
-                    .w(px(24.))
-                    .h(px(24.))
-            },
-        ))
-        .child(text(name).text_size(px(14.)).line_height(px(21.)))
-        .child(view().flex_1())
-        .child(chevron())
+        .justify_end()
+        .child(
+            view()
+                .w_full()
+                .h(px(if with_brand { 44. } else { 41. }))
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .px(px(10.))
+                .rounded(px(9.))
+                .hover(|s| s.bg(rgb(SURFACE)))
+                .child(when(
+                    move || with_brand,
+                    || {
+                        image(ImageSrc::svg_markup(include_str!("../../assets/brand.svg")))
+                            .w(px(24.))
+                            .h(px(24.))
+                    },
+                ))
+                .child(text(name).text_size(px(14.)).line_height(px(21.)))
+                .child(view().flex_1())
+                .child(chevron()),
+        )
 }

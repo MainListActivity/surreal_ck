@@ -54,6 +54,16 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
     };
     view()
         .w(|| px((window().width.0 * 0.94).min(440.)))
+        // A minimum, not a clipped frame: longer labels or a preview-channel
+        // warning may grow. Keep the approved frame where the real text fits.
+        .min_h(move || {
+            px(match flow.page() {
+                Some(Page::Settings) => 248.,
+                Some(Page::About) => 221.,
+                Some(Page::Diagnostics) => 166.,
+                None => 0.,
+            })
+        })
         .p(px(22.))
         .gap(px(14.))
         .rounded(px(18.))
@@ -69,7 +79,9 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
         }])
         .child(
             view()
-                .h(px(34.))
+                .h(px(44.))
+                .mt(px(-5.))
+                .mb(px(-5.))
                 .flex_row()
                 .items_center()
                 .justify_between()
@@ -80,12 +92,52 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
                         .font_weight(FontWeight::BOLD)
                         .translate_y(px(-1.)),
                 )
+                .child(view().flex_1())
+                .child(
+                    button()
+                        .accessibility_label(move || {
+                            flow.page().map(|page| {
+                                SharedString::from(match page {
+                                    Page::Settings => "管理账号与工作区",
+                                    Page::About => "关于与更新",
+                                    Page::Diagnostics => "打开开发者诊断",
+                                })
+                            })
+                        })
+                        .on_press(move || {
+                            let route = match flow.page() {
+                                Some(Page::Settings) => Route::Account,
+                                Some(Page::About) => Route::Updates,
+                                Some(Page::Diagnostics) => Route::Diagnostics,
+                                None => return,
+                            };
+                            send(Action::Navigate(route));
+                        })
+                        .min_w(px(44.))
+                        .h(px(44.))
+                        .px(px(8.))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(9.))
+                        .hover(|s| s.bg(rgb(SURFACE)))
+                        .child(
+                            text(move || match flow.page() {
+                                Some(Page::Settings) => "账号与工作区",
+                                Some(Page::About) => "关于与更新",
+                                Some(Page::Diagnostics) => "打开诊断页",
+                                None => "",
+                            })
+                            .text_size(px(13.))
+                            .line_height(px(20.)),
+                        ),
+                )
                 .child(
                     button()
                         .accessibility_label("关闭设置")
                         .on_press(move || send(Action::Close))
-                        .w(px(34.))
-                        .h(px(34.))
+                        .w(px(44.))
+                        .h(px(44.))
+                        .mr(px(-5.))
                         .items_center()
                         .justify_center()
                         .rounded(px(9.))
@@ -100,9 +152,6 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
                     .gap(px(14.))
                     .child(information("紧凑会话列表", "暂未开放"))
                     .child(information("按 Enter 发送消息", "当前方式，不可更改"))
-                    .child(navigation("管理账号与工作区", false, move || {
-                        send(Action::Navigate(Route::Account))
-                    }))
                     .child(navigation("关于吉吉协作", true, move || {
                         send(Action::About)
                     }))
@@ -112,6 +161,7 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
             move || flow.page() == Some(Page::About),
             move || {
                 view()
+                    .flex_1()
                     .gap(px(14.))
                     .child(
                         text("团队协作客户端")
@@ -130,9 +180,7 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
                             .line_height(px(20.))
                             .text_color(rgb(MUTED))
                     }))
-                    .child(navigation("关于与更新", false, move || {
-                        send(Action::Navigate(Route::Updates))
-                    }))
+                    .child(view().flex_1())
                     .child(navigation("开发者诊断", false, move || {
                         send(Action::DiagnosticInfo)
                     }))
@@ -142,21 +190,22 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
             move || flow.page() == Some(Page::Diagnostics),
             move || {
                 view()
-                    .gap(px(14.))
+                    .gap(px(2.))
                     .child(
                         text("仅供开发与排障")
                             .text_size(px(14.))
                             .line_height(px(21.)),
                     )
                     .child(
-                        text(crate::first_screen::DIAGNOSTICS_NOTICE)
-                            .text_size(px(13.))
-                            .line_height(px(20.))
-                            .text_color(rgb(MUTED)),
+                        text(
+                            crate::first_screen::DIAGNOSTICS_NOTICE
+                                .strip_prefix("仅供开发与排障：")
+                                .unwrap_or(crate::first_screen::DIAGNOSTICS_NOTICE),
+                        )
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .text_color(rgb(MUTED)),
                     )
-                    .child(navigation("打开开发者诊断", false, move || {
-                        send(Action::Navigate(Route::Diagnostics))
-                    }))
             },
         ))
 }
@@ -220,6 +269,9 @@ pub fn Fixture() -> impl IntoElement {
         .child(screen_with_top(
             flow,
             move |route| {
+                // Isolated fixture witness only; never an account, version
+                // check, or diagnostic service call.
+                eprintln!("settings-fixture:route={route:?}");
                 destination.set(
                     match route {
                         Route::Account => "夹具记录：原账号与工作区入口（未登录）",

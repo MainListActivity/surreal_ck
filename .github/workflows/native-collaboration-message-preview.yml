@@ -970,8 +970,9 @@ jobs:
           xdotool mousemove --window "$window" 2 2
           sleep 1
           center_x=$((width/2))
-          about_y=$((offset+(content_height-306)/2+262))
-          diagnostics_y=$((offset+(content_height-263)/2+219))
+          # Real row centers in the design-sized settings/about dialogs.
+          about_y=$((offset+(content_height-248)/2+204))
+          diagnostics_y=$((offset+(content_height-221)/2+178))
           if [[ "$mode" == about || "$mode" == diagnostics ]]; then
             xdotool mousemove --window "$window" "$center_x" "$about_y" click 1
             xdotool mousemove --window "$window" 2 2
@@ -1019,12 +1020,46 @@ jobs:
           import sys
           value=float(sys.argv[1].split()[0]); assert 0 <= value <= 500, value
           PYCLOSE
-          python3 - "$output/manifest.jsonl" "$scene" "$main" "$before" "$after" "$window" "$pid" "$width" "$height" "$content_height" "$offset" "$mode" "$about_y" "$diagnostics_y" "$difference" <<'PY'
+          # Two separate live pointer presses near opposite vertical edges of
+          # the 44px header action. The witness is emitted only by the isolated
+          # fixture route callback, not by product code or a fabricated label.
+          case "$mode" in
+            settings) card_h=248; route=Account ;;
+            about) card_h=221; route=Updates ;;
+            diagnostics) card_h=166; route=Diagnostics ;;
+          esac
+          card_w=440
+          if [[ $width -eq 360 ]]; then card_w=338; fi
+          header_x=$(((width+card_w)/2-22-66))
+          header_center_y=$((offset+(content_height-card_h)/2+39))
+          hits=0
+          for dy in -21 21; do
+            xdotool mousemove --window "$window" 70 60 click 1
+            sleep 0.5
+            if [[ "$mode" != settings ]]; then
+              xdotool mousemove --window "$window" "$center_x" "$about_y" click 1
+              sleep 0.5
+            fi
+            if [[ "$mode" == diagnostics ]]; then
+              xdotool mousemove --window "$window" "$center_x" "$diagnostics_y" click 1
+              sleep 0.5
+            fi
+            xdotool mousemove --window "$window" "$header_x" "$((header_center_y+dy))" click 1
+            hits=$((hits+1))
+            observed=0
+            for _ in $(seq 1 12); do
+              observed=$(grep -Fxc "settings-fixture:route=$route" "$app_home/app.log" || true)
+              [[ $observed -eq $hits ]] && break
+              sleep 0.1
+            done
+            [[ $observed -eq $hits ]] || fail "Header action not activated at $dy: $scene"
+          done
+          python3 - "$output/manifest.jsonl" "$scene" "$main" "$before" "$after" "$window" "$pid" "$width" "$height" "$content_height" "$offset" "$mode" "$about_y" "$diagnostics_y" "$difference" "$route" "$header_x" "$header_center_y" "$hits" <<'PY'
           import hashlib,json,os,pathlib,sys
-          manifest,scene,main,before,after,window,pid,width,height,content_height,offset,mode,about_y,diagnostics_y,difference=sys.argv[1:]
+          manifest,scene,main,before,after,window,pid,width,height,content_height,offset,mode,about_y,diagnostics_y,difference,route,header_x,header_y,hits=sys.argv[1:]
           image=pathlib.Path(main)
           def digest(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
-          row={"scene":scene,"file":image.name,"sourceCommit":os.environ["SCREENSHOT_REVISION"],"toolchain":os.environ["SCREENSHOT_TOOLCHAIN"],"platform":"Linux NSH native X11 window","windowId":window,"pid":int(pid),"width":int(width),"height":int(height),"contentRect":{"x":0,"y":int(offset),"width":int(width),"height":int(content_height)},"syntheticMarkerHeight":int(offset),"markerColorVerified":True,"deviceScaleFactor":1,"synthetic":True,"production":False,"sha256":digest(main),"bytes":image.stat().st_size,"openClick":{"x":70,"y":60},"aboutClickY":int(about_y) if mode in ("about","diagnostics") else None,"diagnosticsClickY":int(diagnostics_y) if mode=="diagnostics" else None,"diagnosticsHover":{"x":int(width)//2,"y":int(diagnostics_y),"color":"F5F6F8"} if mode=="about" else None,"closedBy":"Escape","closedVerified":True,"beforeFile":"before/"+pathlib.Path(before).name,"beforeSha256":digest(before),"afterFile":"after/"+pathlib.Path(after).name,"afterSha256":digest(after),"beforeAfterChangedPixels":float(difference.split()[0])}
+          row={"scene":scene,"file":image.name,"sourceCommit":os.environ["SCREENSHOT_REVISION"],"toolchain":os.environ["SCREENSHOT_TOOLCHAIN"],"platform":"Linux NSH native X11 window","windowId":window,"pid":int(pid),"width":int(width),"height":int(height),"contentRect":{"x":0,"y":int(offset),"width":int(width),"height":int(content_height)},"syntheticMarkerHeight":int(offset),"markerColorVerified":True,"deviceScaleFactor":1,"synthetic":True,"production":False,"sha256":digest(main),"bytes":image.stat().st_size,"openClick":{"x":70,"y":60},"aboutClickY":int(about_y) if mode in ("about","diagnostics") else None,"diagnosticsClickY":int(diagnostics_y) if mode=="diagnostics" else None,"diagnosticsHover":{"x":int(width)//2,"y":int(diagnostics_y),"color":"F5F6F8"} if mode=="about" else None,"closedBy":"Escape","closedVerified":True,"beforeFile":"before/"+pathlib.Path(before).name,"beforeSha256":digest(before),"afterFile":"after/"+pathlib.Path(after).name,"afterSha256":digest(after),"beforeAfterChangedPixels":float(difference.split()[0]),"headerAction":{"route":route,"x":int(header_x),"edgeY":[int(header_y)-21,int(header_y)+21],"confirmedPresses":int(hits)}}
           with open(manifest,"a",encoding="utf-8") as stream: stream.write(json.dumps(row,ensure_ascii=False)+"\n")
           PY
           CAPTURE
