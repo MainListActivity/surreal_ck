@@ -1376,7 +1376,6 @@ pub fn CollaborationPanelsFixture() -> impl IntoElement {
     identity_ui::panels_formal_fixture()
 }
 
-
 // Dedicated native Linux isolated fixture; never enters a release App route.
 #[cfg(all(
     debug_assertions,

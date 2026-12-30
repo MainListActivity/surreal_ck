@@ -1443,7 +1443,9 @@ pub(crate) fn panels_formal_fixture() -> impl IntoElement {
 }
 
 #[cfg(all(
-    debug_assertions, target_os = "linux", feature = "desktop",
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
     feature = "experimental-enterprise-files"
 ))]
 pub(crate) fn confirmed_file_index_fixture() -> impl IntoElement {
@@ -1591,10 +1593,6 @@ mod enterprise_chat {
     use crate::enterprise_peer::{EnterprisePeer, LeaseObserver};
     use crate::first_screen::{self, Delivery, Message};
     use crate::reliable::{Effect, Link, MAGIC};
-    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-    pub(super) use message_screen::formal_fixture;
-    #[cfg(not(feature = "experimental-enterprise-files"))]
-    pub(super) use message_screen::formal_panel_with_submit_guard;
     #[cfg(all(
         debug_assertions,
         target_os = "linux",
@@ -1602,8 +1600,12 @@ mod enterprise_chat {
         feature = "experimental-enterprise-files"
     ))]
     pub(super) use message_screen::file_index_preview_fixture;
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::formal_fixture;
     #[cfg(feature = "experimental-enterprise-files")]
     pub(super) use message_screen::formal_panel_with_index;
+    #[cfg(not(feature = "experimental-enterprise-files"))]
+    pub(super) use message_screen::formal_panel_with_submit_guard;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::panels_formal_fixture;
     use std::collections::BTreeMap;

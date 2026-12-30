@@ -99,8 +99,11 @@ fn project(
     }
 }
 
-#[cfg(any(not(feature = "experimental-enterprise-files"), test,
-    all(debug_assertions, target_os = "linux", feature = "desktop")))]
+#[cfg(any(
+    not(feature = "experimental-enterprise-files"),
+    test,
+    all(debug_assertions, target_os = "linux", feature = "desktop")
+))]
 pub(super) fn formal_panel(
     state: Signal<IdentityViewState>,
     account_open: Signal<bool>,
@@ -129,7 +132,14 @@ pub(super) fn formal_panel_with_index(
     channel: impl Fn(&IdentityViewState) -> vm::TransferState + Copy + 'static,
     commands: async_channel::Sender<Command>,
 ) -> impl IntoElement {
-    formal_panel_impl(state, account_open, visible, navigate, channel, Some(commands))
+    formal_panel_impl(
+        state,
+        account_open,
+        visible,
+        navigate,
+        channel,
+        Some(commands),
+    )
 }
 
 fn formal_panel_impl(
@@ -150,7 +160,9 @@ fn formal_panel_impl(
                 .then(|| {
                     let current = state.get();
                     #[cfg(feature = "experimental-enterprise-files")]
-                    let index_scope = enabled.then(|| confirmed_file_index::Scope::current(&current, None)).flatten();
+                    let index_scope = enabled
+                        .then(|| confirmed_file_index::Scope::current(&current, None))
+                        .flatten();
                     #[cfg(not(feature = "experimental-enterprise-files"))]
                     let index_scope = ();
                     (Mount::current(&current), index_scope)
@@ -198,7 +210,12 @@ fn formal_panel_impl(
                 let index = if let Some(scope) = _index_scope {
                     let controller = confirmed_file_index::Controller::new(scope);
                     let index = controller.presentation(state, commands.clone(), visible);
-                    controller.request(state, commands, visible, screen::confirmed::Action::Refresh);
+                    controller.request(
+                        state,
+                        commands,
+                        visible,
+                        screen::confirmed::Action::Refresh,
+                    );
                     index
                 } else {
                     let status = signal(confirmed_file_index::unavailable(&state.get_untracked()));
@@ -308,7 +325,6 @@ mod tests {
             assert!(data.unread_total.is_none() && data.account_online.is_none());
             assert!(matches!(data.scope.account_id, vm::Id::UnresolvedAccount));
             assert!(data.entries.is_empty());
-
         }
     }
 

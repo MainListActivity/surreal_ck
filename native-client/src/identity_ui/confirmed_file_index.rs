@@ -29,9 +29,9 @@ impl Scope {
             || !state.directory.can_chat
             || state.directory.member_read_failed
             || state.directory_switch_failed
-            || conversation.as_ref().is_some_and(|target| {
-                state.chat.conversation_id() != Some(target)
-            })
+            || conversation
+                .as_ref()
+                .is_some_and(|target| state.chat.conversation_id() != Some(target))
         {
             return None;
         }
@@ -51,9 +51,7 @@ impl Scope {
             .directory
             .members
             .iter()
-            .filter(|row| {
-                !row.pending && !row.id.is_empty() && !state.chat.is_local(&row.id)
-            })
+            .filter(|row| !row.pending && !row.id.is_empty() && !state.chat.is_local(&row.id))
             .map(|row| row.id.clone())
             .collect::<Vec<_>>();
         peers.sort_unstable();
@@ -64,7 +62,11 @@ impl Scope {
         Some(Self {
             epoch: state.epoch,
             generation: state.chat.generation,
-            workspace: state.directory.selected_slug.clone().filter(|slug| !slug.is_empty())?,
+            workspace: state
+                .directory
+                .selected_slug
+                .clone()
+                .filter(|slug| !slug.is_empty())?,
             member,
             peers,
             conversation,
@@ -103,7 +105,10 @@ impl Controller {
     pub(super) fn new(scope: Scope) -> Self {
         Self {
             scope,
-            data: signal(State { can_query: true, ..State::default() }),
+            data: signal(State {
+                can_query: true,
+                ..State::default()
+            }),
             revision: signal(0),
             next: Rc::new(RefCell::new(None)),
             owner: Owner::current(),
@@ -114,12 +119,6 @@ impl Controller {
         let next = self.revision.get_untracked().wrapping_add(1);
         self.revision.set(next);
         next
-    }
-
-    pub(super) fn reset(&self) {
-        self.advance();
-        self.next.borrow_mut().take();
-        self.data.set(State { can_query: true, ..State::default() });
     }
 
     pub(super) fn presentation(
@@ -217,7 +216,9 @@ impl Controller {
                         reply,
                     ),
                 );
-                let result = response.await.unwrap_or_else(|_| Err("文件索引读取未完成".into()));
+                let result = response
+                    .await
+                    .unwrap_or_else(|_| Err("文件索引读取未完成".into()));
                 let source = state.get_untracked();
                 if active() && controller.current(&source, revision, &keyword) {
                     controller.apply(&source, append, result);
@@ -233,9 +234,8 @@ impl Controller {
         result: Result<enterprise_chat::files::Page, String>,
     ) {
         let mut display = self.data.get_untracked();
-        let result = result.and_then(|page| {
-            checked_page(&self.scope, source, &display, append, page)
-        });
+        let result =
+            result.and_then(|page| checked_page(&self.scope, source, &display, append, page));
         match result {
             Ok((rows, next)) => {
                 display.rows = rows;
@@ -297,7 +297,11 @@ fn checked_page(
     {
         return Err("文件索引范围已失效，请重新查询。".into());
     }
-    let mut output = if append { display.rows.clone() } else { Vec::new() };
+    let mut output = if append {
+        display.rows.clone()
+    } else {
+        Vec::new()
+    };
     let mut seen = output.iter().map(|r| r.id.clone()).collect::<HashSet<_>>();
     let keyword = display.query.trim().to_lowercase();
     for row in page.rows {
@@ -312,9 +316,14 @@ fn checked_page(
             || row.name.is_empty()
             || !row.name.to_lowercase().contains(&keyword)
             || scope.peers.binary_search(&row.peer).is_err()
-            || scope.conversation.as_ref().is_some_and(|id| id != &row.conversation)
+            || scope
+                .conversation
+                .as_ref()
+                .is_some_and(|id| id != &row.conversation)
             || !seen.insert(row.id.clone())
-            || output.last().is_some_and(|last| (&last.at, &last.id) <= current)
+            || output
+                .last()
+                .is_some_and(|last| (&last.at, &last.id) <= current)
             || peer.is_none()
         {
             return Err("文件索引返回的记录无法确认，请重新查询。".into());
@@ -333,7 +342,6 @@ fn checked_page(
     }
     Ok((output, page.next))
 }
-
 
 // A separate mounted owner for the file sidebar; changing panel, membership,
 // identity, or conversation invalidates any outstanding response.
@@ -464,7 +472,10 @@ mod tests {
         assert_eq!(all.len(), 52);
         assert_eq!(all.last().unwrap().name, "pager-001.PDF");
         assert!(last.is_none());
-        assert_eq!(all.iter().map(|row| &row.id).collect::<HashSet<_>>().len(), 52);
+        assert_eq!(
+            all.iter().map(|row| &row.id).collect::<HashSet<_>>().len(),
+            52
+        );
         let only = list(Some(a.conversation), None, "").unwrap();
         assert_eq!(only.rows.len(), 26);
         assert!(only.rows.iter().all(|row| row.peer == "b"));

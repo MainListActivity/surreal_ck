@@ -213,7 +213,13 @@ fn formal_panel(
     stop_tools: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     formal_panel_with_submit_guard(
-        state, commands, account_open, visible, || true, navigate, stop_tools,
+        state,
+        commands,
+        account_open,
+        visible,
+        || true,
+        navigate,
+        stop_tools,
     )
 }
 
@@ -232,7 +238,13 @@ pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
     stop_tools: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     formal_panel_impl(
-        state, commands, account_open, visible, navigate, stop_tools, (allow_submit, false),
+        state,
+        commands,
+        account_open,
+        visible,
+        navigate,
+        stop_tools,
+        (allow_submit, false),
     )
 }
 
@@ -247,7 +259,13 @@ pub(in crate::identity_ui) fn formal_panel_with_index(
     stop_tools: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     formal_panel_impl(
-        state, commands, account_open, visible, navigate, stop_tools, (allow_submit, true),
+        state,
+        commands,
+        account_open,
+        visible,
+        navigate,
+        stop_tools,
+        (allow_submit, true),
     )
 }
 
@@ -523,7 +541,9 @@ fn formal_panel_impl(
                                 let target = source
                                     .chat
                                     .conversation_id()
-                                    .filter(|id| id.as_str() == pane_data.get_untracked().conversation_id)
+                                    .filter(|id| {
+                                        id.as_str() == pane_data.get_untracked().conversation_id
+                                    })
                                     .cloned();
                                 confirmed_file_index::side_surface(
                                     state,
@@ -534,7 +554,8 @@ fn formal_panel_impl(
                                         visible()
                                             && panel.kind == Some(pane::PanelKind::Files)
                                             && messages.scope == panel.scope
-                                            && messages.selected_id.as_ref() == Some(&panel.conversation_id)
+                                            && messages.selected_id.as_ref()
+                                                == Some(&panel.conversation_id)
                                             && (window().width.0 > 820. || messages.mobile_thread)
                                     },
                                     target,
@@ -577,7 +598,8 @@ fn formal_panel_impl(
                                     "多会话、群聊、置顶、免打扰和跨会话历史搜索暂未开通。"
                                 } else {
                                     "多会话、群聊、置顶、免打扰、历史搜索和文件汇总暂未开通。"
-                                }.to_owned()
+                                }
+                                .to_owned()
                             }))
                             .child(ui::secondary(
                                 "关闭连接设置",
@@ -865,7 +887,12 @@ fn file_index_fixture_source() -> IdentityViewState {
     source
 }
 
-#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop", feature = "experimental-enterprise-files"))]
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
 pub(in crate::identity_ui) fn file_index_preview_fixture() -> impl IntoElement {
     // Development-only actor responses of the #1422 contract. These are
     // explicitly synthetic receipt projections, not real transfers or a
@@ -906,20 +933,30 @@ pub(in crate::identity_ui) fn file_index_preview_fixture() -> impl IntoElement {
             } else {
                 [
                     (&direct, 2, "项目资料.pdf", true, 4096),
-                    (if side { &direct } else { &other }, 1, "进度截图.png", false, 32779),
+                    (
+                        if side { &direct } else { &other },
+                        1,
+                        "进度截图.png",
+                        false,
+                        32779,
+                    ),
                 ]
                 .into_iter()
-                .filter(|(_, _, name, _, _)| name.to_lowercase().contains(&query.text.to_lowercase()))
-                .map(|(direct, seq, name, sent, size)| crate::collaboration::history::files::Row {
-                    id: format!("isolated-confirmed-{seq}"),
-                    transfer_id: format!("isolated-transfer-{seq}"),
-                    conversation: direct.conversation.clone(),
-                    peer: direct.peer.clone(),
-                    name: name.into(),
-                    size,
-                    sent,
-                    at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(seq),
+                .filter(|(_, _, name, _, _)| {
+                    name.to_lowercase().contains(&query.text.to_lowercase())
                 })
+                .map(
+                    |(direct, seq, name, sent, size)| crate::collaboration::history::files::Row {
+                        id: format!("isolated-confirmed-{seq}"),
+                        transfer_id: format!("isolated-transfer-{seq}"),
+                        conversation: direct.conversation.clone(),
+                        peer: direct.peer.clone(),
+                        name: name.into(),
+                        size,
+                        sent,
+                        at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(seq),
+                    },
+                )
                 .collect()
             };
             eprintln!(
@@ -946,19 +983,32 @@ pub(in crate::identity_ui) fn file_index_preview_fixture() -> impl IntoElement {
                 .justify_center()
                 .child(text("示例 · 已确认文件索引夹具 · 未连接真实服务").text_size(px(12.))),
         )
-        .child(when(
-            move || side,
-            move || formal_panel_with_index(state, commands.clone(), signal(false), || true, || true, |_| {}, || {}),
-        ).otherwise(move || {
-            file_screen::formal_panel_with_index(
-                state,
-                signal(false),
-                || true,
-                |_| {},
-                |_| crate::collaboration_files::model::TransferState::Unknown,
-                main_commands.clone(),
+        .child(
+            when(
+                move || side,
+                move || {
+                    formal_panel_with_index(
+                        state,
+                        commands.clone(),
+                        signal(false),
+                        || true,
+                        || true,
+                        |_| {},
+                        || {},
+                    )
+                },
             )
-        }))
+            .otherwise(move || {
+                file_screen::formal_panel_with_index(
+                    state,
+                    signal(false),
+                    || true,
+                    |_| {},
+                    |_| crate::collaboration_files::model::TransferState::Unknown,
+                    main_commands.clone(),
+                )
+            }),
+        )
 }
 
 #[cfg(test)]
@@ -1520,78 +1570,171 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-enterprise-files")]
+    struct SeededFileIndex {
+        directory: tempfile::TempDir,
+        archive: Archive,
+        direct: Direct,
+    }
+
+    // The two new Headless tests must start only after their isolated
+    // encrypted receipt fixture is ready, particularly on Windows. Keep
+    // the existing 5s real UI waits and exact 52+4 receipt dataset; fixture
+    // disk setup isn't an actual UI read. Serialize only these new tests.
+    #[cfg(feature = "experimental-enterprise-files")]
+    static FILE_INDEX_TEST_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(feature = "experimental-enterprise-files")]
+    static FILE_INDEX_SEED: std::sync::Mutex<Option<SeededFileIndex>> = std::sync::Mutex::new(None);
+
+    #[cfg(feature = "experimental-enterprise-files")]
+    fn prepare_file_index_fixture() -> std::sync::MutexGuard<'static, ()> {
+        use surreal_ck_peer_transport::transfer::TransferReceipt;
+        let guard = FILE_INDEX_TEST_GATE.lock().expect("isolated file test gate");
+        let directory = tempfile::tempdir().expect("isolated confirmed file archive");
+        let direct = Direct::new(
+            "example-workspace",
+            "example-local",
+            "example-peer",
+            "example-invite",
+        )
+        .unwrap();
+        let other = Direct::new(
+            "example-workspace",
+            "example-local",
+            "example-other",
+            "example-other-invite",
+        )
+        .unwrap();
+        let archive = Archive::isolated_ui_test_archive(
+            directory.path(),
+            "synthetic-file-ui-owner",
+            direct.clone(),
+        );
+        let second = archive.isolated_ui_file_peer("synthetic-file-ui-owner", other);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("isolated index seed runtime");
+        runtime.block_on(async {
+            archive.restore().await.unwrap();
+            second.restore().await.unwrap();
+            let mut current = Vec::new();
+            let mut outside = Vec::new();
+            for seq in 1..=52 {
+                let rows = if seq % 2 == 0 {
+                    &mut current
+                } else {
+                    &mut outside
+                };
+                rows.push(TransferReceipt {
+                    id: format!("{seq:032x}"),
+                    name: format!("pager-{seq:03}.PDF"),
+                    size: 32000 + seq,
+                    sent: seq % 2 == 0,
+                    at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(seq),
+                });
+            }
+            for (seq, name) in [
+                (60, "currentonly.pdf"),
+                (61, "otheronly.pdf"),
+                (62, "slow-proof.pdf"),
+                (63, "new-proof.png"),
+            ] {
+                let rows = if seq == 61 {
+                    &mut outside
+                } else {
+                    &mut current
+                };
+                rows.push(TransferReceipt {
+                    id: format!("{seq:032x}"),
+                    name: name.into(),
+                    size: 31,
+                    sent: true,
+                    at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(seq),
+                });
+            }
+            assert_eq!(current.len(), 29);
+            assert_eq!(outside.len(), 27);
+            archive.index(current).await.unwrap();
+            second.index(outside).await.unwrap();
+        });
+        let mut seed = FILE_INDEX_SEED.lock().expect("prepared isolated index");
+        assert!(seed.is_none());
+        *seed = Some(SeededFileIndex {
+            directory,
+            archive,
+            direct,
+        });
+        guard
+    }
+
+    #[cfg(feature = "experimental-enterprise-files")]
     #[component]
     fn ConfirmedIndexHeadlessFixture() -> impl IntoElement {
         // Local encrypted receipt fixture; no network and no actual transfer.
         // The controller receives pages from the real index collecting code.
-        use surreal_ck_peer_transport::transfer::TransferReceipt;
-        let source = file_index_fixture_source();
-        let direct = source.chat.direct.as_ref().unwrap().clone();
-        let other = Direct::new(
-            "example-workspace", "example-local", "example-other", "example-other-invite"
-        ).unwrap();
-        let state = signal(source);
+        let state = signal(file_index_fixture_source());
         let on_side = signal(false);
         let (commands, input) = async_channel::unbounded();
         let (events, witness) = async_channel::unbounded::<String>();
+        let seed = FILE_INDEX_SEED
+            .lock()
+            .expect("prepared isolated index")
+            .take()
+            .expect("seeded index must be ready before opening Headless UI");
         std::thread::spawn(move || {
-            let directory = tempfile::tempdir().expect("isolated confirmed file archive");
-            let archive = Archive::isolated_ui_test_archive(
-                directory.path(), "synthetic-file-ui-owner", direct.clone(),
-            );
-            let second = archive.isolated_ui_file_peer("synthetic-file-ui-owner", other.clone());
+            let SeededFileIndex {
+                directory: _directory,
+                archive,
+                direct,
+            } = seed;
             let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all().build().expect("isolated index runtime");
+                .enable_all()
+                .build()
+                .expect("isolated index read runtime");
             runtime.block_on(async move {
-                archive.restore().await.unwrap();
-                second.restore().await.unwrap();
-                for seq in 1..=52 {
-                    let store = if seq % 2 == 0 { &archive } else { &second };
-                    store.index(vec![TransferReceipt {
-                        id: format!("{seq:032x}"),
-                        name: format!("pager-{seq:03}.PDF"),
-                        size: 32000 + seq,
-                        sent: seq % 2 == 0,
-                        at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(seq),
-                    }]).await.unwrap();
-                }
-                for (seq, name, store) in [
-                    (60, "currentonly.pdf", &archive),
-                    (61, "otheronly.pdf", &second),
-                    (62, "slow-proof.pdf", &archive),
-                    (63, "new-proof.png", &archive),
-                ] {
-                    store.index(vec![TransferReceipt {
-                        id: format!("{seq:032x}"),
-                        name: name.into(),
-                        size: 31,
-                        sent: true,
-                        at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(seq),
-                    }]).await.unwrap();
-                }
                 let mut failed_more = false;
-                while let Ok(Ok(Command::Chat(epoch,generation,Action::Files(query, reply)))) =
+                while let Ok(Ok(Command::Chat(epoch, generation, Action::Files(query, reply)))) =
                     tokio::time::timeout(std::time::Duration::from_secs(40), input.recv()).await
                 {
                     let key = query.text.clone();
-                    let range = if query.conversation.is_some() {"会话"} else {"工作区"};
+                    let range = if query.conversation.is_some() {
+                        "会话"
+                    } else {
+                        "工作区"
+                    };
                     let append = query.before.is_some();
-                    if epoch != 7 || generation != 4 || query.limit != 50
-                        || query.conversation.as_ref().is_some_and(|id| id != &direct.conversation)
+                    if epoch != 7
+                        || generation != 4
+                        || query.limit != 50
+                        || query
+                            .conversation
+                            .as_ref()
+                            .is_some_and(|id| id != &direct.conversation)
                     {
                         let _ = reply.send(Err("成员不可用".into()));
                         continue;
                     }
                     if key == "denied" {
-                        let _ = reply.send(Err("文件索引不可访问，请检查会话权限或解锁系统密钥库".into()));
+                        let _ = reply.send(Err(
+                            "文件索引不可访问，请检查会话权限或解锁系统密钥库".into()
+                        ));
                         continue;
                     }
-                    let result = archive.isolated_ui_file_page(
-                        "synthetic-file-ui-owner", "example-local", "example-workspace",
-                        vec!["example-peer".into(), "example-other".into()], query,
-                    ).map_err(|_| "无法读取文件索引，请重新查询。原文件已保留。".to_owned());
+                    let result = archive
+                        .isolated_ui_file_page(
+                            "synthetic-file-ui-owner",
+                            "example-local",
+                            "example-workspace",
+                            vec!["example-peer".into(), "example-other".into()],
+                            query,
+                        )
+                        .map_err(|_| "无法读取文件索引，请重新查询。原文件已保留。".to_owned());
                     let marker = match &result {
-                        Ok(page) => format!("索引回执:{range}:{key}:{append}:{}:{}",page.rows.len(),page.next.is_some()),
+                        Ok(page) => format!(
+                            "索引回执:{range}:{key}:{append}:{}:{}",
+                            page.rows.len(),
+                            page.next.is_some()
+                        ),
                         Err(_) => "索引夹具读取失败".into(),
                     };
                     let _ = events.send(marker).await;
@@ -1604,7 +1747,8 @@ mod tests {
                         });
                     } else if append && !failed_more {
                         failed_more = true;
-                        let _ = reply.send(Err("无法读取文件索引，请重新查询。原文件已保留。".into()));
+                        let _ =
+                            reply.send(Err("无法读取文件索引，请重新查询。原文件已保留。".into()));
                     } else {
                         let _ = reply.send(result);
                     }
@@ -1625,29 +1769,63 @@ mod tests {
         let home = commands.clone();
         view()
             .flex_1()
-            .child(nsh_base::button().accessibility_label("切换到会话夹具").on_press(move || on_side.set(true))
-                .child(text("切换到会话夹具")))
+            .child(
+                nsh_base::button()
+                    .accessibility_label("切换到会话夹具")
+                    .on_press(move || on_side.set(true))
+                    .child(text("切换到会话夹具")),
+            )
             .child(text(move || receipt.get()))
             .child(text(move || if late.get() { "旧查询已回" } else { "" }))
             .child(
                 when(
                     move || on_side.get(),
-                    move || formal_panel_with_index(state, commands.clone(), signal(false), || true, || true, |_| {}, || {}),
-                ).otherwise(move || {
-                    file_screen::formal_panel_with_index(state, signal(false), || true,
-                        move |page| if page == Page::Messages { on_side.set(true) },
+                    move || {
+                        formal_panel_with_index(
+                            state,
+                            commands.clone(),
+                            signal(false),
+                            || true,
+                            || true,
+                            |_| {},
+                            || {},
+                        )
+                    },
+                )
+                .otherwise(move || {
+                    file_screen::formal_panel_with_index(
+                        state,
+                        signal(false),
+                        || true,
+                        move |page| {
+                            if page == Page::Messages {
+                                on_side.set(true)
+                            }
+                        },
                         |_| crate::collaboration_files::model::TransferState::NoChannel,
-                        home.clone())
+                        home.clone(),
+                    )
                 }),
             )
     }
 
     #[cfg(feature = "experimental-enterprise-files")]
-    fn reveal_file_control(app: &mut nsh_testing::Headless, target: &str, down: bool) -> Result<(), String> {
+    fn reveal_file_control(
+        app: &mut nsh_testing::Headless,
+        target: &str,
+        down: bool,
+    ) -> Result<(), String> {
         for _ in 0..24 {
-            if app.shows(target) { return Ok(()); }
-            if let Err(boundary) = app.scroll("id:confirmed-file-index-scroll", px(if down {520.} else {-520.})) {
-                return app.wait_for(target).map_err(|error| format!("{target}: {boundary}; {error}"));
+            if app.shows(target) {
+                return Ok(());
+            }
+            if let Err(boundary) = app.scroll(
+                "id:confirmed-file-index-scroll",
+                px(if down { 520. } else { -520. }),
+            ) {
+                return app
+                    .wait_for(target)
+                    .map_err(|error| format!("{target}: {boundary}; {error}"));
             }
         }
         app.wait_for(target)
@@ -1657,14 +1835,17 @@ mod tests {
     #[test]
     fn confirmed_file_index_real_paging_failure_and_late_filter() -> Result<(), String> {
         use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<ConfirmedIndexHeadlessFixture>()))
-            .map_err(|error| error.to_string())?;
+        let _seed_guard = prepare_file_index_fixture();
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<
+            ConfirmedIndexHeadlessFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.wait_for("text:索引回执:工作区::false:50:true")?;
         app.wait_for("text:new-proof.png")?;
         assert!(!app.shows("下载文件"));
         assert!(!app.shows("预览文件"));
-        app.type_text("text:搜索文件", "pager")?;
+        app.type_text("id:confirmed-file-search", "pager")?;
         app.wait_for("text:索引回执:工作区:pager:false:50:true")?;
         reveal_file_control(&mut app, "加载更多文件记录", true)?;
         app.press("加载更多文件记录")?;
@@ -1682,15 +1863,15 @@ mod tests {
         reveal_file_control(&mut app, "text:pager-001.PDF", true)?;
         app.wait_for("text:pager-001.PDF")?;
         assert!(!app.shows("加载更多文件记录"));
-        reveal_file_control(&mut app, "text:搜索文件", false)?;
-        app.type_text("text:搜索文件", "nomatch")?;
+        reveal_file_control(&mut app, "id:confirmed-file-search", false)?;
+        app.type_text("id:confirmed-file-search", "nomatch")?;
         app.wait_for("text:没有匹配的文件传输")?;
-        app.type_text("text:搜索文件", "denied")?;
+        app.type_text("id:confirmed-file-search", "denied")?;
         app.wait_for("text:文件索引不可访问，请检查会话权限或解锁系统密钥库")?;
         assert!(!app.shows("text:没有匹配的文件传输"));
-        app.type_text("text:搜索文件", "slow")?;
+        app.type_text("id:confirmed-file-search", "slow")?;
         app.wait_for("text:索引回执:工作区:slow:false:1:false")?;
-        app.type_text("text:搜索文件", "new")?;
+        app.type_text("id:confirmed-file-search", "new")?;
         app.wait_for("text:new-proof.png")?;
         app.wait_for("text:旧查询已回")?;
         assert!(!app.shows("text:slow-proof.pdf"));
@@ -1701,8 +1882,11 @@ mod tests {
     #[test]
     fn confirmed_file_sidebar_reuses_only_current_conversation() -> Result<(), String> {
         use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<ConfirmedIndexHeadlessFixture>()))
-            .map_err(|error| error.to_string())?;
+        let _seed_guard = prepare_file_index_fixture();
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<
+            ConfirmedIndexHeadlessFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.wait_for("text:索引回执:工作区::false:50:true")?;
         app.press("切换到会话夹具")?;
@@ -1712,9 +1896,9 @@ mod tests {
         app.press("会话文件")?;
         app.wait_for("text:索引回执:会话::false:29:false")?;
         app.wait_for("text:new-proof.png")?;
-        app.type_text("text:搜索文件", "otheronly")?;
+        app.type_text("id:confirmed-file-search", "otheronly")?;
         app.wait_for("text:没有匹配的文件传输")?;
-        app.type_text("text:搜索文件", "currentonly")?;
+        app.type_text("id:confirmed-file-search", "currentonly")?;
         app.wait_for("text:currentonly.pdf")?;
         assert!(!app.shows("text:otheronly.pdf"));
         assert!(!app.shows("下载会话文件"));
@@ -1723,5 +1907,4 @@ mod tests {
         assert!(!app.shows("text:currentonly.pdf"));
         Ok(())
     }
-
 }

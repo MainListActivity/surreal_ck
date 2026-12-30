@@ -165,10 +165,9 @@ mod tests {
     #[test]
     fn file_example_renders_read_only_rows_without_unavailable_controls() -> Result<(), String> {
         use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(
-            EngineConfig::new(Root::of::<crate::preview::Preview>()),
-        )
-        .map_err(|error| error.to_string())?;
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<crate::preview::Preview>()))
+                .map_err(|error| error.to_string())?;
         app.wait_for("text:吉吉协作主视觉.webp")?;
         app.wait_for("text:吉吉协作 · 视觉设计方案.pdf")?;
         assert!(!app.shows("下载文件"));
@@ -176,5 +175,4 @@ mod tests {
         assert!(!app.shows("打开文件"));
         Ok(())
     }
-
 }

@@ -27,32 +27,44 @@ pub fn file_list(ui: Presentation) -> impl IntoElement {
 }
 
 fn confirmed_list(ui: Presentation) -> impl IntoElement {
-    let index = ui.confirmed_index.clone().expect("confirmed index presentation");
+    let index = ui
+        .confirmed_index
+        .clone()
+        .expect("confirmed index presentation");
     scroll()
         .keyboard_taps(KeyboardTaps::Handled)
         .test_id("confirmed-file-index-scroll")
         .flex_1()
         .child(
-            view().w_full().items_center().pt(page_padding).pb(page_padding).child(
-                view()
-                    .w(page_width)
-                    .child(
-                        view()
-                            .h(px(36.))
-                            .justify_center()
-                            .mb(px(24.))
-                            .translate_y(px(-2.))
-                            .child(
-                                text("文件")
-                                    .text_size(px(24.))
-                                    .line_height(px(36.))
-                                    .font_weight(FontWeight::BOLD),
-                            ),
-                    )
-                    .child(view().mb(px(24.)).child(super::confirmed::search_box(index.clone())))
-                    .child(super::confirmed::contents(index, false))
-                    .child(view().mt(px(16.)).child(transfer_card(ui))),
-            ),
+            view()
+                .w_full()
+                .items_center()
+                .pt(page_padding)
+                .pb(page_padding)
+                .child(
+                    view()
+                        .w(page_width)
+                        .child(
+                            view()
+                                .h(px(36.))
+                                .justify_center()
+                                .mb(px(24.))
+                                .translate_y(px(-2.))
+                                .child(
+                                    text("文件")
+                                        .text_size(px(24.))
+                                        .line_height(px(36.))
+                                        .font_weight(FontWeight::BOLD),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .mb(px(24.))
+                                .child(super::confirmed::search_box(index.clone())),
+                        )
+                        .child(super::confirmed::contents(index, false))
+                        .child(view().mt(px(16.)).child(transfer_card(ui))),
+                ),
         )
 }
 

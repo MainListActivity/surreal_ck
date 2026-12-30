@@ -6,8 +6,7 @@ use nsh_core::prelude::*;
 use std::rc::Rc;
 use std::time::SystemTime;
 
-pub const SCOPE_NOTE: &str =
-    "仅显示启用后在本机确认完成的私聊文件传输，不代表文件仍在本机。";
+pub const SCOPE_NOTE: &str = "仅显示启用后在本机确认完成的私聊文件传输，不代表文件仍在本机。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -32,7 +31,11 @@ pub struct Record {
 
 impl Record {
     fn direction(&self) -> &'static str {
-        if self.sent { "发送已确认" } else { "接收已保存" }
+        if self.sent {
+            "发送已确认"
+        } else {
+            "接收已保存"
+        }
     }
 
     fn size_label(&self) -> String {
@@ -114,6 +117,7 @@ pub fn search_box(ui: Presentation) -> impl IntoElement {
                 move || {
                     let send = send.clone();
                     input()
+                        .test_id("confirmed-file-search")
                         .placeholder("搜索文件")
                         .value(move || data.get().query)
                         .on_change(move |value: &str| send(Action::Search(value.into())))
@@ -121,7 +125,11 @@ pub fn search_box(ui: Presentation) -> impl IntoElement {
                         .text_size(px(14.))
                 },
             )
-            .otherwise(|| text("当前文件索引不可查询").text_size(px(14.)).text_color(rgb(MUTED))),
+            .otherwise(|| {
+                text("当前文件索引不可查询")
+                    .text_size(px(14.))
+                    .text_color(rgb(MUTED))
+            }),
         )
 }
 
@@ -132,10 +140,19 @@ fn row_icon(row: ReadSignal<Record>) -> impl IntoElement {
         .items_center()
         .justify_center()
         .rounded(px(8.))
-        .bg(move || rgb(if row.get().image() { 0x5295ee } else { 0xff6260 }))
+        .bg(move || {
+            rgb(if row.get().image() {
+                0x5295ee
+            } else {
+                0xff6260
+            })
+        })
         .child(
-            when(move || row.get().image(), || glyph(Icon::Image, 24., "#ffffff"))
-                .otherwise(|| glyph(Icon::Paper, 24., "#ffffff")),
+            when(
+                move || row.get().image(),
+                || glyph(Icon::Image, 24., "#ffffff"),
+            )
+            .otherwise(|| glyph(Icon::Paper, 24., "#ffffff")),
         )
         .child(when(
             move || row.get().pdf(),
@@ -217,9 +234,13 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
                         text(move || {
                             let s = data.get();
                             match s.phase {
-                                Phase::Unavailable => s.error.unwrap_or_else(|| "文件索引暂未开通。".into()),
+                                Phase::Unavailable => {
+                                    s.error.unwrap_or_else(|| "文件索引暂未开通。".into())
+                                }
                                 Phase::Loading => "正在读取文件索引…".into(),
-                                Phase::Failed => s.error.unwrap_or_else(|| "文件索引读取失败，请重新查询。".into()),
+                                Phase::Failed => s
+                                    .error
+                                    .unwrap_or_else(|| "文件索引读取失败，请重新查询。".into()),
                                 Phase::Ready => String::new(),
                             }
                         })
@@ -243,10 +264,12 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
             },
             move || {
                 view().items_center().p_3().child(
-                    text(move || if data.get().query.trim().is_empty() {
-                        "暂无已确认完成的文件传输"
-                    } else {
-                        "没有匹配的文件传输"
+                    text(move || {
+                        if data.get().query.trim().is_empty() {
+                            "暂无已确认完成的文件传输"
+                        } else {
+                            "没有匹配的文件传输"
+                        }
                     })
                     .text_size(px(14.))
                     .text_color(rgb(MUTED)),
@@ -264,7 +287,9 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
                         move || {
                             view().h(px(21.)).justify_center().child(
                                 text(move || {
-                                    row.get().peer_name.unwrap_or_else(|| "私聊成员名称未提供".into())
+                                    row.get()
+                                        .peer_name
+                                        .unwrap_or_else(|| "私聊成员名称未提供".into())
                                 })
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_size(px(14.))
@@ -296,7 +321,10 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
             move || {
                 let current = data.get();
                 current.can_query
-                    && matches!(current.phase, Phase::Ready | Phase::Failed | Phase::Unavailable)
+                    && matches!(
+                        current.phase,
+                        Phase::Ready | Phase::Failed | Phase::Unavailable
+                    )
             },
             move || {
                 let retry = retry.clone();
