@@ -1538,6 +1538,8 @@ mod enterprise_chat {
     #[allow(dead_code)] // Separate UI integration.
     pub(super) mod search;
     use super::*;
+    #[cfg(feature = "experimental-enterprise-files")]
+    pub(super) mod files;
     mod message_screen;
     use crate::collaboration::{
         Activity, Change, ConversationId, Direct,
@@ -1578,6 +1580,9 @@ mod enterprise_chat {
         Parallel(parallel::Port),
         Change(ConversationId, Change),
         GroupFrame(Vec<u8>),
+        #[cfg(feature = "experimental-enterprise-files")]
+        #[allow(dead_code)]
+        Files(files::Query, files::Reply),
         Enable,
         EnableRelay,
         Invite(String),
@@ -1897,10 +1902,14 @@ mod enterprise_chat {
         worker: Option<Worker>,
         // 只有本地关闭未确认会锁住新连接；远端 end 失败只提示，不阻止切换。
         close_error: Option<String>,
+        #[cfg(feature = "experimental-enterprise-files")]
+        file_query: Option<JoinHandle<()>>,
     }
     pub(super) async fn shutdown(slot: &mut Slot) -> Result<Option<String>, String> {
         abort(&mut slot.lookup);
         let mut remote_warning = None;
+        #[cfg(feature = "experimental-enterprise-files")]
+        abort(&mut slot.file_query);
         if let Some(worker) = slot.worker.take() {
             let _ = worker.stop.send(());
             let result = worker
@@ -1986,6 +1995,12 @@ mod enterprise_chat {
                 }
             };
             let _ = out.send((epoch, Event::Chat(generation, update))).await;
+            return;
+        }
+        #[cfg(feature = "experimental-enterprise-files")]
+        if let Action::Files(query, reply) = action {
+            abort(&mut slot.file_query);
+            slot.file_query = files::start(directory, query, reply);
             return;
         }
         if matches!(action, Action::Stop) {
@@ -2339,6 +2354,12 @@ mod enterprise_chat {
             {
                 match peer.attach_files(generation).await {
                     Ok((handle, notices)) => {
+                        let Some(store) = archive.clone() else {
+                            break "文件索引未就绪".into();
+                        };
+                        if !handle.bind_archive(store) {
+                            break "文件索引会话不匹配".into();
+                        }
                         if out
                             .try_send((epoch, Event::FileTools(generation, handle, notices)))
                             .is_err()
@@ -2713,6 +2734,8 @@ mod enterprise_chat {
                 }
                 next.chat.generation
             }
+            #[cfg(feature = "experimental-enterprise-files")]
+            Action::Files(..) => next.chat.generation,
             Action::Send(_, _) => {
                 if next.chat.phase != ChatPhase::Connected || next.chat.busy {
                     return;
