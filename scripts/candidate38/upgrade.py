@@ -694,6 +694,13 @@ def scenario(exe):
                     print("NOTICE closed",role,marker.is_file(),flush=True)
                     continue
             if s.find("连接团队会话"):break
+            if PLATFORM=="macos" and marker.is_file():
+                controls=[(x,y) for x,y in s.action_buttons() if x>gui.size().width*.42 and y>gui.size().height*.62]
+                if len(controls)==1 and not s.find("进入此工作区"):
+                    s.save("before-settings")
+                    gui.click(*controls[0]);time.sleep(3)
+                    Screen().save("after-settings")
+                    continue
             if s.find("打开连接设置"):s.click("打开连接设置");continue
             if s.find("进入此工作区"):
                 for target in ("吉吉cand测试a","cand测试a","cand1230a"):
@@ -804,9 +811,8 @@ def scenario(exe):
                     time.sleep(3)
                     panel=Screen()
                     panel.save("search-panel")
-                    point=panel.find("输入关键词")
-                    if point:gui.click(*point)
-                    else:gui.click(1070,188)
+                    gui.click(1040,245)
+                    time.sleep(.5)
                     gui.write(os.environ["ROUND"],interval=.12)
                     time.sleep(4)
                     result=Screen()
@@ -815,7 +821,7 @@ def scenario(exe):
                     print("SEARCH",role,hits,flush=True)
                     require(all(hits),"results inside panel")
                 else:
-                    gui.click(136,340)
+                    gui.click(136,444)
                     time.sleep(5)
                     files=Screen()
                     files.save("restored-files")

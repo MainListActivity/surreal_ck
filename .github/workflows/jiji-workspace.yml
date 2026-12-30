@@ -404,6 +404,7 @@ jobs:
     env:
       PEER: ${{ inputs.mac_pair && 'b' || 'c' }}
       PAIR: 'true'
+      RECORDS: ${{ inputs.records }}
       TARGET: ${{ inputs.mac_pair && 'macos' || 'windows' }}
       FILE: ${{ inputs.mac_pair && 'Jiji-macos-universal.dmg' || 'Jiji-windows-x64.exe' }}
       DIGEST: ${{ inputs.mac_pair && 'c7d598c6054f1065dec79801d380eaf667dbfda30f552eb419a85c3e6b9d887b' || '236c5d50cf07c5202a67b470e3e4fa40b5227cfdb30db25fbdea983f9e0af8cf' }}
