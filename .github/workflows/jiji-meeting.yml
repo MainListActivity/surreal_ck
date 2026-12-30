@@ -1,4 +1,4 @@
-name: Timed production meeting recovery and participant notices
+name: Direct media restoration and bilateral reconnect notices
 on:
   push:
     branches: [qa/jiji-gui-1227]
@@ -143,5 +143,6 @@ jobs:
             evidence/*/events.json
             evidence/*/result.json
             evidence/*/*.wav
+            evidence/*/proof-*.png
             download-evidence/checks.json
 

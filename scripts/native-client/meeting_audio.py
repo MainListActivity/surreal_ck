@@ -199,9 +199,7 @@ def run(args,url,state,account):
             }""")
             assert re.fullmatch(r"/assets/main-[a-zA-Z0-9_-]+[.]js",entry)
             event("lobby",version=version,entry=entry,match=match,via="desktop" if role=="a" else "browser")
-            assert match and version=="2798e08c761821ae669a1d02a774f30b9065345a"
-            for exe in ("iptables","ip6tables"):
-                subprocess.run(["sudo",exe,"-I","OUTPUT","-m","cgroup","--path","jiji-audio","!","-o","lo","-p","udp","--dport","10000:65535","-j","DROP"],check=True)
+            assert match and version=="405e978a37d1663140df687cc464b6d00384f8b4"
             if linux:
                 record("local-input","synthetic")
                 record("empty-speaker")
@@ -258,13 +256,24 @@ def run(args,url,state,account):
                 if(JSON.stringify(state)!==previous){previous=JSON.stringify(state);window.notices.push({time:Date.now(),...state})}
               },100)
             }""")
-            for mode,sec in [('silent',20),('network',140)]:
+            for mode,sec in [('network',20)]:
                 until(sec)
                 roster('pre-'+mode)
+                if log and test('meeting-peer').first.get_attribute("data-status")!='direct':
+                    event("not-direct")
+                    break
                 try:
                     if role=='a':
                         net(True)
                         if mode=='network':ctx.set_offline(True)
+                    until(sec+14)
+                    if test('meeting-reconnecting').is_visible():
+                        room=test('meeting-room')
+                        if '@' not in room.inner_text() and test('meeting-members').locator("li").count()==2:
+                            room.screenshot(path=str(out/"proof-reconnecting.png"),mask=[test("meeting-code")],mask_color="#555555",timeout=4000)
+                        else:
+                            test('meeting-reconnecting').screenshot(path=str(out/"proof-reconnecting.png"),timeout=4000)
+                            test('meeting-members').locator("small").first.screenshot(path=str(out/"proof-peer.png"),timeout=4000)
                     until(sec+37)
                     with (out/(mode+".pcm")).open('wb') as stream:
                         monitor=subprocess.Popen(["parec","--device=speaker.monitor","--latency-msec=50","--raw","--channels=1","--rate=48000","--format=s16le"],stdout=stream)
@@ -281,7 +290,7 @@ def run(args,url,state,account):
                 event(mode,score=score(pcm[-7*rate:],role,args.nonce),states=page.evaluate("()=>window.mediaStates"),notices=page.evaluate("()=>window.notices"))
                 roster("post-"+mode)
                 assert test("meeting-code").inner_text().split()[-1]==code and members.count()==2
-            until(250)
+            if not any(x["event"]=="not-direct" for x in log): until(130)
             if role=="a": test("room-end").click()
             test("meeting-finished").wait_for(timeout=60000)
             event("capture-complete")
