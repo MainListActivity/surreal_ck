@@ -1,0 +1,291 @@
+diff --git a/native-client/src/identity_ui.rs b/native-client/src/identity_ui.rs
+index 45b40cf1..126b090d 100644
+--- a/native-client/src/identity_ui.rs
++++ b/native-client/src/identity_ui.rs
+@@ -1523,6 +1523,7 @@ mod tests {
+ /// 实验功能全部在同一文件内隔离；默认构建不创建信令网络或聊天控件。
+ #[cfg(feature = "experimental-enterprise-signaling")]
+ mod enterprise_chat {
++    #[cfg(test)] include!("group_check.rs");
+     #[allow(dead_code)] // Commands are exposed to the collaboration UI in a separate PR.
+     pub(super) mod parallel;
+     #[allow(dead_code)] // Separate UI integration.
+diff --git a/native-client/src/startup.rs b/native-client/src/startup.rs
+index 3a059a8e..9508ad96 100644
+--- a/native-client/src/startup.rs
++++ b/native-client/src/startup.rs
+@@ -82,6 +82,8 @@ fn check(data_dir: Option<PathBuf>, tx: &async_channel::Sender<Event>) -> Event
+
+ /// Android 0.4.0 Rust API 尚未暴露 Context.filesDir，缺原生桥时拒绝猜测沙箱路径。
+ pub fn private_data_dir() -> Option<PathBuf> {
++    #[cfg(test)]
++    if let Some(dir)=std::env::var_os("TEST_CHAT_DIR"){return Some(dir.into());}
+     #[cfg(target_os = "linux")]
+     {
+         std::env::var_os("XDG_DATA_HOME")
+diff --git a/native-identity/src/members.rs b/native-identity/src/members.rs
+index 997b2460..8b349a6c 100644
+--- a/native-identity/src/members.rs
++++ b/native-identity/src/members.rs
+@@ -1,16 +1,15 @@
+-use crate::{auth::safe_identifier, IdentityClient, IdentityError, Result, Session};
++use crate::{IdentityClient, IdentityError, Result, Session, auth::safe_identifier};
+ use futures_util::{SinkExt, StreamExt};
+ use serde::Deserialize;
+-use serde_json::{json, Value};
++use serde_json::{Value, json};
+ use std::time::Duration;
+ use tokio::{
+     io::{AsyncRead, AsyncWrite},
+     time::timeout,
+ };
+ use tokio_tungstenite::{
+-    connect_async_with_config,
+-    tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig, Message},
+-    WebSocketStream,
++    WebSocketStream, connect_async_with_config,
++    tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
+ };
+ use url::Url;
+
+@@ -110,13 +109,20 @@ pub(crate) async fn connect_authenticated(
+     let ws_config = WebSocketConfig::default()
+         .max_message_size(Some(2 * 1024 * 1024))
+         .max_frame_size(Some(2 * 1024 * 1024));
++    let start = std::time::Instant::now();
+     let (mut socket, _) = timeout(
+         Duration::from_secs(15),
+         connect_async_with_config(request, Some(ws_config), false),
+     )
+     .await
+-    .map_err(|_| IdentityError::Network)?
+-    .map_err(|_| IdentityError::Network)?;
++    .map_err(|_| {
++        eprintln!("TIMING ws-connect-timeout {:?}", start.elapsed());
++        IdentityError::Network
++    })?
++    .map_err(|_| {
++        eprintln!("TIMING ws-connect-error {:?}", start.elapsed());
++        IdentityError::Network
++    })?;
+     timeout(Duration::from_secs(30), async {
+         authenticate_workspace(
+             &mut socket,
+@@ -129,7 +135,11 @@ pub(crate) async fn connect_authenticated(
+         Ok::<_, IdentityError>(())
+     })
+     .await
+-    .map_err(|_| IdentityError::Network)??;
++    .map_err(|_| {
++        eprintln!("TIMING ws-auth-timeout {:?}", start.elapsed());
++        IdentityError::Network
++    })??;
++    eprintln!("TIMING ws-auth ok {:?}", start.elapsed());
+     Ok(socket)
+ }
+
+@@ -179,7 +189,7 @@ pub(crate) async fn rpc_outcome<S: AsyncRead + AsyncWrite + Unpin>(
+                 match response.get("id") {
+                     None | Some(Value::Null) => continue,
+                     Some(value) if value.as_u64() != Some(id) => {
+-                        return Err(IdentityError::Database)
++                        return Err(IdentityError::Database);
+                     }
+                     Some(_) => {}
+                 }
+diff --git a/native-identity/src/signaling.rs b/native-identity/src/signaling.rs
+index 9720fd75..cd2f1620 100644
+--- a/native-identity/src/signaling.rs
++++ b/native-identity/src/signaling.rs
+@@ -1,10 +1,10 @@
+ //! 固定 062 信令接口。没有公开 SQL、bearer、root、任意表或任意数据库入口。
+ use crate::{
+-    members::{connect_authenticated, rpc, rpc_outcome, DatabaseSocket},
+     IdentityClient, IdentityError, Result, Session, SurrealConfig,
++    members::{DatabaseSocket, connect_authenticated, rpc, rpc_outcome},
+ };
+ use serde::Deserialize;
+-use serde_json::{json, Value};
++use serde_json::{Value, json};
+ use sha2::{Digest, Sha256};
+ use std::{
+     fmt,
+@@ -119,6 +119,7 @@ impl SignalConnection {
+         config: &SurrealConfig,
+         slug: &str,
+     ) -> Result<Self> {
++        eprintln!("TIMING signal-start");
+         let workspaces = client.list_workspaces_async(&session).await?;
+         let workspace = workspaces
+             .workspaces
+@@ -378,6 +379,7 @@ impl SignalConnection {
+             .request_id
+             .checked_add(1)
+             .ok_or(IdentityError::SignalUnavailable)?;
++        let started = std::time::Instant::now();
+         let result = timeout(
+             Duration::from_secs(15),
+             rpc_outcome(
+@@ -389,6 +391,11 @@ impl SignalConnection {
+         )
+         .await;
+         self.session.ensure_current()?;
++        eprintln!(
++            "TIMING signal-rpc timeout={} {:?}",
++            result.is_err(),
++            started.elapsed()
++        );
+         let value = match result {
+             Ok(Ok(Ok(value))) => value,
+             Ok(Ok(Err(error))) => return Err(rpc_failure(&error)),
+diff --git a/native-identity/src/transport.rs b/native-identity/src/transport.rs
+index f96aef7b..90a074ec 100644
+--- a/native-identity/src/transport.rs
++++ b/native-identity/src/transport.rs
+@@ -101,29 +101,110 @@ impl HttpsTransport {
+         if let Some(header) = &header {
+             request = request.header("Authorization", header.as_str());
+         }
+-        read_response(request.call().map_err(|_| IdentityError::Network)?)
++        let start = std::time::Instant::now();
++        let op = if url.path().contains("openid-configuration") {
++            "discovery"
++        } else if url.path().contains("jwks") {
++            "keys"
++        } else if url.path().contains("token") {
++            "token"
++        } else if url.path().contains("switch") {
++            "switch"
++        } else if url.path().contains("workspace") {
++            "workspaces"
++        } else {
++            "identity"
++        };
++        let response = read_response(request.call().map_err(|e| {
++            match e {
++                ureq::Error::Timeout(t) => {
++                    eprintln!("TIMING {op} timeout {t:?} {:?}", start.elapsed())
++                }
++                ureq::Error::Io(io) => {
++                    eprintln!("TIMING {op} io {:?} {:?}", io.kind(), start.elapsed())
++                }
++                _ => eprintln!("TIMING {op} other {:?}", start.elapsed()),
++            };
++            IdentityError::Network
++        })?);
++        eprintln!("TIMING {op} ok={} {:?}", response.is_ok(), start.elapsed());
++        response
+     }
+     pub(crate) fn json(&self, url: &Url, token: &str, body: &str) -> Result<Zeroizing<Vec<u8>>> {
+         let bearer = Zeroizing::new(format!("Bearer {token}"));
+-        read_response(
++        let start = std::time::Instant::now();
++        let op = if url.path().contains("openid-configuration") {
++            "discovery"
++        } else if url.path().contains("jwks") {
++            "keys"
++        } else if url.path().contains("token") {
++            "token"
++        } else if url.path().contains("switch") {
++            "switch"
++        } else if url.path().contains("workspace") {
++            "workspaces"
++        } else {
++            "identity"
++        };
++        let response = read_response(
+             self.agent
+                 .post(self.request_url(url).as_str())
+                 .header("Content-Type", "application/json")
+                 .header("Accept", "application/json")
+                 .header("Authorization", bearer.as_str())
+                 .send(body)
+-                .map_err(|_| IdentityError::Network)?,
+-        )
++                .map_err(|e| {
++                    match e {
++                        ureq::Error::Timeout(t) => {
++                            eprintln!("TIMING {op} timeout {t:?} {:?}", start.elapsed())
++                        }
++                        ureq::Error::Io(io) => {
++                            eprintln!("TIMING {op} io {:?} {:?}", io.kind(), start.elapsed())
++                        }
++                        _ => eprintln!("TIMING {op} other {:?}", start.elapsed()),
++                    };
++                    IdentityError::Network
++                })?,
++        );
++        eprintln!("TIMING {op} ok={} {:?}", response.is_ok(), start.elapsed());
++        response
+     }
+     pub(crate) fn form(&self, url: &Url, form: &str) -> Result<Zeroizing<Vec<u8>>> {
+-        read_response(
++        let start = std::time::Instant::now();
++        let op = if url.path().contains("openid-configuration") {
++            "discovery"
++        } else if url.path().contains("jwks") {
++            "keys"
++        } else if url.path().contains("token") {
++            "token"
++        } else if url.path().contains("switch") {
++            "switch"
++        } else if url.path().contains("workspace") {
++            "workspaces"
++        } else {
++            "identity"
++        };
++        let response = read_response(
+             self.agent
+                 .post(self.request_url(url).as_str())
+                 .header("Content-Type", "application/x-www-form-urlencoded")
+                 .header("Accept", "application/json")
+                 .send(form)
+-                .map_err(|_| IdentityError::Network)?,
+-        )
++                .map_err(|e| {
++                    match e {
++                        ureq::Error::Timeout(t) => {
++                            eprintln!("TIMING {op} timeout {t:?} {:?}", start.elapsed())
++                        }
++                        ureq::Error::Io(io) => {
++                            eprintln!("TIMING {op} io {:?} {:?}", io.kind(), start.elapsed())
++                        }
++                        _ => eprintln!("TIMING {op} other {:?}", start.elapsed()),
++                    };
++                    IdentityError::Network
++                })?,
++        );
++        eprintln!("TIMING {op} ok={} {:?}", response.is_ok(), start.elapsed());
++        response
+     }
+ }
+ fn read_response(mut response: ureq::http::Response<ureq::Body>) -> Result<Zeroizing<Vec<u8>>> {
+@@ -238,16 +319,23 @@ mod tests {
+         assert_eq!(&**cookie.unwrap(), "__Secure-meeting-roster=fixture");
+         let request = server.join().unwrap();
+         assert!(request.starts_with("POST /api/meeting/roster/verify "));
+-        assert!(request
+-            .to_ascii_lowercase()
+-            .contains("origin: https://app.example"));
++        assert!(
++            request
++                .to_ascii_lowercase()
++                .contains("origin: https://app.example")
++        );
+         assert!(!request.to_ascii_lowercase().contains("authorization:"));
+     }
+     #[test]
+     fn real_http_errors_are_redacted_and_redirects_are_not_followed() {
+-        for response in ["HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret", "HTTP/1.1 302 Found\r\nLocation: https://evil.test/collect\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret"] {
++        for response in [
++            "HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret",
++            "HTTP/1.1 302 Found\r\nLocation: https://evil.test/collect\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret",
++        ] {
+             let (url, server) = fixture(response);
+-            let error = HttpsTransport::default().get(&url, Some("fixture-token")).unwrap_err();
++            let error = HttpsTransport::default()
++                .get(&url, Some("fixture-token"))
++                .unwrap_err();
+             assert!(matches!(error, IdentityError::Http(403 | 302)));
+             assert!(!error.to_string().contains("secret"));
+             assert!(!error.to_string().contains("fixture-token"));
