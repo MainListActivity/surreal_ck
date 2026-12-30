@@ -251,7 +251,9 @@ def run(args,url,state,account):
             subprocess.run(["flite","-voice","slt" if role=="a" else "rms","-t",phrase,"-o",str(voice)],check=True)
             with wave.open(str(voice)) as f:
                 speech=np.frombuffer(f.readframes(f.getnframes()),dtype="<i2")
-                speech=np.interp(np.arange(12*rate)*f.getframerate()/rate,np.arange(len(speech)),speech,right=0)
+                speed=max(1,len(speech)/f.getframerate()/11.5)
+                event("voice",duration=len(speech)/f.getframerate(),speed=speed)
+                speech=np.interp(np.arange(12*rate)*f.getframerate()*speed/rate,np.arange(len(speech)),speech,right=0)
             speech=(speech*20000/max(abs(speech))).astype("<i2")
             save(out/"reference.wav",speech)
             assert np.max(abs(speech[-4800:]))<100
@@ -284,18 +286,22 @@ def run(args,url,state,account):
                     save(out/(label+'-'+name+'.wav'),pcm)
                 event(label,begin=begin,end=end,scores={k:score(v[:7*rate],role,args.nonce) for k,v in samples.items()})
                 roster("roster-"+label)
-            measure("before",6)
-            until(40)
+            until(12)
+            mic(role!="a")
+            until(25)
+            mic(True)
+            measure("before",35)
+            until(83)
             if outage and role=='a':
                 try:
-                    net(True);until(80)
+                    net(True);until(123)
                 finally: net(False)
-            else: until(80)
-            for sec in (100,145,190,235):
+            else: until(123)
+            for sec in (136,175,218,263):
                 measure("t"+str(sec),sec)
             assert test("meeting-code").inner_text().split()[-1]==code
             assert members.count()==2
-            until(265)
+            until(295)
             if role=="a": test("room-end").click()
             test("meeting-finished").wait_for(timeout=60000)
             event("capture-complete")
