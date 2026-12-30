@@ -17,6 +17,7 @@ pub mod collaboration_files;
 pub mod collaboration_message;
 #[cfg(feature = "experimental-enterprise-signaling")]
 pub mod collaboration_panels;
+pub mod collaboration_settings_dialogs;
 #[cfg(feature = "experimental-enterprise-files")]
 mod enterprise_file_tools;
 #[cfg(feature = "experimental-enterprise-files")]
@@ -124,8 +125,40 @@ pub fn Collaboration() -> impl IntoElement {
     };
     let team_files_page = move || page.get() == Page::Files && team_messages();
     let quick_jump = signal(false);
+    let settings = collaboration_settings_dialogs::model::Flow::new();
+    let initial_identity = identity.get_untracked();
+    let previous_settings_host = stored((
+        page.get_untracked(),
+        initial_identity.signed_in,
+        initial_identity.workspace_slug,
+    ));
+    effect(move || {
+        let current = identity.get();
+        let host = (page.get(), current.signed_in, current.workspace_slug);
+        let changed = previous_settings_host.replace(host.clone()) != host;
+        if changed || current.loading || account_open.get() || onboarding() {
+            settings.close();
+        }
+    });
+    let open_settings = move || {
+        let summary = identity.get_untracked();
+        if collaboration_settings_dialogs::model::formal_settings_available(
+            team_messages(),
+            guest_mode.get_untracked(),
+            &summary,
+        ) {
+            account_open.set(false);
+            quick_jump.set(false);
+            settings.open();
+        } else {
+            // The standalone, guest and unconfigured enterprise client retain
+            // their original full settings page and all existing actions.
+            settings.close();
+            page.set(Page::Settings);
+        }
+    };
     on_key("mod+k", move |_| {
-        if !onboarding() {
+        if !onboarding() && !settings.is_open() {
             quick_jump.set(!quick_jump.get_untracked());
         }
     });
@@ -133,6 +166,7 @@ pub fn Collaboration() -> impl IntoElement {
         account_open.set(false);
         media_open.set(false);
         quick_jump.set(false);
+        settings.close();
     });
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_bridge = meeting_actor::Bridge::new();
@@ -228,6 +262,9 @@ pub fn Collaboration() -> impl IntoElement {
     let emergency_close = commands.clone();
     let close = commands.clone();
     let send_message = std::rc::Rc::new(move || {
+        if !settings.allows_submit() {
+            return;
+        }
         let text = draft.get_untracked();
         if !connected.get_untracked() || sending.get_untracked() || text.trim().is_empty() {
             return;
@@ -547,7 +584,12 @@ pub fn Collaboration() -> impl IntoElement {
         .child(view().px_5().pt(px(8.)).pb(px(16.)).child(ui::composer(
             move || draft.get(),
             move |s| draft.set(s.to_owned()),
-            move || !connected.get() || sending.get() || draft.get().trim().is_empty(),
+            move || {
+                settings.page().is_some()
+                    || !connected.get()
+                    || sending.get()
+                    || draft.get().trim().is_empty()
+            },
             move || send_message(),
         )));
     let meeting_link =
@@ -697,7 +739,12 @@ pub fn Collaboration() -> impl IntoElement {
         identity_ui::MessageNavigation {
             account_open,
             visible: move || page.get() == Page::Messages && team_messages(),
+            allow_submit: move || settings.allows_submit(),
             navigate: move |target| {
+                if target == Page::Settings {
+                    open_settings();
+                    return;
+                }
                 #[cfg(feature = "experimental-enterprise-meeting")]
                 if target == Page::Meeting {
                     minimized.set(false);
@@ -874,6 +921,10 @@ pub fn Collaboration() -> impl IntoElement {
                 Page::Settings | Page::Diagnostics => "设置",
             },
             move |target| {
+                if target == "设置" {
+                    open_settings();
+                    return;
+                }
                 page.set(match target {
                     "会议" => {
                         #[cfg(feature = "experimental-enterprise-meeting")]
@@ -882,7 +933,6 @@ pub fn Collaboration() -> impl IntoElement {
                     }
                     "通讯录" => Page::Members,
                     "文件" => Page::Files,
-                    "设置" => Page::Settings,
                     _ => Page::Messages,
                 })
             },
@@ -1105,7 +1155,11 @@ pub fn Collaboration() -> impl IntoElement {
                                         || false,
                                         move || {
                                             quick_jump.set(false);
-                                            page.set(target);
+                                            if target == Page::Settings {
+                                                open_settings();
+                                            } else {
+                                                page.set(target);
+                                            }
                                         },
                                     )
                                 },
@@ -1221,6 +1275,14 @@ pub fn Collaboration() -> impl IntoElement {
         .child(meeting_mini_bar)
         .child(account_panel)
         .child(when(move || !wide() && !onboarding() && !team_message_page() && !contacts_page() && !team_files_page() && keyboard_height().0 == 0., nav))
+        .child(collaboration_settings_dialogs::screen(settings, move |route| {
+            use collaboration_settings_dialogs::model::Route;
+            match route {
+                Route::Account => account_open.set(true),
+                Route::Updates => page.set(Page::Settings),
+                Route::Diagnostics => page.set(Page::Diagnostics),
+            }
+        }))
 }
 
 fn bubble_fill(mine: bool) -> AdaptiveColor {
@@ -1312,4 +1374,17 @@ pub fn CollaborationFilesFixture() -> impl IntoElement {
 pub fn CollaborationPanelsFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::panels_formal_fixture()
+}
+
+// Dedicated native Linux isolated fixture; never enters a release App route.
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+#[component]
+pub fn CollaborationConfirmedFileIndexFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::confirmed_file_index_fixture()
 }

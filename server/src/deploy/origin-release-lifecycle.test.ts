@@ -29,7 +29,13 @@ const PRELUDE = `timeout() {
   "$@"
 }
 bunx() { echo "bunx:$*" >>"$GATE_LOG"; return 0; }
-bun() { echo "bun:$*" >>"$GATE_LOG"; echo "grant_revocations=0"; }
+bun() {
+  if [ "$*" = "--no-env-file --version" ]; then
+    echo "\${T_BUN_VERSION-1.3.11}"
+    return "\${T_VERSION_RC:-0}"
+  fi
+  echo "bun:$*" >>"$GATE_LOG"; echo "grant_revocations=0"
+}
 sudo() { echo "sudo:$*" >>"$GATE_LOG"; if [ "\${1:-}" = "-n" ]; then shift; fi; "$@"; }
 systemctl() {
   echo "systemctl:$*" >>"$GATE_LOG"
@@ -798,6 +804,24 @@ mv() {
   });
 
   describe("运行时产物指纹跳过", () => {
+    t("相同发布包更换 Bun 或退回旧版都激活，只有版本一致才跳过", async () => {
+      const h = makeHarness();
+      const deploy = async (id: string, version: string, rc = "0") => {
+        stageRelease(h, id);
+        const extraEnv = { T_BUN_VERSION: version, T_VERSION_RC: rc };
+        expect(launch(h, id, { extraEnv }).exitCode).toBe(0);
+        return (await waitTerminal(h, id)).state;
+      };
+      expect(await deploy("rel-runtime-a", "1.3.11")).toBe("healthy");
+      expect(await deploy("rel-runtime-b", "1.4.5")).toBe("healthy");
+      expect(await deploy("rel-runtime-c", "1.4.5")).toBe("skipped-unchanged");
+      expect(currentBasename(h)).toBe("rel-runtime-b");
+      expect(await deploy("rel-runtime-d", "1.3.11")).toBe("healthy");
+      expect(await deploy("rel-runtime-e", "1.3.11", "1")).toBe("healthy");
+      expect(await deploy("rel-runtime-f", "unknown")).toBe("healthy");
+      expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(5);
+    });
+
     t("相同指纹遇 DB 短抖：重测后才跳过，不额外重启", async () => {
       const h = makeHarness();
       stageRelease(h, "rel-fp-ready");

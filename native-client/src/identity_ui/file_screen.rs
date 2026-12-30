@@ -99,6 +99,11 @@ fn project(
     }
 }
 
+#[cfg(any(
+    not(feature = "experimental-enterprise-files"),
+    test,
+    all(debug_assertions, target_os = "linux", feature = "desktop")
+))]
 pub(super) fn formal_panel(
     state: Signal<IdentityViewState>,
     account_open: Signal<bool>,
@@ -106,16 +111,68 @@ pub(super) fn formal_panel(
     navigate: impl Fn(Page) + Copy + 'static,
     channel: impl Fn(&IdentityViewState) -> vm::TransferState + Copy + 'static,
 ) -> impl IntoElement {
+    formal_panel_impl(state, account_open, visible, navigate, channel, None)
+}
+
+#[cfg(feature = "experimental-enterprise-files")]
+type IndexCommands = Option<async_channel::Sender<Command>>;
+#[cfg(not(feature = "experimental-enterprise-files"))]
+type IndexCommands = Option<()>;
+#[cfg(feature = "experimental-enterprise-files")]
+type IndexScope = Option<confirmed_file_index::Scope>;
+#[cfg(not(feature = "experimental-enterprise-files"))]
+type IndexScope = ();
+
+#[cfg(feature = "experimental-enterprise-files")]
+pub(super) fn formal_panel_with_index(
+    state: Signal<IdentityViewState>,
+    account_open: Signal<bool>,
+    visible: impl Fn() -> bool + Copy + 'static,
+    navigate: impl Fn(Page) + Copy + 'static,
+    channel: impl Fn(&IdentityViewState) -> vm::TransferState + Copy + 'static,
+    commands: async_channel::Sender<Command>,
+) -> impl IntoElement {
+    formal_panel_impl(
+        state,
+        account_open,
+        visible,
+        navigate,
+        channel,
+        Some(commands),
+    )
+}
+
+fn formal_panel_impl(
+    state: Signal<IdentityViewState>,
+    account_open: Signal<bool>,
+    visible: impl Fn() -> bool + Copy + 'static,
+    navigate: impl Fn(Page) + Copy + 'static,
+    channel: impl Fn(&IdentityViewState) -> vm::TransferState + Copy + 'static,
+    index_commands: IndexCommands,
+) -> impl IntoElement {
+    #[cfg(feature = "experimental-enterprise-files")]
+    let enabled = index_commands.is_some();
+    #[cfg(not(feature = "experimental-enterprise-files"))]
+    let _ = index_commands;
     view().flex_1().min_h(px(0.)).child(each(
         move || {
             visible()
-                .then(|| Mount::current(&state.get()))
+                .then(|| {
+                    let current = state.get();
+                    #[cfg(feature = "experimental-enterprise-files")]
+                    let index_scope = enabled
+                        .then(|| confirmed_file_index::Scope::current(&current, None))
+                        .flatten();
+                    #[cfg(not(feature = "experimental-enterprise-files"))]
+                    let index_scope = ();
+                    (Mount::current(&current), index_scope)
+                })
                 .into_iter()
                 .collect::<Vec<_>>()
         },
-        |mount: &Mount| mount.clone(),
+        |mount: &(Mount, IndexScope)| mount.clone(),
         move |mount, _| {
-            let key = mount.get_untracked();
+            let (key, _index_scope) = mount.get_untracked();
             let data = signal(project(&state.get_untracked(), &key, channel));
             let update = key.clone();
             effect(move || {
@@ -147,7 +204,34 @@ pub(super) fn formal_panel(
                     _ => {}
                 }
             });
-            screen::screen(screen::Presentation::new(data, dispatch, |_| None))
+            let presentation = screen::Presentation::new(data, dispatch, |_| None);
+            #[cfg(feature = "experimental-enterprise-files")]
+            let presentation = if let Some(commands) = index_commands.clone() {
+                let index = if let Some(scope) = _index_scope {
+                    let controller = confirmed_file_index::Controller::new(scope);
+                    let index = controller.presentation(state, commands.clone(), visible);
+                    controller.request(
+                        state,
+                        commands,
+                        visible,
+                        screen::confirmed::Action::Refresh,
+                    );
+                    index
+                } else {
+                    let status = signal(confirmed_file_index::unavailable(&state.get_untracked()));
+                    effect(move || {
+                        let next = confirmed_file_index::unavailable(&state.get());
+                        if next != status.get_untracked() {
+                            status.set(next);
+                        }
+                    });
+                    screen::confirmed::Presentation::new(status, Rc::new(|_| {}))
+                };
+                presentation.with_confirmed_index(index)
+            } else {
+                presentation
+            };
+            screen::screen(presentation)
         },
     ))
 }
@@ -240,14 +324,7 @@ mod tests {
             assert_eq!(data.empty_label(), "文件汇总暂未开通。");
             assert!(data.unread_total.is_none() && data.account_online.is_none());
             assert!(matches!(data.scope.account_id, vm::Id::UnresolvedAccount));
-            assert!(!data.can_open(
-                &vm::FileRef {
-                    conversation_id: vm::Id::Live("existing-channel".into()),
-                    message_id: vm::Id::Live("no-file-index".into()),
-                    attachment_id: vm::Id::Live("not-authorized".into()),
-                },
-                true,
-            ));
+            assert!(data.entries.is_empty());
         }
     }
 
@@ -304,8 +381,8 @@ mod tests {
         app.wait_for("前往消息收发文件")?;
         app.press("前往消息收发文件")?;
         app.wait_for("text:已导航到消息:1，未发出文件操作")?;
-        assert!(app.press("下载文件").is_err());
-        assert!(app.press("预览文件").is_err());
+        assert!(!app.shows("下载文件"));
+        assert!(!app.shows("预览文件"));
         Ok(())
     }
 }

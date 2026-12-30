@@ -2,7 +2,7 @@
 use std::rc::Rc;
 
 use nsh_base::button;
-use nsh_core::prelude::*;
+use nsh_core::{element::AnyElement, prelude::*};
 
 mod details;
 mod file_panel;
@@ -19,6 +19,7 @@ pub type AssetResolver = fn(&str) -> Option<String>;
 #[derive(Clone)]
 pub struct Presentation {
     pub data: Signal<PanelData>,
+    confirmed_index: Option<Rc<dyn Fn() -> AnyElement>>,
     resolve_asset: AssetResolver,
     dispatch: Rc<dyn Fn(ScopedIntent)>,
     scope: ScreenScope,
@@ -34,11 +35,17 @@ impl Presentation {
         let initial = data.get_untracked();
         Self {
             data,
+            confirmed_index: None,
             dispatch,
             resolve_asset,
             scope: initial.scope,
             conversation_id: initial.conversation_id,
         }
+    }
+
+    pub fn with_confirmed_index(mut self, index: impl Fn() -> AnyElement + 'static) -> Self {
+        self.confirmed_index = Some(Rc::new(index));
+        self
     }
 
     fn intent_dispatch(&self) -> Rc<dyn Fn(Intent)> {
@@ -85,6 +92,7 @@ fn panel(ui: Presentation) -> impl IntoElement {
     let files_ui = ui.clone();
     let history_ui = ui.clone();
     let dismiss = ui.intent_dispatch();
+    let confirmed_files = ui.confirmed_index.is_some();
     scroll()
         .test_id("collaboration-side-panel-scroll")
         .flex_1()
@@ -118,7 +126,11 @@ fn panel(ui: Presentation) -> impl IntoElement {
                         ),
                 )
                 .child(when(
-                    move || data.get().status_text().is_some(),
+                    move || {
+                        let current = data.get();
+                        !(confirmed_files && current.kind == Some(PanelKind::Files))
+                            && current.status_text().is_some()
+                    },
                     move || {
                         let read = read.clone();
                         view()
@@ -157,7 +169,16 @@ fn panel(ui: Presentation) -> impl IntoElement {
                 ))
                 .child(when(
                     move || data.get().kind == Some(PanelKind::Files),
-                    move || file_panel::files(files_ui.clone()),
+                    move || {
+                        let current = files_ui.clone();
+                        let live = current.confirmed_index.clone();
+                        let has_live = live.is_some();
+                        when(
+                            move || has_live,
+                            move || live.as_ref().expect("confirmed file index")(),
+                        )
+                        .otherwise(move || file_panel::files(current.clone()))
+                    },
                 ))
                 .child(when(
                     move || data.get().kind == Some(PanelKind::History),

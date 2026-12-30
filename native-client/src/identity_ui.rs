@@ -1,5 +1,7 @@
 //! 只使用构建时固定的企业端点。令牌留在后台内存，不交给 UI、不写日志或磁盘。
 use crate::ui;
+#[cfg(feature = "experimental-enterprise-files")]
+mod confirmed_file_index;
 mod directory_screen;
 mod file_screen;
 use nsh_core::element::AnyElement;
@@ -789,9 +791,10 @@ pub(crate) struct IdentityPanels {
 }
 
 /// Presentation-only navigation callbacks; no identity or business authority.
-pub(crate) struct MessageNavigation<Visible, Navigate> {
+pub(crate) struct MessageNavigation<Visible, AllowSubmit, Navigate> {
     pub account_open: Signal<bool>,
     pub visible: Visible,
+    pub allow_submit: AllowSubmit,
     pub navigate: Navigate,
 }
 
@@ -800,6 +803,7 @@ pub(crate) fn enterprise_identity(
     page: Signal<crate::first_screen::Page>,
     directory_search: Signal<String>,
     message_navigation: MessageNavigation<
+        impl Fn() -> bool + Copy + 'static,
         impl Fn() -> bool + Copy + 'static,
         impl Fn(crate::first_screen::Page) + Copy + 'static,
     >,
@@ -817,6 +821,7 @@ pub(crate) fn enterprise_identity(
     let MessageNavigation {
         account_open,
         visible: message_visible,
+        allow_submit,
         navigate,
     } = message_navigation;
     let available = identity_available();
@@ -1018,16 +1023,36 @@ pub(crate) fn enterprise_identity(
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_state = meeting.state();
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
-    let _ = (account_open, message_visible, navigate);
-    #[cfg(feature = "experimental-enterprise-signaling")]
-    let chat_panel = enterprise_chat::formal_panel(
+    let _ = (account_open, message_visible, allow_submit, navigate);
+    #[cfg(feature = "experimental-enterprise-files")]
+    let file_commands = commands.clone();
+    #[cfg(all(
+        feature = "experimental-enterprise-signaling",
+        not(feature = "experimental-enterprise-files")
+    ))]
+    let chat_panel = enterprise_chat::formal_panel_with_submit_guard(
         state,
         commands,
         account_open,
         message_visible,
+        allow_submit,
         navigate,
         move || {
             #[cfg(feature = "experimental-enterprise-files")]
+            files.invalidate();
+            #[cfg(feature = "experimental-enterprise-media")]
+            media.invalidate();
+        },
+    );
+    #[cfg(feature = "experimental-enterprise-files")]
+    let chat_panel = enterprise_chat::formal_panel_with_index(
+        state,
+        commands,
+        account_open,
+        message_visible,
+        allow_submit,
+        navigate,
+        move || {
             files.invalidate();
             #[cfg(feature = "experimental-enterprise-media")]
             media.invalidate();
@@ -1350,6 +1375,16 @@ pub(crate) fn enterprise_identity(
     #[cfg(not(feature = "experimental-enterprise-files"))]
     let channel =
         |_: &IdentityViewState| crate::collaboration_files::model::TransferState::Unavailable;
+    #[cfg(feature = "experimental-enterprise-files")]
+    let file_directory = file_screen::formal_panel_with_index(
+        state,
+        account_open,
+        files_visible,
+        navigate,
+        channel,
+        file_commands,
+    );
+    #[cfg(not(feature = "experimental-enterprise-files"))]
     let file_directory =
         file_screen::formal_panel(state, account_open, files_visible, navigate, channel);
     let diagnostics = view().gap_2();
@@ -1405,6 +1440,16 @@ pub(crate) fn message_formal_fixture() -> impl IntoElement {
 ))]
 pub(crate) fn panels_formal_fixture() -> impl IntoElement {
     enterprise_chat::panels_formal_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+pub(crate) fn confirmed_file_index_fixture() -> impl IntoElement {
+    enterprise_chat::file_index_preview_fixture()
 }
 
 #[cfg(test)]
@@ -1548,9 +1593,19 @@ mod enterprise_chat {
     use crate::enterprise_peer::{EnterprisePeer, LeaseObserver};
     use crate::first_screen::{self, Delivery, Message};
     use crate::reliable::{Effect, Link, MAGIC};
+    #[cfg(all(
+        debug_assertions,
+        target_os = "linux",
+        feature = "desktop",
+        feature = "experimental-enterprise-files"
+    ))]
+    pub(super) use message_screen::file_index_preview_fixture;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::formal_fixture;
-    pub(super) use message_screen::formal_panel;
+    #[cfg(feature = "experimental-enterprise-files")]
+    pub(super) use message_screen::formal_panel_with_index;
+    #[cfg(not(feature = "experimental-enterprise-files"))]
+    pub(super) use message_screen::formal_panel_with_submit_guard;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::panels_formal_fixture;
     use std::collections::BTreeMap;

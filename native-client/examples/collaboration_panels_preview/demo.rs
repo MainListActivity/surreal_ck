@@ -47,8 +47,6 @@ fn from_selected(messages: &message::ScreenData, kind: Option<pane::PanelKind>) 
                         name: a.name.clone(),
                         size_label: Some(a.size_label.clone()),
                         kind: a.kind,
-                        can_open: a.can_open,
-                        can_download: a.can_open,
                     })
                 })
                 .collect()
@@ -182,28 +180,6 @@ pub fn handle(
                 panel.notice = Some("仅为示例 · 成员资料未连接真实服务。".into());
             }
         }
-        pane::Intent::PreviewFile(id) => {
-            if panel.kind == Some(pane::PanelKind::Files)
-                && panel.files.phase == message::ReadPhase::Ready
-                && panel
-                    .file_rows
-                    .iter()
-                    .any(|f| f.reference == id && f.can_open)
-            {
-                panel.notice = Some("仅为示例 · 未读取任何真实文件。".into());
-            }
-        }
-        pane::Intent::DownloadFile(id) => {
-            if panel.kind == Some(pane::PanelKind::Files)
-                && panel.files.phase == message::ReadPhase::Ready
-                && panel
-                    .file_rows
-                    .iter()
-                    .any(|f| f.reference == id && f.can_download)
-            {
-                panel.notice = Some("仅为示例 · 未下载或保存任何文件。".into());
-            }
-        }
         pane::Intent::SearchHistory(query) => {
             if panel.kind == Some(pane::PanelKind::History) {
                 panel.query = query;
@@ -311,24 +287,34 @@ mod tests {
     }
 
     #[test]
-    fn file_controls_never_claim_real_action() {
-        let (mut messages, mut panel) = initial("files");
+    fn file_rows_are_read_only_metadata_not_action_targets() {
+        let (_messages, panel) = initial("files");
         let rows = panel.display_files();
         assert_eq!(rows.len(), 2);
-        let intent = action(
-            &panel,
-            pane::Intent::DownloadFile(rows[0].reference.clone()),
-        );
-        handle(&mut messages, &mut panel, intent);
-        assert!(panel.notice.as_ref().unwrap().contains("未下载或保存"));
-        let intent = action(&panel, pane::Intent::PreviewFile(rows[1].reference.clone()));
-        handle(&mut messages, &mut panel, intent);
-        assert!(
-            panel
-                .notice
-                .as_ref()
-                .unwrap()
-                .contains("未读取任何真实文件")
-        );
+        assert_ne!(rows[0].reference, rows[1].reference);
+        assert!(panel.notice.is_none());
+    }
+
+    #[test]
+    fn file_example_panel_has_no_unavailable_controls() -> Result<(), String> {
+        use nsh_core::prelude::*;
+        use nsh_engine::{EngineConfig, Root};
+        #[component]
+        fn Fixture() -> impl IntoElement {
+            let (_, panel) = initial("files");
+            let panel = signal(panel);
+            crate::collaboration_panels::screen(crate::collaboration_panels::Presentation::new(
+                panel,
+                std::rc::Rc::new(|_| {}),
+                |_| None,
+            ))
+        }
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<Fixture>()))
+            .map_err(|error| error.to_string())?;
+        app.wait_for("text:会话文件")?;
+        assert!(!app.shows("下载会话文件"));
+        assert!(!app.shows("预览会话文件"));
+        assert!(!app.shows("打开会话文件"));
+        Ok(())
     }
 }
