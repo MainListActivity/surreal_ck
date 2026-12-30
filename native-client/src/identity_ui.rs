@@ -1397,6 +1397,16 @@ pub(crate) fn message_formal_fixture() -> impl IntoElement {
     enterprise_chat::formal_fixture()
 }
 
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+pub(crate) fn panels_formal_fixture() -> impl IntoElement {
+    enterprise_chat::panels_formal_fixture()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1541,6 +1551,8 @@ mod enterprise_chat {
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::formal_fixture;
     pub(super) use message_screen::formal_panel;
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::panels_formal_fixture;
     use std::collections::BTreeMap;
     use surreal_ck_native_identity::SignalConnection;
     use surreal_ck_native_signaling::Signaling;

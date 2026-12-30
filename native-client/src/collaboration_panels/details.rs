@@ -1,0 +1,126 @@
+use nsh_base::button;
+use nsh_core::prelude::*;
+
+use super::{
+    Presentation,
+    model::{Intent, PanelKind},
+    parts::*,
+};
+
+pub fn details(ui: Presentation) -> impl IntoElement {
+    let data = ui.data;
+    let resolver = ui.resolve_asset;
+    let open = ui.intent_dispatch();
+    let member = ui.intent_dispatch();
+    let settings = ui.intent_dispatch();
+    view()
+        .gap(px(6.))
+        .child(
+            button()
+                .on_press(move || open(Intent::Open(PanelKind::Files)))
+                .flex_row()
+                .items_center()
+                .w_full()
+                .h(px(42.))
+                .p(px(10.))
+                .gap_3()
+                .rounded(px(9.))
+                .hover(|s| s.bg(rgb(SURFACE)))
+                .child(glyph(Icon::Folder, 18., "#202127"))
+                .child(text("会话文件").text_size(px(15.)))
+                .child(view().flex_1())
+                .child(glyph(Icon::Chevron, 17., "#202127")),
+        )
+        .child(when(
+            move || data.get().can_open_connection_settings,
+            move || {
+                let send = settings.clone();
+                button()
+                    .on_press(move || send(Intent::OpenConnectionSettings))
+                    .accessibility_label("连接设置")
+                    .flex_row()
+                    .items_center()
+                    .w_full()
+                    .h(px(44.))
+                    .px_3()
+                    .rounded(px(9.))
+                    .bg(rgb(SURFACE))
+                    .child(text("连接设置").text_size(px(15.)))
+            },
+        ))
+        .child(
+            view()
+                .h(px(20.))
+                .mt(px(22.))
+                .mb(px(12.))
+                .justify_center()
+                .child(
+                    text(move || {
+                        let state = data.get();
+                        if state.details.readable() {
+                            state
+                                .member_count
+                                .map(|n| format!("成员 · {n}"))
+                                .unwrap_or_else(|| "成员 · 数量未确认".into())
+                        } else {
+                            "成员 · 未确认".into()
+                        }
+                    })
+                    .text_color(rgb(0x7c818b))
+                    .text_size(px(14.)),
+                ),
+        )
+        .child(each(
+            move || data.get().display_members(),
+            |entry| entry.person.id.clone(),
+            move |entry, _| {
+                let send = member.clone();
+                button()
+                    .on_press(move || {
+                        if data.get_untracked().can_open_member {
+                            send(Intent::OpenMember(entry.get_untracked().person.id));
+                        }
+                    })
+                    .disabled(move || !data.get().can_open_member)
+                    .flex_row()
+                    .items_center()
+                    .w_full()
+                    .h(px(62.))
+                    .p(px(10.))
+                    .gap_3()
+                    .rounded(px(9.))
+                    .hover(|s| s.bg(rgb(SURFACE)))
+                    .child(avatar(
+                        move || {
+                            let person = entry.get().person;
+                            (person.name, person.picture)
+                        },
+                        resolver,
+                    ))
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                text(move || entry.get().person.name)
+                                    .text_size(px(15.))
+                                    .line_height(px(22.))
+                                    .truncate(),
+                            )
+                            .child(
+                                text(move || {
+                                    entry.get().job.unwrap_or_else(|| "职务未提供".into())
+                                })
+                                .text_color(rgb(0x888c96))
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .truncate(),
+                            ),
+                    )
+                    .child(when(
+                        move || data.get().can_open_member,
+                        || glyph(Icon::Chevron, 17., "#202127"),
+                    ))
+            },
+        ))
+}
