@@ -18,7 +18,7 @@ import { MEETING_SOURCES, sha256Hex, type MeetingSource } from "./sdp";
  * 会议授权以服务端快照为准：房间结束、本端被移出或请求被拒都立即关闭所有边并回调释放设备。
  */
 // 心跳节奏分档：信令活跃期（入会热身、建边协商、断边重试）1.5s 保证媒体延迟；
-// 稳态 10s——renew 返回快照，支持捎带的协议可合并信令与等候室，单请求预算 6/min/人。
+// 稳态 10s——renew 返回快照，支持捎带的协议单请求预算 6/min/人。
 // 45s 租约对 10s 间隔容忍连续多次失败，慢网与冻结自愈语义不变。
 export const TICK_MS = 1500;
 export const STEADY_TICK_MS = 10_000;
@@ -79,6 +79,7 @@ export type MeetingControllerDeps = {
   releaseForHandoff?: () => Promise<void>;
   acknowledgeHandoff?: (room: string, join: string, generation: number) => Promise<unknown>;
   authorizationLeaseMs?: number;
+  recoverV1Seat?: boolean;
   /** 心跳节奏覆盖（测试压缩时间用）；缺省 fast 1.5s / steady 10s / warmup 15s。 */
   intervals?: { fastMs?: number; steadyMs?: number; warmupMs?: number };
 };
@@ -112,6 +113,8 @@ export class MeetingController {
   #listeners = new Set<(view: MeetingView) => void>();
   #phase: MeetingPhase = "idle";
   #snapshot: MeetingSnapshot | null = null;
+  #lastSeatAck = 0;
+  #lastWake = 0;
   #localJoin: string | null = null;
   #peers = new Map<string, PeerEntry>();
   #overflow = 0;
@@ -234,6 +237,13 @@ export class MeetingController {
     this.#terminate("ended");
   }
 
+  wake(): void {
+    const now = this.#now();
+    if (this.#phase !== "live" || now - Math.max(this.#lastWake, this.#lastSeatAck) < STEADY_TICK_MS) return;
+    this.#lastWake = now;
+    void this.tick();
+  }
+
   async tick(): Promise<void> {
     if (this.#ticking || this.#phase !== "live") return;
     this.#ticking = true;
@@ -271,6 +281,7 @@ export class MeetingController {
       if (!local || !snapshot.members.some((m) => m.join_id === local)) throw new Error(meetingRuntime().noLocalMember);
       this.#localJoin = local;
       this.#liveStartedAt = this.#now();
+      this.#lastSeatAck = this.#liveStartedAt;
       this.#phase = "live";
       this.#applySnapshot(snapshot);
       if (this.#deps.authorizationLeaseMs) this.#setAuthorizationDeadline(authorizedAt);
@@ -325,12 +336,32 @@ export class MeetingController {
     else this.#leaseTimer = setTimeout(() => this.#terminate("removed"), remaining);
   }
 
-  // V1 的 snapshot 不续租，使用 renew 返回的快照更新成员。
+  // V1 的 snapshot 不续租。每轮用 renew 返回的快照更新成员，不额外发请求。
   async #refreshSnapshot(): Promise<void> {
     const room = this.#snapshot?.room;
     const joinId = this.#localJoin;
     if (!room || !joinId) return;
-    const snapshot = await this.#deps.rpc.renew(room.id, joinId);
+    let snapshot: MeetingSnapshot;
+    try {
+      snapshot = await this.#deps.rpc.renew(room.id, joinId);
+    } catch (error) {
+      // V1 短睡期间席位可能已被同伴清扫。只对短时中断重新走正常入会授权。
+      const gap = this.#now() - this.#lastSeatAck;
+      const code = meetingErrorCode(error);
+      if (!this.#deps.recoverV1Seat || this.#phase !== "live" || this.#ending ||
+          gap < 35_000 || gap > 150_000 || (code !== "expired" && code !== "not_found")) throw error;
+      const next = this.#deps.randomId();
+      snapshot = await this.#deps.rpc.join(room.code, next);
+      if (this.#phase !== "live" || this.#ending) {
+        await this.#deps.rpc.leave(room.id, next).catch(() => undefined);
+        return;
+      }
+      for (const peer of this.#peers.values()) peer.edge?.edge.close();
+      this.#peers.clear();
+      this.#localJoin = next;
+      this.#liveStartedAt = this.#now();
+    }
+    this.#lastSeatAck = this.#now();
     if (this.#phase !== "live") return;
     this.#applySnapshot(snapshot);
   }
