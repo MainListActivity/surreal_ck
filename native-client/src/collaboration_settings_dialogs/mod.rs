@@ -70,11 +70,13 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
         // padding, not the notice's font, line height, or hit area. If text
         // needs more room the minimum-height card can still grow.
         .pb(move || {
-            px(if flow.page() == Some(Page::Diagnostics) && window().width.0 <= 400. {
-                18.
-            } else {
-                22.
-            })
+            px(
+                if flow.page() == Some(Page::Diagnostics) && window().width.0 <= 400. {
+                    18.
+                } else {
+                    22.
+                },
+            )
         })
         .gap(px(14.))
         .rounded(px(18.))
