@@ -1,3 +1,4 @@
+import { localTimestamp } from "./local-time";
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { DateTime } from "surrealdb";
 import { toRecordId } from "./record-id";
@@ -85,7 +86,7 @@ export function buildRecordHistoryCsv(
 ): string {
   const lines = [[...copy.csv]];
   for (const entry of entries) {
-    const head = [entry.at, historyActor(entry, copy), recordId, copy.kinds[entry.kind], copy.sources[entry.source], entry.batch ?? ""];
+    const head = [localTimestamp(entry.at), historyActor(entry, copy), recordId, copy.kinds[entry.kind], copy.sources[entry.source], entry.batch ?? ""];
     if (!entry.changes.length) lines.push([...head, "", "", ""]);
     for (const change of entry.changes) {
       lines.push([...head, historyColumn(change.field, labels, copy), historyValue(change.before, copy), historyValue(change.after, copy)]);

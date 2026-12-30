@@ -117,7 +117,7 @@ export const claimsReviewZh = {
   attachmentCount: "份）",
   unnamedAttachment: "未命名附件",
   otherAttachment: "其他材料",
-  beijingTime: "（北京时间）",
+  beijingTime: "（本地时间）",
   download: "下载 ",
   downloading: "下载中…",
   noAttachments: "暂无申报附件。",

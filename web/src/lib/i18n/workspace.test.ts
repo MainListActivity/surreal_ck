@@ -126,16 +126,17 @@ test("门禁识别模板文本、属性、插值和脚本字符串，但允许�
   expect(hardcodedChinese("example.ts", '// 中文注释\nconst title = "标题";')).toEqual(["example.ts:2: 标题"]);
 });
 
-test("试用预览保持中文原时间、数值、标点和规则；英文格式化但不改动业务数据", () => {
+test("试用预览按本地时间展示、数值、标点和规则；英文格式化但不改动业务数据", () => {
   const start = "2026-12-04T00:00:00Z";
   const end = "2026-12-11T00:00:00Z";
   const zh = trialFormat("zh");
   const en = trialFormat("en");
   expect(workspaceZh.trialWindow(zh.datetime(start), zh.datetime(end))).toBe(
-    "七个自然日（UTC），预计开始 2026-12-04T00:00:00Z，结束 2026-12-11T00:00:00Z。实际边界以服务端启动回执为准。",
+    `七天，预计开始 ${zh.datetime(start)}，结束 ${zh.datetime(end)}。实际边界以服务端启动回执为准。`,
   );
   expect(zh.list([zh.number(1000), zh.number(24)])).toBe("1000、24");
-  expect(en.datetime(start)).toContain("UTC");
+  expect(en.datetime(start)).not.toContain("T00:");
+  expect(zh.datetime(start)).not.toContain("T00:");
   expect(en.list([en.number(1000), en.number(24)])).toBe("1,000 and 24");
   expect(trialExclusion("自动充值和自动转付费", workspaceEn)).toBe("automatic top-ups and automatic conversion to a paid plan");
   expect(trialExclusion("其他条款", workspaceEn)).toBe("其他条款");

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostedPrice } from "../lib/hosted-prices";
   import { getWebRuntimeConfig } from "../runtime-config";
   import BusinessExport from "../components/BusinessExport.svelte";
   import { onMount } from "svelte";
@@ -378,7 +379,7 @@
           <select bind:value={checkoutPlan} disabled={checkoutPending}>
             {#each hostedCheckout.plans as plan (plan)}
               {@const planNames = $billingCatalog.messages.plans as Record<string, string>}
-              <option value={plan}>{planNames[plan] ?? plan}</option>
+              <option value={plan}>{planNames[plan] ?? plan} {hostedPrice(plan, language)}</option>
             {/each}
           </select>
         </label>
@@ -386,6 +387,9 @@
           {copy.workspace.checkoutSeats}
           <input type="number" min="3" max="100" step="1" bind:value={checkoutSeats} disabled={checkoutPending} />
         </label>
+        {#if canChooseCheckout && checkoutSeats}
+          <strong aria-live="polite">{hostedPrice(checkoutPlan, language, checkoutSeats)}</strong>
+        {/if}
         <p>{copy.workspace.checkoutConfirmOnPaddle}</p>
         <button type="button" class="primary-btn" disabled={checkoutPending || !canChooseCheckout} onclick={() => void startHostedCheckout()}>
           {checkoutPending ? copy.workspace.preparingCheckout : needsVerification ? copy.workspace.checkoutContinue

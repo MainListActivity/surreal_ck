@@ -117,7 +117,7 @@ export const claimsReviewEn = {
   attachmentCount: ")",
   unnamedAttachment: "Unnamed attachment",
   otherAttachment: "Other material",
-  beijingTime: "(Beijing time)",
+  beijingTime: "(local time)",
   download: "Download ",
   downloading: "Downloading…",
   noAttachments: "No filing attachments.",

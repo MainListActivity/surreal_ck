@@ -97,6 +97,7 @@ export type ClaimPortalTokenStatus =
       caseName: string | null;
       currencyCode?: string;
       acceptanceDate: string | null;
+      filingTimeZone?: string;
       effectiveFilingDeadline: string | null;
       isPastFilingDeadline: boolean;
       supplementFeeStandard: string | null;

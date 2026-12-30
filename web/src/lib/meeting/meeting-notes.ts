@@ -14,6 +14,7 @@ export type MeetingNoteKind = "private" | "roster";
 export type MinutesStatus = "none" | "generating" | "ready" | "failed";
 export type MeetingNoteParticipant = { id: string; name: string; role: string };
 export type MeetingMinutes = {
+  deadlineTimeZone?: string;
   summary: string;
   topics: { title: string; points: string[]; refs: number[] }[];
   decisions: { content: string; status: string; decidedBy?: string | null; refs: number[] }[];
@@ -26,8 +27,8 @@ export type MeetingMinutes = {
   caveats: string[];
 };
 
-/** 会议记录统一按北京时间展示，与纪要换算期限所用的会议日期一致。 */
-export const MEETING_TIME_ZONE = "Asia/Shanghai";
+/** 新展示和下载跟随浏览器时区，纪要内已有的日期原文保持不变。 */
+export const MEETING_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 export type MeetingNoteSummary = {
   room: string;
   title: string;
@@ -80,8 +81,8 @@ export async function openMeetingNote(conn: SurrealConn, input: {
 }): Promise<MeetingNoteParticipant[]> {
   const id = noteId(input.room);
   await conn.query(
-    "INSERT IGNORE INTO meeting_note { id: $id, kind: $kind, host: fn::current_user(), title: $title, started_at: $at, participants: $participants }",
-    { id, kind: input.kind, title: input.title.slice(0, 200), at: input.startedAt, participants: input.participants },
+    "INSERT IGNORE INTO meeting_note { id: $id, kind: $kind, host: fn::current_user(), title: $title, started_at: $at, creation_zone: $zone, participants: $participants }",
+    { id, kind: input.kind, title: input.title.slice(0, 200), at: input.startedAt, zone: MEETING_TIME_ZONE, participants: input.participants },
   );
   const [row] = await conn.query<{ participants?: MeetingNoteParticipant[] }>("UPDATE $id SET ended_at = NONE RETURN participants", { id });
   return row?.participants ?? [];
@@ -165,7 +166,7 @@ export async function requestMinutes(room: string, language: Locale = "zh"): Pro
   if (!token) throw new MinutesRequestError(401, meetingZh.feedback.minutesRequest["oidc-expired"], "oidc-expired");
   const response = await fetch(`${getWebRuntimeConfig()?.apiBaseUrl ?? ""}/api/meeting/notes/${encodeURIComponent(room)}/minutes`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Accept-Language": language },
+    headers: { Authorization: `Bearer ${token}`, "Accept-Language": language, "X-Display-Time-Zone": MEETING_TIME_ZONE },
     cache: "no-store",
     signal: AbortSignal.timeout(20_000),
   });
@@ -239,7 +240,8 @@ export function meetingNoteMarkdown(
       lines.push("");
     }
     if (minutes.actionItems.length) {
-      lines.push(`## ${view.actionItems}`, "", `| ${view.task} | ${view.owner} | ${view.due} | ${view.source} |`, "| --- | --- | --- | --- |");
+      lines.push(`## ${view.actionItems}`, "",
+        ...(minutes.deadlineTimeZone ? [view.deadlineZone(minutes.deadlineTimeZone), ""] : []), `| ${view.task} | ${view.owner} | ${view.due} | ${view.source} |`, "| --- | --- | --- | --- |");
       for (const item of minutes.actionItems) {
         const cell = (value: string) => value.replace(/\|/gu, "\\|").replace(/\n/gu, " ");
         lines.push(`| ${cell(item.task)} | ${cell(item.owner ?? view.unspecified)} | ${cell(dueLabel(item, language, copy))} | ${item.refs.map(value => `#${value}`).join(" ")} |`);

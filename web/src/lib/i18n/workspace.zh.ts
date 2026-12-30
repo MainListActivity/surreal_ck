@@ -38,7 +38,7 @@ export const workspaceZh = {
   restoredRequest: "正在恢复原启动请求，计费账户、名称与标识保持原值。",
   trialScope: "试用范围确认",
   fixture: "内部验收配置，不代表正式商业承诺。",
-  trialWindow: (start: string, end: string) => `七个自然日（UTC），预计开始 ${start}，结束 ${end}。实际边界以服务端启动回执为准。`,
+  trialWindow: (start: string, end: string) => `七天，预计开始 ${start}，结束 ${end}。实际边界以服务端启动回执为准。`,
   trialCollections: (collections: string) => `试用核心内容：${collections}`,
   trialAllowance: (allowance: string, rate: string) => `所有成员共享 ${allowance} AI 单位，每次研究最多预留 ${rate} 单位；打开正文和引用不扣 AI 额度。`,
   trialCapacity: (capacity: string) => `容量：${capacity}`,

@@ -11,7 +11,7 @@
   import RecordPicker from "../components/DeferredRecordPicker.svelte";
   import ReferenceCell from "../components/ReferenceCell.svelte";
   import { editorStore } from "../../../lib/editor-store.svelte";
-  import { getWorkspaceRecoveryNotice } from "../../../lib/workspace-store.svelte";
+  import { getWorkspaceRecoveryNotice, getWorkspaceWriteStatus } from "../../../lib/workspace-store.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
   import { isInsideEditorPopupTarget } from "../lib/editor-ui";
   import { canWriteEntityData as canWriteEntityDataFn, canWriteSharedStructure as canWriteSharedStructureFn } from "../../../lib/permissions.svelte";
@@ -137,6 +137,7 @@
   const tableView = $derived(editorStore.tableViewAdapter);
   const groupKey = $derived(editorStore.viewParams.groupBy ?? null);
   const canWriteEntityData = $derived(canWriteEntityDataFn());
+  const blockedColumnHint = $derived(getWorkspaceWriteStatus() === "lapsed" ? copy.expiredAddField : copy.onlyAdminCanAddFields);
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
 
   type GridSourceRow = Record<string, unknown> & {
@@ -322,8 +323,8 @@
             "grid-add-field-header": true,
           },
           type: "button",
-          title: canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields,
-          "aria-label": canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields,
+          title: canWriteSharedStructure ? copy.addColumn : blockedColumnHint,
+          "aria-label": canWriteSharedStructure ? copy.addColumn : blockedColumnHint,
           disabled: editorStore.saving,
           onClick: addField,
         },
@@ -875,7 +876,7 @@
       onclick={() => { freezeFirst = !freezeFirst; }}>{pinned ? copy.unfreezeFirst : copy.freezeFirst}</button>
     {#if pinned}
       <button type="button" disabled={editorStore.saving} onclick={addField}
-        title={canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields}>+ {copy.addColumn}</button>
+        title={canWriteSharedStructure ? copy.addColumn : blockedColumnHint}>+ {copy.addColumn}</button>
     {/if}
   </div>
 {/if}

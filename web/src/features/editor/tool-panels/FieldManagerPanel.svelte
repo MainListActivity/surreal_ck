@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getWorkspaceWriteStatus } from "../../../lib/workspace-store.svelte";
   import { editorCatalog } from "../../../lib/i18n/editor";
   import { Eye, Ellipsis, Plus } from "@lucide/svelte";
   import { canWriteSharedStructure as canWriteSharedStructureFn } from "../../../lib/permissions.svelte";
@@ -14,6 +15,7 @@
   let dragKey = $state<string | null>(null);
   let dragOverKey = $state<string | null>(null);
   let menuKey = $state<string | null>(null);
+  const blockedColumnHint = $derived(getWorkspaceWriteStatus() === "lapsed" ? copy.expiredAddField : copy.onlyAdminCanAddFields);
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
 
   function toggleVisibility(key: string) {
@@ -170,7 +172,7 @@
     type="button"
     class="add-row"
     onclick={addField}
-    title={canWriteSharedStructure ? undefined : copy.onlyAdminCanAddFields}
+    title={canWriteSharedStructure ? undefined : blockedColumnHint}
     disabled={!editorStore.activeSheetId || editorStore.saving}
   >
     <Plus size={14} />

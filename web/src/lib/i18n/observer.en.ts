@@ -47,7 +47,7 @@ export const observerEn: ObserverMessages = {
   issuing: "Issuing…",
   visitor: "Viewer label",
   role: "Viewer role",
-  deadline: "Expires (China Standard Time)",
+  deadline: "Expires (local time)",
   invalidExpiry: "Choose a future expiration time.",
   issueUnconfirmed: "Refresh the list to check whether the link was issued. You can revoke and reissue it if needed.",
   issuedInstructions: "These credentials are displayed once. Send the link and access code through separate channels.",

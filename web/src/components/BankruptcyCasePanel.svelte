@@ -1,5 +1,4 @@
 <script module lang="ts">
-  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { isReorgLiquidationConversion, type ProcedureConversion } from "../lib/bankruptcy-case";
   import { bankruptcyCaseZh, type BankruptcyCaseMessages } from "../lib/i18n/bankruptcy-case.zh";
   import { caseMoney } from "../lib/i18n/case-money";
@@ -8,7 +7,7 @@
 </script>
 
 <script lang="ts">
-  import { withBeijingZone } from "../lib/beijing-time-display";
+  import { localTimestamp } from "../lib/local-time";
   import { claimLabels, localizedClaimIdentityHint } from "../lib/i18n/claim-labels";
   import { localeTag } from "../lib/i18n/locale";
   import { bankruptcyCaseCatalog } from "../lib/i18n/bankruptcy-case";
@@ -248,7 +247,7 @@
           <summary>{conversion.converted_at} · {recordCopy.procedures[conversion.from]}{recordCopy.converted}{conversion.ruling_number ? ` · ${conversion.ruling_number}` : ""}</summary>
           {#if snapshot}
             <div class="snapshot-content">
-              <p>{recordCopy.frozenAt} <time datetime={snapshot.captured_at}>{formatBeijingTime(snapshot.captured_at)}{recordCopy.beijingTime}</time></p>
+              <p>{recordCopy.frozenAt} <time datetime={snapshot.captured_at}>{localTimestamp(snapshot.captured_at)}</time></p>
               <div>
                 <h4>{recordCopy.rosterVoting}</h4>
                 <ul>
@@ -272,8 +271,8 @@
                 <h4>{recordCopy.heldMeetings}</h4>
                 <ul>
                   {#each snapshot.meetings_summary as meeting}
-                    <li>{meeting.title} {recordCopy.planned} {withBeijingZone(formatBeijingTime(meeting.scheduled_at))} · {meeting.status === "closed" ? recordCopy.closed : recordCopy.notClosed}
-                      {meeting.ended_at ? `${recordCopy.ended}${withBeijingZone(formatBeijingTime(meeting.ended_at))}` : ""}</li>
+                    <li>{meeting.title} {recordCopy.planned} {localTimestamp(meeting.scheduled_at)} · {meeting.status === "closed" ? recordCopy.closed : recordCopy.notClosed}
+                      {meeting.ended_at ? `${recordCopy.ended}${localTimestamp(meeting.ended_at)}` : ""}</li>
                   {:else}<li>{recordCopy.noMeetings}</li>{/each}
                 </ul>
               </div>

@@ -62,6 +62,10 @@ async function setup(): Promise<{ database: string; root: Surreal }> {
   const script = (await loadTemplateScripts()).find((candidate) => candidate.name === "082-meeting-notes.surql");
   if (!script) throw new Error("missing 082-meeting-notes.surql");
   await root.query(script.sql).collect();
+  await root.query("DEFINE TABLE roster_meeting SCHEMAFULL PERMISSIONS NONE;").collect();
+  const calendar = (await loadTemplateScripts()).find(candidate => candidate.version === 123);
+  if (!calendar) throw new Error("missing meeting calendar");
+  await root.query(calendar.sql).collect();
 
   return { database, root };
 }
@@ -114,58 +118,76 @@ describe("meeting_note / meeting_utterance 行权限", () => {
   });
 
   localSurrealTest("纪要接口：主持人会话读取记录与案件背景，后台生成后写回；非主持人 403、无记录 404", async () => {
-    const { database, root } = await setup();
-    await root.query(`
-      DEFINE TABLE bankruptcy_case SCHEMAFULL PERMISSIONS FOR select FULL;
-      DEFINE FIELD case_name ON TABLE bankruptcy_case TYPE string;
-      DEFINE FIELD case_number ON TABLE bankruptcy_case TYPE option<string>;
-      CREATE bankruptcy_case:current CONTENT { case_name: "华东机械破产清算案", case_number: "（2026）沪03破12号" };
-    `).collect();
-    const room = "0b0e8c2a-1111-4222-8333-444455556666";
-    const note = new RecordId("meeting_note", room);
-    const start = new Date("2026-12-02T02:00:00Z");
-    const host = await member(database, "host@example.com");
-    await host.query(`CREATE $note CONTENT {
-      kind: "private", host: user:host, title: "周例会", context: "议程：审查进度", started_at: $start,
-      participants: [{ id: "PA_host", name: "王律师", role: "host" }]
-    }`, { note, start }).collect();
-    await host.query("INSERT IGNORE INTO meeting_utterance $rows", { rows: [2, 1].map((seq) => ({
-      id: new RecordId("meeting_utterance", [room, start.getTime() + seq * 1000, seq]),
-      note, seq, speaker_id: "PA_host", speaker_name: "王律师", text: `第${seq}句`, at: new Date(start.getTime() + seq * 1000),
-    })) }).collect();
+    for (const [caseZone, creation, firstZone] of [
+      ["America/Phoenix", "Asia/Shanghai", "Asia/Shanghai"],
+      [undefined, "America/Phoenix", "Asia/Shanghai"],
+      [undefined, undefined, "America/Phoenix"],
+    ] as const) {
+      const { database, root } = await setup();
+      await root.query(`
+        DEFINE TABLE bankruptcy_case SCHEMAFULL PERMISSIONS FOR select FULL;
+        DEFINE FIELD paper_zone ON bankruptcy_case TYPE option<string>;
+        DEFINE FIELD case_name ON TABLE bankruptcy_case TYPE string;
+        DEFINE FIELD case_number ON TABLE bankruptcy_case TYPE option<string>;
+        CREATE bankruptcy_case:current CONTENT { paper_zone: $caseZone, case_name: "华东机械破产清算案", case_number: "（2026）沪03破12号" };
+      `, { caseZone }).collect();
+      const room = "0b0e8c2a-1111-4222-8333-444455556666";
+      const note = new RecordId("meeting_note", room);
+      const start = new Date("2026-12-02T02:00:00Z");
+      const host = await member(database, "host@example.com");
+      await host.query(`CREATE $note CONTENT {
+        kind: "private", host: user:host, title: "周例会", context: "议程：审查进度", creation_zone: $creation, started_at: $start,
+        participants: [{ id: "PA_host", name: "王律师", role: "host" }]
+      }`, { note, start, creation }).collect();
+      await host.query("INSERT IGNORE INTO meeting_utterance $rows", { rows: [2, 1].map((seq) => ({
+        id: new RecordId("meeting_utterance", [room, start.getTime() + seq * 1000, seq]),
+        note, seq, speaker_id: "PA_host", speaker_name: "王律师", text: `第${seq}句`, at: new Date(start.getTime() + seq * 1000),
+      })) }).collect();
 
-    const inputs: MinutesInput[] = [];
-    const jobs: Promise<void>[] = [];
-    const app = (email: string) => new Hono<AppBindings>().onError(handleError).route("/", createMeetingNotesRoutes({
-      workspaceScope: { resolveCollaborationScope: async () => ({ kind: "participant", scope: { db: database, ac: "participant" } }) } as never,
-      requireUser: () => async (c, next) => {
-        c.set("user", { subject: email, rawToken: email, email, raw: { db: database, ac: "participant" } } as never);
-        await next();
-      },
-      openCallerSession: (token) => member(database, token),
-      generator: { model: "gemini-test", generate: async (input) => {
-        inputs.push(input);
-        return { summary: "讨论了审查进度。", topics: [], decisions: [], actionItems: [], openQuestions: [], caveats: [] };
-      } },
-      onJob: (job) => jobs.push(job),
-    }));
+      const inputs: MinutesInput[] = [];
+      const jobs: Promise<void>[] = [];
+      const app = (email: string) => new Hono<AppBindings>().onError(handleError).route("/", createMeetingNotesRoutes({
+        workspaceScope: { resolveCollaborationScope: async () => ({ kind: "participant", scope: { db: database, ac: "participant" } }) } as never,
+        requireUser: () => async (c, next) => {
+          c.set("user", { subject: email, rawToken: email, email, raw: { db: database, ac: "participant" } } as never);
+          await next();
+        },
+        openCallerSession: (token) => member(database, token),
+        generator: { model: "gemini-test", generate: async (input) => {
+          inputs.push(input);
+          return { summary: "讨论了审查进度。", topics: [], decisions: [], actionItems: ["1 日内", "下周三"].map(dueSaid => ({
+            task: "核对", owner: null, dueSaid, due: "2026-12-03", refs: [1],
+          })), openQuestions: [], caveats: [] };
+        } },
+        onJob: (job) => jobs.push(job),
+      }));
 
-    const forbidden = await app("other@example.com").request(`/api/meeting/notes/${room}/minutes`, { method: "POST" });
-    expect(forbidden.status).toBe(403);
-    const missing = await app("host@example.com").request("/api/meeting/notes/0b0e8c2a-1111-4222-8333-000000000000/minutes", { method: "POST" });
-    expect(missing.status).toBe(404);
-    const accepted = await app("host@example.com").request(`/api/meeting/notes/${room}/minutes`, { method: "POST" });
-    expect(accepted.status).toBe(202);
-    await Promise.all(jobs);
+      const forbidden = await app("other@example.com").request(`/api/meeting/notes/${room}/minutes`, { method: "POST" });
+      expect(forbidden.status).toBe(403);
+      const missing = await app("host@example.com").request("/api/meeting/notes/0b0e8c2a-1111-4222-8333-000000000000/minutes", { method: "POST" });
+      expect(missing.status).toBe(404);
+      const reader = await member(database, "other@example.com");
+      for (const zone of [firstZone, firstZone === "Asia/Shanghai" ? "America/Phoenix" : "Asia/Shanghai"]) {
+        const accepted = await app("host@example.com").request(`/api/meeting/notes/${room}/minutes`, {
+          method: "POST", headers: { "X-Display-Time-Zone": zone },
+        });
+        expect(accepted.status).toBe(202);
+        await Promise.all(jobs);
 
-    expect(inputs).toHaveLength(1);
-    expect(inputs[0]!.utterances.map((item) => item.text)).toEqual(["第1句", "第2句"]);
-    expect(inputs[0]!.utterances[0]!.at.toISOString()).toBe("2026-12-02T02:00:01.000Z");
-    expect(inputs[0]!.caseInfo).toMatchObject({ caseName: "华东机械破产清算案", caseNumber: "（2026）沪03破12号" });
-    expect(inputs[0]!.context).toBe("议程：审查进度");
-    const [[saved]] = await root.query<[[{ minutes_status: string; minutes_model: string; minutes: { summary: string } }]]>(
-      "SELECT minutes_status, minutes_model, minutes FROM $note", { note },
-    ).collect();
-    expect(saved).toMatchObject({ minutes_status: "ready", minutes_model: "gemini-test", minutes: { summary: "讨论了审查进度。" } });
+        const [[result]] = await reader.query<[unknown[]]>("SELECT deadline_zone, minutes FROM $note", { note }).collect();
+        expect(result).toMatchObject({ deadline_zone: "America/Phoenix", minutes: {
+          deadlineTimeZone: "America/Phoenix", actionItems: [{ due: "2026-12-02" }, { due: "2026-12-09" }],
+        } });
+      }
+      expect(inputs.map(input => input.timeZone)).toEqual(["America/Phoenix", "America/Phoenix"]);
+      expect(inputs[0]!.utterances.map((item) => item.text)).toEqual(["第1句", "第2句"]);
+      expect(inputs[0]!.utterances[0]!.at.toISOString()).toBe("2026-12-02T02:00:01.000Z");
+      expect(inputs[0]!.caseInfo).toMatchObject({ caseName: "华东机械破产清算案", caseNumber: "（2026）沪03破12号" });
+      expect(inputs[0]!.context).toBe("议程：审查进度");
+      const [[saved]] = await root.query<[[{ minutes_status: string; minutes_model: string; minutes: { summary: string } }]]>(
+        "SELECT minutes_status, minutes_model, minutes FROM $note", { note },
+      ).collect();
+      expect(saved).toMatchObject({ minutes_status: "ready", minutes_model: "gemini-test", minutes: { summary: "讨论了审查进度。" } });
+    }
   });
 });
