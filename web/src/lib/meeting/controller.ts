@@ -24,6 +24,8 @@ export const TICK_MS = 1500;
 export const STEADY_TICK_MS = 10_000;
 export const WARMUP_MS = 15_000;
 export const ATTEMPT_TTL_MS = 35_000;
+const REJOIN_DIRECT_MS = 5_000;
+const RECENT_RELAY_MS = 150_000;
 export const EDGE_RETRY_MS = 15_000;
 export const RELAY_RETRY_MS = 2000;
 export const ICE_REFRESH_MARGIN_MS = 60_000;
@@ -103,6 +105,7 @@ type PeerEntry = {
   retryAt: number;
   edge: EdgeEntry | null;
   failed: boolean;
+  recoveringRelay: boolean;
 };
 
 const MAX_CHAT_HISTORY = 200;
@@ -117,6 +120,7 @@ export class MeetingController {
   #lastWake = 0;
   #localJoin: string | null = null;
   #peers = new Map<string, PeerEntry>();
+  #recentRelay = new Map<string, number>();
   #overflow = 0;
   #chat: ChatEntry[] = [];
   #chatSeq = 0;
@@ -406,8 +410,15 @@ export class MeetingController {
       .sort((a, b) => (a.join_id < b.join_id ? -1 : 1));
     const visible = others.slice(0, MAX_PEERS);
     this.#overflow = others.length - visible.length;
+    const now = this.#now();
+    for (const [member, at] of this.#recentRelay) {
+      if (now - at > RECENT_RELAY_MS) this.#recentRelay.delete(member);
+    }
     const keep = new Set(visible.map((m) => m.join_id));
     for (const [joinId, peer] of this.#peers) {
+      if (keep.has(joinId) && peer.edge?.edge.state === "connected" && peer.lastRoute === "relay" && this.#deps.recoverV1Seat) {
+        this.#recentRelay.set(peer.member, now);
+      }
       if (!keep.has(joinId)) {
         peer.edge?.edge.close();
         this.#peers.delete(joinId);
@@ -423,6 +434,7 @@ export class MeetingController {
           retryAt: 0,
           edge: null,
           failed: false,
+          recoveringRelay: this.#recentRelay.has(member.member),
         });
       }
     }
@@ -466,7 +478,12 @@ export class MeetingController {
         onState: (state: EdgeState) => {
           if (peer.edge !== entry) return;
           if (state === "failed") this.#failEdge(peer);
-          if (state === "connected") this.#clearTransientError();
+          if (state === "connected") {
+            peer.recoveringRelay = false;
+            if (route === "relay" && this.#deps.recoverV1Seat) this.#recentRelay.set(peer.member, this.#now());
+            else this.#recentRelay.delete(peer.member);
+            this.#clearTransientError();
+          }
           this.#emit();
         },
         onTrack: (source, track) => {
@@ -608,7 +625,10 @@ export class MeetingController {
     for (const peer of this.#peers.values()) {
       const entry = peer.edge;
       if (!entry || entry.edge.state === "connected") continue;
-      if (this.#now() - entry.startedAt >= ATTEMPT_TTL_MS) this.#failEdge(peer);
+      // 新席位必须先发直连。仅发起端在同一成员近期通过中继连通时缩短首次直连等待。
+      const fast = peer.recoveringRelay && this.#isOfferer(peer) && peer.lastAttempt === 1 &&
+        peer.lastRoute === "direct" && (this.#ice?.relay.length ?? 0) > 0;
+      if (this.#now() - entry.startedAt >= (fast ? REJOIN_DIRECT_MS : ATTEMPT_TTL_MS)) this.#failEdge(peer);
     }
   }
 
@@ -618,7 +638,9 @@ export class MeetingController {
     peer.failed = true;
     entry?.edge.close();
     const relayNext = peer.lastRoute === "direct" && (this.#ice?.relay.length ?? 0) > 0;
-    peer.retryAt = this.#now() + (relayNext ? RELAY_RETRY_MS : EDGE_RETRY_MS);
+    // 首次中继失败可快速再试一次，之后恢复常规退避。
+    const retryRelay = peer.recoveringRelay && peer.lastRoute === "relay" && peer.lastAttempt === 2;
+    peer.retryAt = this.#now() + (relayNext || retryRelay ? RELAY_RETRY_MS : EDGE_RETRY_MS);
   }
 
   #handleError(error: unknown): void {
@@ -655,6 +677,7 @@ export class MeetingController {
     this.#leaseTimer = null;
     for (const peer of this.#peers.values()) peer.edge?.edge.close();
     this.#peers.clear();
+    this.#recentRelay.clear();
     this.#deps.onTerminated?.(this.#phase);
     this.#emit();
     return true;
