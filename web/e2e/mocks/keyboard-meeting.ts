@@ -1,7 +1,11 @@
 import type { MeetingSnapshot } from "../../src/lib/meeting/rpc";
 
+type MeetingConnection = ReturnType<typeof import("../../src/lib/meeting/v1-connection").createMeetingV1Connection>;
+
 export function createMeetingV1Connection() {
   return {
+    // 视口用例使用始终在线的内存连接，不产生网络恢复事件。
+    onReconnect(_callback: () => void) {},
     async query(sql: string, bindings: Record<string, unknown> = {}) {
       if (sql.includes("meeting_capability")) return "local";
       if (["meeting_create", "meeting_join", "meeting_snapshot", "meeting_renew"].some((op) => sql.includes(op))) {
@@ -20,5 +24,5 @@ export function createMeetingV1Connection() {
       return [];
     },
     async close() {},
-  };
+  } satisfies Record<keyof MeetingConnection, unknown> & Pick<MeetingConnection, "onReconnect" | "close">;
 }
