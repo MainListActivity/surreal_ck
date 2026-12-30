@@ -116,8 +116,8 @@ jobs:
               ;;
             windows)
               build_client
-              cargo test --release --locked --manifest-path native-client/Cargo.toml --lib --features "$features" private_history_protects_directory_and_new_files_for_current_user |tee acl-test.log
-              grep -q '1 passed' acl-test.log
+              cargo test --release --locked --manifest-path native-client/Cargo.toml --lib --features "$features" private_history_ |tee acl-test.log
+              grep -q '2 passed' acl-test.log
               cp native-client/target/release/surreal-collaboration.exe packages/Jiji-windows-x64.exe
               ;;
             macos)
