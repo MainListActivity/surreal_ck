@@ -114,7 +114,7 @@ def find(name,labels,seconds):
                 line="".join(c for c,_ in chars)
                 for label in labels:
                     start=line.find(label)
-                    if start>=0:
+                    if start>=0 and (name!="sender" or int(chars[start][1]["top"])>im.height*scale*.15):
                         a,b=chars[start][1],chars[start+len(label)-1][1]
                         return ((int(a["left"])+int(b["left"])+int(b["width"]))/(2*scale),(int(a["top"])+int(a["height"])/2)/scale)
         time.sleep(4)
@@ -159,7 +159,7 @@ for _ in range(140):
     time.sleep(1)
 else:raise RuntimeError("peer")
 time.sleep(4)
-x,y=find("sender",["1230a","测试A","测试a"],25)
+x,y=find("sender",["1230a","1230A"],25)
 image=snap("member")
 # Match a gold invite control in the same row as synthetic A.
 buttons=[]
