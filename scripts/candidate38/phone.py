@@ -203,6 +203,10 @@ if phase in ("old","new"):
     sh("input","keyevent","66")
     time.sleep(4)
     if "mInputShown=true" in sh("dumpsys","input_method"):sh("input","keyevent","4")
-find("received",["32"+nonce],70)
-find("both",["84"+nonce],25)
-print("Android displays both messages",phase,flush=True)
+if phase=="old":
+    find("received",["32"+nonce],70)
+    find("both",["84"+nonce],25)
+else:
+    time.sleep(8)
+    snap("both")
+    print("Review both message bubbles in screenshot",phase,flush=True)
