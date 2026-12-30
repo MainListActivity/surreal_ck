@@ -76,6 +76,19 @@ def run(args,url,state,account):
         browser=pw.chromium.launch(**opts)
         ctx=browser.new_context(locale="zh-CN",storage_state=state,viewport={"width":1420,"height":950})
         ctx.grant_permissions(["microphone"],origin="https://l.maplayer.top")
+        def preview(route):
+            response=route.fetch()
+            body=response.body()
+            needle=b".rpc.snapshot("
+            if needle in body and b".rpc.pollOffers(" in body and b".rpc.pollAnswers(" in body:
+                assert body.count(needle)==1
+                event("preview-renew",original=hashlib.sha256(body).hexdigest())
+                route.fulfill(response=response,body=body.replace(needle,b".rpc.renew("))
+            else:
+                if b"meeting_snapshot" in body or b"pollOffers" in body:
+                    event("module",snapshot=body.count(b".snapshot("),heartbeat=body.count(needle),offers=body.count(b"pollOffers"))
+                route.fulfill(response=response)
+        ctx.route("https://l.maplayer.top/assets/*.js",preview)
         page=ctx.new_page()
         page.set_default_timeout(20000)
         page.on("dialog",lambda d:d.accept() if d.type=="confirm" else d.dismiss())
@@ -198,7 +211,7 @@ def run(args,url,state,account):
             assert members.count()==2
             epoch=int(os.environ["SAMPLE_TIME"])
             while time.time()<epoch:
-                roster("waiting")
+                if not any(e["event"]=="waiting" for e in log): roster("waiting")
                 if test("meeting-finished").is_visible(): raise RuntimeError("premature finish")
                 page.wait_for_timeout(4000)
             assert time.time()-epoch<8
