@@ -145,11 +145,13 @@ if phase=="new":
             tap(w*.91,k+14)
             break
 if phase!="old":
-    try:tap(*find("setup",["打开连接设置","打开连接"],15))
-    except RuntimeError:
-        try:find("connecting",["连接团队会话","使用会议中继"],4)
-        except RuntimeError:
-            tap(*find("setup-plus",["新建会话"],8))
+    image=snap("home")
+    assert (w,h)==(1080,2400)
+    assert not gold(.91,.143)
+    print("First chat strip absent",phase,flush=True)
+    find("home-check",["消息","连接成员","尚未连接","历史搜索"],15)
+    tap(.906*w,.145*h)
+    tap(*find("settings-entry",["连接设置","收到的邀请"],14))
 try:tap(*find("relay",["使用会议中继","会议中继"],20))
 except RuntimeError:
     if phase!="old" or (w,h)!=(1080,2400):raise
@@ -177,8 +179,17 @@ snap("invited")
 time.sleep(12)
 if phase!="old":
     try: tap(*find("settings",["关闭连接设置","关闭连接"],8))
-    except RuntimeError: pass
-x,y=find("composer",["输入消息","Enter"],80)
+    except RuntimeError:
+        if pkg in focused():
+            snap("post-accept")
+            sh("input","keyevent","4")
+            time.sleep(3)
+    snap("after-setup")
+try:x,y=find("composer",["输入消息","Enter"],20)
+except RuntimeError:
+    if phase=="old":raise
+    tap(*find("session",["1230a","1230A"],20))
+    x,y=find("opened",["输入消息","Enter"],30)
 if phase!="restart":
     tap(x,y)
     sh("input","text","84"+nonce)

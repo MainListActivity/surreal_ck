@@ -791,6 +791,7 @@ def scenario(exe):
         if phase=="restart":
             for text in ["32"+os.environ["ROUND"],"84"+os.environ["ROUND"]]:require(s.find(text),"missing restart")
             print("RESTORED",role,flush=True)
+            if os.getenv("PHONE")=="true":time.sleep(45)
             if PLATFORM=="linux" and not paired:
                 window_id=subprocess.check_output(["xdotool","getactivewindow"]).strip()
                 subprocess.run(["xdotool","windowmove",window_id,"100","30","windowsize",window_id,"1120","930"],check=True)
@@ -838,6 +839,7 @@ def scenario(exe):
         s=wait(incoming,60);s.save("both")
         require(s.find(outgoing) and not s.find("发送失败"),"delivery")
         print("BOTH",phase,role,flush=True)
+        if os.getenv("PHONE")=="true":time.sleep(35)
         if PLATFORM=="linux" and phase in ("old","new") and not paired:transfer_pair()
     except Exception as ex:
         print("STOP",phase,role,stage,type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
