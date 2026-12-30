@@ -11,6 +11,8 @@ mod bridge;
 mod call_bridge;
 mod call_ui;
 pub mod collaboration;
+#[cfg(feature = "experimental-enterprise-signaling")]
+pub mod collaboration_message;
 #[cfg(feature = "experimental-enterprise-files")]
 mod enterprise_file_tools;
 #[cfg(feature = "experimental-enterprise-files")]
@@ -686,6 +688,17 @@ pub fn Collaboration() -> impl IntoElement {
         identity,
         page,
         directory_search,
+        identity_ui::MessageNavigation {
+            account_open,
+            visible: move || page.get() == Page::Messages && team_messages(),
+            navigate: move |target| {
+                #[cfg(feature = "experimental-enterprise-meeting")]
+                if target == Page::Meeting {
+                    minimized.set(false);
+                }
+                page.set(target);
+            },
+        },
         #[cfg(feature = "experimental-enterprise-meeting")]
         &meeting_bridge,
         #[cfg(feature = "experimental-enterprise-meeting")]
@@ -847,6 +860,7 @@ pub fn Collaboration() -> impl IntoElement {
         .child(network.panel(network_commands, remote, local, connected, busy, status))
         .child(call.view(call_commands, connected))
         .child(diagnostics);
+    let team_message_page = move || page.get() == Page::Messages && team_messages();
     let nav = move || {
         shell::rail(
             move || match page.get() {
@@ -1108,7 +1122,7 @@ pub fn Collaboration() -> impl IntoElement {
                 .min_h(px(0.))
                 .pb(|| px((keyboard_height().0 - safe_area().bottom.0).max(0.)))
                 .style_when(onboarding, |style| style.hidden())
-                .child(when(wide, nav))
+                .child(when(move || wide() && !team_message_page(), nav))
                 .child(when(
                     move || wide() && page.get().shows_conversation_column() && !team_messages(),
                     move || {
@@ -1187,16 +1201,14 @@ pub fn Collaboration() -> impl IntoElement {
                                     |style| style.hidden(),
                                 )
                                 .child(
-                                    scroll()
-                                        .test_id("team-chat-scroll")
-                                        .keyboard_taps(KeyboardTaps::Handled)
+                                    view()
                                         .flex_1()
                                         .min_h(px(0.))
                                         .style_when(
                                             move || !team_messages(),
                                             |style| style.hidden(),
                                         )
-                                        .child(view().pb_4().child(chat)),
+                                        .child(chat),
                                 )
                                 .child(messages_page),
                         ),
@@ -1204,7 +1216,7 @@ pub fn Collaboration() -> impl IntoElement {
         )
         .child(meeting_mini_bar)
         .child(account_panel)
-        .child(when(move || !wide() && !onboarding() && keyboard_height().0 == 0., nav))
+        .child(when(move || !wide() && !onboarding() && !team_message_page() && keyboard_height().0 == 0., nav))
 }
 
 fn bubble_fill(mine: bool) -> AdaptiveColor {
@@ -1250,4 +1262,18 @@ fn apply_theme() {
 #[cfg(all(target_os = "android", feature = "android-native-media"))]
 pub fn ensure_android_media_linked() {
     surreal_ck_native_media_platform::android::ensure_linked();
+}
+
+// Standalone Linux development fixture for the actual message adapter, never a
+// route of App, never included in a release build, and never starts auth/network.
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+#[component]
+pub fn CollaborationMessageFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::message_formal_fixture()
 }

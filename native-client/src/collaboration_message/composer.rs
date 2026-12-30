@@ -1,0 +1,220 @@
+use nsh_base::{button, input};
+use nsh_core::prelude::*;
+
+use super::{
+    Presentation,
+    model::{Intent, Provenance, Tool},
+    parts::*,
+};
+
+pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
+    let data = ui.data;
+    let change = ui.intent_dispatch();
+    let submit = ui.intent_dispatch();
+    let key_submit = ui.intent_dispatch();
+    let lens = conversation.clone();
+    let change_target = conversation.clone();
+    let key_target = conversation.clone();
+    let submit_target = conversation.clone();
+    let key_gate = conversation.clone();
+    let submit_gate = conversation.clone();
+    let disabled_gate = conversation;
+    let eligible = move |target: &str| {
+        data.get().selected().is_some_and(|thread| {
+            thread.id == target && thread.can_compose && !thread.draft.trim().is_empty()
+        })
+    };
+    view()
+        .mx(gutter)
+        .mb(move || {
+            px(if narrow() {
+                14.
+            } else if compact(data) {
+                16.
+            } else {
+                24.
+            })
+        })
+        .px(|| px(if narrow() { 12. } else { 16. }))
+        .pt(move || px(if compact(data) { 12. } else { 17. }))
+        .pb(move || px(if compact(data) { 12. } else { 13. }))
+        .gap(px(0.))
+        .rounded(px(18.))
+        .border_1()
+        .border_color(rgb(0xdedfe4))
+        .bg(rgb(0xffffff))
+        .shadow([
+            BoxShadow {
+                offset_x: px(0.),
+                offset_y: px(3.),
+                blur: px(15.),
+                spread: px(0.),
+                color: rgba(0x20243e09).into(),
+                inset: false,
+            },
+            BoxShadow {
+                offset_x: px(0.),
+                offset_y: px(1.),
+                blur: px(3.),
+                spread: px(0.),
+                color: rgba(0x20243e05).into(),
+                inset: false,
+            },
+        ])
+        .child(
+            view()
+                .flex_row()
+                .h(move || {
+                    let state = data.get();
+                    let h = if state.scope.provenance == Provenance::Live {
+                        (window().height.0 - keyboard_height().0).max(132.)
+                    } else {
+                        content_height(data)
+                    };
+                    px(if state.expanded_composer {
+                        (h * 0.35).max(46.)
+                    } else {
+                        (h * 0.065).clamp(46., 78.)
+                    })
+                })
+                .child(
+                    input()
+                        .multiline(true)
+                        .submit_behavior(SubmitBehavior::Submit)
+                        .placeholder("输入消息，Shift + Enter 换行")
+                        .value(move || {
+                            data.get()
+                                .selected()
+                                .filter(|thread| thread.id == lens)
+                                .map(|thread| thread.draft.clone())
+                                .unwrap_or_default()
+                        })
+                        .on_change(move |value: &str| {
+                            if data.get_untracked().selected_id.as_ref() == Some(&change_target) {
+                                change(Intent::ChangeDraft {
+                                    conversation: change_target.clone(),
+                                    text: value.to_owned(),
+                                });
+                            }
+                        })
+                        .on_submit(move |_: &str| {
+                            if eligible(&key_gate) {
+                                key_submit(Intent::SubmitDraft {
+                                    conversation: key_target.clone(),
+                                });
+                            }
+                        })
+                        .flex_1()
+                        .pl(px(3.))
+                        .text_size(px(15.)),
+                )
+                .child(icon_button(
+                    "切换输入框大小",
+                    Icon::Expand,
+                    ui,
+                    Intent::ToggleComposer,
+                )),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(move || px(if compact(data) { 0. } else { 6. }))
+                .ml(px(-5.))
+                .child(tool_button(
+                    "表情",
+                    Icon::Smile,
+                    ui,
+                    Intent::OpenTool(Tool::Emoji),
+                ))
+                .child(tool_button(
+                    "提及成员",
+                    Icon::Mention,
+                    ui,
+                    Intent::OpenTool(Tool::Mention),
+                ))
+                .child(tool_button(
+                    "发送图片",
+                    Icon::Picture,
+                    ui,
+                    Intent::OpenTool(Tool::Picture),
+                ))
+                .child(tool_button(
+                    "添加附件",
+                    Icon::Attach,
+                    ui,
+                    Intent::OpenTool(Tool::Attach),
+                ))
+                .child(when(
+                    || !narrow(),
+                    || view().mx(px(6.)).w(px(1.)).h(px(19.)).bg(rgb(0xe4e5e9)),
+                ))
+                .child(
+                    button()
+                        .on_press({
+                            let dispatch = ui.intent_dispatch();
+                            move || dispatch(Intent::OpenTool(Tool::Ask))
+                        })
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .rounded_full()
+                        .pl(|| px(if narrow() { 4. } else { 8. }))
+                        .pr(|| px(if narrow() { 4. } else { 11. }))
+                        .py(|| px(if narrow() { 4. } else { 5. }))
+                        .bg(rgb(0xfff8de))
+                        .child(brand(21.))
+                        .child(text("问问吉吉").text_size(|| px(if narrow() { 11. } else { 13. }))),
+                )
+                .child(view().flex_1())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .h(px(37.))
+                        .rounded(px(11.))
+                        .bg(rgb(GOLD))
+                        .child(
+                            button()
+                                .accessibility_label(
+                                    if data.get_untracked().scope.provenance == Provenance::Example
+                                    {
+                                        "示例发送（不连接真实会话）"
+                                    } else {
+                                        "发送消息"
+                                    },
+                                )
+                                .on_press(move || {
+                                    if eligible(&submit_gate) {
+                                        submit(Intent::SubmitDraft {
+                                            conversation: submit_target.clone(),
+                                        });
+                                    }
+                                })
+                                .disabled(move || !eligible(&disabled_gate))
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .gap_1()
+                                .w(|| px(if narrow() { 43. } else { 78. }))
+                                .h(px(37.))
+                                .child(when(|| !narrow(), || glyph(Icon::Send, 16.)))
+                                .child(text("发送").text_size(px(14.))),
+                        )
+                        .child(view().w(px(1.)).h(px(15.)).bg(rgba(0x20212735).to_hsla()))
+                        .child(
+                            button()
+                                .accessibility_label("发送方式")
+                                .on_press({
+                                    let dispatch = ui.intent_dispatch();
+                                    move || dispatch(Intent::OpenTool(Tool::SendMode))
+                                })
+                                .w(px(34.))
+                                .h(px(37.))
+                                .items_center()
+                                .justify_center()
+                                .child(glyph(Icon::Down, 15.)),
+                        ),
+                ),
+        )
+}

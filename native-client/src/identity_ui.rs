@@ -774,10 +774,21 @@ pub(crate) struct IdentityPanels {
     pub diagnostics: AnyElement,
 }
 
+/// Presentation-only navigation callbacks; no identity or business authority.
+pub(crate) struct MessageNavigation<Visible, Navigate> {
+    pub account_open: Signal<bool>,
+    pub visible: Visible,
+    pub navigate: Navigate,
+}
+
 pub(crate) fn enterprise_identity(
     summary: Signal<crate::first_screen::IdentitySummary>,
     page: Signal<crate::first_screen::Page>,
     directory_search: Signal<String>,
+    message_navigation: MessageNavigation<
+        impl Fn() -> bool + Copy + 'static,
+        impl Fn(crate::first_screen::Page) + Copy + 'static,
+    >,
     #[cfg(feature = "experimental-enterprise-meeting")] meeting: &crate::meeting_actor::Bridge,
     #[cfg(feature = "experimental-enterprise-meeting")] prejoin: Signal<
         Option<crate::ui::meeting::MeetingCommand>,
@@ -788,6 +799,11 @@ pub(crate) fn enterprise_identity(
     ))]
     roster: tokio::sync::watch::Sender<Option<crate::roster_actor::HostScope>>,
 ) -> IdentityPanels {
+    let MessageNavigation {
+        account_open,
+        visible: message_visible,
+        navigate,
+    } = message_navigation;
     let available = identity_available();
     let state = signal(IdentityViewState::new(available));
     #[cfg(not(all(target_os = "android", feature = "android-native-oauth")))]
@@ -970,13 +986,22 @@ pub(crate) fn enterprise_identity(
     let contact_start = commands.clone();
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_state = meeting.state();
+    #[cfg(not(feature = "experimental-enterprise-signaling"))]
+    let _ = (account_open, message_visible, navigate);
     #[cfg(feature = "experimental-enterprise-signaling")]
-    let chat_panel = enterprise_chat::panel(state, commands, move || {
-        #[cfg(feature = "experimental-enterprise-files")]
-        files.invalidate();
-        #[cfg(feature = "experimental-enterprise-media")]
-        media.invalidate();
-    });
+    let chat_panel = enterprise_chat::formal_panel(
+        state,
+        commands,
+        account_open,
+        message_visible,
+        navigate,
+        move || {
+            #[cfg(feature = "experimental-enterprise-files")]
+            files.invalidate();
+            #[cfg(feature = "experimental-enterprise-media")]
+            media.invalidate();
+        },
+    );
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
     let chat_panel = view();
     let account = ui::card()
@@ -1354,13 +1379,34 @@ pub(crate) fn enterprise_identity(
     #[cfg(feature = "experimental-enterprise-media")]
     let diagnostics = diagnostics.child(media.view());
     #[cfg(feature = "experimental-enterprise-files")]
-    let chat_panel = view().gap_2().child(chat_panel).child(files.view());
+    // Keep the existing file surface mounted. Hiding it while the keyboard is
+    // shown does not dispose the active file binding or change file actions.
+    let chat_panel = view().flex_1().min_h(px(0.)).child(chat_panel).child(
+        scroll()
+            .keyboard_taps(KeyboardTaps::Handled)
+            .max_h(px(220.))
+            .style_when(
+                || crate::shell::narrow() && keyboard_height().0 > 0.,
+                |s| s.hidden(),
+            )
+            .child(files.view()),
+    );
     IdentityPanels {
         account: account.into_element(),
         directory: directory.into_element(),
         chat: chat_panel.into_element(),
         diagnostics: diagnostics.into_element(),
     }
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+pub(crate) fn message_formal_fixture() -> impl IntoElement {
+    enterprise_chat::formal_fixture()
 }
 
 #[cfg(test)]
@@ -1491,6 +1537,7 @@ mod enterprise_chat {
     #[allow(dead_code)] // Commands are exposed to the collaboration UI in a separate PR.
     pub(super) mod parallel;
     use super::*;
+    mod message_screen;
     use crate::collaboration::{
         ConversationId, Direct,
         history::{self, Archive},
@@ -1498,6 +1545,9 @@ mod enterprise_chat {
     use crate::enterprise_peer::{EnterprisePeer, LeaseObserver};
     use crate::first_screen::{self, Delivery, Message};
     use crate::reliable::{Effect, Link, MAGIC};
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::formal_fixture;
+    pub(super) use message_screen::formal_panel;
     use std::collections::BTreeMap;
     use surreal_ck_native_identity::SignalConnection;
     use surreal_ck_native_signaling::Signaling;
@@ -2892,185 +2942,6 @@ mod enterprise_chat {
                                             )),
                                     )
                             },
-                        ))
-                },
-            ))
-            .child(when(
-                move || state.get().chat.peer.is_some(),
-                move || {
-                    let submit = commands.clone();
-                    let retry = commands.clone();
-                    view()
-                        .gap_2()
-                        .child(
-                            text(move || {
-                                state
-                                    .get()
-                                    .chat
-                                    .peer
-                                    .map(|peer| peer.name)
-                                    .unwrap_or_default()
-                            })
-                            .font_weight(FontWeight::BOLD),
-                        )
-                        .child(
-                            virtual_list(
-                                move || state.get().chat.messages.len(),
-                                move |at| {
-                                    let index = at.index();
-                                    let retry = retry.clone();
-                                    let mine = move || {
-                                        state.get().chat.messages.get(index).is_some_and(|m| m.mine)
-                                    };
-                                    let failed = move || {
-                                        state
-                                            .get()
-                                            .chat
-                                            .messages
-                                            .get(index)
-                                            .is_some_and(|m| m.delivery == Delivery::Failed)
-                                    };
-                                    let starts = move || {
-                                        let c = state.get().chat;
-                                        index == 0
-                                            || c.messages
-                                                .get(index)
-                                                .zip(c.messages.get(index - 1))
-                                                .is_some_and(|(message, previous)| {
-                                                    !message.continues(previous)
-                                                })
-                                    };
-                                    let sender = move || {
-                                        if mine() {
-                                            "我".into()
-                                        } else {
-                                            state
-                                                .get()
-                                                .chat
-                                                .peer
-                                                .map(|peer| peer.name)
-                                                .unwrap_or_default()
-                                        }
-                                    };
-                                    crate::motion::appear(220.)
-                                        .gap_1()
-                                        .style_when(mine, |style| style.items_end())
-                                        .child(when(starts, move || {
-                                            view()
-                                                .flex_row()
-                                                .gap_2()
-                                                .items_center()
-                                                .child(ui::avatar(
-                                                    move || {
-                                                        sender()
-                                                            .chars()
-                                                            .next()
-                                                            .map(String::from)
-                                                            .unwrap_or_default()
-                                                    },
-                                                    24.0,
-                                                ))
-                                                .child(ui::note(move || {
-                                                    let time = state
-                                                        .get()
-                                                        .chat
-                                                        .messages
-                                                        .get(index)
-                                                        .map(Message::time_label)
-                                                        .unwrap_or_default();
-                                                    format!("{}  {time}", sender())
-                                                }))
-                                        }))
-                                        .child(
-                                            view()
-                                                .px_4()
-                                                .py(px(11.))
-                                                .rounded(px(14.))
-                                                .style_when(mine, |s| s.rounded_tr(px(4.)))
-                                                .style_when(
-                                                    move || !mine(),
-                                                    |s| s.rounded_tl(px(4.)),
-                                                )
-                                                .border_1()
-                                                .border_color(move || {
-                                                    if failed() {
-                                                        nsh_base::theme().destructive
-                                                    } else {
-                                                        AdaptiveColor::TRANSPARENT
-                                                    }
-                                                })
-                                                .style_when(failed, |style| style.border_dashed())
-                                                .bg(move || crate::bubble_fill(mine()))
-                                                .child(
-                                                    text(move || {
-                                                        state
-                                                            .get()
-                                                            .chat
-                                                            .messages
-                                                            .get(index)
-                                                            .map(|m| m.text.clone())
-                                                            .unwrap_or_default()
-                                                    })
-                                                    .text_size(px(15.)),
-                                                ),
-                                        )
-                                        .child(ui::note(move || {
-                                            let c = state.get().chat;
-                                            c.messages
-                                                .get(index)
-                                                .filter(|message| {
-                                                    message.delivery != Delivery::Sent
-                                                        || c.messages.get(index + 1).is_none_or(
-                                                            |next| !next.continues(message),
-                                                        )
-                                                })
-                                                .and_then(|m| match m.delivery {
-                                                    Delivery::Sending => {
-                                                        Some("等待对方确认 · 断线后自动重试")
-                                                    }
-                                                    Delivery::Failed => {
-                                                        Some("送达未确认 · 重发前请核对")
-                                                    }
-                                                    Delivery::Sent if m.mine => Some("已送达"),
-                                                    _ => None,
-                                                })
-                                                .unwrap_or_default()
-                                                .into()
-                                        }))
-                                        .child(when(failed, move || {
-                                            let retry = retry.clone();
-                                            ui::secondary(
-                                                "重试",
-                                                move || {
-                                                    let c = state.get().chat;
-                                                    c.phase != ChatPhase::Connected || c.busy
-                                                },
-                                                move || submit_message(state, &retry, Some(index)),
-                                            )
-                                        }))
-                                },
-                            )
-                            .estimated_item_size(px(67.0))
-                            .follow_end(px(80.0))
-                            .h(|| {
-                                let safe = safe_area();
-                                let available = window().height.0
-                                    - safe.top.0
-                                    - safe.bottom.0.max(keyboard_height().0);
-                                px(ui::message_list_height(crate::shell::narrow(), available))
-                            }),
-                        )
-                        .child(ui::composer(
-                            move || state.get().chat.draft,
-                            move |value| state.update(|s| s.chat.draft = value.to_owned()),
-                            move || {
-                                let s = state.get();
-                                s.chat.phase != ChatPhase::Connected
-                                    || s.chat.busy
-                                    || s.chat.draft.trim().is_empty()
-                                    || s.chat.draft.len() > MAX_TEXT_BYTES
-                            },
-                            move || submit_message(state, &submit, None),
                         ))
                 },
             ))
