@@ -287,9 +287,9 @@ pub(super) fn formal_panel(
                 }
             });
             screen::screen(
-                    screen::Presentation::new(data, dispatch, |_| None)
-                        .with_empty_icon(|| ui::icons::Icon::People.src(ui::icons::MUTED)),
-                )
+                screen::Presentation::new(data, dispatch, |_| None)
+                    .with_empty_icon(|| ui::icons::Icon::People.src(ui::icons::MUTED)),
+            )
         },
     ))
 }
