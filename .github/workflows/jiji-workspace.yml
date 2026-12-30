@@ -415,7 +415,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-${{ env.TARGET }}
-          run-id: ${{ inputs.mac_pair && '52800842930' || '52809477861' }}
+          run-id: ${{ inputs.mac_pair && '52800842930' || '52818194509' }}
           github-token: ${{ github.token }}
           path: packages
       - shell: bash
