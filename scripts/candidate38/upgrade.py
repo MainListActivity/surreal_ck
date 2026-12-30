@@ -707,7 +707,7 @@ def scenario(exe):
             wait("邀请此成员",55,True)
             (Path(os.environ["RUNNER_TEMP"])/("linux-"+phase)).touch()
         if role=="a" and os.getenv("PHONE")!="true":
-            time.sleep(82 if paired and partner=="b" else 12)
+            time.sleep(78 if paired and partner=="b" else 12)
             s=wait("邀请此成员",45,True)
             s.save("members")
             for label in ("cand测试"+partner,"cand1230"+partner,"测试"+partner,"1230"+partner):
@@ -723,10 +723,14 @@ def scenario(exe):
                 s=Screen()
                 require(any(s.find(n) for n in ("cand1230a","1230a","测试a")),"sender")
                 require(s.image.size[0]==1024,"layout")
-                x,y=76,602
-                for xx in (x,x+124):
-                    r,g,b=s.image.getpixel((xx,y-11))[:3]
-                    require(r>235 and g>185 and b<120,"paired confirm controls")
+                def yellow(xx,yy):
+                    r,g,b=s.image.getpixel((xx,yy))[:3]
+                    return r>235 and 185<g<238 and b<120
+                # Invitation IDs can wrap to two lines. Require two distinct
+                # adjacent gold controls below the selected synthetic peer.
+                rows=[yy for yy in range(470,660) if all(yellow(xx,yy) for xx in (26,123,151,248)) and not yellow(138,yy)]
+                require(22<=len(rows)<=42 and rows[-1]-rows[0]<42,"paired confirm controls")
+                x,y=76,(rows[0]+rows[-1])//2
                 s.save("confirm")
                 gui.click(x,y)
             else:
