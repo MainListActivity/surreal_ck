@@ -26,3 +26,26 @@ fn main(){
     sp.run(["rustc","check.rs","-O"],check=True)
     sp.run([".\\check.exe"],stdout=sp.DEVNULL,stderr=sp.DEVNULL,check=True)
     print(kind,Path("result.txt").read_text(encoding="utf-8"))
+check=Path("winpath")
+check.mkdir()
+(check/"Cargo.toml").write_text('[workspace]\n[package]\nname="winpath"\nversion="0.1.0"\nedition="2024"\n[dependencies]\ntempfile="=3.27.0"\n')
+(check/"src").mkdir()
+(check/"src/main.rs").write_text(r'''
+use std::path::PathBuf;
+fn main() {
+    let base=PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("SurrealCollaboration/chat");
+    let dir=base.join("a".repeat(64)).join("b".repeat(64));
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in [63,64,65,100] {
+        for extended in [false,true] {
+            let parent=if extended {dir.canonicalize().unwrap()} else {dir.clone()};
+            let path=parent.join(format!("{}.json","c".repeat(n)));
+            let tmp=tempfile::NamedTempFile::new_in(parent).unwrap();
+            let r=tmp.persist_noclobber(&path);
+            println!("destination {} extended {} result {:?}",path.as_os_str().len(),extended,r.as_ref().map(|_|()).map_err(|e|e.error.raw_os_error()));
+            if r.is_ok(){std::fs::remove_file(path).unwrap()}
+        }
+    }
+}
+''')
+sp.run(["cargo","run","--quiet"],cwd=check,check=True)
