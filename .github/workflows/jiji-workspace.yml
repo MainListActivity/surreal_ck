@@ -5,6 +5,9 @@ on:
     paths: ['native-identity/src/members.rs', '.github/workflows/jiji-workspace.yml', 'native-client/src/identity_ui.rs']
   workflow_dispatch:
     inputs:
+      winbuild:
+        type: boolean
+        default: false
       wincheck:
         type: boolean
         default: false
@@ -44,7 +47,7 @@ permissions:
   actions: read
 jobs:
   identity-tests:
-    if: ${{ !inputs.wincheck && !inputs.layout && !inputs.group_check && !inputs.gui && !inputs.mobile && !inputs.cross }}
+    if: ${{ !inputs.winbuild && !inputs.wincheck && !inputs.layout && !inputs.group_check && !inputs.gui && !inputs.mobile && !inputs.cross }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -60,9 +63,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux, os: ubuntu-24.04 }
           - { target: windows, os: windows-2022 }
-          - { target: macos, os: macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     defaults:
@@ -115,6 +116,8 @@ jobs:
               ;;
             windows)
               build_client
+              cargo test --release --locked --manifest-path native-client/Cargo.toml --lib --features "$features" private_history_protects_directory_and_new_files_for_current_user |tee acl-test.log
+              grep -q '1 passed' acl-test.log
               cp native-client/target/release/surreal-collaboration.exe packages/Jiji-windows-x64.exe
               ;;
             macos)
