@@ -1,0 +1,147 @@
+import io,json,os,re,subprocess,sys,time
+from pathlib import Path
+from urllib.parse import urlsplit
+from xml.etree import ElementTree
+from PIL import Image
+from playwright.sync_api import sync_playwright
+
+assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted"
+acct=json.loads((Path(os.environ["RUNNER_TEMP"])/"phone.json").read_text())
+phase=sys.argv[1]
+assert phase in ("old","new","restart")
+assert acct["email"]=="qa-jiji-cand-1230-c@qa.maplayer.top"
+out=Path(os.environ["RUNNER_TEMP"])/"accepted"/phase
+out.mkdir(parents=True)
+pkg="top.maplayer.collaboration"
+def adb(*args):
+    return subprocess.run(["adb",*args],capture_output=True,timeout=25,check=True).stdout
+def sh(*args):
+    return adb("shell",*args).decode(errors="replace")
+def focused():
+    return next((l for l in sh("dumpsys","window").splitlines() if "mCurrentFocus=" in l),"")
+def snap(name):
+    assert pkg in focused()
+    data=adb("exec-out","screencap","-p")
+    assert pkg in focused()
+    (out/(name+".png")).write_bytes(data)
+    return Image.open(io.BytesIO(data)).convert("RGB")
+stage="chrome"
+try:
+    assert "package:" in sh("pm","path","com.android.chrome")
+    stage="chrome-start"
+    sh("am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p","com.android.chrome")
+    stage="chrome-setup"
+    for _ in range(7 if phase=="old" else 0):
+        time.sleep(3)
+        result=sh("uiautomator","dump","/data/local/tmp/first.xml")
+        if "dumped" not in result:
+            print("No stable first-run window",flush=True)
+            continue
+        root=ElementTree.fromstring(sh("cat","/data/local/tmp/first.xml"))
+        ids=[n.get("resource-id","").split("/")[-1] for n in root.iter("node")]
+        print("Chrome first run",ids[:12],flush=True)
+        if "url_bar" in ids and "terms_accept" not in ids: break
+        for n in root.iter("node"):
+            if n.get("resource-id","").split("/")[-1] in ("terms_accept","signin_fre_dismiss_button","negative_button","dismiss_button","ack_button","button_secondary","permission_deny_button") or n.get("text","") in ("Use without an account","No thanks","Got it","Skip","Not now"):
+                x,y,X,Y=map(int,re.findall(r"\d+",n.get("bounds")))
+                sh("input","tap",str((x+X)//2),str((y+Y)//2))
+                break
+    stage="launch"
+    sh("am","start","-W","-n",pkg+"/com.longbridge.nsh.AppActivity")
+    time.sleep(4)
+    im=snap("01-start")
+    pts=[(x,y) for y in range(im.height//6,im.height//2,3) for x in range(0,im.width//2,3) if im.getpixel((x,y))[0]>240 and 190<im.getpixel((x,y))[1]<235 and im.getpixel((x,y))[2]<105]
+    assert len(pts)>50
+    adb("logcat","-c")
+    sh("input","tap",*(str(sum(a)//len(a)) for a in zip(*pts)))
+    time.sleep(8)
+    stage="login-page"
+    print("Chrome foreground","com.android.chrome" in focused(),flush=True)
+    if pkg in focused(): snap("02-browser-failure")
+    adb("forward","tcp:9222","localabstract:chrome_devtools_remote")
+    with sync_playwright() as pw:
+        browser=pw.chromium.connect_over_cdp("http://127.0.0.1:9222",timeout=20000)
+        def trusted(p):
+            u=urlsplit(p.url)
+            return (u.scheme,u.netloc,u.path)==("https","auth.maplayer.top","/login/ck")
+        pages=[p for c in browser.contexts for p in c.pages if trusted(p)]
+        if not pages and pkg in focused():
+            print("Client resumed",phase,flush=True)
+        else:
+            assert len(pages)==1
+            page=pages[0]
+            stage="form"
+            for selector,key in [('input[autocomplete=username]:visible','email'),('input[type=password]:visible','pass')]:
+                assert trusted(page)
+                page.locator(selector).fill(acct[key])
+            assert trusted(page)
+            try: page.locator('button[type=submit]:visible').click(timeout=12000)
+            except Exception: pass
+            stage="return"
+            for _ in range(30):
+                time.sleep(2)
+                if pkg in focused(): break
+            logs=adb("logcat","-d","-s","ActivityTaskManager:I")
+            seen=any(b"AuthCallbackActivity" in l and b"START" in l for l in logs.splitlines())
+            print("OS routed browser callback",seen,"client foreground",pkg in focused(),flush=True)
+            if pkg in focused():
+                time.sleep(7)
+                snap("03-after-login")
+            assert seen and pkg in focused()
+except Exception as exc:
+    print("Stopped at",stage,type(exc).__name__)
+    sys.exit(1)
+
+import csv
+def tap(x,y):
+    assert pkg in focused()
+    sh('input','tap',str(int(x)),str(int(y)))
+    time.sleep(2)
+def find(name,labels,seconds):
+    deadline=time.monotonic()+seconds
+    while time.monotonic()<deadline:
+        im=snap(name)
+        for mode,scale in (("6",.65),("11",.65),("6",1),("11",.45)):
+            tmp=out.parent/"current.png"
+            im.resize((int(im.width*scale),int(im.height*scale))).save(tmp)
+            rows=subprocess.run(["tesseract",str(tmp),"stdout","-l","chi_sim+eng","--psm",mode,"tsv"],capture_output=True,check=True)
+            groups={}
+            for r in csv.DictReader(io.StringIO(rows.stdout.decode()),delimiter="\t",quoting=csv.QUOTE_NONE):
+                if r["level"]=="5":
+                    groups.setdefault((r["block_num"],r["line_num"],r["par_num"]),[]).append(r)
+            for group in groups.values():
+                chars=[(c,w) for w in group for c in w["text"] if c.isalnum()]
+                line="".join(c for c,_ in chars)
+                for label in labels:
+                    start=line.find(label)
+                    if start>=0:
+                        a,b=chars[start][1],chars[start+len(label)-1][1]
+                        return ((int(a["left"])+int(b["left"])+int(b["width"]))/(2*scale),(int(a["top"])+int(a["height"])/2)/scale)
+        time.sleep(4)
+    raise RuntimeError(name)
+nonce="23456789" if phase=="old" else "98765432"
+if phase!="old":
+    tap(*find("setup",["打开连接设置","打开连接"],35))
+tap(*find("relay",["使用会议中继","会议中继"],35))
+time.sleep(5)
+snap("listening")
+(Path(os.environ["RUNNER_TEMP"])/("phone-"+phase)).touch()
+tap(*find("invite",["查看邀请详情","邀请详情"],125))
+find("sender",["1230a","测试A","测试a"],25)
+tap(*find("accept",["接受已选邀请","接受已选"],25))
+time.sleep(12)
+if phase!="old":
+    try: tap(*find("settings",["关闭连接设置","关闭连接"],8))
+    except RuntimeError: pass
+x,y=find("composer",["输入消息","Enter"],80)
+if phase!="restart":
+    tap(x,y)
+    sh("input","text","84"+nonce)
+    time.sleep(2)
+    snap("draft")
+    sh("input","keyevent","66")
+    time.sleep(4)
+    if "mInputShown=true" in sh("dumpsys","input_method"):sh("input","keyevent","4")
+find("received",["32"+nonce],70)
+find("both",["84"+nonce],25)
+print("Android displays both messages",phase,flush=True)

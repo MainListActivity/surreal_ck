@@ -22,3 +22,19 @@ grep -q 'firstInstallTime=' "$evidence/old-meta"
 diff <(grep -E 'firstInstallTime=|userId=' "$evidence/old-meta") <(grep -E 'firstInstallTime=|userId=' "$evidence/package.txt")
 echo "Preserved firstInstallTime"''')
 p.write_text(s)
+
+import os
+if os.getenv("PHONE")=="true":
+    marker='bounded 300 "$adb" -s "$serial" install -r'
+    s=s.replace(marker, """export ANDROID_SERIAL=$serial PATH="$ANDROID_HOME/platform-tools:$PATH"
+bash "$script_dir/verify-app-link.sh" > "$evidence/old-link"
+python scripts/candidate38/phone.py old
+""" +marker)
+    s+="""
+bash "$script_dir/verify-app-link.sh" > "$evidence/new-link"
+python scripts/candidate38/phone.py new
+adb shell am force-stop top.maplayer.collaboration
+sleep 5
+python scripts/candidate38/phone.py restart
+"""
+    p.write_text(s)

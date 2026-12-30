@@ -655,6 +655,11 @@ def scenario(exe):
         else:raise RuntimeError("workspace")
         s.save("workspace")
         stage="invite"
+        if os.getenv("PHONE")=="true":
+            for _ in range(500):
+                if (Path(os.environ["RUNNER_TEMP"])/("phone-"+phase)).exists():break
+                time.sleep(1)
+            else:raise RuntimeError("phone not ready")
         sync("ready")
         s.click("使用会议中继" if paired else "连接团队会话")
         if role=="a":
@@ -669,10 +674,22 @@ def scenario(exe):
             s=wait("查看邀请详情",100,True)
             s.save("invitation")
             s.click("查看邀请详情")
-            s=wait("接受已选邀请",40,True)
-            s.save("confirm")
-            require(any(s.find(n) for n in ("cand测试a","cand1230a","测试a","1230a")),"sender")
-            s.click("接受已选邀请")
+            if PLATFORM=="windows" and phase!="old":
+                time.sleep(4)
+                s=Screen()
+                require(any(s.find(n) for n in ("cand1230a","1230a","测试a")),"sender")
+                require(s.image.size[0]==1024,"layout")
+                x,y=76,602
+                for xx in (x,x+124):
+                    r,g,b=s.image.getpixel((xx,y-11))[:3]
+                    require(r>235 and g>185 and b<120,"paired confirm controls")
+                s.save("confirm")
+                gui.click(x,y)
+            else:
+                s=wait("接受已选邀请",40,True)
+                s.save("confirm")
+                require(any(s.find(n) for n in ("cand测试a","cand1230a","测试a","1230a")),"sender")
+                s.click("接受已选邀请")
         stage="exchange"
         if keycheck:
             time.sleep(12)
