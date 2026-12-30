@@ -14,11 +14,11 @@ import { MEETING_SOURCES, sha256Hex, type MeetingSource } from "./sdp";
 
 /**
  * Web 会议状态机：复用原生 V1 网状房间（069-native-meeting.surql）与原生 actor 的节奏
- *（较小 join_id 发起、首轮 Direct、失败后 Relay、35s 协商超时、8s 续租）。
+ *（较小 join_id 发起、首轮 Direct、失败后 Relay、35s 协商超时、分档续租）。
  * 会议授权以服务端快照为准：房间结束、本端被移出或请求被拒都立即关闭所有边并回调释放设备。
  */
 // 心跳节奏分档：信令活跃期（入会热身、建边协商、断边重试）1.5s 保证媒体延迟；
-// 稳态 10s——服务端 snapshot 同时续租并捎带信令与等候室，单请求预算 6/min/人。
+// 稳态 10s——renew 返回快照，支持捎带的协议可合并信令与等候室，单请求预算 6/min/人。
 // 45s 租约对 10s 间隔容忍连续多次失败，慢网与冻结自愈语义不变。
 export const TICK_MS = 1500;
 export const STEADY_TICK_MS = 10_000;
@@ -325,12 +325,12 @@ export class MeetingController {
     else this.#leaseTimer = setTimeout(() => this.#terminate("removed"), remaining);
   }
 
-  // snapshot 与 renew 服务端语义相同（都续租并回快照），客户端只用 snapshot。
+  // V1 的 snapshot 不续租，使用 renew 返回的快照更新成员。
   async #refreshSnapshot(): Promise<void> {
     const room = this.#snapshot?.room;
     const joinId = this.#localJoin;
     if (!room || !joinId) return;
-    const snapshot = await this.#deps.rpc.snapshot(room.id, joinId);
+    const snapshot = await this.#deps.rpc.renew(room.id, joinId);
     if (this.#phase !== "live") return;
     this.#applySnapshot(snapshot);
   }
