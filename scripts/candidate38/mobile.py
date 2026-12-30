@@ -29,7 +29,7 @@ if os.getenv("PHONE")=="true":
     s=s.replace(marker, """export ANDROID_SERIAL=$serial PATH="$ANDROID_HOME/platform-tools:$PATH"
 bash "$script_dir/verify-app-link.sh" > "$evidence/old-link"
 old_ok=true
-if ! python scripts/candidate38/phone.py old; then
+if [[ "$RECORDS" != true ]] && ! python scripts/candidate38/phone.py old; then
   old_ok=false
   echo "Old Android exchange incomplete"
   touch "$RUNNER_TEMP/failed-old"

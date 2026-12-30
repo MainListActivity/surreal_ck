@@ -31,7 +31,7 @@ try:
     stage="chrome-start"
     sh("am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p","com.android.chrome")
     stage="chrome-setup"
-    for _ in range(7 if phase=="old" else 0):
+    for _ in range(7 if phase=="old" or (phase=="new" and os.getenv("RECORDS")=="true") else 0):
         time.sleep(3)
         result=sh("uiautomator","dump","/data/local/tmp/first.xml")
         if "dumped" not in result:
@@ -64,7 +64,11 @@ try:
         def trusted(p):
             u=urlsplit(p.url)
             return (u.scheme,u.netloc,u.path)==("https","auth.maplayer.top","/login/ck")
-        pages=[p for c in browser.contexts for p in c.pages if trusted(p)]
+        for _ in range(25):
+            pages=[p for c in browser.contexts for p in c.pages if trusted(p) and p.locator('input[autocomplete=username]:visible').count()]
+            if len(pages)==1 or pkg in focused():break
+            time.sleep(2)
+        print("Login forms",len(pages),"returned",pkg in focused(),flush=True)
         if not pages and pkg in focused():
             print("Client resumed",phase,flush=True)
         else:

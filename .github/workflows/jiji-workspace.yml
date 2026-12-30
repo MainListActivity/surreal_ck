@@ -364,6 +364,7 @@ jobs:
         env:
           ANDROID_SMOKE_PROFILE: google-api35
           PHONE: ${{ inputs.phone }}
+          RECORDS: ${{ inputs.records }}
           QA_A: ${{ inputs.phone && secrets.JIJI_CAND_A || '' }}
           QA_C: ${{ inputs.phone && secrets.JIJI_CAND_C || '' }}
         run: |
