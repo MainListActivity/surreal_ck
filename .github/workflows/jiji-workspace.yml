@@ -477,7 +477,7 @@ jobs:
           unset QA
           "$RUNNER_TEMP/qa/bin/python" scripts/candidate38/upgrade.py b
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always() && runner.os == 'Windows'
+        if: always()
         with:
           name: desktop-views
           path: evidence/

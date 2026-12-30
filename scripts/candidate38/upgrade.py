@@ -211,6 +211,17 @@ class Screen:
         gui.click(*hits[0])
 
     def save(self, name):
+        if PLATFORM=="macos":
+            import Quartz
+            from AppKit import NSWorkspace
+            front=NSWorkspace.sharedWorkspace().frontmostApplication()
+            if not front or str(front.bundleIdentifier())!="top.maplayer.collaboration":return
+            wins=Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly,0)
+            for w in wins:
+                if w.get("kCGWindowOwnerPID")==front.processIdentifier() and w["kCGWindowBounds"]["Width"]>500:
+                    subprocess.run(["screencapture","-x","-l",str(w["kCGWindowNumber"]),str(args.evidence/(name+".png"))],check=False)
+                    break
+            return
         if PLATFORM=="windows" and stage in ("workspace","invite","exchange","login"):
             import ctypes,psutil
             win=ctypes.windll.user32.GetForegroundWindow()
@@ -278,6 +289,9 @@ def mac_authenticate(account):
         front=current()
         if not front:
             continue
+        if str(front.bundleIdentifier())=="top.maplayer.collaboration" and stage=="mac-system-browser" and time.monotonic()>deadline-67:
+            s=Screen()
+            if s.find("进入此工作区") or s.find("打开连接设置") or s.find("连接团队会话"):return
         bundle=front.bundleIdentifier()
         if bundle not in seen:
             print("Foreground app",str(bundle),flush=True)
@@ -657,10 +671,19 @@ def scenario(exe):
         if role=="a":sync("login",False)
         stage="workspace"
         print(phase,role,"callback",flush=True)
+        marker=chat.parent/".local-chat-notice-dismissed"
+        if phase=="restart":print("NOTICE retained",role,marker.is_file(),flush=True)
         for i in range(22):
             time.sleep(1)
             s=Screen()
             if i in (2,10):s.save("workspace-"+str(i))
+            if phase!="old" and phase!="old_restart" and not marker.is_file() and any(s.find(x) for x in ("更早版本","加密保存在","收发记录","不受影响")):
+                s.save("first-notice")
+                names=[xy for xy in s.matches("关闭") if xy[0]>gui.size().width*.6 and xy[1]<gui.size().height*.37]
+                if len(names)==1:
+                    gui.click(*names[0]);time.sleep(2)
+                    print("NOTICE closed",role,marker.is_file(),flush=True)
+                    continue
             if s.find("连接团队会话"):break
             if s.find("打开连接设置"):s.click("打开连接设置");continue
             if s.find("进入此工作区"):
@@ -680,8 +703,11 @@ def scenario(exe):
             else:raise RuntimeError("phone not ready")
         sync("ready")
         s.click("使用会议中继" if paired else "连接团队会话")
-        if role=="a":
-            time.sleep(9)
+        if os.getenv("PHONE")=="true":
+            wait("邀请此成员",55,True)
+            (Path(os.environ["RUNNER_TEMP"])/("linux-"+phase)).touch()
+        if role=="a" and os.getenv("PHONE")!="true":
+            time.sleep(82 if paired and partner=="b" else 12)
             s=wait("邀请此成员",45,True)
             s.save("members")
             for label in ("cand测试"+partner,"cand1230"+partner,"测试"+partner,"1230"+partner):
@@ -689,7 +715,7 @@ def scenario(exe):
                     s.click("邀请此成员",label);break
             else:raise RuntimeError("member")
         else:
-            s=wait("查看邀请详情",100,True)
+            s=wait("查看邀请详情",165,True)
             s.save("invitation")
             s.click("查看邀请详情")
             if PLATFORM=="windows" and phase!="old":
@@ -706,7 +732,8 @@ def scenario(exe):
             else:
                 s=wait("接受已选邀请",40,True)
                 s.save("confirm")
-                require(any(s.find(n) for n in ("cand测试a","cand1230a","测试a","1230a")),"sender")
+                sender=partner if role=="a" else "a"
+                require(any(s.find(n+sender) for n in ("cand测试","cand1230","测试","1230")),"sender")
                 s.click("接受已选邀请")
         stage="exchange"
         if keycheck:
@@ -751,7 +778,7 @@ def scenario(exe):
         s=wait(incoming,60);s.save("both")
         require(s.find(outgoing) and not s.find("发送失败"),"delivery")
         print("BOTH",phase,role,flush=True)
-        if PLATFORM=="linux" and phase=="old" and not paired:transfer_pair()
+        if PLATFORM=="linux" and phase in ("old","new") and not paired:transfer_pair()
     except Exception as ex:
         print("STOP",phase,role,stage,type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
         if stage in ("workspace","invite","exchange"):Screen().save("stop")

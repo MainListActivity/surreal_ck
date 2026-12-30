@@ -134,6 +134,12 @@ if gold(.67,.371) and gold(.67,.408):
     time.sleep(6)
 elif phase=="old":
     raise RuntimeError("workspace")
+if phase=="new":
+    image=snap("notice")
+    for k in range(100,min(h//3,850),4):
+        if gold(.91,k/h) and gold(.88,k/h) and image.getpixel((int(w*.02),k))[:3]==(255,246,211):
+            tap(w*.91,k+14)
+            break
 if phase!="old":
     try:tap(*find("setup",["打开连接设置","打开连接"],15))
     except RuntimeError:
@@ -148,14 +154,22 @@ except RuntimeError:
 time.sleep(5)
 snap("listening")
 (Path(os.environ["RUNNER_TEMP"])/("phone-"+phase)).touch()
-for _ in range(12):
-    try:
-        tap(*find("invite",["查看邀请详情","邀请详情"],8))
-        break
-    except RuntimeError:sh("input","swipe",str(w//2),str(int(h*.8)),str(w//2),str(int(h*.5)),"450")
-else:raise RuntimeError("invitation")
-find("sender",["1230a","测试A","测试a"],25)
-tap(*find("accept",["接受已选邀请","接受已选"],25))
+for _ in range(140):
+    if (Path(os.environ["RUNNER_TEMP"])/("linux-"+phase)).exists():break
+    time.sleep(1)
+else:raise RuntimeError("peer")
+time.sleep(4)
+x,y=find("sender",["1230a","测试A","测试a"],25)
+image=snap("member")
+# Match a gold invite control in the same row as synthetic A.
+buttons=[]
+for yy in range(max(0,int(y)-20),min(h,int(y)+40)):
+    if sum(gold(x/w,yy/h) for x in range(int(w*.72),int(w*.95),5))>w*.02:
+        buttons.append(yy)
+assert buttons and x<w*.7
+tap(w*.83,(min(buttons)+max(buttons))/2)
+time.sleep(5)
+snap("invited")
 time.sleep(12)
 if phase!="old":
     try: tap(*find("settings",["关闭连接设置","关闭连接"],8))
