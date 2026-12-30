@@ -1,0 +1,21 @@
+name: Synthetic audio processing control without accounts
+on:
+  push:
+    branches: [qa/jiji-gui-1227]
+    paths: ['.github/workflows/jiji-audio-control.yml']
+permissions:
+  contents: read
+jobs:
+  diagnostics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pulseaudio pulseaudio-utils espeak-ng xvfb dbus-x11
+          python3 -m venv "$RUNNER_TEMP/diag"
+          "$RUNNER_TEMP/diag/bin/pip" install -q numpy==2.2.6 playwright==1.56.0
+          xvfb-run -a dbus-run-session -- "$RUNNER_TEMP/diag/bin/python" scripts/native-client/audio-control.py
