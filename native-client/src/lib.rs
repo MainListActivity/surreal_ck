@@ -1375,3 +1375,16 @@ pub fn CollaborationPanelsFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::panels_formal_fixture()
 }
+
+// Dedicated native Linux isolated fixture; never enters a release App route.
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+#[component]
+pub fn CollaborationConfirmedFileIndexFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::confirmed_file_index_fixture()
+}
