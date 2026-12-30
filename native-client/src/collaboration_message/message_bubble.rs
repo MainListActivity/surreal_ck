@@ -71,7 +71,8 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                     });
                     let row_ui = ui.clone();
                     let history_cap = ui.history_cap;
-                    virtual_list(
+                    let history_ref = ui.history_ref;
+                    let list = virtual_list(
                         move || {
                             data.with(|snapshot| {
                                 snapshot.selected().map_or(0, |item| item.messages.len())
@@ -117,8 +118,14 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                         move |style| {
                             style.max_h(move || history_cap.map_or(window().height, |cap| cap()))
                         },
-                    )
-                    .into_element()
+                    );
+                    if let Some(history_ref) = history_ref {
+                        list.element_ref(&history_ref)
+                            .test_id("collaboration-live-history")
+                            .into_element()
+                    } else {
+                        list.into_element()
+                    }
                 } else {
                     let row_ui = ui.clone();
                     scroll()

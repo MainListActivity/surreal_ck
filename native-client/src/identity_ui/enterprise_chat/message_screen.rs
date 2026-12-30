@@ -1,7 +1,10 @@
 //! Presentation adapter for the existing, verified direct-chat state.
 use super::*;
 use crate::collaboration_message::{self as screen, model as vm};
+use crate::collaboration_panels::{self as panels_ui, model as pane};
+mod side_panels;
 use crate::first_screen::Page;
+use side_panels::{Panels, SearchRequest};
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -252,6 +255,8 @@ pub(in crate::identity_ui) fn formal_panel(
             move |mount, _| {
                 let key = mount.get_untracked();
                 let data = signal(project(&state.get_untracked(), &key));
+                let panels = Panels::new(&key, &data.get_untracked());
+                let update_panels = panels.clone();
                 let key_update = key.clone();
                 effect(move || {
                     let snapshot = state.get();
@@ -264,12 +269,25 @@ pub(in crate::identity_ui) fn formal_panel(
                     // account/storage backend and never survive scope changes.
                     projected.mobile_thread = previous.mobile_thread;
                     projected.expanded_composer = previous.expanded_composer;
+                    let before_panel = update_panels.data.get_untracked();
+                    let mut next_panel = before_panel.clone();
+                    side_panels::refresh_details(&mut next_panel, &key_update, &projected);
                     if projected != previous {
                         data.set(projected);
                     }
+                    if next_panel != before_panel {
+                        update_panels.data.set(next_panel);
+                    }
+                    if !visible() && update_panels.data.get_untracked().kind.is_some() {
+                        update_panels.open(None);
+                    }
                 });
+                let panel_commands = commands.clone();
                 let commands = commands.clone();
+                let send_panels = panels.clone();
+                let message_key = key.clone();
                 let send = Rc::new(move |intent: vm::ScopedIntent| {
+                    let key = &message_key;
                     let snapshot = state.get_untracked();
                     if !key.accepts(&snapshot, &intent) {
                         return;
@@ -279,7 +297,10 @@ pub(in crate::identity_ui) fn formal_panel(
                         vm::Intent::OpenConversation(id) if key.owns(&id) => {
                             data.update(|d| d.mobile_thread = true);
                         }
-                        vm::Intent::BackToList => data.update(|d| d.mobile_thread = false),
+                        vm::Intent::BackToList => {
+                            send_panels.open(None);
+                            data.update(|d| d.mobile_thread = false);
+                        }
                         vm::Intent::ChangeDraft { conversation, text }
                             if key.owns(&conversation) =>
                         {
@@ -298,8 +319,36 @@ pub(in crate::identity_ui) fn formal_panel(
                         vm::Intent::ToggleComposer => {
                             data.update(|d| d.expanded_composer = !d.expanded_composer)
                         }
-                        vm::Intent::OpenTool(vm::Tool::NewConversation | vm::Tool::Details) => {
-                            setup_open.set(true)
+                        vm::Intent::OpenTool(vm::Tool::NewConversation) => setup_open.set(true),
+                        vm::Intent::OpenTool(vm::Tool::Details) => {
+                            if !visible() {
+                                return;
+                            }
+                            if key.conversation.is_some() {
+                                let kind = (send_panels.data.get_untracked().kind
+                                    != Some(pane::PanelKind::Details))
+                                .then_some(pane::PanelKind::Details);
+                                send_panels.open(kind);
+                            } else {
+                                // The previous connection settings remain reachable
+                                // even before there is an authenticated conversation.
+                                setup_open.set(true);
+                            }
+                        }
+                        vm::Intent::OpenTool(vm::Tool::SearchHistory) => {
+                            if !visible() {
+                                return;
+                            }
+                            if key.conversation.is_some() {
+                                let kind = (send_panels.data.get_untracked().kind
+                                    != Some(pane::PanelKind::History))
+                                .then_some(pane::PanelKind::History);
+                                send_panels.open(kind);
+                            } else {
+                                data.update(|d| {
+                                    d.notice = Some("请先选择会话，再查找本机聊天记录。".into())
+                                });
+                            }
                         }
                         vm::Intent::OpenTool(vm::Tool::Meetings) => navigate(Page::Meeting),
                         vm::Intent::OpenTool(vm::Tool::Contacts) => navigate(Page::Members),
@@ -326,9 +375,89 @@ pub(in crate::identity_ui) fn formal_panel(
                         _ => {}
                     }
                 });
-                screen::screen(
+                let panel_send = panels.clone();
+                let panel_key = key.clone();
+                let dispatch_panel = Rc::new(move |intent: pane::ScopedIntent| {
+                    let snapshot = state.get_untracked();
+                    if !visible()
+                        || Mount::current(&snapshot).as_ref() != Some(&panel_key)
+                        || !panel_send.accepts(&panel_key, &intent)
+                    {
+                        return;
+                    }
+                    match intent.action {
+                        pane::Intent::Close => panel_send.open(None),
+                        pane::Intent::Open(kind) => {
+                            if panel_send.data.get_untracked().kind.is_some() {
+                                panel_send.open(Some(kind));
+                            }
+                        }
+                        pane::Intent::OpenConnectionSettings => {
+                            let current = panel_send.data.get_untracked();
+                            if current.kind == Some(pane::PanelKind::Details)
+                                && current.can_open_connection_settings
+                            {
+                                panel_send.open(None);
+                                setup_open.set(true);
+                            }
+                        }
+                        pane::Intent::SearchHistory(query) => {
+                            panel_send.search(
+                                state,
+                                panel_key.clone(),
+                                panel_commands.clone(),
+                                visible,
+                                SearchRequest::Keyword(query),
+                            );
+                        }
+                        pane::Intent::LoadMoreHistory => {
+                            panel_send.search(
+                                state,
+                                panel_key.clone(),
+                                panel_commands.clone(),
+                                visible,
+                                SearchRequest::More,
+                            );
+                        }
+                        pane::Intent::ReadAgain(pane::PanelKind::History) => {
+                            panel_send.search(
+                                state,
+                                panel_key.clone(),
+                                panel_commands.clone(),
+                                visible,
+                                SearchRequest::Retry,
+                            );
+                        }
+                        pane::Intent::LocateMessage(id) => {
+                            panel_send.locate(&snapshot, &panel_key, &id)
+                        }
+                        pane::Intent::DismissNotice => panel_send.data.update(|p| p.notice = None),
+                        // No file index, new member-detail dialog, preference writes,
+                        // group actions or other permissions are added by this PR.
+                        _ => {}
+                    }
+                });
+                let pane_data = panels.data;
+                screen::screen_with_live_panel_slot(
                     screen::Presentation::new(data, send, no_asset)
-                        .with_history_cap(compact_history_cap),
+                        .with_history_cap(compact_history_cap)
+                        .with_history_ref(panels.history_ref()),
+                    move || {
+                        let current = data.get();
+                        let panel = pane_data.get();
+                        visible()
+                            && panel.kind.is_some()
+                            && current.scope == panel.scope
+                            && current.selected_id.as_ref() == Some(&panel.conversation_id)
+                            && (window().width.0 > 820. || current.mobile_thread)
+                    },
+                    move || {
+                        panels_ui::screen(panels_ui::Presentation::new(
+                            pane_data,
+                            dispatch_panel.clone(),
+                            no_asset,
+                        ))
+                    },
                 )
             },
         ))
@@ -471,6 +600,155 @@ pub(in crate::identity_ui) fn formal_fixture() -> impl IntoElement {
             |_| {},
             || {},
         ))
+}
+
+// The actual formal UI adapter with a local, explicitly synthetic actor reply.
+// Neither this development fixture nor its tests start authentication, a
+// real archive, network, filesystem transfer, or another user's conversations.
+#[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
+fn panels_fixture_inner(diagnostics: bool) -> impl IntoElement {
+    use crate::collaboration::history::search::Hit;
+    let mut source = fixture();
+    let direct = source.chat.direct.as_ref().unwrap().clone();
+    source.chat.messages = (1001..=1048)
+        .map(|sequence| Message {
+            id: direct.message_id(false, sequence),
+            mine: false,
+            text: if sequence == 1015 {
+                "needle 当前窗口合成记录".into()
+            } else {
+                format!("example-panel-row-{sequence}")
+            },
+            delivery: Delivery::Sent,
+            at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(sequence),
+        })
+        .collect();
+    let current_hit = source.chat.messages[14].clone();
+    let state = signal(source);
+    let (commands, input) = async_channel::unbounded();
+    let count = signal(0u32);
+    let attempts = signal(0u32);
+    let command_receipt = signal(String::new());
+    let late = signal(0u32);
+    let failed_read = signal(false);
+    let actor_direct = direct.clone();
+    spawn(async move {
+        while let Ok(command) = input.recv().await {
+            if let Command::Chat(epoch, generation, Action::Search(query, reply)) = command {
+                count.update(|number| *number += 1);
+                let valid = epoch == 7
+                    && generation == 4
+                    && matches!(&query.target, search::Target::Peer(peer) if peer == "example-peer")
+                    && query.before.is_none()
+                    && query.limit == 50
+                    && !query.text.trim().is_empty();
+                let keyword = query.text.trim().to_lowercase();
+                command_receipt.set(format!(
+                    "查询命令:{}:{}:{valid}",
+                    count.get_untracked(),
+                    keyword
+                ));
+                if !valid {
+                    let _ = reply.send(Err("成员不可用".into()));
+                    continue;
+                }
+                let make_hit = |seq: u64, body: &str| Hit {
+                    sender: actor_direct.peer.clone(),
+                    row: Message {
+                        id: actor_direct.message_id(false, seq),
+                        mine: false,
+                        text: body.into(),
+                        delivery: Delivery::Sent,
+                        at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(seq),
+                    },
+                };
+                let result = match keyword.as_str() {
+                    "needle" => Ok(search::Page {
+                        conversation: actor_direct.conversation.clone(),
+                        hits: vec![
+                            Hit {
+                                sender: actor_direct.peer.clone(),
+                                row: current_hit.clone(),
+                            },
+                            make_hit(3, "needle 窗口外合成记录"),
+                        ],
+                        next: None,
+                    }),
+                    "denied" => Err("成员不可用".into()),
+                    "readfail" if !failed_read.get_untracked() => {
+                        failed_read.set(true);
+                        Err("无法读取聊天记录，请解锁系统密钥库并重新搜索。原记录已保留。".into())
+                    }
+                    "readfail" => {
+                        attempts.update(|number| *number += 1);
+                        Ok(search::Page {
+                            conversation: actor_direct.conversation.clone(),
+                            hits: vec![make_hit(4, "readfail 合成恢复")],
+                            next: None,
+                        })
+                    }
+                    "slow" => Ok(search::Page {
+                        conversation: actor_direct.conversation.clone(),
+                        hits: vec![make_hit(5, "slow 过时合成回复")],
+                        next: None,
+                    }),
+                    "new" => Ok(search::Page {
+                        conversation: actor_direct.conversation.clone(),
+                        hits: vec![make_hit(6, "new 当前合成回复")],
+                        next: None,
+                    }),
+                    _ => Ok(search::Page {
+                        conversation: actor_direct.conversation.clone(),
+                        hits: vec![],
+                        next: None,
+                    }),
+                };
+                if keyword == "slow" {
+                    // Deliberately allow a late synthetic reply; the live UI
+                    // must discard it by revision even if it was not cancelled.
+                    spawn(async move {
+                        timer(std::time::Duration::from_millis(1800)).await;
+                        let _ = reply.send(result);
+                        late.update(|number| *number += 1);
+                    });
+                } else {
+                    let _ = reply.send(result);
+                }
+            }
+        }
+    });
+    view()
+        .flex_1()
+        .child(
+            view()
+                .h(px(22.))
+                .bg(rgb(0xffe7a2))
+                .items_center()
+                .justify_center()
+                .child(text("示例 · 正式侧栏夹具 · 不接真实历史").text_size(px(12.))),
+        )
+        .child(formal_panel(
+            state,
+            commands,
+            signal(false),
+            || true,
+            |_| {},
+            || {},
+        ))
+        .child(when(
+            move || diagnostics,
+            move || {
+                view()
+                    .child(text(move || command_receipt.get()))
+                    .child(text(move || format!("合成重试:{}", attempts.get())))
+                    .child(text(move || format!("旧合成回复:{}", late.get())))
+            },
+        ))
+}
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub(in crate::identity_ui) fn panels_formal_fixture() -> impl IntoElement {
+    panels_fixture_inner(false)
 }
 
 #[cfg(test)]
@@ -703,5 +981,260 @@ mod tests {
             target_for_retry(&state.chat, &vm::MessageId::Example("example".into())),
             None
         );
+    }
+
+    #[component]
+    fn PanelsFixture() -> impl IntoElement {
+        panels_fixture_inner(true)
+    }
+
+    #[test]
+    fn formal_side_panels_keep_real_member_facts_and_no_file_index() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<PanelsFixture>()))
+            .map_err(|e| e.to_string())?;
+        app.wait_for("会话详情")?;
+        app.press("会话详情")?;
+        app.wait_for("text:成员 · 2")?;
+        app.wait_for("text:职务未提供")?;
+        app.press("会话文件")?;
+        app.wait_for("text:会话文件汇总暂未开通。")?;
+        assert!(app.press("下载会话文件").is_err());
+        app.press("关闭侧栏")?;
+        app.wait_for("text:example-panel-row-1048")?;
+        app.press("会话详情")?;
+        app.press("连接设置")?;
+        app.wait_for("关闭连接设置")?;
+        Ok(())
+    }
+
+    #[test]
+    fn formal_archive_search_distinguishes_failures_empty_and_late_keyword_results()
+    -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<PanelsFixture>()))
+            .map_err(|e| e.to_string())?;
+        app.wait_for("查找聊天记录")?;
+        app.press("查找聊天记录")?;
+        app.type_text("text:输入关键词", "needle")?;
+        app.wait_for("text:查询命令:1:needle:true")?;
+        app.wait_for("text:needle 窗口外合成记录")?;
+        app.wait_for("text:不在当前显示范围内，暂不能定位。")?;
+        app.clear("text:needle")?;
+        app.type_text("text:输入关键词", "nomatch")?;
+        app.wait_for("text:未找到匹配的本机聊天记录。")?;
+        app.clear("text:nomatch")?;
+        app.type_text("text:输入关键词", "denied")?;
+        app.wait_for("text:当前成员或会话不可用，读取权限未确认。")?;
+        assert!(!app.shows("text:未找到匹配的本机聊天记录。"));
+        app.clear("text:denied")?;
+        app.type_text("text:输入关键词", "readfail")?;
+        app.wait_for("text:无法读取聊天记录，请解锁系统密钥库并重新搜索。原记录已保留。")?;
+        app.press("重试")?;
+        app.wait_for("text:readfail 合成恢复")?;
+        app.wait_for("text:合成重试:1")?;
+        app.clear("text:readfail")?;
+        app.type_text("text:输入关键词", "slow")?;
+        app.wait_for("text:查询命令:6:slow:true")?;
+        app.clear("text:slow")?;
+        app.type_text("text:输入关键词", "new")?;
+        app.wait_for("text:new 当前合成回复")?;
+        app.wait_for("text:旧合成回复:1")?;
+        app.wait_for("text:new 当前合成回复")?;
+        assert!(!app.shows("text:slow 过时合成回复"));
+        app.clear("text:new")?;
+        app.type_text("text:输入关键词", "slow")?;
+        app.wait_for("text:查询命令:8:slow:true")?;
+        app.press("关闭侧栏")?;
+        app.wait_for("text:旧合成回复:2")?;
+        app.press("查找聊天记录")?;
+        app.wait_for("text:输入关键词，查找本机已保存的聊天记录。")?;
+        assert!(!app.shows("text:slow 过时合成回复"));
+        Ok(())
+    }
+
+    #[test]
+    fn formal_history_locates_only_a_loaded_stable_message() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<PanelsFixture>()))
+            .map_err(|e| e.to_string())?;
+        app.wait_for("查找聊天记录")?;
+        app.press("查找聊天记录")?;
+        app.type_text("text:输入关键词", "needle")?;
+        app.wait_for("text:needle 窗口外合成记录")?;
+        // This result is real from the simulated authority but not in the
+        // current displayed window. The UI must not claim a jump.
+        assert!(app.press("text:needle 窗口外合成记录").is_err());
+        app.press("text:needle 当前窗口合成记录")?;
+        assert!(!app.shows("关闭侧栏"));
+        app.wait_for("text:needle 当前窗口合成记录")?;
+        Ok(())
+    }
+
+    #[component]
+    fn ArchivePagingFixture() -> impl IntoElement {
+        // This actor is test-only and owns an isolated synthetic archive with
+        // the existing ephemeral test vault. All cursors come from the real
+        // Archive::search implementation, never from a guessed position.
+        let source = fixture();
+        let direct = source.chat.direct.as_ref().unwrap().clone();
+        let state = signal(source);
+        let (commands, input) = async_channel::unbounded();
+        let (updates, status) = async_channel::unbounded::<String>();
+        std::thread::spawn(move || {
+            let directory = tempfile::tempdir().expect("synthetic archive temp directory");
+            let archive = Archive::isolated_ui_test_archive(
+                directory.path(),
+                "synthetic-pane-test-owner",
+                direct.clone(),
+            );
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("synthetic archive test runtime");
+            runtime.block_on(async move {
+                archive.restore().await.unwrap();
+                for seq in 1..=52 {
+                    archive
+                        .record(Message {
+                            id: direct.message_id(false, 2000 + seq),
+                            mine: false,
+                            text: format!("pager-{seq:03}"),
+                            delivery: Delivery::Sent,
+                            at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(seq),
+                        })
+                        .await
+                        .unwrap();
+                }
+                let mut first_pages = 0u32;
+                let mut more_pages = 0u32;
+                while let Ok(Ok(command)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    input.recv(),
+                )
+                .await
+                {
+                    let Command::Chat(epoch, generation, Action::Search(query, reply)) = command
+                    else {
+                        continue;
+                    };
+                    if epoch != 7
+                        || generation != 4
+                        || !matches!(&query.target, search::Target::Peer(peer) if peer == &direct.peer)
+                        || query.limit != 50
+                        || query.text != "pager"
+                    {
+                        let _ = reply.send(Err("成员不可用".into()));
+                        continue;
+                    }
+                    let append = query.before.is_some();
+                    let result = archive
+                        .search(None, query.text, query.before, query.limit)
+                        .await
+                        .map_err(|_| "读取未完成".to_owned());
+                    if append {
+                        more_pages += 1;
+                    } else {
+                        first_pages += 1;
+                    }
+                    let witness = match &result {
+                        Ok(page) => format!(
+                            "分页验证:首页{first_pages}:续页{more_pages}:{}:{}",
+                            page.hits.len(),
+                            page.next.is_some()
+                        ),
+                        Err(_) => "合成归档读取未完成".into(),
+                    };
+                    let _ = updates.send(witness).await;
+                    // Simulate a rejected first continuation after the actual
+                    // archive verified the supplied opaque cursor. Its
+                    // successful payload is not delivered by this fixture.
+                    let _ = if append && more_pages == 1 {
+                        reply.send(Err("读取未完成".into()))
+                    } else {
+                        reply.send(result)
+                    };
+                }
+            });
+            // tempfile automatically removes this synthetic isolated archive.
+        });
+        let readback = signal(String::new());
+        spawn(async move {
+            while let Ok(witness) = status.recv().await {
+                readback.set(witness);
+            }
+        });
+        view()
+            .flex_1()
+            .child(formal_panel(
+                state,
+                commands,
+                signal(false),
+                || true,
+                |_| {},
+                || {},
+            ))
+            .child(text(move || readback.get()))
+    }
+
+    fn reveal_panel_control(
+        app: &mut nsh_testing::Headless,
+        target: &str,
+        down: bool,
+    ) -> Result<(), String> {
+        for _ in 0..24 {
+            if app.shows(target) {
+                return Ok(());
+            }
+            if let Err(boundary) = app.scroll(
+                "id:collaboration-side-panel-scroll",
+                px(if down { 520. } else { -520. }),
+            ) {
+                // Reaching the actual scroll extent is normal while an
+                // asynchronous result is still replacing/appending a page.
+                // The target remains mandatory; use the original bounded
+                // Headless wait and preserve both errors if it never appears.
+                return app
+                    .wait_for(target)
+                    .map_err(|error| format!("{target}: {boundary}; {error}"));
+            }
+        }
+        app.wait_for(target)
+    }
+
+    #[test]
+    fn formal_history_paging_preserves_failed_page_and_requeries_from_first() -> Result<(), String>
+    {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<ArchivePagingFixture>()))
+                .map_err(|e| e.to_string())?;
+        app.wait_for("查找聊天记录")?;
+        app.press("查找聊天记录")?;
+        app.type_text("text:输入关键词", "pager")?;
+        app.wait_for("text:分页验证:首页1:续页0:50:true")?;
+        app.wait_for("text:pager-052")?;
+        reveal_panel_control(&mut app, "加载更多", true)
+            .map_err(|error| format!("首次续页按钮：{error}"))?;
+        app.press("加载更多")?;
+        app.wait_for("text:分页验证:首页1:续页1:2:false")?;
+        reveal_panel_control(&mut app, "重试", false)
+            .map_err(|error| format!("续页失败后重试按钮：{error}"))?;
+        app.wait_for("text:读取未完成，请重试。")?;
+        app.wait_for("text:显示上次读取的数据 · 可能不是最新")?;
+        app.wait_for("text:pager-052")?;
+        assert!(!app.shows("text:未找到匹配的本机聊天记录。"));
+        app.press("重试")?;
+        app.wait_for("text:分页验证:首页2:续页1:50:true")?;
+        reveal_panel_control(&mut app, "加载更多", true)
+            .map_err(|error| format!("重新查询首页后的续页按钮：{error}"))?;
+        app.press("加载更多")?;
+        app.wait_for("text:分页验证:首页2:续页2:2:false")?;
+        reveal_panel_control(&mut app, "text:pager-001", true)
+            .map_err(|error| format!("续页最后一条：{error}"))?;
+        app.wait_for("text:pager-001")?;
+        app.wait_for("text:pager-002")?;
+        assert!(!app.shows("加载更多"));
+        Ok(())
     }
 }

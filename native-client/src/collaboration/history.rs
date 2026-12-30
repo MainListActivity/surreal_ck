@@ -294,6 +294,17 @@ fn persist(dir: &Path, row: Message, vault: &Vault) -> io::Result<Message> {
     }
 }
 
+// Reuse the archive's existing test-only in-memory key for isolated UI
+// integration tests. No production constructor or platform keyring is changed.
+#[cfg(test)]
+impl Archive {
+    pub(crate) fn isolated_ui_test_archive(root: &Path, owner: &str, direct: Direct) -> Self {
+        let store = Self::new(root, owner, direct);
+        assert!(store.vault.set(Vault::fixture()).is_ok());
+        store
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
