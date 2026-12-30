@@ -15,8 +15,6 @@ pub mod collaboration;
 mod collaboration_assistant_dialog;
 pub mod collaboration_contacts;
 pub mod collaboration_files;
-#[cfg(feature = "experimental-enterprise-signaling")]
-mod collaboration_input_menus;
 mod collaboration_member_dialogs;
 #[cfg(feature = "experimental-enterprise-signaling")]
 pub mod collaboration_message;

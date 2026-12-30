@@ -12,7 +12,7 @@ const INK: u32 = 0x202127;
 const MUTED: u32 = 0x70737c;
 const SURFACE: u32 = 0xf5f6f8;
 
-pub(crate) const FACES: [&str; 6] = [
+pub const FACES: [&str; 6] = [
     "(＾▽＾)",
     "( •̀ᴗ•́ )و",
     "( ˘͈ ᵕ ˘͈ )",
@@ -22,14 +22,14 @@ pub(crate) const FACES: [&str; 6] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Menu {
+pub enum Menu {
     Faces,
     Mention,
     SendMode,
 }
 
 #[derive(Clone)]
-pub(crate) struct Hooks {
+pub struct Hooks {
     pub toolbar: ElementRef,
     pub menu: Signal<Option<Menu>>,
     pub can_insert: Rc<dyn Fn(usize) -> bool>,
@@ -37,7 +37,7 @@ pub(crate) struct Hooks {
     pub close: Rc<dyn Fn()>,
 }
 
-pub(crate) fn screen(hooks: Hooks) -> impl IntoElement {
+pub fn screen(hooks: Hooks) -> impl IntoElement {
     let menu = hooks.menu;
     each(
         move || menu.get().into_iter().collect::<Vec<_>>(),
@@ -149,25 +149,23 @@ fn faces(hooks: Hooks) -> impl IntoElement {
 }
 
 fn mention() -> impl IntoElement {
-    scroll()
-        .flex_1()
-        .child(
-            view()
-                .p(px(10.))
-                .gap(px(8.))
-                .child(
-                    text("提及成员暂未开通")
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(
-                    text("当前私聊不支持成员引用或提醒。")
-                        .w_full()
-                        .text_size(px(13.))
-                        .line_height(px(19.5))
-                        .text_color(rgb(MUTED)),
-                ),
-        )
+    scroll().flex_1().child(
+        view()
+            .p(px(10.))
+            .gap(px(8.))
+            .child(
+                text("提及成员暂未开通")
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                text("当前私聊不支持成员引用或提醒。")
+                    .w_full()
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
+                    .text_color(rgb(MUTED)),
+            ),
+    )
 }
 
 fn send_mode() -> impl IntoElement {
@@ -184,15 +182,11 @@ fn send_mode() -> impl IntoElement {
                     .child(check()),
             )
             .child(
-                view()
-                    .h(px(41.))
-                    .px(px(10.))
-                    .justify_center()
-                    .child(
-                        text("Shift + Enter 换行")
-                            .text_size(px(14.))
-                            .line_height(px(21.)),
-                    ),
+                view().h(px(41.)).px(px(10.)).justify_center().child(
+                    text("Shift + Enter 换行")
+                        .text_size(px(14.))
+                        .line_height(px(21.)),
+                ),
             )
             .child(
                 text("当前固定方式，暂不可切换")

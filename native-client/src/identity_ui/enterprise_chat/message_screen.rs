@@ -1,8 +1,11 @@
 //! Presentation adapter for the existing, verified direct-chat state.
 use super::*;
 use crate::collaboration_member_dialogs::{self as members_ui, model as member_vm};
-use crate::collaboration_input_menus::{self as menus, Menu};
-use crate::collaboration_message::{self as screen, model as vm};
+use crate::collaboration_message::{
+    self as screen,
+    input_menus::{self as menus, Menu},
+    model as vm,
+};
 use crate::collaboration_panels::{self as panels_ui, model as pane};
 use crate::identity_ui::member_dialog_screen;
 mod side_panels;
@@ -1669,7 +1672,8 @@ mod tests {
     }
 
     #[test]
-    fn formal_input_menus_only_append_local_text_and_show_real_availability() -> Result<(), String> {
+    fn formal_input_menus_only_append_local_text_and_show_real_availability() -> Result<(), String>
+    {
         use nsh_core::prelude::{Size, px};
         use nsh_engine::{EngineConfig, Root};
         let mut app =
@@ -1700,6 +1704,12 @@ mod tests {
         app.wait_for("text:吉吉事件数：0")?;
         app.press_key("escape")?;
         assert!(!app.shows("text:当前固定方式，暂不可切换"));
+        app.press("发送方式")?;
+        app.wait_for("text:当前固定方式，暂不可切换")?;
+        app.press("发送消息")?;
+        assert!(!app.shows("text:当前固定方式，暂不可切换"));
+        app.wait_for("text:吉吉草稿：menu-kept(＾▽＾)")?;
+        app.wait_for("text:吉吉事件数：0")?;
         app.press("表情")?;
         app.wait_for(menus::FACES[0])?;
         app.press_key("f8")?;

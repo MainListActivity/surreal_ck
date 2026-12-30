@@ -4,6 +4,10 @@ use std::rc::Rc;
 use nsh_base::button;
 use nsh_core::prelude::*;
 
+// The actual module lives with the shared composer presentation so even the
+// independent #[path] examples compile the same optional hook boundary.
+#[path = "../collaboration_input_menus/mod.rs"]
+pub mod input_menus;
 pub mod model;
 
 mod chat_header;
@@ -27,7 +31,7 @@ pub struct Presentation {
     pub resolve_asset: AssetResolver,
     history_cap: Option<fn() -> Points>,
     history_ref: Option<ElementRef>,
-    input_menu_hooks: Option<crate::collaboration_input_menus::Hooks>,
+    input_menu_hooks: Option<input_menus::Hooks>,
     scope: ScreenScope,
 }
 
@@ -64,10 +68,7 @@ impl Presentation {
     }
 
     /// Optional real-host toolbar anchor and scoped local input-menu callbacks.
-    pub(crate) fn with_input_menu_hooks(
-        mut self,
-        hooks: crate::collaboration_input_menus::Hooks,
-    ) -> Self {
+    pub fn with_input_menu_hooks(mut self, hooks: input_menus::Hooks) -> Self {
         self.input_menu_hooks = Some(hooks);
         self
     }
