@@ -21,25 +21,34 @@ use nsh_core::prelude::*;
 
 const EXPLANATION: &str = "聊天和文件收发记录从这一版开始加密保存在本机。更早版本的记录没有保存，无法显示；已保存到电脑的文件不受影响。";
 
-// Formal Linux fixtures render Live data. Give them an isolated profile
-// with the same preference a real click writes, never the developer's HOME.
+// Cargo's isolated Linux preview executables also mount the real chat
+// adapter. They must never read or write the developer's preferences.
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-static PREVIEW: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
-#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-pub fn preview_after_close() -> io::Result<tempfile::TempDir> {
-    let dir = tempfile::tempdir()?;
-    dismiss(dir.path())?;
-    PREVIEW
-        .set(dir.path().to_owned())
-        .expect("one profile per preview process");
-    Ok(dir)
+fn preview_profile() -> Option<std::path::PathBuf> {
+    use std::sync::OnceLock;
+    static PROFILE: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let exe = std::env::current_exe().ok()?;
+    let name = exe.file_stem()?.to_str()?;
+    if exe.parent()?.file_name()? != "examples"
+        || !name.starts_with("collaboration_")
+        || !name.ends_with("_preview")
+    {
+        return None;
+    }
+    let dir = PROFILE.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("isolated preview profile");
+        if !std::env::args_os().any(|arg| arg == "--first-chat") {
+            dismiss(dir.path()).expect("preview after closing the local history notice");
+        }
+        dir
+    });
+    Some(dir.path().to_owned())
 }
 
 fn profile() -> Option<std::path::PathBuf> {
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-    if let Some(root) = PREVIEW.get() {
-        return Some(root.clone());
+    if let Some(root) = preview_profile() {
+        return Some(root);
     }
     crate::startup::private_data_dir()
 }

@@ -14,8 +14,6 @@ mod chat_header;
 mod composer;
 mod empty_state;
 mod first_chat;
-#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-pub use first_chat::preview_after_close;
 mod message_bubble;
 mod parts;
 mod session_list;
