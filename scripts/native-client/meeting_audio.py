@@ -38,6 +38,14 @@ def start_audio(role,nonce):
         p=Path(os.environ['RUNNER_TEMP'])/'input.wav'
         save(p,raw)
         return ['--use-fake-device-for-media-stream','--use-file-for-fake-audio-capture='+str(p)],None
+    voice=Path(os.environ["RUNNER_TEMP"])/"spoken.wav"
+    phrase="Alpha station, one two three, northern river, signal from alpha. Four seven six." if role=="a" else "Bravo calling, eight nine five, southern ocean, signal from bravo. Two zero three."
+    subprocess.run(["espeak-ng","-v","en-us" if role=="a" else "en-gb","-s","155","-w",str(voice),phrase],check=True)
+    with wave.open(str(voice)) as f:
+        speech=np.frombuffer(f.readframes(f.getnframes()),dtype="<i2").astype(float)
+        speech=np.interp(np.arange(len(raw))*f.getframerate()/rate,np.arange(len(speech)),speech,right=0)
+    envelope=.25+.65*np.minimum(1,np.convolve(abs(speech[::48]),np.ones(30)/30,mode="same").repeat(48)/1500)
+    raw=np.clip(speech*.63+raw*.52*envelope,-31000,31000).astype("<i2")
     def pact(*a): subprocess.run(['pactl',*a],check=True,stdout=subprocess.DEVNULL)
     subprocess.run(['pulseaudio','--start','--exit-idle-time=-1'],check=True)
     for name in ('stimulus','speaker'):
@@ -131,9 +139,18 @@ def run(args,url,state,account):
             event("offline" if block else "online")
         def record(label,source='speaker.monitor'):
             if linux:
+                ref=None
+                if source=='speaker.monitor' and label!='empty-speaker':
+                    with (out/(label+'-input.pcm')).open('wb') as sink:
+                        ref=subprocess.Popen(['parec','--latency-msec=50','--device=synthetic','--raw','--rate=48000','--format=s16le','--channels=1'],stdout=sink)
                 proc=subprocess.Popen(['parec','--latency-msec=50','--device='+source,'--raw','--rate=48000','--format=s16le','--channels=1'],stdout=subprocess.PIPE)
                 try: data=proc.stdout.read(48000*2*7)
                 finally: proc.terminate();proc.wait(timeout=6)
+                if ref:
+                    ref.terminate();ref.wait(timeout=6)
+                    reference=np.fromfile(out/(label+'-input.pcm'),dtype='<i2')
+                    save(out/(label+'-input.wav'),reference)
+                    event("ref-"+label,score=score(reference,role,args.nonce))
                 raw=np.frombuffer(data,dtype='<i2')
             else:
                 data=page.evaluate("""async () => {
