@@ -1588,7 +1588,9 @@ mod tests {
     #[cfg(feature = "experimental-enterprise-files")]
     fn prepare_file_index_fixture() -> std::sync::MutexGuard<'static, ()> {
         use surreal_ck_peer_transport::transfer::TransferReceipt;
-        let guard = FILE_INDEX_TEST_GATE.lock().expect("isolated file test gate");
+        let guard = FILE_INDEX_TEST_GATE
+            .lock()
+            .expect("isolated file test gate");
         let directory = tempfile::tempdir().expect("isolated confirmed file archive");
         let direct = Direct::new(
             "example-workspace",
@@ -1715,6 +1717,9 @@ mod tests {
                         continue;
                     }
                     if key == "denied" {
+                        let _ = events
+                            .send(format!("索引回执:{range}:{key}:{append}:拒绝"))
+                            .await;
                         let _ = reply.send(Err(
                             "文件索引不可访问，请检查会话权限或解锁系统密钥库".into()
                         ));
@@ -1831,6 +1836,14 @@ mod tests {
         app.wait_for(target)
     }
 
+    // Headless::type_text appends, just as a keyboard does. Clear uses the
+    // existing native edit event rather than changing a query signal directly.
+    #[cfg(feature = "experimental-enterprise-files")]
+    fn replace_file_query(app: &mut nsh_testing::Headless, text: &str) -> Result<(), String> {
+        app.clear("id:confirmed-file-search")?;
+        app.type_text("id:confirmed-file-search", text)
+    }
+
     #[cfg(feature = "experimental-enterprise-files")]
     #[test]
     fn confirmed_file_index_real_paging_failure_and_late_filter() -> Result<(), String> {
@@ -1845,7 +1858,7 @@ mod tests {
         app.wait_for("text:new-proof.png")?;
         assert!(!app.shows("下载文件"));
         assert!(!app.shows("预览文件"));
-        app.type_text("id:confirmed-file-search", "pager")?;
+        replace_file_query(&mut app, "pager")?;
         app.wait_for("text:索引回执:工作区:pager:false:50:true")?;
         reveal_file_control(&mut app, "加载更多文件记录", true)?;
         app.press("加载更多文件记录")?;
@@ -1864,14 +1877,17 @@ mod tests {
         app.wait_for("text:pager-001.PDF")?;
         assert!(!app.shows("加载更多文件记录"));
         reveal_file_control(&mut app, "id:confirmed-file-search", false)?;
-        app.type_text("id:confirmed-file-search", "nomatch")?;
+        replace_file_query(&mut app, "nomatch")?;
+        app.wait_for("text:索引回执:工作区:nomatch:false:0:false")?;
         app.wait_for("text:没有匹配的文件传输")?;
-        app.type_text("id:confirmed-file-search", "denied")?;
+        replace_file_query(&mut app, "denied")?;
+        app.wait_for("text:索引回执:工作区:denied:false:拒绝")?;
         app.wait_for("text:文件索引不可访问，请检查会话权限或解锁系统密钥库")?;
         assert!(!app.shows("text:没有匹配的文件传输"));
-        app.type_text("id:confirmed-file-search", "slow")?;
+        replace_file_query(&mut app, "slow")?;
         app.wait_for("text:索引回执:工作区:slow:false:1:false")?;
-        app.type_text("id:confirmed-file-search", "new")?;
+        replace_file_query(&mut app, "new")?;
+        app.wait_for("text:索引回执:工作区:new:false:1:false")?;
         app.wait_for("text:new-proof.png")?;
         app.wait_for("text:旧查询已回")?;
         assert!(!app.shows("text:slow-proof.pdf"));
@@ -1896,9 +1912,11 @@ mod tests {
         app.press("会话文件")?;
         app.wait_for("text:索引回执:会话::false:29:false")?;
         app.wait_for("text:new-proof.png")?;
-        app.type_text("id:confirmed-file-search", "otheronly")?;
+        replace_file_query(&mut app, "otheronly")?;
+        app.wait_for("text:索引回执:会话:otheronly:false:0:false")?;
         app.wait_for("text:没有匹配的文件传输")?;
-        app.type_text("id:confirmed-file-search", "currentonly")?;
+        replace_file_query(&mut app, "currentonly")?;
+        app.wait_for("text:索引回执:会话:currentonly:false:1:false")?;
         app.wait_for("text:currentonly.pdf")?;
         assert!(!app.shows("text:otheronly.pdf"));
         assert!(!app.shows("下载会话文件"));
