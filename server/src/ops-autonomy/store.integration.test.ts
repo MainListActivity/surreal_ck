@@ -79,12 +79,13 @@ describe("ops autonomy Surreal store", () => {
     expect(opportunity.workspaceSlug).toBe("team-a");
     expect((await followUps.listOpportunities(agent, {})).items).toHaveLength(1);
     const createInFlight = () => followUps.create(agent, { opportunityId: opportunity.opportunityId, dueCheckAt: null, idempotencyKey: "autonomy-inflight-001" });
-    const [pauseResult, inFlight] = await Promise.allSettled([
-      autonomy.changeStatus(manager, { policyId: policy.policyId, expectedVersion: 1, status: "paused", reason: "人工暂停", idempotencyKey: "autonomy-pause-001" }),
-      createInFlight(),
-    ]);
-    expect(pauseResult.status).toBe("fulfilled");
-    const paused = (pauseResult as PromiseFulfilledResult<Awaited<ReturnType<typeof autonomy.changeStatus>>>).value;
+    const pause = () => autonomy.changeStatus(manager, { policyId: policy.policyId, expectedVersion: 1, status: "paused", reason: "人工暂停", idempotencyKey: "autonomy-pause-001" });
+    const [pauseResult, inFlight] = await Promise.allSettled([pause(), createInFlight()]);
+    // 两个并发事务都可能成为回滚方。仅在数据库明确回滚时，等竞争结束后
+    // 以同一版本和幂等键提交暂停；业务拒绝和结果不明的错误必须原样失败。
+    if (pauseResult.status === "rejected" && !isAtomicConflict(pauseResult.reason)) throw pauseResult.reason;
+    const paused = pauseResult.status === "fulfilled" ? pauseResult.value : await pause();
+    expect(paused).toMatchObject({ status: "paused", version: 2, policyId: policy.policyId });
     if (inFlight.status === "fulfilled") expect(inFlight.value.followUpId).toStartWith("activation_follow_up:");
     else if (isAtomicConflict(inFlight.reason)) {
       // 暂停已提交，竞争事务明确回滚。用原幂等键再请求一次，仍须拒绝且不能产生跟进。

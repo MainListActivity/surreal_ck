@@ -1,3 +1,4 @@
+import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
 import { afterEach, describe, expect, test } from "bun:test";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { type Surreal } from "surrealdb";
@@ -25,26 +26,6 @@ const fixtureCleanup: Array<() => Promise<void>> = [];
 const DB = "ws_ver04";
 const EMPLOYEE = "user:claims_risk_reminder";
 
-async function stopSubprocessBounded(
-  proc: ReturnType<typeof Bun.spawn>,
-  timeoutMs = 1_500,
-): Promise<void> {
-  if (proc.exitCode !== null) return;
-  try { proc.kill("SIGTERM"); } catch { return; }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const exited = await Promise.race([
-    proc.exited.then(() => true, () => true),
-    new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(false), timeoutMs);
-    }),
-  ]);
-  if (timer !== undefined) clearTimeout(timer);
-  if (!exited && proc.exitCode === null) {
-    try { proc.kill("SIGKILL"); } catch { /* already exited */ }
-    await Promise.race([proc.exited.catch(() => undefined), Bun.sleep(500)]);
-  }
-}
-
 afterEach(async () => {
   // 先终止测试库子进程并有界收割，再用有界关闭清理连接，避免裸 db.close() 阻塞在 proc.kill() 之前触发 5s hook 超时。
   const cleanups = fixtureCleanup.splice(0);
@@ -53,50 +34,36 @@ afterEach(async () => {
   await Promise.allSettled(dbs.map((db) => closeSurrealBounded(db, 1_000)));
 });
 
-type Fixture = { url: string; namespace: string; password: string; root: Surreal };
+type Fixture = { url: string; namespace: string; authentication: { username: string; password: string }; root: Surreal };
 
 async function setupFixture(): Promise<Fixture> {
-  const port = 24000 + Math.floor(Math.random() * 10000);
-  const password = crypto.randomUUID();
   const binary = process.env.SURREAL_BINARY ?? `${homedir()}/.surrealdb/surreal`;
-  const proc = Bun.spawn(
-    [binary, "start", "--allow-all", "--bind", `127.0.0.1:${port}`, "--user", "test", "--pass", password, "memory"],
-    { stdout: "ignore", stderr: "ignore" },
-  );
-  fixtureCleanup.push(() => stopSubprocessBounded(proc));
+  const fork = startMemorySurrealFork(binary, { allowAll: true });
+  fixtureCleanup.push(() => fork.close());
+  await fork.ready();
+  const { url, authentication } = fork;
+  const namespace = "main";
   const root = createServerSurreal();
   opened.push(root);
-  try {
-    for (let i = 0; i < 50; i++) {
-      try { if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) break; } catch { /* startup */ }
-      await Bun.sleep(50);
-    }
-    const url = `ws://127.0.0.1:${port}/rpc`;
-    const namespace = "main";
-    await root.connect(url);
-    await root.signin({ username: "test", password });
-    const scripts = await loadTemplateScripts({ oidcJwksUrl: "https://idp.example.test/jwks" });
-    await root.query(`USE NS ${namespace}; DEFINE DATABASE IF NOT EXISTS ${DB};`).collect();
-    await root.use({ namespace, database: DB });
-    for (const script of scripts) await root.query(script.sql).collect();
-    await root.query(`
-      CREATE ${EMPLOYEE} CONTENT {
-        email: "claims-risk-reminder@virtual.local", subject: "claims-risk-reminder",
-        kind: "virtual", is_admin: false, display_name: "债权风险提醒专员",
-        virtual_profile: { status: "active", role_key: "claims-risk-reminder" }
-      };
-      INSERT INTO employee_credential {
-        employee: ${EMPLOYEE}, secret: "risk-pass-${DB}", created_at: time::now()
-      };
-      -- 用户可见副作用的探针表：handler 每做一次业务写落一行。
-      DEFINE TABLE trigger_effect SCHEMALESS PERMISSIONS
-        FOR select, create WHERE $auth != NONE;
-    `).collect();
-    return { url, namespace, password, root };
-  } catch (cause) {
-    await stopSubprocessBounded(proc);
-    throw cause;
-  }
+  await root.connect(url, { authentication, reconnect: false });
+  const scripts = await loadTemplateScripts({ oidcJwksUrl: "https://idp.example.test/jwks" });
+  await root.query(`USE NS ${namespace}; DEFINE DATABASE IF NOT EXISTS ${DB};`).collect();
+  await root.use({ namespace, database: DB });
+  for (const script of scripts) await root.query(script.sql).collect();
+  await root.query(`
+    CREATE ${EMPLOYEE} CONTENT {
+      email: "claims-risk-reminder@virtual.local", subject: "claims-risk-reminder",
+      kind: "virtual", is_admin: false, display_name: "债权风险提醒专员",
+      virtual_profile: { status: "active", role_key: "claims-risk-reminder" }
+    };
+    INSERT INTO employee_credential {
+      employee: ${EMPLOYEE}, secret: "risk-pass-${DB}", created_at: time::now()
+    };
+    -- 用户可见副作用的探针表：handler 每做一次业务写落一行。
+    DEFINE TABLE trigger_effect SCHEMALESS PERMISSIONS
+      FOR select, create WHERE $auth != NONE;
+  `).collect();
+  return { url, namespace, authentication, root };
 }
 
 async function realSessions(fixture: Fixture): Promise<EmployeeRuntime> {
@@ -106,8 +73,7 @@ async function realSessions(fixture: Fixture): Promise<EmployeeRuntime> {
     rootSession: async (database) => {
       const session = createServerSurreal();
       opened.push(session);
-      await session.connect(fixture.url);
-      await session.signin({ username: "test", password: fixture.password });
+      await session.connect(fixture.url, { authentication: fixture.authentication, reconnect: false });
       await session.use({ namespace: fixture.namespace, database });
       return { query: (sql: string, params?: Record<string, unknown>) => session.query(sql, params) };
     },
