@@ -123,8 +123,14 @@ test("only observed snapshot drift produces the explicit failure trailer, not a 
   expect(failed.includes("manifest.json")).toBe(false);
 });
 
-test("the route reports drift only to browsers that request the change trailer; old clients see a failed stream", async () => {
-  for (const allowChange of [false, true]) {
+test("negotiated gzip preserves TAR completion and drift markers while old clients fail closed", async () => {
+  for (const [allowChange, encoding, compressed, drift] of [
+    [false, "gzip", false, true],
+    [true, "", false, true],
+    [true, "gzip;q=0.000, br", false, false],
+    [true, "br, GZip; q=0.5", true, true],
+    [true, "gzip, deflate, br", true, false],
+  ] as const) {
     let sheetReads = 0;
     const routes = createClaimsPortalRoutes({
       service: new ClaimsPortalService({ resolveWorkspace: async () => ({ dbName: "ws_demo" }) }),
@@ -136,17 +142,27 @@ test("the route reports drift only to browsers that request the change trailer; 
       openCallerSession: async () => ({
         query: (sql: string, vars: Record<string, unknown>) => ({
           collect: async () => sql.startsWith("RETURN") ? [["ws_demo", "admin"]]
-            : vars.tableName === "sheet" && ++sheetReads === 2 ? [[{ id: "sheet:demo", table_name: "ent_demo" }]] : [[]],
+            : drift && vars.tableName === "sheet" && ++sheetReads === 2 ? [[{ id: "sheet:demo", table_name: "ent_demo" }]] : [[]],
         }),
         close: async () => {},
       }) as never,
     }).onError(handleError);
     const res = await routes.request("/api/workspaces/demo/business-export",
-      allowChange ? { headers: { "x-workspace-export-format": "2" } } : undefined);
+      { headers: { "accept-encoding": encoding, ...(allowChange ? { "x-workspace-export-format": "2" } : {}) } });
+    expect(res.headers.get("content-encoding")).toBe(compressed ? "gzip" : null);
+    expect(res.headers.get("vary")).toContain("Accept-Encoding");
     expect(res.status).toBe(200);
     if (!allowChange) await expect(res.arrayBuffer()).rejects.toThrow("workspace-export-incomplete");
     else {
-      const bytes = Buffer.from(await res.arrayBuffer());
+      const wire = Buffer.from(await res.arrayBuffer());
+      const bytes = compressed ? Buffer.from(Bun.gunzipSync(wire)) : wire;
+      if (compressed) expect(wire.length).toBeLessThan(bytes.length);
+      if (!drift) {
+        expect(bytes.includes("EXPORT_OK")).toBe(true);
+        expect(bytes.includes("manifest.json")).toBe(true);
+        expect(bytes.length % 512).toBe(0);
+        continue;
+      }
       expect(bytes.subarray(-2048)).toEqual(Buffer.from(businessArchiveChangedTrailer()));
       expect(bytes.includes("EXPORT_OK")).toBe(false);
       expect(bytes.includes("manifest.json")).toBe(false);
