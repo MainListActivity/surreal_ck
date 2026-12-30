@@ -1,0 +1,116 @@
+name: Daily meeting check
+on:
+  schedule:
+    - cron: "37 9 * * *"
+  workflow_dispatch:
+    inputs:
+      drill:
+        description: "成功后额外演练公司告警"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: production-daily-meeting
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && github.repository == 'MainListActivity/surreal_ck'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir web exec playwright install --with-deps chromium
+      - name: Two synthetic participants for 190 seconds
+        env:
+          QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
+          QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
+          QA_MEMBER_EMAIL: ${{ secrets.QA_MEMBER_EMAIL }}
+          QA_MEMBER_PASSWORD: ${{ secrets.QA_MEMBER_PASSWORD }}
+          QA_BASE_URL: https://l.maplayer.top
+          QA_WORKSPACE_SLUG: qa-acceptance
+          QA_ENABLE_WRITE: "1"
+          QA_MEETING_SOAK: "1"
+          QA_MEETING_PROGRESS: ${{ runner.temp }}/meeting-progress
+        run: |
+          set -euo pipefail
+          umask 077
+          : > "$QA_MEETING_PROGRESS"
+          trap 'rm -f "$RUNNER_TEMP/private.log" "$QA_MEETING_PROGRESS"' EXIT
+          result=0
+          pnpm --dir web exec playwright test -c e2e/prod-qa/playwright.config.ts manual/meeting-seat.spec.ts --reporter=line > "$RUNNER_TEMP/private.log" 2>&1 || result=$?
+          grep -Ex 'login|lobby|member|create|invite|join|connected|soak|elapsed=[0-9]+ renewals=[0-9]+,[0-9]+|end|passed' "$QA_MEETING_PROGRESS" || true
+          test "$result" = 0 && grep -qx passed "$QA_MEETING_PROGRESS" || exit 1
+
+  alert:
+    needs: check
+    if: always() && github.ref == 'refs/heads/main' && github.repository == 'MainListActivity/surreal_ck' && (needs.check.result != 'success' || inputs.drill)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production
+    env:
+      ORIGIN_HOST: ${{ vars.ORIGIN_HOST }}
+      ORIGIN_USER: ${{ vars.ORIGIN_USER }}
+      DRILL: ${{ needs.check.result == 'success' }}
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Send company ops alert
+        env:
+          SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}
+          ORIGIN_KNOWN_HOSTS: ${{ vars.ORIGIN_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f ~/.ssh/origin' EXIT
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/origin
+          chmod 600 ~/.ssh/origin
+          printf '%s\n' "$ORIGIN_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host origin
+            HostName $ORIGIN_HOST
+            User $ORIGIN_USER
+            IdentityFile ~/.ssh/origin
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            PubkeyAcceptedAlgorithms +ssh-rsa
+            ServerAliveInterval 15
+          CFG
+          python3 - <<'PYTHON'
+          import os, runpy
+          monitor = runpy.run_path("scripts/synth/post-login-monitor.py")
+          drill = os.environ["DRILL"] == "true"
+          key = "meeting-seat:daily" + (":drill" if drill else "")
+          title = "双人会议巡检告警演练" if drill else "生产双人会议巡检失败"
+          alert = monitor["build_alert"]({"consecutiveFailures": 1}, title=title, key=key)
+          alert["detail"]["threshold"] = 1
+          monitor["send_alert"](alert)
+          print("Company ops_alert delivered", key)
+          PYTHON
