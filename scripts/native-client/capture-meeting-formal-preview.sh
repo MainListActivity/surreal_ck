@@ -51,12 +51,13 @@ expect_latest() {
 # later actual command/prejoin witnesses prevent hitting an unrelated tile.
 locate() {
   local png=$1 color=$2 minw=$3 maxw=$4 minh=$5 maxh=$6
+  local low=${7:-25} high=${8:-$height} pick=${9:-largest} format=${10:-center}
   convert "$png" -depth 8 rgb:"$app_home/pixels.rgb"
-  python3 - "$app_home/pixels.rgb" "$width" "$height" "$color" "$minw" "$maxw" "$minh" "$maxh" <<'PY'
+  python3 - "$app_home/pixels.rgb" "$width" "$height" "$color" "$minw" "$maxw" "$minh" "$maxh" "$low" "$high" "$pick" "$format" <<'PY'
 import sys
 from collections import deque
-path,w,h,color,minw,maxw,minh,maxh=sys.argv[1:]
-w,h,minw,maxw,minh,maxh=map(int,(w,h,minw,maxw,minh,maxh))
+path,w,h,color,minw,maxw,minh,maxh,low,high,pick,fmt=sys.argv[1:]
+w,h,minw,maxw,minh,maxh,low,high=map(int,(w,h,minw,maxw,minh,maxh,low,high))
 data=open(path,'rb').read(); rgb=bytes.fromhex(color)
 assert len(data)==w*h*3
 points={i//3 for i in range(0,len(data),3) if data[i:i+3]==rgb}
@@ -74,11 +75,12 @@ while points:
         for n in candidates:
             if n in points: points.remove(n); todo.append(n)
     bw,bh=x1-x0+1,y1-y0+1
-    if minw<=bw<=maxw and minh<=bh<=maxh and y0>25:
+    if minw<=bw<=maxw and minh<=bh<=maxh and low<=y0 and y1<high:
         boxes.append((bw*bh,x0,y0,bw,bh))
-assert boxes, (color,minw,maxw,minh,maxh)
-_,x,y,bw,bh=max(boxes)
-print(x+bw//2,y+bh//2)
+assert boxes, (color,minw,maxw,minh,maxh,low,high,pick)
+_,x,y,bw,bh=min(boxes,key=lambda b:(b[2],b[1],-b[0])) if pick=='top' else max(boxes)
+if fmt=='bounds': print(x,y,bw,bh)
+else: print(x+bw//2,y+bh//2)
 PY
 }
 click_color() {
@@ -114,7 +116,7 @@ record W02-meeting real-scope-available-invitation
 start="$output/$prefix-W02-meeting.png"
 # Real modal opening from the neutral W02 scene, then actual preference
 # selection and Escape. No local device detector is activated.
-click_color "$start" ffda46 72 160 38 44
+click_color "$start" ffda46 72 100 38 44
 expect_latest prejoin 'Some(Create)'
 expect_latest mic-choice false
 record D08-prejoin actual-prejoin-camera-off-no-command
@@ -145,7 +147,7 @@ expect_latest code-length '0:valid=false'
 neutral
 capture "$app_home/cleared.png"
 # Scope-bound real prejoin; no stale request survives actual local scope switch.
-click_color "$app_home/cleared.png" ffda46 72 160 38 44
+click_color "$app_home/cleared.png" ffda46 72 100 38 44
 expect_latest prejoin 'Some(Create)'
 xdotool key F8
 expect_latest prejoin None
@@ -153,18 +155,18 @@ expect_latest commands 0
 record W02-scope-changed actual-scope-change-cancels-old-request
 # Confirm through the actual dialog, then explicitly supply a synthetic
 # authoritative room snapshot. No device activation or network occurs.
-click_color "$output/$prefix-W02-scope-changed.png" ffda46 72 160 38 44
+click_color "$output/$prefix-W02-scope-changed.png" ffda46 72 100 38 44
 expect_latest prejoin 'Some(Create)'
 expect_latest mic-choice false
 neutral; capture "$app_home/confirm.png"
-click_color "$app_home/confirm.png" ffda46 72 160 38 44
+click_color "$app_home/confirm.png" ffda46 72 100 38 44
 expect_latest prejoin None
 expect_latest commands 1
 expect_latest active false
 record D09-awaiting-snapshot actual-command-without-authoritative-room
 # Actual repeat pointer presses while the same scoped host reply is pending.
 # Both controls are disabled; no second room request or fake room may occur.
-click_color "$output/$prefix-D09-awaiting-snapshot.png" ffeca1 72 160 38 44
+click_color "$output/$prefix-D09-awaiting-snapshot.png" ffeca1 72 100 38 44
 click_color "$output/$prefix-D09-awaiting-snapshot.png" ffeca1 50 60 38 44
 expect_latest commands 1
 expect_latest prejoin None
@@ -176,6 +178,11 @@ record D09-connecting synthetic-authoritative-room-actual-connecting-state
 xdotool key F10
 expect_latest edge 'Failed { retryable: true }'
 record D09-failed synthetic-authoritative-room-actual-failed-state
+# Real Retry inside the actual dark stage, never a fake keyboard command.
+read -r stage_x stage_y stage_w stage_h <<< "$(locate "$output/$prefix-D09-failed.png" 222222 200 720 100 700 25 "$height" largest bounds)"
+click_color "$output/$prefix-D09-failed.png" f5f6f8 80 110 38 44 "$stage_y" "$((stage_y + stage_h))" top
+expect_latest commands 2
+grep -Fq 'meeting-fixture:command=RetryEdge { member_id: "fixture-remote-member", join_id: "fixture-remote-join" }:synthetic-only' "$app_home/app.log" || fail 'Actual Retry command missing'
 xdotool key F10
 expect_latest edge Direct
 record D09-direct synthetic-authoritative-room-actual-direct-state
@@ -185,10 +192,58 @@ record D09-relay synthetic-authoritative-room-actual-relay-state
 xdotool key F10
 expect_latest edge Unknown
 record D09-unknown synthetic-authoritative-room-actual-unknown-state
+# Preserve the strict no-Join/no-unintended-device guard BEFORE explicit
+# synthetic device control verification. One real Create and one Retry.
+expect_latest commands 2
+! grep -Fq 'meeting-fixture:command=SetDevice' "$app_home/app.log" || fail 'Unexpected device command before deliberate control test'
+! grep -Fq 'meeting-fixture:command=Join' "$app_home/app.log" || fail 'Unexpected join command'
+test "$(grep -Fc 'meeting-fixture:command=Create:synthetic-only' "$app_home/app.log")" = 1 || fail 'Create was not exactly once'
+# Scroll actual content with a real mouse. On a small viewport this reveals
+# the genuine host controls, without changing the room or draft.
+xdotool mousemove --window "$window" "$((width / 2))" "$((height - 110))" click --repeat 6 5
+sleep .5
+record D09-controls-after-scroll actual-genuine-host-and-device-controls-after-scroll
+controls="$output/$prefix-D09-controls-after-scroll.png"
+# The first real wider neutral action above the device dock is End; verify
+# its actual confirmation appears, then Escape without sending End.
+click_color "$controls" f5f6f8 110 185 38 44 25 "$height" top
+expect_latest end-confirm true
+expect_latest commands 2
+xdotool key Escape
+expect_latest end-confirm false
+expect_latest commands 2
+neutral; capture "$app_home/after-end-cancel.png"
+# Locate the neutral 44px Leave button, then select first dock control on
+# the actual lower row: microphone. Sender applies synthetic receipts only.
+read -r leave_x leave_y leave_w leave_h <<< "$(locate "$app_home/after-end-cancel.png" f5f6f8 80 95 38 44 25 "$height" top bounds)"
+click_color "$app_home/after-end-cancel.png" f5f6f8 90 185 38 44 "$((leave_y + leave_h))" "$height" top
+expect_latest commands 3
+grep -Fq 'meeting-fixture:command=SetDevice { source: Mic, on: true }:synthetic-only' "$app_home/app.log" || fail 'Actual deliberate microphone-on UI command missing'
+record D09-mic-synthetic-on real-microphone-control-synthetic-device-receipt
+mic_on="$output/$prefix-D09-mic-synthetic-on.png"
+read -r leave_x leave_y leave_w leave_h <<< "$(locate "$mic_on" f5f6f8 80 95 38 44 25 "$height" top bounds)"
+click_color "$mic_on" f5f6f8 90 185 38 44 "$((leave_y + leave_h))" "$height" top
+expect_latest commands 4
+grep -Fq 'meeting-fixture:command=SetDevice { source: Mic, on: false }:synthetic-only' "$app_home/app.log" || fail 'Actual deliberate microphone-off UI command missing'
+neutral; capture "$app_home/after-mic-off.png"
+click_color "$app_home/after-mic-off.png" f5f6f8 80 95 38 44 25 "$height" top
+expect_latest active false
+expect_latest commands 5
+grep -Fq 'meeting-fixture:command=Leave:synthetic-only' "$app_home/app.log" || fail 'Actual Leave command missing'
+# Return to the genuine W02 top using actual input so its post-leave notice
+# and subsequent unavailable route are captured, not a scrolled fragment.
+xdotool mousemove --window "$window" "$((width / 2))" "$((height - 110))" click --repeat 8 4
+sleep .5
+record D09-left real-leave-action-synthetic-authoritative-left
 xdotool key F7
 expect_latest active false
 record W02-unavailable actual-capability-unavailable-existing-web-fallback
-expect_latest commands 1
-! grep -Fq 'meeting-fixture:command=SetDevice' "$app_home/app.log" || fail 'Unexpected device command'
+expect_latest commands 5
+# Exactly the two deliberate microphone fixture replies and one Retry/Leave.
+# No extra Join, Create, End, or actual device/network path.
+test "$(grep -Fc 'meeting-fixture:command=SetDevice' "$app_home/app.log")" = 2 || fail 'Unexpected device command count'
+test "$(grep -Fc 'meeting-fixture:command=RetryEdge' "$app_home/app.log")" = 1 || fail 'Unexpected Retry count'
+test "$(grep -Fc 'meeting-fixture:command=Leave:synthetic-only' "$app_home/app.log")" = 1 || fail 'Unexpected Leave count'
+! grep -Fq 'meeting-fixture:command=End' "$app_home/app.log" || fail 'End was not canceled'
 ! grep -Fq 'meeting-fixture:command=Join' "$app_home/app.log" || fail 'Unexpected join command'
 cp "$app_home/app.log" "$output/$prefix-witness.log"

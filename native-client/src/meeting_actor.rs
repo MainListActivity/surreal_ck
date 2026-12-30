@@ -1483,7 +1483,9 @@ mod tests {
         );
         bridge
             .state()
-            .apply(MeetingUpdate::Error(MeetingError::Retryable { msg: "fixture".into() }));
+            .apply(MeetingUpdate::Error(MeetingError::Retryable {
+                msg: "fixture".into(),
+            }));
         let before = bridge.state().get();
         *bridge
             .shared

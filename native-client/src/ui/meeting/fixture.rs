@@ -262,14 +262,37 @@ fn native_fixture() -> impl IntoElement {
                     pending.set(Some("TESTROOM1".into()));
                 }
                 MeetingCommand::Join { room_code } => pending.set(Some(room_code)),
-                MeetingCommand::SetDevice { source, on } => state.apply(MeetingUpdate::Device {
-                    source,
-                    state: if on {
+                MeetingCommand::SetDevice { source, on } => {
+                    // Synthetic actor response only: no capture path is invoked.
+                    let device = if on {
                         DeviceState::On
                     } else {
                         DeviceState::Off
-                    },
-                }),
+                    };
+                    state.apply(MeetingUpdate::Device {
+                        source,
+                        state: device,
+                    });
+                    if let Some(mut room) = state.get().room
+                        && let Some(local) = room.members.iter_mut().find(|member| member.is_local)
+                    {
+                        match source {
+                            Source::Mic => local.mic = device,
+                            Source::Camera => local.camera = device,
+                            Source::Screen => local.sharing = on,
+                        }
+                        room.version += 1;
+                        state.apply(MeetingUpdate::Snapshot(room.clone()));
+                        if let Some(current) = scope.get_untracked() {
+                            entry.room_receipt.set(RoomReceipt::from_snapshot(
+                                current.identity_epoch,
+                                current.actor_generation,
+                                &room,
+                                &state.get(),
+                            ));
+                        }
+                    }
+                }
                 MeetingCommand::Leave => state.apply(MeetingUpdate::Left),
                 MeetingCommand::End => state.apply(MeetingUpdate::Ended { by_host: true }),
                 MeetingCommand::RetryEdge { .. } => {}

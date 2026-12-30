@@ -184,7 +184,10 @@ pub(crate) fn page_width() -> Points {
 }
 
 pub(crate) fn page_padding() -> Points {
-    px(window().width.0 * 0.05)
+    // The real signed-in shell already has a normal 49px workspace row.
+    // Preserve that row (and any extra privacy/status notices), but remove
+    // the redundant part of the design's original viewport top whitespace.
+    px((window().width.0 * 0.05 - 49.).max(0.))
 }
 
 #[derive(Clone, Copy)]
@@ -204,7 +207,9 @@ fn glyph(icon: Icon, size: f32, color: &str) -> impl IntoElement + use<> {
         Icon::Folder => {
             include_str!("../../../assets/icons/folder-closed.svg").replace("#484c55", color)
         }
-        Icon::Settings => include_str!("../../../assets/icons/settings.svg").replace("#484c55", color),
+        Icon::Settings => {
+            include_str!("../../../assets/icons/settings.svg").replace("#484c55", color)
+        }
     };
     image(ImageSrc::svg_markup(&markup)).w(px(size)).h(px(size))
 }
@@ -490,6 +495,36 @@ pub(crate) fn web_only_entry(
         .child(text(notice).text_size(px(13.)).text_color(rgb(MUTED)))
 }
 
+/// Genuine secondary meeting controls keep a 44px touch target without
+/// making disabled local checks look enabled or adding any simulated state.
+pub(super) fn outlined_action(
+    label: &'static str,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .accessibility_label(label)
+        .disabled(disabled)
+        .on_press(press)
+        .h(px(44.))
+        .min_w(px(88.))
+        .self_start()
+        .px_3()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(move || nsh_base::theme().input)
+        .bg(move || nsh_base::theme().card)
+        .hover(|s| s.bg(nsh_base::theme().muted))
+        .disabled_style(|s| s.bg(nsh_base::theme().muted).opacity(0.55))
+        .child(
+            text(label)
+                .text_size(px(14.))
+                .text_color(move || nsh_base::theme().foreground),
+        )
+}
+
 pub(super) fn action_button(
     label: &'static str,
     accessibility: &'static str,
@@ -625,7 +660,7 @@ pub(super) fn prejoin_frame(
 pub(super) fn prejoin_stage() -> impl IntoElement {
     view()
         .w_full()
-        .h(px(150.))
+        .h(px(177.))
         .gap(px(16.))
         .items_center()
         .justify_center()

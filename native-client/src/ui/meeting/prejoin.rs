@@ -134,7 +134,7 @@ impl PrejoinMedia {
                     .flex_row()
                     .flex_wrap()
                     .gap_2()
-                    .child(ui::secondary(
+                    .child(super::formal::outlined_action(
                         Test::Camera.label(),
                         move || !allow_capture || self.active() || !camera_available(),
                         move || {
@@ -143,7 +143,7 @@ impl PrejoinMedia {
                             }
                         },
                     ))
-                    .child(ui::secondary(
+                    .child(super::formal::outlined_action(
                         Test::Microphone.label(),
                         move || !allow_capture || self.active() || cfg!(target_os = "windows"),
                         move || {
@@ -152,7 +152,7 @@ impl PrejoinMedia {
                             }
                         },
                     ))
-                    .child(ui::secondary(
+                    .child(super::formal::outlined_action(
                         Test::Speaker.label(),
                         move || !allow_capture || self.active(),
                         move || {

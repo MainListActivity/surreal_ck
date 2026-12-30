@@ -2137,7 +2137,7 @@ jobs:
               timeout --kill-after=5s 120s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' bash scripts/native-client/capture-meeting-formal-preview.sh "$RUNNER_TEMP/native-meeting-feature-$mode" "$output" "$label-${width}x$height-$mode" "$width" "$height" "$mode"
             done
           done
-          test "$(wc -l < "$output/manifest.jsonl")" -eq 42
+          test "$(wc -l < "$output/manifest.jsonl")" -eq 51
       - name: Upload original native meeting fixture evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -2147,5 +2147,84 @@ jobs:
             ${{ runner.temp }}/native-meeting-formal-preview/*.png
             ${{ runner.temp }}/native-meeting-formal-preview/*.log
             ${{ runner.temp }}/native-meeting-formal-preview/manifest.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+
+  linux-first-chat-reference-regression:
+    name: Linux NSH first-chat reference comparison (isolated)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      # #1432's accepted source is the current main baseline. Its original
+      # same-runner 360px proof lives on a public, separate QA commit; do not
+      # modify or approximate its test script or the nine existing jobs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 405e978a37d1663140df687cc464b6d00384f8b4
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 8c52ea708f64a9d9965e8208244e6105d76d4646
+          path: first-chat-qa
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify pinned first-chat source and original QA script
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C baseline rev-parse HEAD)" = 405e978a37d1663140df687cc464b6d00384f8b4
+          test "$(git -C first-chat-qa rev-parse HEAD)" = 8c52ea708f64a9d9965e8208244e6105d76d4646
+          test "$(git hash-object first-chat-qa/scripts/candidate38/layout.py)" = 825cba58fe8f32c36dc33484666ef3140a2113f5
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+      - name: Install bounded dependencies of original native 360 comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk python3-pil
+          cmp native-client/Cargo.lock baseline/native-client/Cargo.lock
+          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Original first-chat test and same-runner native 360 comparison
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/first-chat-360-target"
+          mkdir -p views
+          printf 'candidate=%s\nbaseline=405e978a37d1663140df687cc464b6d00384f8b4\nqa_script_commit=8c52ea708f64a9d9965e8208244e6105d76d4646\nqa_script_blob=825cba58fe8f32c36dc33484666ef3140a2113f5\n' "$EXPECTED_HEAD" > views/provenance.txt
+          for dir in baseline .; do
+            args=(--locked --offline --manifest-path "$dir/native-client/Cargo.toml" --features desktop,experimental-enterprise-files)
+            cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview --example collaboration_assistant_dialog_preview --example collaboration_file_index_preview
+            if [[ "$dir" == baseline ]]; then
+              phase=base
+            else
+              cargo test "${args[@]}" --lib first_chat::tests
+              phase=compare
+            fi
+            xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 first-chat-qa/scripts/candidate38/layout.py "$phase"
+          done
+          sha256sum views/*.png > views/sha256.txt
+      - name: Upload original separate first-chat 360 evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-first-chat-reference-360
+          path: views/
           if-no-files-found: warn
           retention-days: 7

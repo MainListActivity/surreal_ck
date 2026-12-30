@@ -250,6 +250,7 @@ pub fn meeting_page_in_shell(
             );
         });
         effect(move || eprintln!("meeting-fixture:mic-choice={}", join_with_mic.get()));
+        effect(move || eprintln!("meeting-fixture:end-confirm={}", confirm.get()));
     }
     let previous_scope = stored(scope.get_untracked());
     effect(move || {
@@ -490,8 +491,10 @@ pub fn meeting_page_in_shell(
                                         i.host_name, i.room_code, i.invited_at
                                     )
                                 }))
-                                .child(ui::action(
+                                .child(super::formal::action_button(
                                     "接受邀请并加入",
+                                    "接受邀请并加入",
+                                    true,
                                     move || !can_open_prejoin(),
                                     move || {
                                         let current = invitation.get();
@@ -553,7 +556,14 @@ pub fn meeting_page_in_shell(
                     any(target_os = "linux", target_os = "macos", target_os = "windows")
                 ))]
                 let body = body.child(prejoin_media.controls(!entry.marker && !cfg!(test)));
-                let body = body
+                let body = body.child(when(
+                    || cfg!(any(target_os = "macos", target_os = "windows")),
+                    permissions_settings,
+                ));
+                let footer = view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(8.))
                     .child(
                         button()
                             .accessibility_label("切换入会时的麦克风状态")
@@ -565,6 +575,8 @@ pub fn meeting_page_in_shell(
                                 }
                             })
                             .h(px(44.))
+                            .w(px(160.))
+                            .style_when(crate::shell::narrow, |s| s.w_full())
                             .px(px(12.))
                             .rounded(px(10.))
                             .bg(rgb(0xf5f6f8))
@@ -578,11 +590,6 @@ pub fn meeting_page_in_shell(
                                 }
                             })),
                     )
-                    .child(permissions_settings());
-                let footer = view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(8.))
                     .child(super::formal::action_button(
                         "取消",
                         "取消",
@@ -759,7 +766,7 @@ pub fn meeting_page_in_shell(
                                 view()
                                     .flex_1()
                                     .min_w(|| px(if crate::shell::narrow() { 0. } else { 240. }))
-                                    .min_h(px(177.0))
+                                    .min_h(|| px(if crate::shell::narrow() { 112. } else { 177. }))
                                     .child(text(move || {
                                         let v = state.get();
                                         if v.suppress_screen_playback() {
@@ -955,8 +962,10 @@ pub fn meeting_page_in_shell(
                                                     },
                                                     move || {
                                                         let send = send.clone();
-                                                        ui::secondary(
+                                                        super::formal::action_button(
                                                             "重试连接",
+                                                            "重试连接",
+                                                            false,
                                                             || false,
                                                             move || {
                                                                 let m = member.get();
@@ -978,19 +987,33 @@ pub fn meeting_page_in_shell(
                             state.get().room.map(|r| r.members.len()).unwrap_or(0)
                         )
                     }))
-                    .child(ui::secondary(
-                        "离开会议",
-                        || false,
-                        move || {
-                            leave(MeetingCommand::Leave);
-                        },
-                    ))
-                    .child(when(
-                        move || state.get().is_host(),
-                        move || {
-                            ui::secondary("结束会议（全体）", || false, move || confirm.set(true))
-                        },
-                    ))
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .child(super::formal::action_button(
+                                "离开会议",
+                                "离开会议",
+                                false,
+                                || false,
+                                move || {
+                                    leave(MeetingCommand::Leave);
+                                },
+                            ))
+                            .child(when(
+                                move || state.get().is_host(),
+                                move || {
+                                    super::formal::action_button(
+                                        "结束会议（全体）",
+                                        "结束会议（全体）",
+                                        false,
+                                        || false,
+                                        move || confirm.set(true),
+                                    )
+                                },
+                            )),
+                    )
                     .child(when(
                         move || confirm.get() && state.get().is_host(),
                         move || {
@@ -1165,8 +1188,14 @@ pub fn meeting_page_in_shell(
                                     _ => MeetingCommand::SetDevice { source, on },
                                 });
                             })
-                            .p_3()
+                            .h(px(44.))
+                            .px(px(12.))
+                            .items_center()
+                            .justify_center()
+                            .bg(rgb(0xf5f6f8))
+                            .text_color(rgb(0x202127))
                             .border_1()
+                            .border_color(rgb(0xe0e2e6))
                             .rounded(px(8.0))
                             .child(text(move || {
                                 let s = source.get();
@@ -1206,7 +1235,7 @@ fn permissions_settings() -> impl IntoElement {
             ("打开摄像头权限设置", camera),
             ("打开麦克风权限设置", microphone),
         ] {
-            controls = controls.child(ui::secondary(
+            controls = controls.child(super::formal::outlined_action(
                 label,
                 || false,
                 move || {
