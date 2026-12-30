@@ -16,6 +16,7 @@ function sameBoundValue(current: unknown, expected: unknown) {
 export function mockGridRowOrderConnection() {
   const options = new URLSearchParams(location.search);
   const count = options.has("virtual-rows") ? 500 : 5;
+  let failCandidateSearch = options.has("candidate-retry");
   const linked = options.has("reference-rows");
   const tableName = options.has("history") ? "enterprise_ledger" : "ent_rows";
   const rows = Array.from({ length: count }, (_, i) => ({
@@ -99,6 +100,10 @@ export function mockGridRowOrderConnection() {
       if (sql.includes("FROM workspace_write_state")) return [{ key: "current", hosted: false }];
       if (sql.includes("SELECT is_admin, disabled_at FROM user WHERE id = fn::current_user()")) return [{ is_admin: true }];
       if (linked && bindings?.tb === "ent_sample") {
+        if (failCandidateSearch && !bindings.ids) {
+          failCandidateSearch = false;
+          throw new Error("Candidate search unavailable");
+        }
         const choices = [
           { id: "ent_sample:one", name: "合成关联甲" },
           { id: "ent_sample:two", name: "合成关联乙" },
