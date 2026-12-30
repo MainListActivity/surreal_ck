@@ -86,7 +86,7 @@ describe("会议记录数据层 · 真实 fork", () => {
     expect(loaded?.note.context).toBe("议程：审查进度");
     expect(loaded?.note.participants.map((person) => person.name)).toEqual(["王律师", "李助理"]);
     expect(loaded?.utterances.map((item) => `${item.speakerName}:${item.text}`)).toEqual(["王律师:好，我们开始。", "李助理:审查完了九十八笔。"]);
-    expect(meetingNoteMarkdown(loaded!.note, loaded!.utterances)).toContain("2. [10:00:02] **李助理**：审查完了九十八笔。");
+    expect(meetingNoteMarkdown(loaded!.note, loaded!.utterances)).toContain(`2. [${new Date(start.valueOf() + 2000).toLocaleTimeString("zh-CN", { hour12: false })}] **李助理**：审查完了九十八笔。`);
 
     await updateMeetingNote(host, room, { context: null, title: "周例会（改）" });
     const cleared = await loadMeetingNote(host, room);
