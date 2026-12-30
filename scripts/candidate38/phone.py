@@ -154,9 +154,14 @@ if phase!="old":
     tap(*find("settings-entry",["连接设置","收到的邀请"],14))
 try:tap(*find("relay",["使用会议中继","会议中继"],20))
 except RuntimeError:
-    if phase!="old" or (w,h)!=(1080,2400):raise
-    find("team",["团队会话","连接团队"],10)
-    tap(w*.489,h*.206)
+    if (w,h)!=(1080,2400):raise
+    if phase=="old":
+        find("team",["团队会话","连接团队"],10)
+        tap(w*.489,h*.206)
+    else:
+        image=snap("team")
+        assert gold(.06,.153) and gold(.30,.153) and not gold(.47,.153)
+        tap(w*.489,h*.153)
 time.sleep(5)
 snap("listening")
 (Path(os.environ["RUNNER_TEMP"])/("phone-"+phase)).touch()
