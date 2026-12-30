@@ -1,5 +1,13 @@
 //! Native Linux debug-only side-panel preview using the accepted message components.
 
+// Standalone previews never use an installed profile.
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+mod startup {
+    pub fn private_data_dir() -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[path = "../src/collaboration_message/mod.rs"]
 pub mod collaboration_message;
