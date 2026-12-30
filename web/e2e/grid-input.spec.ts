@@ -326,3 +326,25 @@ test("行侧栏显示所选记录的改动历史，可导出；没有历史的�
   await page.evaluate(() => (window as Window & { __selectRow?: (id: string) => void }).__selectRow?.("enterprise_ledger:r2"));
   await expect(page.getByText("还没有改动记录", { exact: false })).toBeVisible();
 });
+
+test.describe("内联关联候选读取恢复", () => {
+  test.use({ hasTouch: true, viewport: { width: 360, height: 800 } });
+  for (const method of ["click", "tap"] as const) {
+    test(`重试保留原单元格并显示候选（${method}）`, async ({ page }) => {
+      await page.goto("/e2e/grid-input.html?row-order&reference-rows&candidate-retry");
+      const row = (number: number) => page.locator("revogr-data .rgRow")
+        .filter({ has: page.getByText(`第 ${number} 行`, { exact: true }) });
+      const cell = row(1).locator(".rgCell").filter({ has: page.locator(".ref-cell") });
+      await cell.dblclick({ position: { x: 4, y: 5 } });
+      const picker = page.locator(".record-picker-popover");
+      await picker.getByRole("alert").getByRole("button", { name: "重试" })[method]();
+      const candidate = picker.getByRole("option", { name: /合成关联乙/ });
+      await expect(candidate).toBeVisible();
+      await expect(picker.getByRole("alert")).toHaveCount(0);
+      await expect(cell).toContainText("合成关联甲");
+      await candidate.click();
+      await expect(row(1)).toContainText("合成关联乙");
+      await expect(row(2)).toContainText("合成关联甲");
+    });
+  }
+});

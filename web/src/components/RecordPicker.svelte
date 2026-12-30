@@ -95,6 +95,11 @@
     }
   }
 
+  // 内联弹层挂在表格外。不要让重试的释放事件冒泡到网格的外点关闭逻辑。
+  function keepEditorOpen(event: Event) {
+    if (openOnMount) event.stopPropagation();
+  }
+
   function scheduleSearch() {
     searchVersion++;
     loading = true;
@@ -211,7 +216,10 @@
           {:else if searchError}
             <div class="state" role="alert">
               {$editorCatalog.messages.recordSearchFailed}
-              <button type="button" class="clear-btn" onclick={() => void runSearch(query.trim())}>{$editorCatalog.messages.retryRecordSearch}</button>
+              <button type="button" class="clear-btn"
+                onmouseupcapture={keepEditorOpen}
+                ontouchendcapture={keepEditorOpen}
+                onclick={() => void runSearch(query.trim())}>{$editorCatalog.messages.retryRecordSearch}</button>
             </div>
           {:else}
             <Command.Empty class="state">{$editorCatalog.messages.noMatchingRecords}</Command.Empty>
