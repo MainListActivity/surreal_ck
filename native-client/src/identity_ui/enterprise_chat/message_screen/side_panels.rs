@@ -114,6 +114,7 @@ pub(super) struct Panels {
     revision: Signal<u64>,
     next: Rc<RefCell<Option<search::Cursor>>>,
     history_ref: ElementRef,
+    owner: Owner,
 }
 
 impl Panels {
@@ -123,6 +124,7 @@ impl Panels {
             revision: signal(0),
             next: Rc::new(RefCell::new(None)),
             history_ref: element_ref(),
+            owner: Owner::current(),
         }
     }
 
@@ -241,38 +243,45 @@ impl Panels {
         };
         self.data.set(panel);
 
+        // A status transition removes the Retry/More button that initiated
+        // the request. Run the read under the stable conversation mount, not
+        // that transient listener owner; closing the panel or changing scope
+        // still invalidates it via the revision and current-mount checks.
+        let owner = self.owner;
         let caller = self.clone();
-        spawn(async move {
-            // A short UI-only debounce bounds repeated reads while typing.
-            // No background retry or write is performed.
-            if debounce {
-                timer(Duration::from_millis(260)).await;
-            }
-            if !visible()
-                || !caller.current_request(&state.get_untracked(), &mount, revision, &keyword)
-            {
-                return;
-            }
-            let (reply, response) = tokio::sync::oneshot::channel();
-            send_action(
-                state,
-                &commands,
-                Action::Search(
-                    search::Query {
-                        target: search::Target::Peer(peer),
-                        text: keyword.clone(),
-                        before,
-                        limit: 50,
-                    },
-                    reply,
-                ),
-            );
-            let result = response.await.unwrap_or_else(|_| Err("读取未完成".into()));
-            let active = state.get_untracked();
-            if !visible() || !caller.current_request(&active, &mount, revision, &keyword) {
-                return;
-            }
-            caller.apply_reply(&active, &mount, append, result);
+        owner.run(move || {
+            spawn(async move {
+                // A short UI-only debounce bounds repeated reads while typing.
+                // No background retry or write is performed.
+                if debounce {
+                    timer(Duration::from_millis(260)).await;
+                }
+                if !visible()
+                    || !caller.current_request(&state.get_untracked(), &mount, revision, &keyword)
+                {
+                    return;
+                }
+                let (reply, response) = tokio::sync::oneshot::channel();
+                send_action(
+                    state,
+                    &commands,
+                    Action::Search(
+                        search::Query {
+                            target: search::Target::Peer(peer),
+                            text: keyword.clone(),
+                            before,
+                            limit: 50,
+                        },
+                        reply,
+                    ),
+                );
+                let result = response.await.unwrap_or_else(|_| Err("读取未完成".into()));
+                let active = state.get_untracked();
+                if !visible() || !caller.current_request(&active, &mount, revision, &keyword) {
+                    return;
+                }
+                caller.apply_reply(&active, &mount, append, result);
+            });
         });
     }
 

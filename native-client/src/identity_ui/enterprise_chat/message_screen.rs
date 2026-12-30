@@ -1166,7 +1166,14 @@ mod tests {
         });
         view()
             .flex_1()
-            .child(formal_panel(state, commands, signal(false), || true, |_| {}, || {}))
+            .child(formal_panel(
+                state,
+                commands,
+                signal(false),
+                || true,
+                |_| {},
+                || {},
+            ))
             .child(text(move || readback.get()))
     }
 
@@ -1188,7 +1195,8 @@ mod tests {
     }
 
     #[test]
-    fn formal_history_paging_preserves_failed_page_and_requeries_from_first() -> Result<(), String> {
+    fn formal_history_paging_preserves_failed_page_and_requeries_from_first() -> Result<(), String>
+    {
         use nsh_engine::{EngineConfig, Root};
         let mut app =
             nsh_testing::Headless::start(EngineConfig::new(Root::of::<ArchivePagingFixture>()))
@@ -1216,5 +1224,4 @@ mod tests {
         assert!(!app.shows("加载更多"));
         Ok(())
     }
-
 }

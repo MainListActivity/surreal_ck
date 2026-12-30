@@ -85,100 +85,104 @@ fn panel(ui: Presentation) -> impl IntoElement {
     let files_ui = ui.clone();
     let history_ui = ui.clone();
     let dismiss = ui.intent_dispatch();
-    scroll().test_id("collaboration-side-panel-scroll").flex_1().child(
-        view()
-            .p(px(22.))
-            .gap(px(6.))
-            .child(
-                view()
-                    .h(px(34.))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        text(move || data.get().kind.map(PanelKind::label).unwrap_or_default())
-                            .text_size(px(17.))
-                            .line_height(px(25.))
-                            .font_weight(FontWeight::BOLD),
-                    )
-                    .child(
-                        button()
-                            .accessibility_label("关闭侧栏")
-                            .on_press(move || close(Intent::Close))
-                            .w(px(34.))
-                            .h(px(34.))
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(9.))
-                            .hover(|s| s.bg(rgb(SURFACE)))
-                            .child(glyph(Icon::Close, 21., "#484c55")),
-                    ),
-            )
-            .child(when(
-                move || data.get().status_text().is_some(),
-                move || {
-                    let read = read.clone();
+    scroll()
+        .test_id("collaboration-side-panel-scroll")
+        .flex_1()
+        .child(
+            view()
+                .p(px(22.))
+                .gap(px(6.))
+                .child(
                     view()
-                        .gap_2()
-                        .py_2()
+                        .h(px(34.))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
                         .child(
-                            text(move || data.get().status_text().unwrap_or_default())
-                                .text_size(px(13.))
-                                .text_color(rgb(MUTED)),
-                        )
-                        .child(when(
-                            move || data.get().snapshot().retryable(),
-                            move || {
-                                let read = read.clone();
-                                button()
-                                    .on_press(move || {
-                                        if let Some(kind) = data.get_untracked().kind {
-                                            read(Intent::ReadAgain(kind));
-                                        }
-                                    })
-                                    .px_3()
-                                    .py_1()
-                                    .rounded(px(8.))
-                                    .bg(rgb(TINT))
-                                    .child(text("重试").text_size(px(13.)))
-                            },
-                        ))
-                },
-            ))
-            .child(when(
-                move || data.get().kind == Some(PanelKind::Details),
-                move || details::details(details_ui.clone()),
-            ))
-            .child(when(
-                move || data.get().kind == Some(PanelKind::Files),
-                move || file_panel::files(files_ui.clone()),
-            ))
-            .child(when(
-                move || data.get().kind == Some(PanelKind::History),
-                move || history_panel::history(history_ui.clone()),
-            ))
-            .child(when(
-                move || data.get().notice.is_some(),
-                move || {
-                    let dismiss = dismiss.clone();
-                    view()
-                        .p_2()
-                        .gap_2()
-                        .rounded(px(8.))
-                        .bg(rgb(TINT))
-                        .child(
-                            text(move || data.get().notice.unwrap_or_default()).text_size(px(13.)),
+                            text(move || data.get().kind.map(PanelKind::label).unwrap_or_default())
+                                .text_size(px(17.))
+                                .line_height(px(25.))
+                                .font_weight(FontWeight::BOLD),
                         )
                         .child(
                             button()
-                                .on_press(move || dismiss(Intent::DismissNotice))
-                                .px_2()
-                                .py_1()
-                                .rounded(px(6.))
-                                .bg(rgb(GOLD))
-                                .child(text("关闭").text_size(px(12.))),
-                        )
-                },
-            )),
-    )
+                                .accessibility_label("关闭侧栏")
+                                .on_press(move || close(Intent::Close))
+                                .w(px(34.))
+                                .h(px(34.))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(9.))
+                                .hover(|s| s.bg(rgb(SURFACE)))
+                                .child(glyph(Icon::Close, 21., "#484c55")),
+                        ),
+                )
+                .child(when(
+                    move || data.get().status_text().is_some(),
+                    move || {
+                        let read = read.clone();
+                        view()
+                            .gap_2()
+                            .py_2()
+                            .child(
+                                text(move || data.get().status_text().unwrap_or_default())
+                                    .text_size(px(13.))
+                                    .text_color(rgb(MUTED)),
+                            )
+                            .child(when(
+                                move || data.get().snapshot().retryable(),
+                                move || {
+                                    let read = read.clone();
+                                    button()
+                                        .on_press(move || {
+                                            if let Some(kind) = data.get_untracked().kind {
+                                                read(Intent::ReadAgain(kind));
+                                            }
+                                        })
+                                        .px_3()
+                                        .py_1()
+                                        .rounded(px(8.))
+                                        .bg(rgb(TINT))
+                                        .child(text("重试").text_size(px(13.)))
+                                },
+                            ))
+                    },
+                ))
+                .child(when(
+                    move || data.get().kind == Some(PanelKind::Details),
+                    move || details::details(details_ui.clone()),
+                ))
+                .child(when(
+                    move || data.get().kind == Some(PanelKind::Files),
+                    move || file_panel::files(files_ui.clone()),
+                ))
+                .child(when(
+                    move || data.get().kind == Some(PanelKind::History),
+                    move || history_panel::history(history_ui.clone()),
+                ))
+                .child(when(
+                    move || data.get().notice.is_some(),
+                    move || {
+                        let dismiss = dismiss.clone();
+                        view()
+                            .p_2()
+                            .gap_2()
+                            .rounded(px(8.))
+                            .bg(rgb(TINT))
+                            .child(
+                                text(move || data.get().notice.unwrap_or_default())
+                                    .text_size(px(13.)),
+                            )
+                            .child(
+                                button()
+                                    .on_press(move || dismiss(Intent::DismissNotice))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .bg(rgb(GOLD))
+                                    .child(text("关闭").text_size(px(12.))),
+                            )
+                    },
+                )),
+        )
 }
