@@ -1,4 +1,4 @@
-name: Duplex echo processing comparison without accounts
+name: Duplex speech capture comparison without accounts
 on:
   push:
     branches: [qa/jiji-gui-1227]

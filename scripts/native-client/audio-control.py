@@ -1,6 +1,6 @@
 import base64,os,subprocess
 from pathlib import Path
-from meeting_audio import np,score,start_audio,sync_playwright,save,signal
+from meeting_audio import np,score,start_audio,sync_playwright,save,signal,rate
 nonce="35473566"
 _,player=start_audio('a',nonce)
 path=Path(os.environ["RUNNER_TEMP"])/"second.wav"
