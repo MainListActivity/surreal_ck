@@ -2,7 +2,7 @@
 use std::rc::Rc;
 
 use nsh_base::button;
-use nsh_core::prelude::*;
+use nsh_core::{element::ImageSrc, prelude::*};
 
 mod directory;
 pub mod model;
@@ -18,6 +18,7 @@ pub struct Presentation {
     pub data: Signal<ScreenData>,
     dispatch: Rc<dyn Fn(ScopedIntent)>,
     pub resolve_asset: AssetResolver,
+    empty_icon: Option<fn() -> ImageSrc>,
     scope: Scope,
 }
 
@@ -32,8 +33,16 @@ impl Presentation {
             data,
             dispatch,
             resolve_asset,
+            empty_icon: None,
             scope,
         }
+    }
+
+    /// Retain a host's existing empty-state illustration without adding
+    /// examples or showing it on an unconfirmed read.
+    pub fn with_empty_icon(mut self, icon: fn() -> ImageSrc) -> Self {
+        self.empty_icon = Some(icon);
+        self
     }
 
     pub fn intent_dispatch(&self) -> Rc<dyn Fn(Intent)> {

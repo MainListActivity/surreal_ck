@@ -6,6 +6,7 @@ use super::{Presentation, model::Intent, parts::*};
 pub fn directory(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
     let resolve = ui.resolve_asset;
+    let empty_icon = ui.empty_icon;
     let live = data.get_untracked().scope.provenance == super::model::Provenance::Live;
     let query = ui.intent_dispatch();
     let select = ui.intent_dispatch();
@@ -125,6 +126,27 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                     .items_center()
                                     .gap_2()
                                     .p_3()
+                                    .child(when(
+                                        move || {
+                                            let state = data.get();
+                                            empty_icon.is_some()
+                                                && state.phase == super::model::ReadPhase::Ready
+                                                && state.query.trim().is_empty()
+                                        },
+                                        move || {
+                                            let Some(icon) = empty_icon else {
+                                                return view();
+                                            };
+                                            view()
+                                                .w(px(48.))
+                                                .h(px(48.))
+                                                .rounded(px(14.))
+                                                .bg(rgb(SURFACE))
+                                                .items_center()
+                                                .justify_center()
+                                                .child(image(icon()).w(px(24.)).h(px(24.)))
+                                        },
+                                    ))
                                     .child(
                                         text(move || data.get().empty_label().to_owned())
                                             .text_size(px(14.))

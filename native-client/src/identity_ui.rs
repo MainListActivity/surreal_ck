@@ -1311,7 +1311,7 @@ pub(crate) fn enterprise_identity(
                                 })
                     },
                     move || {
-                        let meeting = meeting_state.get_untracked();
+                        let meeting = meeting_state.get();
                         if let Some(member) = directory_screen::selected_member(
                             &state.get_untracked(),
                             member_dialog.get_untracked(),

@@ -286,7 +286,10 @@ pub(super) fn formal_panel(
                     _ => {}
                 }
             });
-            screen::screen(screen::Presentation::new(data, dispatch, |_| None))
+            screen::screen(
+                    screen::Presentation::new(data, dispatch, |_| None)
+                        .with_empty_icon(|| ui::icons::Icon::People.src(ui::icons::MUTED)),
+                )
         },
     ))
 }
