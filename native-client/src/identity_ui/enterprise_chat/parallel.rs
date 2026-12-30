@@ -182,7 +182,7 @@ struct Hub {
     state: Snapshot,
     stores: BTreeMap<ConversationId, Archive>,
 }
-fn roster(
+pub(super) fn roster(
     mut ids: Vec<String>,
     local: &str,
     sender: &str,
@@ -370,7 +370,7 @@ impl Hub {
                         stop,
                         task,
                     }),
-                    close_error: None,
+                    ..Slot::default()
                 },
                 lease: None,
                 supports: false,
