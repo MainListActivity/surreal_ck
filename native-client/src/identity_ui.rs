@@ -1,5 +1,7 @@
 //! 只使用构建时固定的企业端点。令牌留在后台内存，不交给 UI、不写日志或磁盘。
 use crate::ui;
+mod directory_screen;
+mod file_screen;
 use nsh_core::element::AnyElement;
 use nsh_core::prelude::*;
 use std::sync::Arc;
@@ -106,6 +108,8 @@ pub(crate) struct DirectoryView {
     workspaces: Vec<WorkspaceChoice>,
     selected_slug: Option<String>,
     members: Vec<DirectoryMember>,
+    /// Presentation-only read status; never used to authorize a request.
+    member_read_failed: bool,
     #[cfg(feature = "experimental-enterprise-signaling")]
     chat_members: Vec<enterprise_chat::MemberChoice>,
     #[cfg(feature = "experimental-enterprise-signaling")]
@@ -134,6 +138,7 @@ impl DirectoryView {
     /// （普通成员原 token，或管理员经 collaboration-scope 降级所得）。
     fn select(&mut self, workspace: &Workspace, members: Vec<Member>, record_identity: bool) {
         self.selected_slug = Some(workspace.slug.clone());
+        self.member_read_failed = false;
         #[cfg(not(feature = "experimental-enterprise-signaling"))]
         let _ = record_identity;
         #[cfg(feature = "experimental-enterprise-signaling")]
@@ -193,6 +198,8 @@ struct IdentityViewState {
     signed_in: bool,
     status: String,
     directory: DirectoryView,
+    /// UI status only; a failed switch keeps the existing DirectoryView unchanged.
+    directory_switch_failed: bool,
     #[cfg(feature = "experimental-enterprise-signaling")]
     chat: enterprise_chat::ViewState,
 }
@@ -209,6 +216,7 @@ impl IdentityViewState {
             }
             .into(),
             directory: DirectoryView::default(),
+            directory_switch_failed: false,
             #[cfg(feature = "experimental-enterprise-signaling")]
             chat: enterprise_chat::ViewState::default(),
         }
@@ -226,6 +234,7 @@ impl IdentityViewState {
         self.phase = Phase::Idle;
         self.signed_in = false;
         self.directory = DirectoryView::default();
+        self.directory_switch_failed = false;
         self.status = message;
     }
     fn begin_login(&mut self) -> u64 {
@@ -252,6 +261,7 @@ impl IdentityViewState {
         self.chat.invalidate();
         self.epoch = self.next_epoch();
         self.phase = Phase::Switch;
+        self.directory_switch_failed = false;
         Some(self.epoch)
     }
     /// 返回的 URL 只交给系统浏览器；其余事件不能触发任何外部动作。
@@ -266,11 +276,13 @@ impl IdentityViewState {
             }
             Event::Ready(view, message) if self.busy() => {
                 self.directory = view;
+                self.directory_switch_failed = false;
                 self.status = message;
                 self.phase = Phase::Ready;
                 self.signed_in = true;
             }
             Event::Failed(message) if self.busy() => {
+                self.directory_switch_failed = self.signed_in;
                 self.status = message;
                 self.phase = if self.signed_in {
                     Phase::Ready
@@ -381,6 +393,7 @@ async fn login_directory(
             }
             Err(IdentityError::WorkspaceNotSelected) => {}
             Err(error) => {
+                view.member_read_failed = true;
                 message = format!(
                     "身份已验证，当前工作区成员读取失败：{error}。可明确选择工作区后重试。"
                 );
@@ -770,6 +783,7 @@ fn summary_of(state: &IdentityViewState, available: bool) -> crate::first_screen
 pub(crate) struct IdentityPanels {
     pub account: AnyElement,
     pub directory: AnyElement,
+    pub file_directory: AnyElement,
     pub chat: AnyElement,
     pub diagnostics: AnyElement,
 }
@@ -789,6 +803,7 @@ pub(crate) fn enterprise_identity(
         impl Fn() -> bool + Copy + 'static,
         impl Fn(crate::first_screen::Page) + Copy + 'static,
     >,
+    files_visible: impl Fn() -> bool + Copy + 'static,
     #[cfg(feature = "experimental-enterprise-meeting")] meeting: &crate::meeting_actor::Bridge,
     #[cfg(feature = "experimental-enterprise-meeting")] prejoin: Signal<
         Option<crate::ui::meeting::MeetingCommand>,
@@ -960,25 +975,41 @@ pub(crate) fn enterprise_identity(
     let login = commands.clone();
     let logout = commands.clone();
     let choose = commands.clone();
-    let member_dialog = signal(None::<(u64, DirectoryMember)>);
-    let _ = page;
+    let member_dialog = signal(None::<directory_screen::Selection>);
+    effect(move || {
+        let current = state.get();
+        if member_dialog.get().is_some()
+            && (page.get() != crate::first_screen::Page::Members
+                || directory_screen::selected_member(&current, member_dialog.get()).is_none())
+        {
+            member_dialog.set(None);
+        }
+    });
     #[cfg(feature = "experimental-enterprise-signaling")]
     let contact_commands = commands.clone();
     #[cfg(feature = "experimental-enterprise-signaling")]
-    let contact_chat = signal(None::<(u64, String)>);
+    let contact_chat = signal(None::<directory_screen::Selection>);
     #[cfg(feature = "experimental-enterprise-signaling")]
     effect(move || {
-        if let Some((epoch, id)) = contact_chat.get() {
+        if let Some(target) = contact_chat.get() {
             let current = state.get();
-            if current.epoch != epoch || current.chat.contact_request_failed() {
+            let member = target
+                .member(&current)
+                .filter(|member| !member.pending && !current.chat.is_local(&member.id));
+            if member.is_none()
+                || !current.directory.can_chat
+                || current.chat.contact_request_failed()
+            {
                 contact_chat.set(None);
             } else if current.chat.can_choose() {
                 contact_chat.set(None);
-                enterprise_chat::send_action(
-                    state,
-                    &contact_commands,
-                    enterprise_chat::Action::Invite(id),
-                );
+                if let Some(member) = member {
+                    enterprise_chat::send_action(
+                        state,
+                        &contact_commands,
+                        enterprise_chat::Action::Invite(member.id),
+                    );
+                }
             }
         }
     });
@@ -1209,172 +1240,118 @@ pub(crate) fn enterprise_identity(
                 )
         },
     ));
-    let directory = view().child(when(
-        move || state.get().directory.selected_slug.is_some(),
-        move || {
-            #[cfg(feature = "experimental-enterprise-signaling")]
-            let contact_start = contact_start.clone();
-            let visible = move || {
-                let query = directory_search.get().trim().to_lowercase();
-                state
-                    .get()
-                    .directory
-                    .members
-                    .into_iter()
-                    .filter(|member| {
-                        member.name.to_lowercase().contains(&query)
-                            || member.email.to_lowercase().contains(&query)
-                    })
-                    .collect::<Vec<_>>()
-            };
-            view()
-                .gap_2()
-                .child(ui::search_field(directory_search, "搜索通讯录"))
-                .child(when(
-                    move || visible().is_empty(),
-                    || text("没有匹配的成员。"),
-                ))
-                .child(each(
-                    visible,
-                    |member| member.id.clone(),
-                    move |member, _| {
-                        nsh_base::button()
-                            .on_press(move || {
-                                member_dialog.set(Some((
-                                    state.get_untracked().epoch,
-                                    member.get_untracked(),
-                                )));
-                            })
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .p_2()
-                            .rounded(px(9.))
-                            .bg(move || nsh_base::theme().card)
-                            .hover(|s| s.bg(nsh_base::theme().muted))
-                            .transition_colors()
-                            .duration(|| crate::motion::duration(150.))
-                            .child(ui::avatar(
-                                move || member.get().name.chars().take(1).collect(),
-                                40.,
-                            ))
-                            .child(text(move || {
-                                let member = member.get();
-                                if member.pending {
-                                    format!("{} · 待加入", member.name)
-                                } else {
-                                    member.name
-                                }
-                            }))
-                    },
-                ))
-                .child(when(
+    let directory = view()
+        .flex_1()
+        .min_h(px(0.))
+        .child(directory_screen::formal_panel(
+            state,
+            directory_search,
+            account_open,
+            move || page.get() == crate::first_screen::Page::Members,
+            navigate,
+            move |target| member_dialog.set(Some(target)),
+        ))
+        .child(when(
+            move || {
+                page.get() == crate::first_screen::Page::Members
+                    && directory_screen::selected_member(&state.get(), member_dialog.get())
+                        .is_some()
+            },
+            move || {
+                #[cfg(feature = "experimental-enterprise-signaling")]
+                let contact_start = contact_start.clone();
+                let card = directory_screen::profile_fields(state, member_dialog);
+                #[cfg(feature = "experimental-enterprise-signaling")]
+                let card = card.child(ui::action(
+                    "发消息",
                     move || {
-                        member_dialog
-                            .get()
-                            .is_some_and(|(epoch, _)| epoch == state.get().epoch)
-                    },
-                    move || {
-                        #[cfg(feature = "experimental-enterprise-signaling")]
-                        let contact_start = contact_start.clone();
-                        let card = ui::card()
-                            .child(
-                                text(move || {
-                                    member_dialog
-                                        .get()
-                                        .map(|(_, member)| member.name)
-                                        .unwrap_or_default()
+                        let current = state.get();
+                        !current.directory.can_chat
+                            || !current.chat.can_contact()
+                            || directory_screen::selected_member(&current, member_dialog.get())
+                                .is_none_or(|member| {
+                                    member.pending || current.chat.is_local(&member.id)
                                 })
-                                .font_weight(FontWeight::BOLD),
-                            )
-                            .child(text(move || {
-                                member_dialog
-                                    .get()
-                                    .map(|(_, member)| member.email)
-                                    .unwrap_or_default()
-                            }))
-                            .child(ui::note(move || {
-                                member_dialog
-                                    .get()
-                                    .map(|(_, member)| {
-                                        if member.admin {
-                                            "管理员".into()
-                                        } else {
-                                            "成员".into()
-                                        }
-                                    })
-                                    .unwrap_or_default()
-                            }));
-                        #[cfg(feature = "experimental-enterprise-signaling")]
-                        let card = {
-                            card.child(ui::action(
-                                "发消息",
-                                move || {
-                                    let current = state.get();
-                                    !current.directory.can_chat
-                                        || !current.chat.can_contact()
-                                        || member_dialog.get().is_none_or(|(_, member)| {
-                                            member.pending || current.chat.is_local(&member.id)
-                                        })
-                                },
-                                move || {
-                                    if let Some((epoch, member)) = member_dialog.get_untracked() {
-                                        member_dialog.set(None);
-                                        page.set(crate::first_screen::Page::Messages);
-                                        if state.get_untracked().chat.can_choose() {
-                                            enterprise_chat::send_action(
-                                                state,
-                                                &contact_start,
-                                                enterprise_chat::Action::Invite(member.id),
-                                            );
-                                        } else {
-                                            enterprise_chat::send_action(
-                                                state,
-                                                &contact_start,
-                                                enterprise_chat::Action::Enable,
-                                            );
-                                            contact_chat.set(Some((epoch, member.id)));
-                                        }
-                                    }
-                                },
-                            ))
-                        };
-                        #[cfg(feature = "experimental-enterprise-meeting")]
-                        let card = {
-                            card.child(ui::secondary(
-                                "发起会议",
-                                move || {
-                                    let meeting = meeting_state.get();
-                                    !meeting.can_enter()
-                                        || member_dialog.get().is_none_or(|(_, member)| {
-                                            member.pending
-                                                || meeting.local_member.as_ref() == Some(&member.id)
-                                        })
-                                },
-                                move || {
-                                    if let Some((_, member)) = member_dialog.get_untracked() {
-                                        member_dialog.set(None);
-                                        page.set(crate::first_screen::Page::Meeting);
-                                        prejoin.set(Some(
-                                            crate::ui::meeting::MeetingCommand::CreateFor {
-                                                member_id: member.id,
-                                            },
-                                        ));
-                                    }
-                                },
-                            ))
-                        };
-                        nsh_base::dialog()
-                            .on_cancel(move || member_dialog.set(None))
-                            .child(card.child(ui::secondary(
-                                "关闭资料卡",
-                                || false,
-                                move || member_dialog.set(None),
-                            )))
                     },
-                ))
-        },
-    ));
+                    move || {
+                        let current = state.get_untracked();
+                        if let Some(target) = member_dialog.get_untracked()
+                            && let Some(member) = target.member(&current)
+                            && current.directory.can_chat
+                            && current.chat.can_contact()
+                            && !member.pending
+                            && !current.chat.is_local(&member.id)
+                        {
+                            member_dialog.set(None);
+                            page.set(crate::first_screen::Page::Messages);
+                            if current.chat.can_choose() {
+                                enterprise_chat::send_action(
+                                    state,
+                                    &contact_start,
+                                    enterprise_chat::Action::Invite(member.id),
+                                );
+                            } else {
+                                enterprise_chat::send_action(
+                                    state,
+                                    &contact_start,
+                                    enterprise_chat::Action::Enable,
+                                );
+                                contact_chat.set(Some(target));
+                            }
+                        }
+                    },
+                ));
+                #[cfg(feature = "experimental-enterprise-meeting")]
+                let card = card.child(ui::secondary(
+                    "发起会议",
+                    move || {
+                        let meeting = meeting_state.get();
+                        !meeting.can_enter()
+                            || directory_screen::selected_member(&state.get(), member_dialog.get())
+                                .is_none_or(|member| {
+                                    member.pending
+                                        || meeting.local_member.as_ref() == Some(&member.id)
+                                })
+                    },
+                    move || {
+                        let meeting = meeting_state.get();
+                        if let Some(member) = directory_screen::selected_member(
+                            &state.get_untracked(),
+                            member_dialog.get_untracked(),
+                        ) && meeting.can_enter()
+                            && !member.pending
+                            && meeting.local_member.as_ref() != Some(&member.id)
+                        {
+                            member_dialog.set(None);
+                            page.set(crate::first_screen::Page::Meeting);
+                            prejoin.set(Some(crate::ui::meeting::MeetingCommand::CreateFor {
+                                member_id: member.id,
+                            }));
+                        }
+                    },
+                ));
+                nsh_base::dialog()
+                    .on_cancel(move || member_dialog.set(None))
+                    .child(card.child(ui::secondary(
+                        "关闭资料卡",
+                        || false,
+                        move || member_dialog.set(None),
+                    )))
+            },
+        ));
+    #[cfg(feature = "experimental-enterprise-files")]
+    let channel = move |current: &IdentityViewState| {
+        if current.directory.can_chat {
+            files.presentation_channel(current.epoch, current.chat.generation)
+        } else {
+            crate::collaboration_files::model::TransferState::Unavailable
+        }
+    };
+    #[cfg(not(feature = "experimental-enterprise-files"))]
+    let channel =
+        |_: &IdentityViewState| crate::collaboration_files::model::TransferState::Unavailable;
+    let file_directory =
+        file_screen::formal_panel(state, account_open, files_visible, navigate, channel);
     let diagnostics = view().gap_2();
     #[cfg(feature = "experimental-enterprise-media")]
     let diagnostics = diagnostics.child(media.view());
@@ -1394,9 +1371,20 @@ pub(crate) fn enterprise_identity(
     IdentityPanels {
         account: account.into_element(),
         directory: directory.into_element(),
+        file_directory: file_directory.into_element(),
         chat: chat_panel.into_element(),
         diagnostics: diagnostics.into_element(),
     }
+}
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub(crate) fn files_formal_fixture() -> impl IntoElement {
+    file_screen::formal_fixture()
+}
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub(crate) fn contacts_formal_fixture() -> impl IntoElement {
+    directory_screen::formal_fixture()
 }
 
 #[cfg(all(
@@ -1429,6 +1417,7 @@ mod tests {
                 },
             ],
             selected_slug: Some(slug.into()),
+            member_read_failed: false,
             members: vec![DirectoryMember {
                 id: slug.into(),
                 name: format!("{slug}-已验证成员"),
