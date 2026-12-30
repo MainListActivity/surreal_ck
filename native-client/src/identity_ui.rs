@@ -1533,6 +1533,7 @@ mod tests {
 /// 实验功能全部在同一文件内隔离；默认构建不创建信令网络或聊天控件。
 #[cfg(feature = "experimental-enterprise-signaling")]
 mod enterprise_chat {
+    #[cfg(test)] include!("group_check.rs");
     #[allow(dead_code)] // Commands are exposed to the collaboration UI in a separate PR.
     pub(super) mod parallel;
     #[allow(dead_code)] // Separate UI integration.
@@ -2567,7 +2568,13 @@ mod enterprise_chat {
                                 Ok(config) => config,
                                 Err(error) => break error,
                             };
-                            let connection = match accept_preflight(SignalConnection::connect(&client, session.clone(), &database, &slug).await) {
+                            static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+                            let check = if cfg!(test) && std::env::var_os("TEST_RETRY").is_some() && FIRST.swap(false,std::sync::atomic::Ordering::SeqCst) {
+                                println!("INJECT before submission");
+                                tokio::time::sleep(Duration::from_secs(15)).await;
+                                Err(IdentityError::Network)
+                            } else { SignalConnection::connect(&client, session.clone(), &database, &slug).await };
+                            let connection = match accept_preflight(check) {
                                 Ok(Some(connection)) => connection,
                                 Ok(None) => {
                                     if !emit(&out, epoch, generation, Update::AcceptRetry("工作区或连接校验超时或网络不可用")) { break "聊天界面已关闭。".into(); }
