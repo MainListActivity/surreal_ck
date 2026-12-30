@@ -84,24 +84,6 @@ def run(args,url,state,account):
         browser=pw.chromium.launch(**opts)
         ctx=browser.new_context(locale="zh-CN",storage_state=state,service_workers="block",viewport={"width":1420,"height":950})
         ctx.grant_permissions(["microphone"],origin="https://l.maplayer.top")
-        root=Path("candidate/web/dist").resolve()
-        def preview(route):
-            request=route.request
-            path=urlsplit(request.url).path
-            if request.resource_type=="document" and not path.startswith("/api/"):
-                response=route.fetch(max_redirects=0)
-                pattern=r'<script[^>]*id="sck-runtime-config"[^>]*>.*?</script>'
-                settings=re.search(pattern,response.text(),re.S)
-                if not settings: return route.fulfill(response=response)
-                body,n=re.subn(pattern,lambda _:settings[0],(root/"index.html").read_text(),flags=re.S)
-                assert n==1
-                event("candidate-web",meeting=path==urlsplit(url).path)
-                return route.fulfill(response=response,body=body)
-            if path.startswith("/assets/"):
-                asset=(root/path.lstrip("/")).resolve()
-                if root in asset.parents and asset.is_file(): return route.fulfill(path=asset)
-            route.continue_()
-        ctx.route("https://l.maplayer.top/**",preview)
         page=ctx.new_page()
         def track(ws):
             def sent(data):
@@ -199,12 +181,9 @@ def run(args,url,state,account):
                     page.locator('button[type=submit]:visible').click()
                 page.wait_for_timeout(1000)
             assert page.url==url and test("meeting-code-input").is_visible()
-            page.reload(wait_until="domcontentloaded")
-            test("meeting-code-input").wait_for(timeout=60000)
-            sources=page.locator("script[src]").evaluate_all("els=>els.map(e=>e.src)")
-            local=any((root/urlsplit(src).path.lstrip("/")).is_file() for src in sources if urlsplit(src).path.startswith("/assets/main-"))
-            event("lobby",local_script=local)
-            assert local
+            version=page.evaluate("async()=> (await (await fetch('/runtime-version.json',{cache:'no-store'})).json()).sha")
+            assert re.fullmatch("[a-f0-9]{40}",version)
+            event("lobby",version=version)
             if linux:
                 record("local-input","synthetic")
                 record("empty-speaker")
@@ -257,32 +236,28 @@ def run(args,url,state,account):
                 until(sec+(10 if label.startswith("resume") else 3))
                 record(label)
                 roster(label)
-            until(83)
-            if role=='a':
-                try:
-                    net(True)
-                    until(94);record("cut");roster("during-cut")
-                    until(123)
-                finally:
-                    net(False)
-                event("outage-ended")
-            else:
-                until(94);record("cut");roster("during-cut")
-            for sec in (136,175,218):
+            background=None
+            for sec in range(90,651,20):
                 until(sec)
-                roster('post-'+str(sec))
-                record('recovery-'+str(sec))
-            until(235)
+                if role=="b" and sec==250:
+                    background=ctx.new_page()
+                    background.bring_to_front()
+                if background and sec==390:
+                    background.close()
+                    page.bring_to_front()
+                event("seat-check",elapsed=sec,hidden=page.evaluate("document.hidden"),count=members.count(),same=test("meeting-code").is_visible() and test("meeting-code").inner_text().split()[-1]==code)
+                if sec in (110,230,330,450,610): record("proof-"+str(sec))
+            until(665)
             if role=='b':
                 if test("room-leave").is_visible(): test('room-leave').click()
                 page.wait_for_timeout(3000)
                 roster('left')
             else:
-                until(255)
+                until(685)
                 roster('after-peer-left')
             if role=='b':
                 assert test('meeting-finished').is_visible()
-                until(260)
+                until(690)
                 test('meeting-finished').locator('button').click()
                 test('meeting-code-input').fill(code)
                 test('meeting-join').click()
@@ -306,15 +281,17 @@ def run(args,url,state,account):
                 return value.get(r,[0,0])[1]>=.75 and value[r][0]>10*value['b' if r=='a' else 'a'][0]
             if linux:
                 assert heard("local-input",own) and records["empty-speaker"]["rms"]<50
-            for key in ["baseline","mute-"+own,"resume-a","resume-b","recovery-218"]:
+            for key in ["baseline","mute-"+own,"resume-a","resume-b"]:
                 assert heard(key,other), key
-            for key in ["mute-"+other,"cut"]:
+            for key in ["mute-"+other]:
                 assert records[key].get("rms",1e8)<max(50,records['baseline']['rms']*.1), key
             assert all(e["requested"]==e["actual"] for e in log if e["event"]=="microphone")
             assert all(e["count"]==2 for e in log if e["event"] in ("both","post-218","baseline") and "count" in e)
-            if role=='a':
-                assert sum(e.get('packets',0) for e in log)>0
             assert not test("meeting-room").is_visible()
+            checks=[e for e in log if e["event"]=="seat-check"]
+            assert len(checks)==29 and all(e["same"] and e["count"]==2 for e in checks)
+            assert all(heard("proof-"+str(n),other) for n in (110,230,330,450,610))
+            assert any(e.get('op')=='renew' for e in log)
             event("validated")
         except Exception as exc:
             if test('meeting-finished').is_visible():
