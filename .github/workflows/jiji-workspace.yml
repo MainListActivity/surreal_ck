@@ -5,6 +5,9 @@ on:
     paths: ['native-identity/src/members.rs', '.github/workflows/jiji-workspace.yml', 'native-client/src/identity_ui.rs']
   workflow_dispatch:
     inputs:
+      layout:
+        type: boolean
+        default: false
       phone:
         type: boolean
         default: false
@@ -35,7 +38,7 @@ permissions:
   actions: read
 jobs:
   identity-tests:
-    if: ${{ !inputs.group_check && !inputs.gui && !inputs.mobile && !inputs.cross }}
+    if: ${{ !inputs.layout && !inputs.group_check && !inputs.gui && !inputs.mobile && !inputs.cross }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -46,7 +49,7 @@ jobs:
           toolchain: '1.99.1'
       - run: cargo test --locked --manifest-path native-identity/Cargo.toml --lib
   build:
-    if: ${{ !inputs.group_check && !inputs.gui && !inputs.mobile && !inputs.cross }}
+    if: ${{ !inputs.layout && !inputs.group_check && !inputs.gui && !inputs.mobile && !inputs.cross }}
     strategy:
       fail-fast: false
       matrix:
@@ -221,7 +224,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-linux
-          run-id: 52715774983
+          run-id: 52800842930
           github-token: ${{ github.token }}
           path: packages
       - name: Verify and prepare
@@ -306,7 +309,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-signed-android
-          run-id: 52748655913
+          run-id: 52800924984
           github-token: ${{ github.token }}
           path: packages
       - name: Require the same authorized certificate
@@ -326,7 +329,7 @@ jobs:
         if: inputs.phone
         with:
           name: jiji-workspace-linux
-          run-id: 52715774983
+          run-id: 52800842930
           github-token: ${{ github.token }}
           path: desktop/packages
       - name: Prepare desktop peer
@@ -401,7 +404,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-${{ env.TARGET }}
-          run-id: 52715774983
+          run-id: 52800842930
           github-token: ${{ github.token }}
           path: packages
       - shell: bash
@@ -479,3 +482,44 @@ jobs:
           name: desktop-views
           path: evidence/
           retention-days: 1
+
+  layout:
+    if: inputs.layout && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 52
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 009731d4f1d65c33db8e7f8a72bdb1ee56caaa48
+          path: baseline
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - name: Compare on the same display
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk python3-pil
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/pixels"
+          for dir in baseline .;do
+            args=(--locked --manifest-path "$dir/native-client/Cargo.toml" --features desktop,experimental-enterprise-files)
+            cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview --example collaboration_assistant_dialog_preview --example collaboration_file_index_preview
+            if [[ "$dir" == baseline ]];then phase=base;else
+              cargo test "${args[@]}" --lib first_chat::tests
+              phase=compare
+            fi
+            xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 scripts/candidate38/layout.py "$phase"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: layout360
+          path: views/
+          retention-days: 3
