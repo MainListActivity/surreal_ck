@@ -5,6 +5,7 @@ acl=(src.parent/"history.rs").read_text(encoding="utf-8").split('powershell(r#"'
 v=(src/"vault.rs").read_text(encoding="utf-8")
 dp=v.split('let out = powershell(')[1].split('r#"')[1].split('"#')[0]
 cmd=v[v.index('pub(super) fn powershell'):v.index('#[cfg(target_os = "windows")]',v.index('pub(super) fn powershell'))]
+cmd=cmd.replace('pub(super) fn','fn')
 for kind in ["windows","console"]:
     source='#![windows_subsystem="'+kind+'"]\n'+cmd+r'''
 fn main(){
