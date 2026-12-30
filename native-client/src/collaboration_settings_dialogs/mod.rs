@@ -19,30 +19,29 @@ fn screen_with_top<E: IntoElement + 'static>(
     when(
         move || flow.page().is_some(),
         move || {
-            // Use the existing native modal host. It owns cancellation and
-            // keeps underlying input/keyboard events out of the obscured page.
-            nsh_base::dialog()
-                .on_cancel(move || flow.close())
-                .child(
-                    view().flex_1().child(top()).child(
-                        view()
-                            .flex_1()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgba(0x12162445).to_hsla())
-                            .child(
-                                button()
-                                    .absolute()
-                                    .left(px(0.))
-                                    .right(px(0.))
-                                    .top(px(0.))
-                                    .bottom(px(0.))
-                                    .accessibility_label("关闭设置弹层")
-                                    .on_press(move || flow.close()),
-                            )
-                            .child(card(flow, navigate)),
-                    ),
-                )
+            // Native modal cancellation is useful, but the actual message
+            // hosts explicitly guard submission while this dialog is open:
+            // the isolated focus regression shows a key can reach the draft.
+            nsh_base::dialog().on_cancel(move || flow.close()).child(
+                view().flex_1().child(top()).child(
+                    view()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba(0x12162445).to_hsla())
+                        .child(
+                            button()
+                                .absolute()
+                                .left(px(0.))
+                                .right(px(0.))
+                                .top(px(0.))
+                                .bottom(px(0.))
+                                .accessibility_label("关闭设置弹层")
+                                .on_press(move || flow.close()),
+                        )
+                        .child(card(flow, navigate)),
+                ),
+            )
         },
     )
 }
@@ -103,7 +102,9 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
                     .child(navigation("管理账号与工作区", false, move || {
                         send(Action::Navigate(Route::Account))
                     }))
-                    .child(navigation("关于吉吉协作", true, move || send(Action::About)))
+                    .child(navigation("关于吉吉协作", true, move || {
+                        send(Action::About)
+                    }))
             },
         ))
         .child(when(
@@ -178,6 +179,7 @@ pub fn Fixture() -> impl IntoElement {
     let destination = signal("测试未触发导航".to_owned());
     let draft = signal(String::new());
     let submissions = signal(0u32);
+    on_key("escape", move |_| flow.close());
     view()
         .flex_1()
         .child(test_marker())
@@ -204,7 +206,11 @@ pub fn Fixture() -> impl IntoElement {
                         .placeholder("夹具输入")
                         .value(move || draft.get())
                         .on_change(move |value: &str| draft.set(value.into()))
-                        .on_submit(move |_: &str| submissions.update(|value| *value += 1)),
+                        .on_submit(move |_: &str| {
+                            if flow.allows_submit() {
+                                submissions.update(|value| *value += 1);
+                            }
+                        }),
                 )
                 .child(text(move || format!("夹具草稿：{}", draft.get())))
                 .child(text(move || format!("夹具提交次数：{}", submissions.get())))
@@ -271,12 +277,16 @@ mod tests {
         app.press("设置")?;
         app.wait_for("text:紧凑会话列表")?;
         app.press_key("enter")?;
-        if app.shows("关闭设置") {
-            app.press_key("escape")?;
-        }
+        app.press_key("escape")?;
         app.wait_for("text:夹具草稿：kept")?;
         app.wait_for("text:夹具提交次数：0")?;
-        assert!(!app.shows("关闭设置"));
+        assert!(!app.shows("text:紧凑会话列表"));
+        app.press("设置")?;
+        app.wait_for("text:紧凑会话列表")?;
+        app.press("关闭设置")?;
+        app.wait_for("text:夹具草稿：kept")?;
+        app.wait_for("text:夹具提交次数：0")?;
+        assert!(!app.shows("text:紧凑会话列表"));
         Ok(())
     }
 }

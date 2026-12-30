@@ -789,9 +789,10 @@ pub(crate) struct IdentityPanels {
 }
 
 /// Presentation-only navigation callbacks; no identity or business authority.
-pub(crate) struct MessageNavigation<Visible, Navigate> {
+pub(crate) struct MessageNavigation<Visible, AllowSubmit, Navigate> {
     pub account_open: Signal<bool>,
     pub visible: Visible,
+    pub allow_submit: AllowSubmit,
     pub navigate: Navigate,
 }
 
@@ -800,6 +801,7 @@ pub(crate) fn enterprise_identity(
     page: Signal<crate::first_screen::Page>,
     directory_search: Signal<String>,
     message_navigation: MessageNavigation<
+        impl Fn() -> bool + Copy + 'static,
         impl Fn() -> bool + Copy + 'static,
         impl Fn(crate::first_screen::Page) + Copy + 'static,
     >,
@@ -817,6 +819,7 @@ pub(crate) fn enterprise_identity(
     let MessageNavigation {
         account_open,
         visible: message_visible,
+        allow_submit,
         navigate,
     } = message_navigation;
     let available = identity_available();
@@ -1018,13 +1021,14 @@ pub(crate) fn enterprise_identity(
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_state = meeting.state();
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
-    let _ = (account_open, message_visible, navigate);
+    let _ = (account_open, message_visible, allow_submit, navigate);
     #[cfg(feature = "experimental-enterprise-signaling")]
-    let chat_panel = enterprise_chat::formal_panel(
+    let chat_panel = enterprise_chat::formal_panel_with_submit_guard(
         state,
         commands,
         account_open,
         message_visible,
+        allow_submit,
         navigate,
         move || {
             #[cfg(feature = "experimental-enterprise-files")]
@@ -1548,7 +1552,7 @@ mod enterprise_chat {
     use crate::reliable::{Effect, Link, MAGIC};
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::formal_fixture;
-    pub(super) use message_screen::formal_panel;
+    pub(super) use message_screen::formal_panel_with_submit_guard;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::panels_formal_fixture;
     use std::collections::BTreeMap;

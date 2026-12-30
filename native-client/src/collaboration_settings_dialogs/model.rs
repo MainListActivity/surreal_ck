@@ -40,9 +40,7 @@ pub struct Flow {
 
 impl Flow {
     pub fn new() -> Self {
-        Self {
-            page: signal(None),
-        }
+        Self { page: signal(None) }
     }
 
     pub fn page(self) -> Option<Page> {
@@ -51,6 +49,12 @@ impl Flow {
 
     pub fn is_open(self) -> bool {
         self.page.get_untracked().is_some()
+    }
+
+    /// UI submission guard shared by both existing message hosts and tests.
+    /// No draft update or existing send policy changes when the dialog closes.
+    pub fn allows_submit(self) -> bool {
+        !self.is_open()
     }
 
     pub fn open(self) {

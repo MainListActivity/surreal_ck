@@ -900,6 +900,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib collaboration_settings_dialogs::tests
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib settings_blocks_the_real_message_submit_without_losing_draft
           cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_settings_dialogs_preview
           test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_settings_dialogs_preview"
       - name: Capture actual formal settings, about and diagnostics windows (DPR 1)

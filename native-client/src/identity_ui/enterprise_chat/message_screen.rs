@@ -201,11 +201,34 @@ fn compact_history_cap() -> Points {
     px(ui::message_list_height(crate::shell::narrow(), available))
 }
 
-pub(in crate::identity_ui) fn formal_panel(
+// Preserve the existing isolated message fixtures and their original
+// assertions. They do not open settings unless a guard is explicitly tested.
+#[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
+fn formal_panel(
     state: Signal<IdentityViewState>,
     commands: async_channel::Sender<Command>,
     account_open: Signal<bool>,
     visible: impl Fn() -> bool + Copy + 'static,
+    navigate: impl Fn(Page) + Copy + 'static,
+    stop_tools: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    formal_panel_with_submit_guard(
+        state,
+        commands,
+        account_open,
+        visible,
+        || true,
+        navigate,
+        stop_tools,
+    )
+}
+
+pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
+    state: Signal<IdentityViewState>,
+    commands: async_channel::Sender<Command>,
+    account_open: Signal<bool>,
+    visible: impl Fn() -> bool + Copy + 'static,
+    allow_submit: impl Fn() -> bool + Copy + 'static,
     navigate: impl Fn(Page) + Copy + 'static,
     stop_tools: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
@@ -306,11 +329,13 @@ pub(in crate::identity_ui) fn formal_panel(
                         {
                             state.update(|s| s.chat.draft = text);
                         }
-                        vm::Intent::SubmitDraft { conversation } if key.owns(&conversation) => {
+                        vm::Intent::SubmitDraft { conversation }
+                            if key.owns(&conversation) && allow_submit() =>
+                        {
                             submit_message(state, &commands, None);
                         }
                         vm::Intent::RetryMessage { conversation, id }
-                            if key.owns(&conversation) =>
+                            if key.owns(&conversation) && allow_submit() =>
                         {
                             if let Some(index) = target_for_retry(&snapshot.chat, &id) {
                                 submit_message(state, &commands, Some(index));
@@ -848,6 +873,71 @@ mod tests {
         app.wait_for("发送消息")?;
         app.press("发送消息")?;
         app.wait_for("text:接收命令:1 true:合成回归 · 只提交一次")?;
+        assert!(app.press("发送消息").is_err());
+        Ok(())
+    }
+
+    #[component]
+    fn SettingsGuardFixture() -> impl IntoElement {
+        use crate::collaboration_settings_dialogs::{self as settings_ui, model::Flow};
+        let state = signal(fixture());
+        let settings = Flow::new();
+        let (commands, events) = async_channel::unbounded();
+        let count = signal(0u32);
+        let receipt = signal(String::new());
+        spawn(async move {
+            while let Ok(command) = events.recv().await {
+                if let Command::Chat(epoch, generation, Action::Send(_, row)) = command {
+                    count.update(|value| *value += 1);
+                    receipt.set(format!("{}:{}", epoch == 7 && generation == 4, row.text));
+                }
+            }
+        });
+        on_key("escape", move |_| settings.close());
+        view()
+            .flex_1()
+            .child(formal_panel_with_submit_guard(
+                state,
+                commands,
+                signal(false),
+                || true,
+                move || settings.allows_submit(),
+                move |page| {
+                    if page == Page::Settings {
+                        settings.open();
+                    }
+                },
+                || {},
+            ))
+            .child(text(move || format!("设置前后草稿：{}", state.get().chat.draft)))
+            .child(text(move || {
+                format!("设置隔离提交：{}:{}", count.get(), receipt.get())
+            }))
+            .child(settings_ui::screen(settings, |_| {}))
+    }
+
+    #[test]
+    fn settings_blocks_the_real_message_submit_without_losing_draft() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<SettingsGuardFixture>()))
+                .map_err(|error| error.to_string())?;
+        app.wait_for("text:输入消息，Shift + Enter 换行")?;
+        app.type_text("text:输入消息，Shift + Enter 换行", "modal-kept")?;
+        app.wait_for("设置")?;
+        app.press("设置")?;
+        app.wait_for("text:紧凑会话列表")?;
+        app.press_key("enter")?;
+        // A native modal may reject underlying pointer actions already. If the
+        // testing host can still reach them, the same guard must refuse sends.
+        let _ = app.press("发送消息");
+        let _ = app.press("核对后重发");
+        app.press("关闭设置")?;
+        app.wait_for("text:设置前后草稿：modal-kept")?;
+        app.wait_for("text:设置隔离提交：0:")?;
+        assert!(!app.shows("text:紧凑会话列表"));
+        app.press("发送消息")?;
+        app.wait_for("text:设置隔离提交：1:true:modal-kept")?;
         assert!(app.press("发送消息").is_err());
         Ok(())
     }

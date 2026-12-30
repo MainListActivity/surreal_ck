@@ -252,6 +252,9 @@ pub fn Collaboration() -> impl IntoElement {
     let emergency_close = commands.clone();
     let close = commands.clone();
     let send_message = std::rc::Rc::new(move || {
+        if !settings.allows_submit() {
+            return;
+        }
         let text = draft.get_untracked();
         if !connected.get_untracked() || sending.get_untracked() || text.trim().is_empty() {
             return;
@@ -571,7 +574,12 @@ pub fn Collaboration() -> impl IntoElement {
         .child(view().px_5().pt(px(8.)).pb(px(16.)).child(ui::composer(
             move || draft.get(),
             move |s| draft.set(s.to_owned()),
-            move || !connected.get() || sending.get() || draft.get().trim().is_empty(),
+            move || {
+                settings.page().is_some()
+                    || !connected.get()
+                    || sending.get()
+                    || draft.get().trim().is_empty()
+            },
             move || send_message(),
         )));
     let meeting_link =
@@ -721,6 +729,7 @@ pub fn Collaboration() -> impl IntoElement {
         identity_ui::MessageNavigation {
             account_open,
             visible: move || page.get() == Page::Messages && team_messages(),
+            allow_submit: move || settings.allows_submit(),
             navigate: move |target| {
                 if target == Page::Settings {
                     open_settings();
