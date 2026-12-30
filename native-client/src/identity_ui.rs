@@ -1428,6 +1428,16 @@ pub(crate) fn contacts_formal_fixture() -> impl IntoElement {
     feature = "desktop",
     feature = "experimental-enterprise-signaling"
 ))]
+pub(crate) fn assistant_dialog_formal_fixture() -> impl IntoElement {
+    enterprise_chat::assistant_dialog_formal_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
 pub(crate) fn message_formal_fixture() -> impl IntoElement {
     enterprise_chat::formal_fixture()
 }
@@ -1600,6 +1610,8 @@ mod enterprise_chat {
         feature = "experimental-enterprise-files"
     ))]
     pub(super) use message_screen::file_index_preview_fixture;
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::assistant_dialog_formal_fixture;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::formal_fixture;
     #[cfg(feature = "experimental-enterprise-files")]

@@ -151,6 +151,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                 ))
                 .child(
                     button()
+                        .accessibility_label("问问吉吉")
                         .on_press({
                             let dispatch = ui.intent_dispatch();
                             move || dispatch(Intent::OpenTool(Tool::Ask))

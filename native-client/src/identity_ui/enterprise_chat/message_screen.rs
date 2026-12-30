@@ -244,7 +244,7 @@ pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
         visible,
         navigate,
         stop_tools,
-        (allow_submit, false),
+        (allow_submit, false, false),
     )
 }
 
@@ -265,7 +265,7 @@ pub(in crate::identity_ui) fn formal_panel_with_index(
         visible,
         navigate,
         stop_tools,
-        (allow_submit, true),
+        (allow_submit, true, false),
     )
 }
 
@@ -276,10 +276,19 @@ fn formal_panel_impl(
     visible: impl Fn() -> bool + Copy + 'static,
     navigate: impl Fn(Page) + Copy + 'static,
     stop_tools: impl Fn() + Copy + 'static,
-    options: (impl Fn() -> bool + Copy + 'static, bool),
+    options: (impl Fn() -> bool + Copy + 'static, bool, bool),
 ) -> impl IntoElement {
-    let (allow_submit, file_index_enabled) = options;
+    let (allow_submit, file_index_enabled, assistant_marker) = options;
     let setup_open = signal(false);
+    let assistant_open = signal(None::<Mount>);
+    effect(move || {
+        let snapshot = state.get();
+        if assistant_open.get().as_ref().is_some_and(|opened| {
+            !visible() || setup_open.get() || Mount::current(&snapshot).as_ref() != Some(opened)
+        }) {
+            assistant_open.set(None);
+        }
+    });
     // Keep the original invitation flow reachable: initial enabling does not
     // close setup, a new verified invitation is visible, and successful binding
     // opens the actual thread. The old identity's setup is never restored.
@@ -361,7 +370,9 @@ fn formal_panel_impl(
                 let send = Rc::new(move |intent: vm::ScopedIntent| {
                     let key = &message_key;
                     let snapshot = state.get_untracked();
-                    if !key.accepts(&snapshot, &intent) {
+                    if !key.accepts(&snapshot, &intent)
+                        || assistant_open.get_untracked().is_some()
+                    {
                         return;
                     }
                     let unavailable = || data.update(|d| d.notice = Some("暂未开通".into()));
@@ -394,6 +405,14 @@ fn formal_panel_impl(
                             data.update(|d| d.expanded_composer = !d.expanded_composer)
                         }
                         vm::Intent::OpenTool(vm::Tool::NewConversation) => setup_open.set(true),
+                        vm::Intent::OpenTool(vm::Tool::Ask)
+                            if visible()
+                                && key.can_chat
+                                && key.conversation.is_some()
+                                && !setup_open.get_untracked() =>
+                        {
+                            assistant_open.set(Some(key.clone()));
+                        }
                         vm::Intent::OpenTool(vm::Tool::Details) => {
                             if !visible() {
                                 return;
@@ -454,6 +473,7 @@ fn formal_panel_impl(
                 let dispatch_panel = Rc::new(move |intent: pane::ScopedIntent| {
                     let snapshot = state.get_untracked();
                     if !visible()
+                        || assistant_open.get_untracked().is_some()
                         || Mount::current(&snapshot).as_ref() != Some(&panel_key)
                         || !panel_send.accepts(&panel_key, &intent)
                     {
@@ -578,6 +598,32 @@ fn formal_panel_impl(
                     .items_center()
                     .justify_center()
                     .child(text("正在读取工作区会话…"))
+            },
+        ))
+        .child(each(
+            move || {
+                let snapshot = state.get();
+                assistant_open
+                    .get()
+                    .filter(|opened| {
+                        visible()
+                            && !setup_open.get()
+                            && Mount::current(&snapshot).as_ref() == Some(opened)
+                    })
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            },
+            |mount: &Mount| mount.clone(),
+            move |mount, _| {
+                let expected = mount.get_untracked();
+                crate::collaboration_assistant_dialog::screen(assistant_marker, move || {
+                    if assistant_open.get_untracked().as_ref() == Some(&expected)
+                        && Mount::current(&state.get_untracked()).as_ref() == Some(&expected)
+                        && visible()
+                    {
+                        assistant_open.set(None);
+                    }
+                })
             },
         ))
         .child(when(
@@ -712,6 +758,38 @@ pub(in crate::identity_ui) fn formal_fixture() -> impl IntoElement {
             || true,
             |_| {},
             || {},
+        ))
+}
+
+// Actual formal D10 entry with a purely synthetic authorized direct mount.
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub(in crate::identity_ui) fn assistant_dialog_formal_fixture() -> impl IntoElement {
+    let state = signal(fixture());
+    let (commands, input) = async_channel::unbounded();
+    spawn(async move {
+        while input.recv().await.is_ok() {
+            // Every command is unexpected in this isolated D10 demonstration.
+            eprintln!("assistant-dialog-fixture:unexpected-command");
+        }
+    });
+    view()
+        .flex_1()
+        .child(
+            view()
+                .h(px(22.))
+                .bg(rgb(0xffe7a2))
+                .items_center()
+                .justify_center()
+                .child(text("示例 · 正式问问吉吉夹具 · 不连接真实会话").text_size(px(12.))),
+        )
+        .child(formal_panel_impl(
+            state,
+            commands,
+            signal(false),
+            || true,
+            |_| {},
+            || {},
+            (|| true, false, true),
         ))
 }
 
@@ -1180,6 +1258,87 @@ mod tests {
         app.press("发送消息")?;
         app.wait_for("text:设置隔离提交：1:true:modal-kept")?;
         assert!(app.press("发送消息").is_err());
+        Ok(())
+    }
+
+    #[component]
+    fn AssistantGuardFixture() -> impl IntoElement {
+        let state = signal(fixture());
+        let (commands, events) = async_channel::unbounded();
+        let count = signal(0u32);
+        spawn(async move {
+            while events.recv().await.is_ok() {
+                count.update(|value| *value += 1);
+            }
+        });
+        on_key_with(
+            "f8",
+            KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                ..Default::default()
+            },
+            move |_| state.update(|s| s.chat.generation += 1),
+        );
+        view()
+            .flex_1()
+            .child(formal_panel(
+                state,
+                commands,
+                signal(false),
+                || true,
+                |_| {},
+                || {},
+            ))
+            .child(text(move || {
+                format!("吉吉草稿：{}", state.get().chat.draft)
+            }))
+            .child(text(move || format!("吉吉事件数：{}", count.get())))
+            .child(text(move || {
+                format!("吉吉会话代次：{}", state.get().chat.generation)
+            }))
+    }
+
+    #[test]
+    fn formal_assistant_availability_preserves_draft_and_never_dispatches() -> Result<(), String> {
+        use nsh_core::prelude::{Size, px};
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<AssistantGuardFixture>()))
+                .map_err(|error| error.to_string())?;
+        app.set_viewport(Size::new(px(1440.), px(900.)))?;
+        app.wait_for("text:输入消息，Shift + Enter 换行")?;
+        app.type_text("text:输入消息，Shift + Enter 换行", "assistant-kept")?;
+        app.wait_for("text:吉吉草稿：assistant-kept")?;
+        app.wait_for("问问吉吉")?;
+        app.press("问问吉吉")?;
+        app.wait_for("text:私聊 AI 暂未开通")?;
+        for label in ["回顾最近的消息", "提取评审待办", "帮我起草回复"] {
+            app.wait_for(&format!("text:{label}"))?;
+            assert!(
+                app.press(label).is_err(),
+                "Static suggestion is actionable: {label}"
+            );
+        }
+        assert!(!app.shows("插入输入框"));
+        app.press_key("enter")?;
+        let _ = app.press("发送消息");
+        let _ = app.press("核对后重发");
+        app.press("关闭问问吉吉")?;
+        app.wait_for("text:吉吉草稿：assistant-kept")?;
+        app.wait_for("text:吉吉事件数：0")?;
+        assert!(!app.shows("text:私聊 AI 暂未开通"));
+        app.press("问问吉吉")?;
+        app.wait_for("text:私聊 AI 暂未开通")?;
+        app.press_key("escape")?;
+        assert!(!app.shows("text:私聊 AI 暂未开通"));
+        app.wait_for("text:吉吉草稿：assistant-kept")?;
+        app.press("问问吉吉")?;
+        app.wait_for("text:私聊 AI 暂未开通")?;
+        app.press_key("f8")?;
+        app.wait_for("text:吉吉会话代次：5")?;
+        assert!(!app.shows("text:私聊 AI 暂未开通"));
+        app.wait_for("text:吉吉事件数：0")?;
+        app.wait_for("text:吉吉草稿：assistant-kept")?;
         Ok(())
     }
 
