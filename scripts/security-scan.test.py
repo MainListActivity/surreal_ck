@@ -4,6 +4,7 @@ import base64
 import hashlib
 import importlib.util
 import io
+import zipfile
 import json
 import os
 from pathlib import Path
@@ -47,7 +48,6 @@ class SecurityScanTest(unittest.TestCase):
     def test_targeted_false_positive_suppression(self):
         cases = [
             {"Match": "PUBLIC_PADDLE_CLIENT_TOKEN=live_public", "Sec" + "ret": "live_public"},
-            {"Match": "claim_access_token=fixture url=http://127.0.0.1:18763", "Sec" + "ret": "fixture"},
             {"Match": "key SHA-256 digest: deadbeef", "Sec" + "ret": "deadbeef"},
             {"Match": "client_id=uuid", "Sec" + "ret": "123e4567-e89b-12d3-a456-426614174000"},
             {"Match": "REGISTRATION_TOKENS_KV_ID=uuid", "Sec" + "ret": "123e4567-e89b-12d3-a456-426614174000"},
@@ -98,10 +98,10 @@ class SecurityScanTest(unittest.TestCase):
                 True,
             ),
             (
-                "legitimate localhost claim fixture",
+                "local URL alone",
                 {"Match": "claim_access_token=fixture url=http://127.0.0.1:18763", "Sec" + "ret": "fixture"},
                 {"Match": "claim_access_token=REDACTED url=http://127.0.0.1:18763", "Sec" + "ret": "REDACTED"},
-                True,
+                False,
             ),
         ]
         for label, unredacted, redacted, expected in pairs:
@@ -427,6 +427,93 @@ class SecurityScanTest(unittest.TestCase):
         self.assertEqual([call["method"] for call in seen], ["signin", "query"])
         self.assertNotIn("zzzz", str(seen[1]))
 
+
+class ReviewTest(unittest.TestCase):
+    def test_review_lifecycle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = {}
+            finding = {"rule_id": "generic-api-key", "commit": "a"*40,
+                       "file": "sample", "run": 123, "Match": "NOT-FOR-OUTPUT"}
+            first = MODULE.reconcile_reviews(root, state, [finding])
+            self.assertEqual(MODULE.reconcile_reviews(root, state, []), first)
+            self.assertNotIn("NOT-FOR-OUTPUT", json.dumps(state))
+            title = MODULE.review_title("fixture", first[0], [])
+            self.assertIn("generic-api-key", title)
+            self.assertIn("run-123", title)
+            self.assertNotIn("NOT-FOR-OUTPUT", title)
+            self.assertIn("执行错误", MODULE.review_title("fixture", {}, ["timeout"]))
+            (root / ".github").mkdir()
+            path = root / ".github/security-scan-reviews.json"
+            path.write_text(json.dumps({first[0]["review"]: "false-positive"}))
+            self.assertEqual(MODULE.reconcile_reviews(root, state, []), [])
+            self.assertEqual(len(MODULE.reconcile_reviews(root, state, [dict(finding, run=124)])), 1)
+            path.write_text('{"*":"fixed"}')
+            with self.assertRaises(MODULE.ScanError):
+                MODULE.reconcile_reviews(root, state, [])
+
+class LogReceiptTest(unittest.TestCase):
+    def run_case(self, state, attempt=1, jobs=1, available=False, expected_errors=None):
+        run = {"status":"completed", "conclusion":"failure","run_attempt":attempt,
+               "name":".github/workflows/example.yml","created_at":"t","updated_at":"t","id":100}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(MODULE,"list_new_runs",return_value=[run]), \
+             mock.patch.object(MODULE,"api_json",return_value={"total_count":jobs,"jobs":[]}), \
+             mock.patch.object(MODULE,"download_zip",side_effect=None if available else MODULE.DownloadGone("gone")), \
+             mock.patch.object(MODULE,"scan_zip",return_value=[]):
+            _, errors, section=MODULE.process_runs("","example/repo","scan",state,Path(tmp),9999999999)
+        self.assertEqual(errors,expected_errors or [])
+        return {"runs":section}
+
+    def test_completed_attempts(self):
+        done=self.run_case({},available=True)
+        self.assertEqual(done["runs"]["last_counts"]["scanned"],1)
+        self.assertIn("100:1",MODULE.unpack_receipts(done["runs"]))
+        previous=self.run_case(done)["runs"]
+        self.assertEqual(previous["last_counts"]["previous"],1)
+        self.assertEqual(previous["_notify"],[])
+        other=self.run_case(done,attempt=2)["runs"]
+        self.assertEqual(other["_notify"],["100:2"])
+        self.assertEqual(other["last_counts"]["scanned"],0)
+        self.assertEqual(other["scanned_count"],1)
+        empty=self.run_case({},jobs=0)["runs"]
+        self.assertEqual(empty["last_counts"]["empty"],1)
+        self.assertEqual(empty["_notify"],[])
+        self.assertEqual(empty["scanned_count"],0)
+        failed=self.run_case({},jobs=None,expected_errors=["run-metadata:job-count-invalid"])
+        self.assertEqual(failed["runs"]["retry_ids"],[100])
+
+class TraceReviewTest(unittest.TestCase):
+    def test_scoped_samples(self):
+        for upload in (True, False):
+            value = "a"*64 if upload else "1"*12+"41118"+"1"*15
+            host = "http://127.0.0.1:18763/"
+            event = ({"type":"log","message":" - Idempotency-Key: "+value,"callId":"c"}
+                     if upload else {"type":"resource-snapshot","snapshot":{"request":{"url":host+"reset"},
+                     "response":{"id":"claim_access_token:"+value}}})
+            previous = {"type":"log","message":"→ POST "+host+"api/claims-portal/example/test/attachments","callId":"c"}
+            name = "claims-portal-case/trace.zip"
+            filename = "1-trace.trace" if upload else "1-trace.network"
+            row = {"File":"input.zip!"+name+"!"+filename,"RuleID":"generic-api-key",
+                   "StartLine":2,"EndLine":2,"Sec"+"ret":value}
+            def check(record, origin=host):
+                with tempfile.TemporaryDirectory() as tmp:
+                    archive = Path(tmp)/"test.zip"
+                    buf = io.BytesIO()
+                    with zipfile.ZipFile(buf,"w") as inner:
+                        inner.writestr(filename,(json.dumps(previous)+"\n"+json.dumps(event)).replace(host, origin))
+                    with zipfile.ZipFile(archive,"w") as outer:
+                        outer.writestr(name,buf.getvalue())
+                    return MODULE.fixture_trace(record,archive)
+            self.assertTrue(check(row))
+            self.assertFalse(check(row,"https://example.test/"))
+            self.assertFalse(check(dict(row,RuleID="other")))
+            self.assertFalse(check(dict(row,File="production.js")))
+            self.assertFalse(check(dict(row,Secret="a"*40)))
+            if upload:
+                event["message"]="Authorization: "+value
+            else:
+                event["snapshot"]["response"]["id"]="api_key="+value
+            self.assertFalse(check(row))
 
 if __name__ == "__main__":
     unittest.main()
