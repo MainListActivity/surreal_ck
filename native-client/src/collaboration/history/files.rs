@@ -61,6 +61,11 @@ impl Archive {
             if store.generation.get() != Some(&fs::read(store.dir.join(".v2"))?) {
                 return Err(invalid());
             }
+            // Like message rows, receipt destinations can exceed MAX_PATH.
+            #[cfg(windows)]
+            let dir = fs::canonicalize(&store.dir)?;
+            #[cfg(not(windows))]
+            let dir = &store.dir;
             for r in receipts {
                 let conversation = store.direct.conversation.clone();
                 let id = key(&[
@@ -69,7 +74,7 @@ impl Archive {
                     &r.id,
                     if r.sent { "sent" } else { "received" },
                 ]);
-                let path = store.dir.join(format!("{id}.file"));
+                let path = dir.join(format!("{id}.file"));
                 let row = Row {
                     id,
                     transfer_id: r.id,

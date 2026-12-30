@@ -242,6 +242,9 @@ fn visit(
     vault: &Vault,
     mut accept: impl FnMut(Message) -> io::Result<()>,
 ) -> io::Result<()> {
+    // Migration also renames encrypted rows over their legacy names.
+    #[cfg(windows)]
+    let dir = &fs::canonicalize(dir)?;
     let marker = dir.join(".v2");
     let legacy = !marker.try_exists()?;
     for entry in fs::read_dir(dir)? {
@@ -285,6 +288,10 @@ fn persist(dir: &Path, row: Message, vault: &Vault) -> io::Result<Message> {
     {
         return Err(invalid());
     }
+    // tempfile calls MoveFileExW directly. Use the extended path of the
+    // existing directory so a 260-character destination is accepted.
+    #[cfg(windows)]
+    let dir = &fs::canonicalize(dir)?;
     let path = dir.join(format!("{id}.json"));
     let tmp = encrypted(&path, &row, vault)?;
     match tmp.persist_noclobber(&path) {
@@ -348,6 +355,35 @@ mod tests {
         .status()
         .unwrap();
         assert!(status.success());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn private_history_round_trips_long_message_and_receipt_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("profile".repeat(5));
+        let direct = Direct::new("db", "a", "b", "inv").unwrap();
+        let store = Archive::new(&root, "owner", direct.clone());
+        store.restore().await.unwrap();
+        let row = message(&direct, 1);
+        let path = store.dir.join(format!("{}.json", row.id.as_str()));
+        assert!(path.as_os_str().len() >= 260);
+        store.save(row.clone()).await.unwrap();
+        assert!(fs::read(path).unwrap().starts_with(b"JJH2"));
+        #[cfg(feature = "experimental-enterprise-files")]
+        {
+            let receipt = surreal_ck_peer_transport::transfer::TransferReceipt {
+                id: "0".repeat(32),
+                name: "test.pdf".into(),
+                size: 1,
+                sent: false,
+                at: UNIX_EPOCH,
+            };
+            store.index(vec![receipt.clone()]).await.unwrap();
+            store.index(vec![receipt]).await.unwrap();
+        }
+        let reopened = Archive::new(&root, "owner", direct);
+        assert_eq!(reopened.restore().await.unwrap(), vec![row]);
     }
 
     #[tokio::test]
