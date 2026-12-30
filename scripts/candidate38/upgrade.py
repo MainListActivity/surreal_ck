@@ -84,7 +84,11 @@ def login_button(image):
 
 class Screen:
     def __init__(self):
-        self.image = gui.screenshot()
+        if PLATFORM=="linux":
+            from PIL import Image
+            self.image=Image.open(io.BytesIO(subprocess.check_output(["import","-silent","-window","root","png:-"]))).convert("RGB")
+        else:
+            self.image = gui.screenshot()
         self.scale = gui.size().width / self.image.width
         buf = io.BytesIO()
         original=self.image.convert("RGB")
