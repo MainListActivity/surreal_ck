@@ -1934,12 +1934,12 @@ mod enterprise_chat {
     pub(super) use message_screen::file_index_preview_fixture;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::formal_fixture;
-    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-    pub(super) use message_screen::meeting_navigation_fixture;
     #[cfg(feature = "experimental-enterprise-files")]
     pub(super) use message_screen::formal_panel_with_index;
     #[cfg(not(feature = "experimental-enterprise-files"))]
     pub(super) use message_screen::formal_panel_with_submit_guard;
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::meeting_navigation_fixture;
     #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
     pub(super) use message_screen::member_fixture_source;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
