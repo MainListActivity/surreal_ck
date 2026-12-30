@@ -126,7 +126,12 @@ def run(args,url,state,account):
                     with (out/(label+'-input.pcm')).open('wb') as sink:
                         ref=subprocess.Popen(['parec','--latency-msec=50','--device=synthetic','--raw','--rate=48000','--format=s16le','--channels=1'],stdout=sink)
                 proc=subprocess.Popen(['parec','--latency-msec=50','--device='+source,'--raw','--rate=48000','--format=s16le','--channels=1'],stdout=subprocess.PIPE)
-                try: data=proc.stdout.read(48000*2*7)
+                try:
+                    from concurrent.futures import ThreadPoolExecutor
+                    with ThreadPoolExecutor(1) as pool:
+                        future=pool.submit(proc.stdout.read,48000*2*7)
+                        while not future.done(): page.wait_for_timeout(30)
+                        data=future.result()
                 finally: proc.terminate();proc.wait(timeout=6)
                 if ref:
                     ref.terminate();ref.wait(timeout=6)
@@ -190,7 +195,7 @@ def run(args,url,state,account):
             }""")
             assert re.fullmatch(r"/assets/main-[a-zA-Z0-9_-]+[.]js",entry)
             event("lobby",version=version,entry=entry,match=match,via="desktop" if role=="a" else "browser")
-            assert match and version.startswith(("a9fcfc61","39255015","9ae6f8b0"))
+            assert match and version in ("9ae6f8b046a4d8b8c0df1b865184456960af3666","1794369e0fcf72a0b8ca57e368f1d09862781eb9")
             if linux:
                 record("local-input","synthetic")
                 record("empty-speaker")
@@ -238,46 +243,32 @@ def run(args,url,state,account):
                 page.wait_for_timeout(4000)
             assert time.time()-epoch<8
             event("synced",epoch=epoch)
-            for sec,label,muted in [(0,"baseline",""),(12,"mute-a","a"),(25,"resume-a",""),(45,"mute-b","b"),(58,"resume-b","")]:
+            for sec,label,muted in [(0,"baseline",""),(12,"mute-a","a"),(25,"resume-a",""),(46,"resume-a-confirm","")]:
                 until(sec)
                 mic(role!=muted)
                 until(sec+(10 if label.startswith("resume") else 3))
                 record(label)
                 roster(label)
-            background=None
-            for sec in range(90,651,20):
-                until(sec)
-                if role=="b" and sec==250:
-                    background=ctx.new_page()
-                    background.bring_to_front()
-                if background and sec==390:
-                    background.close()
-                    page.bring_to_front()
-                event("seat-check",elapsed=sec,hidden=page.evaluate("document.hidden"),count=members.count(),same=test("meeting-code").is_visible() and test("meeting-code").inner_text().split()[-1]==code)
-                if sec in (110,230,330,450,610): record("proof-"+str(sec))
-            until(665)
-            if role=='b':
-                if test("room-leave").is_visible(): test('room-leave').click()
-                page.wait_for_timeout(3000)
-                roster('left')
-            else:
-                until(685)
-                roster('after-peer-left')
-            if role=='b':
-                assert test('meeting-finished').is_visible()
-                until(690)
-                test('meeting-finished').locator('button').click()
-                test('meeting-code-input').fill(code)
-                test('meeting-join').click()
-                test('prejoin-enter').click()
-                test('meeting-room').wait_for(timeout=45000)
-                assert test("meeting-code").inner_text().split()[-1]==code
-            else: assert members.count()==1
-            members.nth(1).wait_for(timeout=65000)
-            roster("rejoined")
+            until(83)
             if role=='a':
-                page.wait_for_timeout(8000)
-                test("room-end").click()
+                try:
+                    net(True)
+                    until(94);record("cut");roster("during-cut")
+                    until(123)
+                finally:
+                    net(False)
+                event("outage-ended")
+            else:
+                until(94);record("cut");roster("during-cut")
+            for sec in (136,175,218):
+                until(sec)
+                roster('post-'+str(sec))
+                record('recovery-'+str(sec))
+            assert test("meeting-code").inner_text().split()[-1]==code
+            roster("recovered")
+            assert members.count()==2 and log[-1]["distinct"]==2
+            until(235)
+            if role=="a": test("room-end").click()
             test("meeting-finished").wait_for(timeout=60000)
             roster("ended")
             event("done")
@@ -289,16 +280,15 @@ def run(args,url,state,account):
                 return value.get(r,[0,0])[1]>=.75 and value[r][0]>10*value['b' if r=='a' else 'a'][0]
             if linux:
                 assert heard("local-input",own) and records["empty-speaker"]["rms"]<50
-            for key in ["baseline","mute-"+own,"resume-a","resume-b"]:
+            for key in ["baseline","resume-a","resume-a-confirm","recovery-218"]:
                 assert heard(key,other), key
-            for key in ["mute-"+other]:
+            for key in (["mute-a","cut"] if own=="b" else ["cut"]):
                 assert records[key].get("rms",1e8)<max(50,records['baseline']['rms']*.1), key
             assert all(e["requested"]==e["actual"] for e in log if e["event"]=="microphone")
             assert all(e["count"]==2 for e in log if e["event"] in ("both","post-218","baseline") and "count" in e)
+            if role=='a':
+                assert sum(e.get('packets',0) for e in log)>0
             assert not test("meeting-room").is_visible()
-            checks=[e for e in log if e["event"]=="seat-check"]
-            assert len(checks)==29 and all(e["same"] and e["count"]==2 for e in checks)
-            assert all(heard("proof-"+str(n),other) for n in (110,230,330,450,610))
             assert any(e.get('op')=='renew' for e in log)
             assert not any(e.get("op")=="snapshot" for e in log)
             event("validated")

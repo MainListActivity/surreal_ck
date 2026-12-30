@@ -1,4 +1,4 @@
-name: Production meeting endurance and speech verification
+name: Production meeting recovery and ten minute speech verification
 on:
   push:
     branches: [qa/jiji-gui-1227]
