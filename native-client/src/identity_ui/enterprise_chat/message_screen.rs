@@ -1724,6 +1724,30 @@ mod tests {
         app.press("关闭问问吉吉")?;
         app.wait_for("text:吉吉草稿：menu-kept(＾▽＾)")?;
         app.wait_for("text:吉吉事件数：0")?;
+        // After explicit close, the existing real submit path is available
+        // again. This fixture only records a synthetic local command.
+        app.press("发送消息")?;
+        app.wait_for("text:吉吉事件数：1")?;
+        app.wait_for("text:吉吉草稿：")?;
+        Ok(())
+    }
+
+    #[test]
+    fn formal_input_menus_retry_is_available_after_explicit_close() -> Result<(), String> {
+        use nsh_core::prelude::{Size, px};
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<AssistantGuardFixture>()))
+                .map_err(|error| error.to_string())?;
+        app.set_viewport(Size::new(px(1440.), px(900.)))?;
+        app.wait_for("发送方式")?;
+        app.press("发送方式")?;
+        app.wait_for("text:当前固定方式，暂不可切换")?;
+        app.press_key("escape")?;
+        assert!(!app.shows("text:当前固定方式，暂不可切换"));
+        app.wait_for("text:吉吉事件数：0")?;
+        app.press("核对后重发")?;
+        app.wait_for("text:吉吉事件数：1")?;
         Ok(())
     }
 

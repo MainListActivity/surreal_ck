@@ -1848,7 +1848,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib formal_input_menus_only_append_local_text_and_show_real_availability
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib formal_input_menus_
           cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_assistant_dialog_preview
           test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_assistant_dialog_preview"
       - name: Capture actual native input menus and local text action (DPR 1)
@@ -1859,7 +1859,7 @@ jobs:
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/native-input-menus-preview"
-          mkdir -p "$root/before" "$root/after" "$root/selection"
+          mkdir -p "$root/before" "$root/after" "$root/selection" "$root/guard"
           binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_assistant_dialog_preview"
           export SCREENSHOT_REVISION="$EXPECTED_HEAD"
           export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
@@ -1900,6 +1900,7 @@ jobs:
           main="$output/$scene.png"
           after="$output/after/$scene.png"
           selection="$output/selection/$scene.png"
+          guard="$output/guard/$scene.png"
           capture() {
             kill -0 "$pid"
             import -silent -window "$window" "$1"
@@ -2016,16 +2017,19 @@ jobs:
             expect_state None
             [[ "$(latest_draft)" == 'input-menu-fixture:draft=(＾▽＾)' ]] || fail "Outside click changed draft: $scene"
             no_commands
+            clear_hover
+            capture "$guard"
+            same "$selection" "$guard"
           else
             [[ "$(latest_draft)" == 'input-menu-fixture:draft=' ]] || fail "Static menu changed empty draft: $scene"
           fi
           no_commands
-          python3 - "$output/manifest.jsonl" "$scene" "$mode" "$main" "$before" "$after" "$selection" "$window" "$pid" "$width" "$height" "$content_height" "$open_x" "$toolbar_y" "$choice_x" "$choice_y" "$changed" <<'PY'
+          python3 - "$output/manifest.jsonl" "$scene" "$mode" "$main" "$before" "$after" "$selection" "$guard" "$window" "$pid" "$width" "$height" "$content_height" "$open_x" "$toolbar_y" "$choice_x" "$choice_y" "$changed" <<'PY'
           import hashlib,json,os,pathlib,sys
-          manifest,scene,mode,main,before,after,selection,window,pid,width,height,content_height,open_x,toolbar_y,choice_x,choice_y,changed=sys.argv[1:]
+          manifest,scene,mode,main,before,after,selection,guard,window,pid,width,height,content_height,open_x,toolbar_y,choice_x,choice_y,changed=sys.argv[1:]
           image=pathlib.Path(main)
           def digest(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
-          row={"scene":scene,"mode":mode,"file":image.name,"sourceCommit":os.environ["SCREENSHOT_REVISION"],"toolchain":os.environ["SCREENSHOT_TOOLCHAIN"],"platform":"Linux NSH native X11 window","windowId":window,"pid":int(pid),"width":int(width),"height":int(height),"contentRect":{"x":0,"y":22,"width":int(width),"height":int(content_height)},"syntheticMarkerHeight":22,"markerColorVerified":True,"deviceScaleFactor":1,"synthetic":True,"production":False,"sha256":digest(main),"bytes":image.stat().st_size,"openClick":{"x":int(open_x),"y":int(toolbar_y)},"choiceClick":{"x":int(choice_x),"y":int(choice_y)},"openChangedPixels":float(changed.split()[0]),"closedBy":"Escape","closedVerified":True,"beforeFile":"before/"+pathlib.Path(before).name,"beforeSha256":digest(before),"afterFile":"after/"+pathlib.Path(after).name,"afterSha256":digest(after),"beforeAfterChangedPixels":0,"outsideClosedVerified":True,"unexpectedCommands":0,"staticAfterChangedPixels":0 if mode!="faces" else None,"draftAfterChoice":"(＾▽＾)" if mode=="faces" else "","selectionFile":"selection/"+pathlib.Path(selection).name if mode=="faces" else None,"selectionSha256":digest(selection) if mode=="faces" else None,"nonemptySendBlocked":mode=="faces","outsideRetryBlocked":mode=="faces"}
+          row={"scene":scene,"mode":mode,"file":image.name,"sourceCommit":os.environ["SCREENSHOT_REVISION"],"toolchain":os.environ["SCREENSHOT_TOOLCHAIN"],"platform":"Linux NSH native X11 window","windowId":window,"pid":int(pid),"width":int(width),"height":int(height),"contentRect":{"x":0,"y":22,"width":int(width),"height":int(content_height)},"syntheticMarkerHeight":22,"markerColorVerified":True,"deviceScaleFactor":1,"synthetic":True,"production":False,"sha256":digest(main),"bytes":image.stat().st_size,"openClick":{"x":int(open_x),"y":int(toolbar_y)},"choiceClick":{"x":int(choice_x),"y":int(choice_y)},"openChangedPixels":float(changed.split()[0]),"closedBy":"Escape","closedVerified":True,"beforeFile":"before/"+pathlib.Path(before).name,"beforeSha256":digest(before),"afterFile":"after/"+pathlib.Path(after).name,"afterSha256":digest(after),"beforeAfterChangedPixels":0,"outsideClosedVerified":True,"unexpectedCommands":0,"staticAfterChangedPixels":0 if mode!="faces" else None,"draftAfterChoice":"(＾▽＾)" if mode=="faces" else "","selectionFile":"selection/"+pathlib.Path(selection).name if mode=="faces" else None,"selectionSha256":digest(selection) if mode=="faces" else None,"nonemptySendBlocked":mode=="faces","outsideRetryBlocked":mode=="faces","guardFile":"guard/"+pathlib.Path(guard).name if mode=="faces" else None,"guardSha256":digest(guard) if mode=="faces" else None,"guardAfterChangedPixels":0 if mode=="faces" else None}
           with open(manifest,"a",encoding="utf-8") as stream: stream.write(json.dumps(row,ensure_ascii=False)+"\n")
           PY
           CAPTURE
@@ -2046,7 +2050,7 @@ jobs:
           for row in rows:
               assert row["markerColorVerified"] and row["syntheticMarkerHeight"]==22 and row["closedVerified"]
               assert row["beforeAfterChangedPixels"]==row["unexpectedCommands"]==0 and row["outsideClosedVerified"]
-              assert row["nonemptySendBlocked"] and row["outsideRetryBlocked"] if row["mode"]=="faces" else row["staticAfterChangedPixels"]==0
+              assert row["nonemptySendBlocked"] and row["outsideRetryBlocked"] and row["guardAfterChangedPixels"]==0 if row["mode"]=="faces" else row["staticAfterChangedPixels"]==0
           print("Nine real native input menus, static unavailable actions, exact closing, local face insertion and no sending verified.")
           PY
       - name: Preserve only original synthetic images and manifest
@@ -2059,6 +2063,7 @@ jobs:
             ${{ runner.temp }}/native-input-menus-preview/before/*.png
             ${{ runner.temp }}/native-input-menus-preview/after/*.png
             ${{ runner.temp }}/native-input-menus-preview/selection/*.png
+            ${{ runner.temp }}/native-input-menus-preview/guard/*.png
             ${{ runner.temp }}/native-input-menus-preview/manifest.jsonl
           if-no-files-found: warn
           retention-days: 7

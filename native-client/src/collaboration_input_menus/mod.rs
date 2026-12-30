@@ -67,7 +67,18 @@ fn popup(menu: Menu, hooks: Hooks) -> impl IntoElement {
         };
         px(natural.min(available * 0.5))
     };
-    overlay()
+    // The core's desktop onPressOutside fires at touch start without
+    // consuming release. A normal popover therefore passes that same click
+    // through to controls such as retry. Use the NSH transparent-backdrop
+    // pattern on every platform for these input menus. It is made before
+    // the anchored popup, so the latter receives its own actual presses;
+    // outside presses are taken until release, then only close the menu.
+    let backdrop = overlay()
+        .inset_0()
+        .focusable(false)
+        .pointer_events(PointerEvents::Auto)
+        .on_press(move || close());
+    let popup = overlay()
         .anchor(&hooks.toolbar)
         .placement(Placement::Top)
         .align(if menu == Menu::SendMode {
@@ -85,7 +96,6 @@ fn popup(menu: Menu, hooks: Hooks) -> impl IntoElement {
             })
         })
         .margin(px(8.))
-        .on_press_outside(move |_: &Point<Points>| close())
         .on_cancel(move || cancel())
         .child(
             view()
@@ -117,7 +127,8 @@ fn popup(menu: Menu, hooks: Hooks) -> impl IntoElement {
                     Menu::Mention => mention().into_element(),
                     Menu::SendMode => send_mode().into_element(),
                 }),
-        )
+        );
+    view().child(backdrop).child(popup)
 }
 
 fn faces(hooks: Hooks) -> impl IntoElement {
