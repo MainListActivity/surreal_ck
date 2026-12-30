@@ -37,7 +37,7 @@ for key,name,opts,x,y,witness in cases:
         def click(a,b):
             run("xdotool","mousemove","--window",win,a,b,"click",1)
             time.sleep(.6)
-        proc=launch([])
+        proc=launch(["--unknown"])
         try:
             win=window(proc)
             snap(mode+"-home")
