@@ -240,12 +240,20 @@ jobs:
           fi
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - if: inputs.cross
+        run: echo ready > linux-ready.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.cross
+        with:
+          name: linux-ready
+          path: linux-ready.txt
+          retention-days: 1
       - name: Wait for desktop readiness
         if: inputs.cross
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for i in {1..100}; do
+          for i in {1..155}; do
             if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx ready; then
               exit 0
             fi
@@ -385,7 +393,7 @@ jobs:
       TARGET: ${{ inputs.mac_pair && 'macos' || 'windows' }}
       FILE: ${{ inputs.mac_pair && 'Jiji-macos-universal.dmg' || 'Jiji-windows-x64.exe' }}
       DIGEST: ${{ inputs.mac_pair && 'c7d598c6054f1065dec79801d380eaf667dbfda30f552eb419a85c3e6b9d887b' || '236c5d50cf07c5202a67b470e3e4fa40b5227cfdb30db25fbdea983f9e0af8cf' }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -418,6 +426,18 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-Vision pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Wait for the other runner before opening either account
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..155}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx linux-ready; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
       - shell: bash
         run: echo ready > ready.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
