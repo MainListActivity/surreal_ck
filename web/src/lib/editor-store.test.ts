@@ -384,6 +384,8 @@ describe("renameWorkbook / renameSheet — 结构名称直连更新", () => {
     expect(rec.queries).toHaveLength(before);
     expect(rec.transactions).toBe(0);
     expect(snapshots.at(-1)?.saveIssue).toEqual({ code: "add-field-denied" });
+    store.blockAddField(true);
+    expect(snapshots.at(-1)?.saveIssue).toEqual({ code: "add-field-lapsed" });
     store.reset();
     expect(store.saveIssue).toBeNull();
   });

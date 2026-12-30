@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostedPrice } from "../lib/hosted-prices";
   import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
   import { productPlanLabel } from "../lib/quota/presentation";
   import { hostedProviderLink } from "../lib/provider-links";
@@ -16,7 +17,7 @@
   import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
   import type { WorkspaceWriteStatus } from "../lib/workspace-write-state";
 
-  let { workspaceName, slug, trial, trialUnavailable = false, transcriptionUnavailable = false, entitlementUnavailable = false, usageLoading = false, lastTrial = null, lastTranscription = null, lastAiCredits = null, onretryUsage, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, currentPlan = null, directCheckout = "disabled", resourceUsage, changeEntry, paymentPhase = "none", paymentOrder = "", onverifyPayment, onretry, onportal, writeStatus }: {
+  let { workspaceName, slug, trial, trialUnavailable = false, transcriptionUnavailable = false, entitlementUnavailable = false, usageLoading = false, lastTrial = null, lastTranscription = null, lastAiCredits = null, onretryUsage, canManage = false, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, entitlementBase = null, currentPlan = null, directCheckout = "disabled", checkoutPlans = [], resourceUsage, changeEntry, paymentPhase = "none", paymentOrder = "", onverifyPayment, onretry, onportal, writeStatus }: {
     workspaceName: string;
     slug?: string;
     trial?: TrialStatus | null;
@@ -40,6 +41,7 @@
     aiCredits?: number | null;
     entitlementBase?: string | null;
     currentPlan?: CustomerProductEntitlementView["baseSource"] | null;
+    checkoutPlans?: string[];
     directCheckout?: "available" | "legacy-pending" | "disabled";
     resourceUsage?: Snippet;
     changeEntry?: Snippet;
@@ -50,10 +52,10 @@
     onportal?: () => void;
   } = $props();
 
-  const date = $derived(new Intl.DateTimeFormat(languageTag, { dateStyle: "medium", timeZone: "UTC" }));
+  const date = $derived(new Intl.DateTimeFormat(languageTag, { dateStyle: "medium" }));
   const dateTime = $derived(new Intl.DateTimeFormat(languageTag, {
     year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-    timeZone: "UTC", timeZoneName: "short",
+    timeZoneName: "short",
   }));
   const number = $derived(new Intl.NumberFormat(languageTag));
   const hours = $derived(new Intl.NumberFormat(languageTag, { maximumFractionDigits: 2 }));
@@ -176,6 +178,15 @@
         ? revokedRenewal.kind === "renewing" ? revokedRenewal.nextBilledAt : null
         : subscription?.nextBilledAt}
       {@const buy = checkoutEntry({ subscriptionStatus: subscription?.status ?? null, canManage, hasPaidAccess: entitlementBase === "subscription" })}
+      {#if buy === "checkout" && directCheckout === "available" && checkoutPlans.length}
+        <section class="card">
+          <h2>{copy.upgradeWorkspace}</h2>
+          {#each checkoutPlans as plan (plan)}
+            {@const price = hostedPrice(plan, languageTag.startsWith("zh") ? "zh" : "en")}
+            {#if price}<p>{label(copy.plans, plan)} · {price}</p>{/if}
+          {/each}
+        </section>
+      {/if}
       {#if subscription}
         {@const overdue = subscription.status === "past_due" && writeStatus === "lapsed"}
         <section class="card" aria-label={copy.subscription}>
@@ -212,7 +223,8 @@
             <div>
               <dt>{copy.status}</dt>
               <dd><span class="status" class:active={subscription.status === "active" && !accessRevoked(subscription.status)}>
-                {accessRevoked(subscription.status) ? copy.accessRevoked : label(copy.subscriptionStatuses, subscription.status)}
+                {subscription.status === "trialing" && (trial?.state === "ended" || writeStatus === "lapsed")
+                  ? quotaCopy.trialEnded : accessRevoked(subscription.status) ? copy.accessRevoked : label(copy.subscriptionStatuses, subscription.status)}
               </span></dd>
             </div>
             <div>

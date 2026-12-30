@@ -182,3 +182,18 @@ export function isValidDateFormat(format: string): boolean {
     return false;
   }
 }
+
+export { displayTimeZone } from "./time-zone";
+
+export function documentTime(zone: string) {
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone, hourCycle: "h23", timeZoneName: "longOffset",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  return (value: string | null | undefined) => {
+    const at = value ? Date.parse(value) : NaN;
+    if (!Number.isFinite(at)) return "—";
+    const parts = Object.fromEntries(formatter.formatToParts(at).map(part => [part.type, part.value]));
+    return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} (${parts.timeZoneName})`;
+  };
+}

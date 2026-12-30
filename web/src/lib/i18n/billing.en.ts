@@ -59,7 +59,7 @@ export const billingEn: BillingMessages = {
   },
   unbound: "No paid subscription is linked to this workspace",
   planDescription: "Team and Business are hosted plans billed per seat. Visit the pricing page to compare plans and billing intervals.",
-  directPlanDescription: "Team and Business are billed per seat. Choose a plan and billing interval for this workspace. Paddle shows the final amount before payment.",
+  directPlanDescription: "Team and Business are billed per seat, with a minimum of 3 seats. Choose a plan and billing interval for this workspace. Paddle shows the final amount before payment.",
   upgrade: "Compare plans",
   transactions: "Billing history",
   receipts: "View receipts in customer portal",
@@ -147,6 +147,8 @@ export const billingEn: BillingMessages = {
     eta: "Expect a reply within one business day once we have your details. Our team will verify the payment and your workspace permissions before linking the purchase.",
   },
   plans: {
+    team_cny_annual_once: "Team (one year, one-time)",
+    business_cny_annual_once: "Business (one year, one-time)",
     team_usd_monthly: "Team (monthly)",
     team_usd_annual: "Team (annual)",
     business_usd_monthly: "Business (monthly)",

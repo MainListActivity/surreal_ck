@@ -1,3 +1,4 @@
+import { localTimestamp } from "./local-time";
 import { expect, test } from "bun:test";
 import { editorEn } from "./i18n/editor.en";
 import { editorZh } from "./i18n/editor.zh";
@@ -12,7 +13,7 @@ test("历史 CSV 每个改动列一行，中英文列名与空值清楚，并阻
   const labels = new Map([["principal", "本金"]]);
   const zh = buildRecordHistoryCsv("enterprise_ledger:a", [entry(), entry({ kind: "create", source: "import", batch: "b1", changes: [], actor: null, hasActor: false })],
     labels, editorZh.history);
-  expect(zh).toContain("2026-12-24T00:00:00.000Z,张三,enterprise_ledger:a,修改了这条记录,批量更改,,本金,1,2");
+  expect(zh).toContain(localTimestamp(entry().at) + ",张三,enterprise_ledger:a,修改了这条记录,批量更改,,本金,1,2");
   expect(zh).toContain("系统,enterprise_ledger:a,新增了这条记录,导入,b1,,,");
   const en = buildRecordHistoryCsv("enterprise_ledger:a", [entry({ changes: [{ field: "voting_weight", after: "=1+1" }] })], labels, editorEn.history);
   expect(en).toContain("Voting weight,(empty),'=1+1");

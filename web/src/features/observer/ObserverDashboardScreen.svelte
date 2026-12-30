@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { OBSERVER_TIME_ZONE, OBSERVER_TOKEN_PATTERN, type ObserverSession, type ObserverSnapshot } from "@surreal-ck/shared/observer-portal";
+  import { OBSERVER_TOKEN_PATTERN, type ObserverSession, type ObserverSnapshot } from "@surreal-ck/shared/observer-portal";
   import { formatFor } from "../../lib/i18n/format";
   import { localeTag, selectLocale } from "../../lib/i18n/locale";
   import { observerCatalog } from "../../lib/i18n/observer";
@@ -114,7 +114,7 @@
     <div class="metadata">
       <dl>
         {#if snapshot.generated_at}
-          <div><dt>{copy.generatedAt}</dt><dd><time datetime={snapshot.generated_at}>{format.datetime(snapshot.generated_at, OBSERVER_TIME_ZONE)}</time></dd></div>
+          <div><dt>{copy.generatedAt}</dt><dd><time datetime={snapshot.generated_at}>{format.datetime(snapshot.generated_at)}</time></dd></div>
         {/if}
         {#if snapshot.metric_version}
           <div><dt>{copy.version}</dt><dd>{snapshot.metric_version}</dd></div>

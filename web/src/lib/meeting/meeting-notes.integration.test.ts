@@ -48,6 +48,10 @@ async function setup(): Promise<{ host: SurrealConn; other: SurrealConn; root: S
   const script = (await loadTemplateScripts()).find((candidate) => candidate.name === "082-meeting-notes.surql");
   if (!script) throw new Error("missing 082-meeting-notes.surql");
   await root.query(script.sql).collect();
+  await root.query("DEFINE TABLE roster_meeting SCHEMAFULL PERMISSIONS NONE;").collect();
+  const calendar = (await loadTemplateScripts()).find(candidate => candidate.version === 123);
+  if (!calendar) throw new Error("missing meeting calendar");
+  await root.query(calendar.sql).collect();
   const member = async (email: string) => {
     const db = new Surreal({ websocketImpl: CloseBoundedWebSocket });
     opened.push(db);
@@ -86,7 +90,7 @@ describe("会议记录数据层 · 真实 fork", () => {
     expect(loaded?.note.context).toBe("议程：审查进度");
     expect(loaded?.note.participants.map((person) => person.name)).toEqual(["王律师", "李助理"]);
     expect(loaded?.utterances.map((item) => `${item.speakerName}:${item.text}`)).toEqual(["王律师:好，我们开始。", "李助理:审查完了九十八笔。"]);
-    expect(meetingNoteMarkdown(loaded!.note, loaded!.utterances)).toContain("2. [10:00:02] **李助理**：审查完了九十八笔。");
+    expect(meetingNoteMarkdown(loaded!.note, loaded!.utterances)).toContain(`2. [${new Date(start.valueOf() + 2000).toLocaleTimeString("zh-CN", { hour12: false })}] **李助理**：审查完了九十八笔。`);
 
     await updateMeetingNote(host, room, { context: null, title: "周例会（改）" });
     const cleared = await loadMeetingNote(host, room);

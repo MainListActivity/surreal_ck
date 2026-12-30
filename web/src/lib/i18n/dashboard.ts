@@ -12,7 +12,7 @@ export function dashboardMetricLabel(op: DashboardBuilderMetricOp, field: string
 }
 
 const englishTimestamp = new Intl.DateTimeFormat(localeTag("en"), {
-  dateStyle: "medium", timeStyle: "long", timeZone: "UTC",
+  dateStyle: "medium", timeStyle: "long",
 });
 
 export function dashboardTimestamp(timestamp: string, language: Locale): string {

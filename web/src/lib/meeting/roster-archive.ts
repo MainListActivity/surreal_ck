@@ -1,3 +1,4 @@
+import { localTimestamp } from "../local-time";
 import { meetingRuntime } from "../i18n/meeting-runtime";
 import { buildCreateArchiveSheetsTransaction } from "@surreal-ck/shared/roster-archive-provisioning";
 import {
@@ -10,7 +11,6 @@ import {
   VOTING_WEIGHT_BASIS_KINDS, describeDualVotingBases, type ReorganizationGroupedSummary,
 } from "@surreal-ck/shared/roster-polls";
 import { readArchivedEvaluation, readTallyNotice, TALLY_NOTICE_KINDS, type ArchivedEvaluation, type TallyNotice } from "@surreal-ck/shared/roster-meeting-tally";
-import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import { ARCHIVE_SHEET_SPECS, type ArchiveKind } from "@surreal-ck/shared/workbook-system-specs";
 import { StringRecordId } from "surrealdb";
 import { ballotChoiceText, ballotIneligibleReasonText, rosterIdentityHintText } from "../i18n/meeting";
@@ -203,7 +203,7 @@ export async function readRosterArchive(
 
 /** 计票说明的展示文字。更正过的结果附更正时间，有归档后补录的线下票时一并标明。 */
 export function tallyNoticeLabel(notice: TallyNotice, copy: MeetingMessages["tallyNotice"]): string {
-  return [copy.kinds[notice.kind], ...(notice.correctedAt ? [copy.correctedAt(formatBeijingTime(notice.correctedAt))] : []),
+  return [copy.kinds[notice.kind], ...(notice.correctedAt ? [copy.correctedAt(localTimestamp(notice.correctedAt))] : []),
     ...(notice.offlineBackfilled ? [copy.offlineBackfilled] : [])].join(copy.separator);
 }
 

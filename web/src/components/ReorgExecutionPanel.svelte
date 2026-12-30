@@ -17,7 +17,8 @@
   import { getSurreal, type SurrealConn } from "../lib/surreal";
   import { getConnectionState, getCurrentWorkspace } from "../lib/workspace-store.svelte";
 
-  let { canEdit, closeout = false, conversions = [], currencyCode, onconvert, onupdated }: {
+  let { timeZone, canEdit, closeout = false, conversions = [], currencyCode, onconvert, onupdated }: {
+    timeZone?: string;
     canEdit: boolean;
     closeout?: boolean;
     conversions?: readonly ProcedureConversion[];
@@ -44,7 +45,7 @@
 
   async function reload(conn: SurrealConn) {
     ledger = await loadReorgExecution(conn);
-    referenceDate = bankruptcyCalendarDate(new Date()) ?? "";
+    referenceDate = bankruptcyCalendarDate(new Date(), timeZone) ?? "";
   }
 
   async function run(operation: (conn: SurrealConn) => Promise<void>) {

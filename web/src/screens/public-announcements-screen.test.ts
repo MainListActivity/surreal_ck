@@ -13,7 +13,7 @@ test("公开公告打印允许长正文跨页，日期时间保持分隔", () =>
   expect(printCss).toMatch(/header[^{}]*\{\s*break-inside:\s*avoid/u);
   expect(printCss).toMatch(/\.body[^{]*\{\s*overflow:\s*visible/u);
   expect(screen.split("@media print")[1]).toMatch(/\.list\s*\{\s*display:\s*block/u);
-  expect(article).toContain("formatBeijingTime(announcement.published_at)");
+  expect(article).toContain("localTimestamp(announcement.published_at)");
   expect(article).toMatch(/\.published\s*\{[^}]*column-gap:/u);
 });
 

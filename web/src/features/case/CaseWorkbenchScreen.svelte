@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { localTimestamp } from "../../lib/local-time";
   import { caseWorkbenchCatalog } from "../../lib/i18n/case-workbench";
   import { onMount } from "svelte";
-  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { isFutureMeeting } from "../../lib/meeting/roster-display";
   import { evaluateBankruptcyDeadlines } from "@surreal-ck/shared/bankruptcy-deadlines";
   import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
@@ -322,7 +322,7 @@
 {/snippet}
 
 {#snippet reorgExecution()}
-  <ReorgExecutionPanel canEdit={canEditCase && (reorg || convertedFromReorg)} closeout={convertedFromReorg}
+  <ReorgExecutionPanel timeZone={currentDetails?.deadlineFacts?.timeZone} canEdit={canEditCase && (reorg || convertedFromReorg)} closeout={convertedFromReorg}
     conversions={caseRecord?.procedure_conversions} currencyCode={caseRecord?.currency_code} onupdated={refreshAfterReorgUpdate}
     onconvert={canEditCase && reorg ? () => openConversion("reorg") : undefined} />
   {#if convertAt === "reorg"}<div class="case-banner">{@render conversionForm()}</div>{/if}
@@ -362,7 +362,7 @@
       </div>
     {/if}
     <section class="deadline-bar" aria-label="{caseCopy.deadlines}">
-      <h2>{caseCopy.deadlines}</h2>
+      <h2>{caseCopy.deadlines} ({currentDetails?.deadlineFacts?.timeZone ?? "Asia/Shanghai"})</h2>
       {#if deadlines.length}
         <ul>
           {#each deadlines as deadline (deadline.key)}
@@ -456,7 +456,7 @@
             <div class="meeting-panel">
               {#if currentProgress?.latestOpenMeeting}
                 <p>{isFutureMeeting(currentProgress.latestOpenMeeting.scheduledAt, displayNow) ? caseCopy.upcomingMeeting : caseCopy.openMeeting}
-                  <strong>{currentProgress.latestOpenMeeting.title}</strong> · <time datetime={currentProgress.latestOpenMeeting.scheduledAt}>{formatBeijingTime(currentProgress.latestOpenMeeting.scheduledAt)} {caseCopy.meetingTimeZone}</time></p>
+                  <strong>{currentProgress.latestOpenMeeting.title}</strong> · <time datetime={currentProgress.latestOpenMeeting.scheduledAt}>{localTimestamp(currentProgress.latestOpenMeeting.scheduledAt)}</time></p>
               {/if}
               {#if isAdmin}
                 <button type="button" class="primary-btn" onclick={openRosterMeetings}>{caseCopy.manageMeetings}</button>

@@ -1,6 +1,6 @@
 import { archivedBallotText, ballotExclusionMessages, formatVoterStandingEn, formatVoterStandingZh } from "@surreal-ck/shared/roster-meeting-voting";
 import { fileURLToPath } from "node:url";
-import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+import { documentTime, formatBeijingTime } from "@surreal-ck/shared/date-format";
 import PDFDocument from "pdfkit";
 import type { receipt } from "./roster-votes";
 import type { EvidenceEvent } from "./evidence-ledger";
@@ -22,7 +22,8 @@ const receiptMessages = {
   },
 };
 
-export function renderVoteReceipt(record: Awaited<ReturnType<typeof receipt>>, language: "zh" | "en" = "zh"): Promise<Buffer> {
+export function renderVoteReceipt(record: Awaited<ReturnType<typeof receipt>>, language: "zh" | "en" = "zh", zone?: string): Promise<Buffer> {
+  const time = zone ? documentTime(zone) : formatBeijingTime;
   const copy = receiptMessages[language];
   const { title } = copy;
   const document = new PDFDocument({ size: "A4", margin: 44, info: { Title: title } });
@@ -32,20 +33,20 @@ export function renderVoteReceipt(record: Awaited<ReturnType<typeof receipt>>, l
     document.once("end", () => resolve(Buffer.concat(chunks)));
     document.once("error", reject);
     document.font(font).fontSize(18).text(title).moveDown().fontSize(11);
-    const line = (label: string, value: string | number) => document.text(label + copy.separator + value);
+    const line = (label: string, value: string | number) => document.text((zone ? label.replace("（北京时间）", "").replace(" (Beijing time)", "") : label) + copy.separator + value);
     line(copy.number, record.receiptNo);
     line(copy.name, record.name);
     line(copy.item, record.title);
     line(copy.version, record.version);
-    line(copy.deadline, formatBeijingTime(record.deadline));
-    line(copy.submitted, formatBeijingTime(record.at));
+    line(copy.deadline, time(record.deadline));
+    line(copy.submitted, time(record.at));
     line(copy.revision, record.revision);
     line(copy.selection, record.label);
     line(record.closed ? copy.closedStanding : copy.standing,
       record.voterStanding ? copy.formatStanding(record.voterStanding) : copy.noStanding);
     const tally = record.closed ? archivedBallotText(language, record.archivedCounted)
       : record.exclusion && ballotExclusionMessages[language][record.exclusion];
-    if (record.correctedAt) line(copy.corrected, formatBeijingTime(record.correctedAt));
+    if (record.correctedAt) line(copy.corrected, time(record.correctedAt));
     if (tally) document.text(tally);
     if (record.note) line(copy.comment, record.note);
     document.end();

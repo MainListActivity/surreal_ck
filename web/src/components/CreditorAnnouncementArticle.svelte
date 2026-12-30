@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { localTimestamp } from "../lib/local-time";
   import { meetingZh, type MeetingMessages } from "../lib/i18n/meeting.zh";
   import { CalendarDays, Pin } from "@lucide/svelte";
-  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import {
     type PublishedCreditorAnnouncement,
   } from "@surreal-ck/shared/creditor-announcements";
@@ -25,8 +25,7 @@
     {#if announcement.published_at}
       <p class="published">
         <CalendarDays size={15} aria-hidden="true" />
-        <time datetime={announcement.published_at}>{formatBeijingTime(announcement.published_at)}</time>
-        <span>{copy.beijingTime}</span>
+        <time datetime={announcement.published_at}>{localTimestamp(announcement.published_at)}</time>
       </p>
     {/if}
   </header>

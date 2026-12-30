@@ -1,3 +1,4 @@
+import { localTimestamp } from "./local-time";
 // 本地公司 fork 集成测试：对真实 workspace 模板跑对账的实际 SQL——
 // loadReconciliation 并行读取（含 ORDER BY 投影约束）、finding UPSERT、
 // supplement 追加与排序、ALLINSIDE 四类枚举断言。
@@ -153,11 +154,11 @@ describe("债权对账 · 真实 fork 模板集成", () => {
     ]);
     expect(singleRows[1]?.[7]).toBe("回复.pdf");
     expect(singleRows.filter((row) => row[3] === "异议")).toEqual([
-      ["OWN", "甲公司", "2026-12-01T02:00:00.000Z", "异议", "claim_objection:a_incoming", "", "", "", "", "", "", "", "",
+      ["OWN", "甲公司", localTimestamp("2026-12-01T02:00:00.000Z"), "异议", "claim_objection:a_incoming", "", "", "", "", "", "", "", "",
         "他户对甲申报的理由", "claim_submission:own", "他户异议", "乙公司", "待复核", "", "", "", ""],
-      ["OWN", "甲公司", "2026-12-01T02:00:00.000Z", "异议", "claim_objection:b_own", "", "", "", "", "", "", "", "",
+      ["OWN", "甲公司", localTimestamp("2026-12-01T02:00:00.000Z"), "异议", "claim_objection:b_own", "", "", "", "", "", "", "", "",
         "'=请复核金额", "claim_submission:own", "本人异议", "甲公司", "确权诉讼中", "0", "'@已转确权诉讼",
-        "2026-12-02T02:00:00.000Z", "'-测试案号"],
+        localTimestamp("2026-12-02T02:00:00.000Z"), "'-测试案号"],
     ]);
     expect(whole).toContain("乙公司专用");
     expect(rows(whole).filter((row) => row[3] === "异议").map((row) => [row[0], row[4]])).toEqual([

@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { documentTime } from "@surreal-ck/shared/date-format";
 import PDFDocument from "pdfkit";
 import {
   CLAIM_ATTACHMENT_LABELS,
@@ -27,7 +28,7 @@ function value(input: number | string | null): string {
   return typeof input === "number" ? input.toFixed(2) : input || "—";
 }
 
-function time(input: string | null): string {
+function legacyTime(input: string | null): string {
   return input ? `${formatClaimPortalTime(input)} (UTC+8)` : "—";
 }
 
@@ -86,7 +87,8 @@ function renderClaimItems(document: PDFKit.PDFDocument, submission: ClaimPortalS
   document.fontSize(11);
 }
 
-export function renderClaimRecordPdf(record: PortalRecord, submission: ClaimPortalSubmission, workspaceName: string): Promise<Buffer> {
+export function renderClaimRecordPdf(record: PortalRecord, submission: ClaimPortalSubmission, workspaceName: string, zone?: string): Promise<Buffer> {
+  const time = zone ? documentTime(zone) : legacyTime;
   const title = "债权申报回执与往来记录";
   const document = new PDFDocument({ size: "A4", margin: 44, info: { Title: title } });
   const result = new Promise<Buffer>((resolve, reject) => {

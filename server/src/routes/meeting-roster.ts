@@ -1,3 +1,4 @@
+import { displayTimeZone } from "@surreal-ck/shared/date-format";
 import type { AssertWorkspaceWritable } from "../workspaces/workspace-write-access";
 import { PUBLIC_ACTION, ROSTER_VERIFY_MAX_BYTES, ROSTER_VERIFY_PATH } from "@surreal-ck/shared/public-entry";
 import { publicClientIp, publicProtection } from "../public-entry/protection";
@@ -37,6 +38,7 @@ const streamTokenBody = z.object({ meetingId: meetingScope.optional() });
 const key = z.string().trim().min(1).max(128);
 const createBody = z.object({
   title: z.string().trim().min(1).max(200),
+  creation_zone: z.string().max(80).optional(),
   scheduled_at: z.iso.datetime({ offset: true }),
   ends_at: z.iso.datetime({ offset: true }).optional(),
   sheet_id: recordId,
@@ -359,7 +361,7 @@ export function createMeetingRosterRoutes(options: Options) {
     c.json(await service.vote(rosterCookie(c), param(c, "poll"), await input(c, castVoteSchema))));
   app.get(publicPath + "/polls/:poll/receipt.pdf", async (c) => {
     const language = c.req.query("lang") === "en" ? "en" : "zh";
-    const pdf = await renderVoteReceipt(await service.voteReceipt(rosterCookie(c), param(c, "poll")), language);
+    const pdf = await renderVoteReceipt(await service.voteReceipt(rosterCookie(c), param(c, "poll")), language, displayTimeZone(c.req.header("X-Display-Time-Zone")));
     return c.body(new Uint8Array(pdf), 200, {
       "Content-Type": "application/pdf",
       "Content-Language": language === "en" ? "en-US" : "zh-CN",
@@ -426,7 +428,7 @@ export function createMeetingRosterRoutes(options: Options) {
   app.get(adminPath, headers, oidc, admin, async (c) => c.json({ meetings: await service.list(database(c)) }));
   app.post(adminPath, headers, oidc, admin, async (c) => {
     const body = await input(c, createBody);
-    return c.json(await withCaller(c, (db) => service.create(db, c.var.user.subject, body)), 201);
+    return c.json(await withCaller(c, (db) => service.create(db, c.var.user.subject, { ...body, creation_zone: displayTimeZone(body.creation_zone) })), 201);
   });
   app.get(adminPath + "/:meeting/live-state", async (c) =>
     c.json(await service.liveState(hostActor(c), param(c, "meeting"))));

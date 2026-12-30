@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { withBeijingZone } from "../../lib/beijing-time-display";
+  import { localTimestamp } from "../../lib/local-time";
   import { getWebRuntimeConfig } from "../../runtime-config";
   import QuotaToast from "../../components/quota/QuotaToast.svelte";
   import RecordingIndicator from "./RecordingIndicator.svelte";
@@ -8,7 +8,6 @@
   import JijiSupportWidget from "../../components/JijiSupportWidget.svelte";
   import PublicTurnstile from "../../components/PublicTurnstile.svelte";
   import WorkspaceLanguagePicker from "../../components/WorkspaceLanguagePicker.svelte";
-  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { isFutureMeeting } from "../../lib/meeting/roster-display";
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
   import { meetingZh } from "../../lib/i18n/meeting.zh";
@@ -589,7 +588,7 @@
     <h1>{title}</h1>
     {#if attendeeLabel}<p>{attendeeLabel}</p>{/if}
     {#if !session && passStatus?.status === "open" && passStatus.scheduledAt && isFutureMeeting(passStatus.scheduledAt, displayNow)}
-      <p>{copy.earlyEntry} <time datetime={passStatus.scheduledAt}>{formatBeijingTime(passStatus.scheduledAt)} · {$meetingCatalog.messages.announcements.beijingTime}</time></p>
+      <p>{copy.earlyEntry} <time datetime={passStatus.scheduledAt}>{localTimestamp(passStatus.scheduledAt)}</time></p>
     {/if}
   </header>
   {#if !session && invalidPass}
@@ -726,7 +725,7 @@
                 <li>
                   <div class="statement-meta">
                     <span class="kind-tag">{item.kind === "question" ? copy.question : copy.statement}</span>
-                    <time datetime={item.created_at}>{withBeijingZone(formatBeijingTime(item.created_at))}</time>
+                    <time datetime={item.created_at}>{localTimestamp(item.created_at)}</time>
                   </div>
                   <p>{item.content}</p>
                 </li>

@@ -1,11 +1,11 @@
 <script lang="ts">
+  import { localTimestamp } from "../lib/local-time";
   import { meetingCatalog } from "../lib/i18n/meeting";
   import { isFutureMeeting } from "../lib/meeting/roster-display";
   import { onMount } from "svelte";
   import { localeTag } from "../lib/i18n/locale";
   import { ClipboardList, Gavel, Megaphone, Users } from "@lucide/svelte";
   import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
-  import { formatClaimPortalTime } from "@surreal-ck/shared/claims-portal";
 
   let { progress, loading, error }: {
     progress: CreditorCaseProgress | null;
@@ -56,7 +56,7 @@
           <div class="meeting">
             <p class="message">{isFutureMeeting(progress.latestOpenMeeting.scheduledAt, displayNow) ? copy.upcomingMeeting : copy.latestMeeting}</p>
             <strong>{progress.latestOpenMeeting.title}</strong>
-            <time datetime={progress.latestOpenMeeting.scheduledAt}>{formatClaimPortalTime(progress.latestOpenMeeting.scheduledAt)} · {$meetingCatalog.messages.announcements.beijingTime}</time>
+            <time datetime={progress.latestOpenMeeting.scheduledAt}>{localTimestamp(progress.latestOpenMeeting.scheduledAt)}</time>
           </div>
         {:else}
           <p class="message">{copy.noOpenMeeting}</p>

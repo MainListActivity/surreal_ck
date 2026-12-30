@@ -36,7 +36,7 @@ export const workspaceEn = {
   restoredRequest: "Resuming your original request with the same billing account, name and slug.",
   trialScope: "Confirm what’s included in the trial",
   fixture: "Internal testing configuration. This is not a commercial offer.",
-  trialWindow: (start, end) => `Seven calendar days (UTC), expected to start on ${start} and end on ${end}. The server’s confirmation determines the exact dates.`,
+  trialWindow: (start, end) => `Seven days, expected to start on ${start} and end on ${end}. The server’s confirmation determines the exact dates.`,
   trialCollections: (collections) => `Core trial content: ${collections}`,
   trialAllowance: (allowance, rate) => `All members share ${allowance} AI credits. Each research request can reserve up to ${rate} credits. Opening full text and citations is free of AI credit charges.`,
   trialCapacity: (capacity) => `Capacity: up to ${capacity}`,

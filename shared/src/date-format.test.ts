@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { DateTime } from "surrealdb";
 import {
   CALENDAR_DATE_FORMAT,
+  displayTimeZone, documentTime,
   CALENDAR_DATE_REVIEW, CALENDAR_DATE_EMPTY, calendarDateGroupKey, calendarDateReviewValue,
   DEFAULT_DATE_FORMAT,
   isCalendarDateFormat,
@@ -130,4 +131,13 @@ describe("纯日期历史非零点不归日", () => {
       expect(toDateInputValue(value)).toBe("");
     }
   });
+});
+
+test("新文书按请求时区跨日、夏令时并标明偏移", () => {
+  expect(displayTimeZone("invalid/zone")).toBeUndefined();
+  expect(displayTimeZone("America/Phoenix")).toBe("America/Phoenix");
+  const show = documentTime("America/Los_Angeles");
+  expect(show("2026-12-30T02:00:00Z")).toBe("2026-12-29 18:00:00 (GMT-08:00)");
+  expect(show("2026-07-30T02:00:00Z")).toBe("2026-07-29 19:00:00 (GMT-07:00)");
+  expect(show(null)).toBe("—");
 });
