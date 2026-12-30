@@ -1,4 +1,4 @@
-name: Conference on two desktops using the participant row
+name: Conference on two desktops using the participant row alignment
 on:
   push:
     branches: [qa/jiji-gui-1227]

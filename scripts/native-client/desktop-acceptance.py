@@ -719,7 +719,6 @@ def scenario(exe, account, profile):
                     require(not any(abs(y-row[1])<14 for x,y in admins),"admin row")
                     gui.click(button[0],row[1]+5)
                 else: screen.click("进入此工作区",target)
-                else: screen.click("进入此工作区",target)
                 time.sleep(4)
                 break
             if screen.find("连接团队会话"):
