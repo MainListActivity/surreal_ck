@@ -14,6 +14,8 @@ on:
       - 'native-client/examples/collaboration_contacts_preview.rs'
       - 'native-client/examples/collaboration_contacts_preview/**'
       - 'native-client/src/collaboration_files/**'
+      - 'native-client/src/identity_ui/file_screen.rs'
+      - 'native-client/src/enterprise_file_tools.rs'
       - 'native-client/examples/collaboration_files_preview.rs'
       - 'native-client/examples/collaboration_files_preview/**'
       - 'web/src/collaboration/**'
@@ -466,9 +468,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_files_preview
-          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_files_preview
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files --example collaboration_files_preview
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files --example collaboration_files_preview
           test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_files_preview"
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files --lib file_screen::tests
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files --lib file_ui::tests
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files --lib enterprise_file_tools::tests
       - name: Capture actual native X11 windows (DPR 1)
         id: screenshots
         shell: bash
@@ -519,7 +524,9 @@ jobs:
           # settle. The captured PNG is the app's X11 window, not a web page.
           sleep 2
           kill -0 "$pid"
-          png="$output/$scene.png"
+          capture() {
+          local scene="$1"
+          local png="$output/$scene.png"
           import -silent -window "$window" "$png"
           dimensions=$(identify -format '%w %h' "$png")
           test "$dimensions" = "$width $height" || { echo "PNG dimensions differ from native geometry: $scene $dimensions" >&2; exit 1; }
@@ -548,6 +555,29 @@ jobs:
                   "sha256": hashlib.sha256(image.read_bytes()).hexdigest(), "bytes": image.stat().st_size,
               }, ensure_ascii=False) + "\n")
           PY
+          }
+          capture "$scene"
+          if [[ "$scene" == formal-mobile-360x800 ]]; then
+            # Locate the actual gold transfer-navigation button in the
+            # content viewport (not the nav bar). Read RGB pixels only.
+            read -r click_x click_y <<< "$(python3 - "$output/$scene.png" "$width" "$height" <<'PY'
+          import subprocess, sys
+          path, w, h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          pixels = subprocess.check_output(["convert", path, "-alpha", "off", "-depth", "8", "rgb:-"])
+          assert len(pixels) == w*h*3
+          points = [(x,y) for y in range(22,h-95) for x in range(w) if pixels[3*(y*w+x):3*(y*w+x)+3] == bytes([255,218,70])]
+          assert points
+          xs, ys = zip(*points)
+          assert max(xs)-min(xs)>80 and max(ys)-min(ys)>30
+          print((min(xs)+max(xs))//2, (min(ys)+max(ys))//2)
+          PY
+          )"
+            xdotool mousemove --window "$window" "$click_x" "$click_y" click 1
+            sleep 1
+            capture formal-mobile-transfer-entry
+            ! cmp -s "$output/$scene.png" "$output/formal-mobile-transfer-entry.png"
+            printf 'Actual file-to-message navigation clicked; isolated receipt, no transfer.\n'
+          fi
           CAPTURE
           chmod +x "$RUNNER_TEMP/capture-native-files-window.sh"
           for spec in 'desktop-1440x900 1440 900' 'compact-1024x768 1024 768' 'mobile-360x800 360 800'; do
@@ -555,19 +585,29 @@ jobs:
             args=()
             timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96'               "$RUNNER_TEMP/capture-native-files-window.sh" "$binary" "$root" "$scene" "$width" "$height" "${args[@]}"
           done
+          for spec in 'formal-desktop-1440x900 1440 900' 'formal-compact-1024x768 1024 768' 'formal-mobile-360x800 360 800'; do
+            read -r scene width height <<< "$spec"
+            timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-files-window.sh" "$binary" "$root" "$scene" "$width" "$height" --formal-fixture
+          done
+          timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-files-window.sh" "$binary" "$root" formal-mobile-unknown 360 800 --formal-fixture --formal-unknown
           python3 - "$root/manifest.jsonl" <<'PY'
           import json, pathlib, sys
           manifest = pathlib.Path(sys.argv[1])
           rows = [json.loads(line) for line in manifest.read_text().splitlines()]
-          assert len(rows) == 3
+          assert len(rows) == 8
           assert {(row["scene"], row["width"], row["height"]) for row in rows} == {
               ("desktop-1440x900", 1440, 922), ("compact-1024x768", 1024, 790),
               ("mobile-360x800", 360, 822),
+              ("formal-desktop-1440x900", 1440, 922),
+              ("formal-compact-1024x768", 1024, 790),
+              ("formal-mobile-360x800", 360, 822),
+              ("formal-mobile-transfer-entry", 360, 822),
+              ("formal-mobile-unknown", 360, 822),
           }
           for row in rows:
               assert row["contentRect"] == {"x": 0, "y": 22, "width": row["width"], "height": row["height"] - 22}
               assert row["syntheticMarkerHeight"] == 22 and row["markerColorVerified"]
-          print("Verified three original native-window PNGs with independent 22px sample bar and full content geometry.")
+          print("Verified eight original native-window PNGs with independent 22px sample bar and full content geometry.")
           PY
       - name: Preserve only original synthetic images and manifest
         if: always() && steps.screenshots.outcome != 'skipped'

@@ -9,14 +9,17 @@ pub enum Provenance {
 pub enum Id {
     Live(String),
     Example(u32),
+    /// No authoritative local member ID; never a file target.
+    UnresolvedAccount,
 }
 
 impl Id {
     fn matches(&self, source: Provenance) -> bool {
-        matches!(
-            (self, source),
-            (Self::Live(_), Provenance::Live) | (Self::Example(_), Provenance::Example)
-        )
+        match (self, source) {
+            (Self::Live(id), Provenance::Live) => !id.is_empty(),
+            (Self::Example(_), Provenance::Example) => true,
+            _ => false,
+        }
     }
 }
 
@@ -105,6 +108,26 @@ impl FileEntry {
     }
 }
 
+/// Only the current transfer channel, never an index or a save receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferState {
+    NoChannel,
+    Unknown,
+    Connected,
+    Unavailable,
+}
+
+impl TransferState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NoChannel => "当前尚未建立文件通道。",
+            Self::Unknown => "当前文件通道状态未确认，请到消息中核对。",
+            Self::Connected => "当前文件通道已连接；请到消息查看传输与实际回执。",
+            Self::Unavailable => "当前工作区的团队文件通道暂不可用。",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScreenData {
     pub scope: Scope,
@@ -116,6 +139,7 @@ pub struct ScreenData {
     pub unread_total: Option<u32>,
     pub account_online: Option<bool>,
     pub notice: Option<String>,
+    pub current_transfer: Option<TransferState>,
 }
 
 impl ScreenData {
@@ -123,7 +147,10 @@ impl ScreenData {
         let mut seen = std::collections::HashSet::new();
         &self.scope == scope
             && self.account.id == scope.account_id
-            && scope.account_id.matches(scope.provenance)
+            && (scope.account_id.matches(scope.provenance)
+                || (scope.provenance == Provenance::Live
+                    && scope.account_id == Id::UnresolvedAccount))
+            && (!scope.workspace_id.is_empty() || self.entries.is_empty())
             && self
                 .entries
                 .iter()
@@ -140,6 +167,10 @@ impl ScreenData {
             .filter(|entry| entry.file_name.to_lowercase().contains(&query))
             .cloned()
             .collect()
+    }
+
+    pub fn can_search(&self) -> bool {
+        self.phase == ReadPhase::Ready || self.has_snapshot
     }
 
     pub fn can_open(&self, target: &FileRef, download: bool) -> bool {
@@ -176,7 +207,13 @@ impl ScreenData {
                 ReadPhase::Loading => "正在读取文件列表…",
                 ReadPhase::Failed => "未能读取文件列表，请重试。",
                 ReadPhase::Offline => "网络连接已断开，请在恢复后重试。",
-                ReadPhase::Unavailable => "文件列表暂不可用。",
+                ReadPhase::Unavailable => {
+                    if self.scope.provenance == Provenance::Live {
+                        "文件汇总暂未开通。"
+                    } else {
+                        "文件列表暂不可用。"
+                    }
+                }
                 ReadPhase::Ready => unreachable!(),
             }
         }
@@ -199,6 +236,7 @@ pub enum Intent {
     Preview(FileRef),
     Download(FileRef),
     OpenProfile(Id),
+    OpenAccount,
     Navigate(Destination),
     DismissNotice,
 }

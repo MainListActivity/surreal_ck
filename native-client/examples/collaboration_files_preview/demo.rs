@@ -51,6 +51,7 @@ pub fn data() -> ScreenData {
         unread_total: Some(6),
         account_online: Some(true),
         notice: None,
+        current_transfer: None,
     }
 }
 
@@ -79,6 +80,9 @@ pub fn handle(data: &mut ScreenData, intent: ScopedIntent) {
             if id == data.account.id {
                 data.notice = Some("仅为示例 · 未连接真实成员资料。".into());
             }
+        }
+        Intent::OpenAccount => {
+            data.notice = Some("仅为示例 · 未打开真实账号。".into());
         }
         Intent::Navigate(Destination::Files) => {
             data.query.clear();
