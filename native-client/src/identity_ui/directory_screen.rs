@@ -354,6 +354,32 @@ pub(super) fn formal_fixture() -> impl IntoElement {
                 .justify_center()
                 .child(text("示例 · 正式通讯录夹具 · 不连接真实成员").text_size(px(12.))),
         )
+        // The standalone fixture has no App dialog portal. Keep operation
+        // receipts below the independent marker instead of covering it.
+        .child(when(
+            move || account_open.get(),
+            move || {
+                ui::card()
+                    .child(text("示例 · 已打开工作区选择入口，未实际切换。"))
+                    .child(ui::secondary(
+                        "关闭",
+                        || false,
+                        move || account_open.set(false),
+                    ))
+            },
+        ))
+        .child(when(
+            move || selected_member(&state.get(), selected.get()).is_some(),
+            move || {
+                profile_fields(state, selected)
+                    .child(text("示例 · 未连接真实成员"))
+                    .child(ui::secondary(
+                        "关闭资料卡",
+                        || false,
+                        move || selected.set(None),
+                    ))
+            },
+        ))
         .child(formal_panel(
             state,
             signal(String::new()),
@@ -361,34 +387,6 @@ pub(super) fn formal_fixture() -> impl IntoElement {
             || true,
             |_| {},
             move |target| selected.set(Some(target)),
-        ))
-        .child(when(
-            move || selected_member(&state.get(), selected.get()).is_some(),
-            move || {
-                nsh_base::dialog()
-                    .on_cancel(move || selected.set(None))
-                    .child(profile_fields(state, selected).child(ui::secondary(
-                        "关闭资料卡",
-                        || false,
-                        move || selected.set(None),
-                    )))
-            },
-        ))
-        .child(when(
-            move || account_open.get(),
-            move || {
-                nsh_base::dialog()
-                    .on_cancel(move || account_open.set(false))
-                    .child(
-                        ui::card()
-                            .child(text("示例 · 已打开工作区选择入口，未实际切换。"))
-                            .child(ui::secondary(
-                                "关闭",
-                                || false,
-                                move || account_open.set(false),
-                            )),
-                    )
-            },
         ))
 }
 
@@ -513,9 +511,8 @@ mod tests {
     #[test]
     fn real_retry_only_opens_explicit_workspace_choice() -> Result<(), String> {
         use nsh_engine::{EngineConfig, Root};
-        let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<RetryFixture>()))
-                .map_err(|e| e.to_string())?;
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<RetryFixture>()))
+            .map_err(|e| e.to_string())?;
         app.wait_for("选择工作区后重试")?;
         app.press("选择工作区后重试")?;
         app.wait_for("text:只打开工作区选择入口")?;
