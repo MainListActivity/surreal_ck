@@ -159,6 +159,12 @@ test.skipIf(!binary)("business export: signed admin + real fork + two pages and 
     raw = { ...raw, RL: ["Viewer"] };
     rawToken = await new SignJWT(raw).setProtectedHeader({ alg: "HS512" }).setSubject("demo")
       .setExpirationTime("2m").sign(new TextEncoder().encode(key));
+    const readOnly = await createCallerSession(rawToken, { surrealUrl: server.url, logQueries: false });
+    try {
+      expect(await readOnly.query("SELECT VALUE table_name FROM sheet:demo;").collect()).toEqual([["ent_fixture"]]);
+      expect(await readOnly.query("UPDATE sheet:demo SET label='unexpected';").collect()).toEqual([[]]);
+      expect(await readOnly.query("SELECT VALUE label FROM sheet:demo;").collect()).toEqual([["example"]]);
+    } finally { await readOnly.close(); }
     const viewer = await makeRoutes().request("/api/workspaces/demo/business-export");
     expect(viewer.status).toBe(200);
     const viewBytes = new Uint8Array(await viewer.arrayBuffer());
