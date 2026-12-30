@@ -16,7 +16,12 @@ surreal-ck-peer-transport = { path = "../native-transport" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "process", "io-util", "time"] }
 async-channel = "2"
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tempfile = "3"
 bytes = "1"
+ring = { version = "0.17", optional = true }
+zeroize = { version = "1", optional = true }
 
 nsh-core = "0.4.0"
 nsh-base = { version = "0.4.0", default-features = false }
@@ -28,11 +33,11 @@ nsh-platform-linux = { version = "0.4.0", default-features = false, optional = t
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 livekit = { version = "=0.12.1", features = ["rustls-tls-webpki-roots"], optional = true }
 futures-util = { version = "0.3", optional = true }
-zeroize = { version = "1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 surreal-ck-native-updater-platform = { path = "../native-updater-platform", optional = true }
 nsh-platform-macos = { version = "0.4.0", default-features = false, optional = true }
+security-framework = { version = "3", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 surreal-ck-native-updater-platform = { path = "../native-updater-platform", optional = true }
@@ -46,7 +51,7 @@ surreal-ck-native-updater-platform = { path = "../native-updater-platform", opti
 [features]
 default = []
 github-manual-updates = []
-experimental-enterprise-signaling = ["dep:surreal-ck-native-signaling"]
+experimental-enterprise-signaling = ["dep:surreal-ck-native-signaling", "dep:ring", "dep:zeroize", "dep:security-framework"]
 experimental-enterprise-media = ["experimental-enterprise-signaling"]
 experimental-enterprise-files = ["experimental-enterprise-signaling"]
 experimental-enterprise-meeting = ["experimental-enterprise-media"]

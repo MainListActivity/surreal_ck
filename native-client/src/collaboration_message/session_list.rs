@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 
 use super::{
     Presentation, empty_state,
-    model::{Filter, Intent, ReadPhase, ReadTarget, Tool},
+    model::{Filter, Intent, Provenance, ReadPhase, ReadTarget, Tool},
     parts::*,
 };
 
@@ -12,6 +12,8 @@ fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl 
     let dispatch = ui.intent_dispatch();
     button()
         .on_press(move || dispatch(Intent::SelectFilter(value)))
+        .disabled(move || data.get().scope.provenance == Provenance::Live && value != Filter::All)
+        .disabled_style(|s| s.opacity(0.55))
         .rounded(px(9.))
         .min_w(px(53.))
         .px_3()
@@ -86,12 +88,26 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 .bg(rgb(SURFACE))
                 .child(glyph_tint(Icon::Search, 17., "#838891"))
                 .child(
-                    input()
-                        .value(move || data.get().query)
-                        .on_change(move |value: &str| dispatch(Intent::Search(value.to_owned())))
-                        .placeholder("搜索")
-                        .flex_1()
-                        .text_size(px(14.)),
+                    when(
+                        move || data.get().scope.provenance == Provenance::Live,
+                        || {
+                            text("历史搜索暂未开通")
+                                .flex_1()
+                                .text_size(px(14.))
+                                .text_color(rgb(MUTED))
+                        },
+                    )
+                    .otherwise(move || {
+                        let dispatch = dispatch.clone();
+                        input()
+                            .value(move || data.get().query)
+                            .on_change(move |value: &str| {
+                                dispatch(Intent::Search(value.to_owned()))
+                            })
+                            .placeholder("搜索")
+                            .flex_1()
+                            .text_size(px(14.))
+                    }),
                 )
                 .child(text("⌘ K").text_size(px(11.)).text_color(rgb(MUTED))),
         )
@@ -106,6 +122,16 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 .child(filter_button(&ui, Filter::Unread, "未读"))
                 .child(filter_button(&ui, Filter::Group, "群聊")),
         )
+        .child(when(
+            move || data.get().scope.provenance == Provenance::Live,
+            || {
+                text("仅当前连接会话 · 多会话、群聊、未读暂未开通")
+                    .mx(px(19.))
+                    .mb(px(8.))
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+            },
+        ))
         .child(when(
             move || data.get().list_phase != ReadPhase::Ready && !data.get().visible().is_empty(),
             move || {

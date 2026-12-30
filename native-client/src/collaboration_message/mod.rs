@@ -25,6 +25,7 @@ pub struct Presentation {
     pub data: Signal<ScreenData>,
     dispatch: Rc<dyn Fn(ScopedIntent)>,
     pub resolve_asset: AssetResolver,
+    history_cap: Option<fn() -> Points>,
     scope: ScreenScope,
 }
 
@@ -39,8 +40,16 @@ impl Presentation {
             data,
             dispatch,
             resolve_asset,
+            history_cap: None,
             scope,
         }
+    }
+
+    /// Retain the formal host's existing narrow-keyboard history reservation.
+    /// Independent design examples do not have a host cap.
+    pub fn with_history_cap(mut self, cap: fn() -> Points) -> Self {
+        self.history_cap = Some(cap);
+        self
     }
 
     /// Bind every UI intent to the mount that created it. The host must reject
@@ -221,6 +230,7 @@ fn thread(ui: Presentation) -> impl IntoElement {
         .child(when(
             move || data.get().selected_id.is_none(),
             move || {
+                let ui = ui.clone();
                 view()
                     .flex_1()
                     .child(chat_header::header(&ui))
@@ -229,6 +239,21 @@ fn thread(ui: Presentation) -> impl IntoElement {
                         || false,
                         model::ReadTarget::Conversations,
                         ui.clone(),
+                    ))
+                    .child(when(
+                        move || data.get().scope.provenance == Provenance::Live,
+                        move || {
+                            let send = ui.intent_dispatch();
+                            button()
+                                .on_press(move || send(Intent::OpenTool(Tool::NewConversation)))
+                                .self_center()
+                                .mb(px(24.))
+                                .px_4()
+                                .py_3()
+                                .rounded(px(10.))
+                                .bg(rgb(GOLD))
+                                .child(text("打开连接设置"))
+                        },
                     ))
             },
         ))
@@ -293,7 +318,12 @@ fn screen_inner(ui: Presentation) -> impl IntoElement {
                 )),
         )
         .child(when(
-            move || narrow() && !data.get().mobile_thread,
+            move || {
+                narrow()
+                    && !data.get().mobile_thread
+                    && (data.get().scope.provenance == Provenance::Example
+                        || keyboard_height().0 == 0.)
+            },
             move || rail(mobile_rail.clone()),
         ))
         .child(when(

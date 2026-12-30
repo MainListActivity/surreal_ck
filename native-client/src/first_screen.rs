@@ -245,7 +245,7 @@ pub fn meeting_unavailable(identity: &IdentitySummary) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Delivery {
     /// 已提交给后台，尚未确认交给加密通道。
     Sending,
@@ -254,8 +254,9 @@ pub enum Delivery {
     Failed,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Message {
+    pub id: crate::collaboration::MessageId,
     pub mine: bool,
     pub text: String,
     pub delivery: Delivery,
@@ -302,6 +303,15 @@ impl Message {
     }
 }
 
+#[cfg(feature = "experimental-enterprise-signaling")]
+pub(crate) fn record(messages: &mut Vec<Message>, row: Message) {
+    if let Some(previous) = messages.iter_mut().find(|m| m.id == row.id) {
+        *previous = row;
+    } else {
+        push(messages, row);
+    }
+}
+
 fn push(messages: &mut Vec<Message>, message: Message) {
     if messages.len() >= MESSAGE_LIMIT {
         messages.remove(0);
@@ -313,6 +323,7 @@ pub fn pending(messages: &mut Vec<Message>, text: String) {
     push(
         messages,
         Message {
+            id: crate::collaboration::MessageId::local(),
             mine: true,
             text,
             delivery: Delivery::Sending,
@@ -325,6 +336,7 @@ pub fn received(messages: &mut Vec<Message>, text: String) {
     push(
         messages,
         Message {
+            id: crate::collaboration::MessageId::local(),
             mine: false,
             text,
             delivery: Delivery::Sent,
@@ -344,6 +356,7 @@ pub fn queued(messages: &mut Vec<Message>, text: &str) {
         None => push(
             messages,
             Message {
+                id: crate::collaboration::MessageId::local(),
                 mine: true,
                 text: text.into(),
                 delivery: Delivery::Sent,
@@ -465,6 +478,7 @@ mod tests {
     fn messages_group_only_adjacent_same_sender_under_one_minute() {
         use std::time::{Duration, UNIX_EPOCH};
         let previous = Message {
+            id: crate::collaboration::MessageId::local(),
             mine: true,
             text: "第一条".into(),
             delivery: Delivery::Sent,

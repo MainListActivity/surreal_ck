@@ -2,7 +2,9 @@ Status: ready-for-human
 
 # 02 · 协同 APP 壳层与产品文案改版（v2 阶段一）
 
-**目标**：按 `docs/design/collaboration-client-v2/README.md` 落第 1–2 步，彻底消除当前原生客户端的“工程验收工具感”，重构导航壳层与登录入口。
+**历史目标（2026-11 月 v2 规划阶段）**：落原设计的第 1–2 步，彻底消除当前原生客户端的“工程验收工具感”，重构导航壳层与登录入口。
+
+> 旧稿已退出当前设计基准；后续页面视觉与交互以[最新设计入口](../../../docs/design/README.md)为准。本单原任务范围与验收记录保留。
 
 ## 范围
 
@@ -23,7 +25,7 @@ Status: ready-for-human
 - [ ] 开发者诊断默认折叠在设置底部，不影响普通设置的清晰分层；保留既有指纹核对、更新门禁与隐私告警行为不回归。 **待 QA 登录态核验**：从默认设置打开底部诊断，用候选包核对指纹、更新门禁及离场隐私提示，再核对普通设置布局。（[#319](https://github.com/MainListActivity/surreal_ck/pull/319)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 - [ ] `native-client` 单元测试、headless UI 测试与 `cargo check`/`clippy` 在目标平台全部通过，并附关键页面真实截图或录屏证据。 **待 QA 登录态核验**：关联候选 SHA 的各目标平台 CI 单测、headless、check、clippy 结果和真实截图。预览包启动与通过的单端 headless 不等于全平台验收；不在 Mac 执行构建。（[#319](https://github.com/MainListActivity/surreal_ck/pull/319)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 
-**依赖**：无（基于 `docs/design/collaboration-client-v2/README.md`，可立即开工）。  
+**历史依赖**：当时的 v2 规划，无其他依赖。\
 **验证方式**：Rust 单元测试 + headless UI 回归 + macOS 桌面构建实测截图。
 
 ## 本轮证据

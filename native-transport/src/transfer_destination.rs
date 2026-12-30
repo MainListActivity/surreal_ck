@@ -308,7 +308,7 @@ mod tests {
     use super::*;
     use std::{
         io::Write,
-        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+        os::unix::fs::{symlink, MetadataExt, PermissionsExt},
     };
 
     struct TestDir(PathBuf);

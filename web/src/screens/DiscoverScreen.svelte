@@ -26,6 +26,8 @@
 
   let overview = $state<DiscoverOverview | null>(null);
   let overviewError = $state(false);
+  let overviewLoading = $state(false);
+  let overviewDisposed = false;
   let question = $state("");
   let asking = $state(false);
   let askError = $state<{ detail?: string; limited: boolean } | null>(null);
@@ -71,10 +73,24 @@
     });
   }
 
+  async function loadOverview() {
+    if (overviewLoading || overviewDisposed) return;
+    overviewLoading = true;
+    try {
+      const value = await fetchDiscoverOverview();
+      if (overviewDisposed) return;
+      overview = value;
+      overviewError = false;
+    } catch {
+      if (!overviewDisposed) overviewError = true;
+    } finally {
+      if (!overviewDisposed) overviewLoading = false;
+    }
+  }
+
   onMount(() => {
-    void fetchDiscoverOverview()
-      .then((value) => { overview = value; })
-      .catch(() => { overviewError = true; });
+    void loadOverview();
+    return () => { overviewDisposed = true; };
   });
 </script>
 
@@ -149,9 +165,13 @@
     <h2>{copy.coverageScope}</h2>
     {#if overviewError}
       <p role="alert">{copy.overviewFailed}</p>
+      {#if overview}<p role="status">{copy.overviewLastRead}</p>{/if}
+      {#if overviewLoading}<p role="status">{copy.overviewLoading}</p>{/if}
+      <button type="button" disabled={overviewLoading} onclick={() => void loadOverview()}>{copy.overviewRetry}</button>
     {:else if !overview}
       <p role="status">{copy.overviewLoading}</p>
-    {:else}
+    {/if}
+    {#if overview}
       <p>{copy.publishedTotal(overview.aggregates.totalItems, overview.aggregates.latestPublishedOn)}</p>
       {#if overview.aggregates.kinds.length}
         <p>{copy.kindTotals(overview.aggregates.kinds.map((k) => `${kindLabel(k.key, copy)} ${k.count}`).join(copy.aggregateSeparator))}</p>

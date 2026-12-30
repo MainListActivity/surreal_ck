@@ -314,3 +314,26 @@ test("time spent before the first scan consumes the same absolute release budget
   expect(f.reads).toEqual([]);
   expect(publicFrontendReadiness(result).counts.checked).toBe(0);
 });
+
+test("reserve preparation spans a release and still needs an actual sealed version", async () => {
+  const preparing = inventory([workspace("ws_fixture_live")], [
+    { ...reserve("ws_fixture_reserve", false), version:118, id:new RecordId("workspace_reserve","builder") },
+  ]);
+  const build = {before:preparing,versions:{ws_fixture_reserve:{version:25}}};
+  const complete = waitingFixture([build,{before:inventory()}]);
+  expect((await complete.run()).pass).toBe(true);
+  expect(complete.waits).toEqual([10_000]);
+  expect(complete.readings.at(-1)).toEqual(["ws_fixture_live","ws_fixture_archived","ws_fixture_reserve"]);
+  const stuck = waitingFixture([build]);
+  const result = await stuck.run();
+  expect(result).toMatchObject({pass:false,reserveWaitExpired:true});
+  expect(stuck.waits).toEqual([10_000,10_000,10_000]);
+  expect(publicFrontendReadiness(result).counts).toMatchObject({blocked:1,minimumObserved:25});
+  expect(publicFrontendReadiness(result)).not.toHaveProperty("reserveWaitExpired");
+  const lag = waitingFixture([{before:preparing,versions:{...build.versions,ws_fixture_live:{version:118}}}]);
+  expect((await lag.run()).pass).toBe(false);
+  expect(lag.waits).toEqual([]);
+  const stale = waitingFixture([build,{before:inventory(),versions:{ws_fixture_reserve:{version:118,seal:118}}}]);
+  expect((await stale.run()).pass).toBe(false);
+  expect(stale.waits).toEqual([10_000]);
+});
