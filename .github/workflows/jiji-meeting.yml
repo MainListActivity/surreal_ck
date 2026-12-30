@@ -4,6 +4,7 @@ on:
     branches: [qa/jiji-gui-1227]
     paths: ['.github/workflows/jiji-meeting.yml']
 env:
+  DIRECT_BROWSER: "yes"
   MEETING_PAIR: "yes"
   USE_RELAY: "1"
 permissions:

@@ -101,9 +101,9 @@ def run(args,url,state,account):
                 page.screenshot(path=str(out/(label+'.png')),mask=[test('meeting-code-input'),page.locator(".meeting header h1"),test("meeting-code"),page.locator(".invites")])
         members=test('meeting-members').locator('li')
         def roster(label):
-            names=members.all_inner_texts()
+            names=members.evaluate_all("""els=>els.map(el=>{const c=el.cloneNode(true);c.querySelectorAll('small').forEach(x=>x.remove());return c.textContent.replace('（我）','').trim()})""")
             labels=[hashlib.sha256(v.encode()).hexdigest()[:12] for v in names]
-            event(label,count=len(names),labels=labels,status=test("meeting-peer").evaluate_all("els=>els.map(el=>el.dataset.status)"))
+            event(label,count=len(names),distinct=len(set(labels)),labels=labels,status=test("meeting-peer").evaluate_all("els=>els.map(el=>el.dataset.status)"))
             snap(label)
         def is_on(name):
             return 'on' in (test(name).get_attribute("class") or "").split()
@@ -183,7 +183,14 @@ def run(args,url,state,account):
             assert page.url==url and test("meeting-code-input").is_visible()
             version=page.evaluate("async()=> (await (await fetch('/runtime-version.json',{cache:'no-store'})).json()).sha")
             assert re.fullmatch("[a-f0-9]{40}",version)
-            event("lobby",version=version)
+            entry,match=page.evaluate("""async()=>{
+              const src=document.querySelector('script[type=module][src*="/assets/main-"]').src;
+              const html=await (await fetch("/",{cache:"no-store"})).text();
+              return [new URL(src).pathname,html.includes(new URL(src).pathname)];
+            }""")
+            assert re.fullmatch(r"/assets/main-[a-zA-Z0-9_-]+[.]js",entry)
+            event("lobby",version=version,entry=entry,match=match,via="desktop" if role=="a" else "browser")
+            assert match and version.startswith(("a9fcfc61","39255015","9ae6f8b0"))
             if linux:
                 record("local-input","synthetic")
                 record("empty-speaker")
@@ -223,6 +230,7 @@ def run(args,url,state,account):
             members.nth(1).wait_for(timeout=220000)
             roster("both")
             assert members.count()==2
+            assert log[-1]['distinct']==2
             epoch=int(os.environ["SAMPLE_TIME"])
             while time.time()<epoch:
                 if not any(e["event"]=="waiting" for e in log): roster("waiting")
@@ -292,6 +300,7 @@ def run(args,url,state,account):
             assert len(checks)==29 and all(e["same"] and e["count"]==2 for e in checks)
             assert all(heard("proof-"+str(n),other) for n in (110,230,330,450,610))
             assert any(e.get('op')=='renew' for e in log)
+            assert not any(e.get("op")=="snapshot" for e in log)
             event("validated")
         except Exception as exc:
             if test('meeting-finished').is_visible():
@@ -341,3 +350,19 @@ def browser_link(expected):
         for value in links():
             if value==expected: return value
     raise RuntimeError("system URL was not observed")
+
+if __name__=="__main__":
+    from types import SimpleNamespace
+    assert linux and os.environ.get("JIJI_ISOLATED_RUNNER")=="1"
+    account=json.loads(Path(os.environ.pop("JIJI_FIXTURE_FILE")).read_text())
+    assert account["email"]=="qa-jiji-real-1229m-b@qa.maplayer.top"
+    out=Path("evidence/b")
+    out.mkdir(parents=True)
+    args=SimpleNamespace(role="b",nonce=os.environ["ROUND"],evidence=out)
+    try:
+        run(args,"https://l.maplayer.top/w/jiji-real-1229m-a/meeting",None,dict(email=account["email"],password=account["pass"]))
+    except Exception as e:
+        print("Browser stopped",type(e).__name__,flush=True)
+        sys.exit(1)
+    finally:
+        (out/"result.json").write_text(json.dumps(dict(role="b",platform="browser",nonce=args.nonce)))

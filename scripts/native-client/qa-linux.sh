@@ -38,4 +38,7 @@ openbox >/dev/null 2>&1 &
 export XDG_SESSION_TYPE=x11
 export XDG_CURRENT_DESKTOP=GNOME
 export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/qa-browsers"
+if [[ "$1" == b && "${DIRECT_BROWSER:-}" == yes ]]; then
+  exec python scripts/native-client/meeting_audio.py
+fi
 python scripts/native-client/desktop-acceptance.py --source packages --role "$1" --nonce "$ROUND" --sha256 "$DIGEST" --evidence "evidence/$1"
