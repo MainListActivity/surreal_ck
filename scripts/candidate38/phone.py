@@ -120,13 +120,40 @@ def find(name,labels,seconds):
         time.sleep(4)
     raise RuntimeError(name)
 nonce="23456789" if phase=="old" else "98765432"
+time.sleep(3)
+image=snap("workspace")
+w,h=image.size
+# Only C's two synthetic workspaces are present. Confirm the participant
+# entry and two stacked gold controls before choosing the first row.
+def gold(x,y):
+    r,g,b=image.getpixel((int(w*x),int(h*y)))
+    return r>230 and 180<g<240 and b<130
+if gold(.67,.371) and gold(.67,.408):
+    find("membership",["成员","测试A","测试a"],15)
+    tap(w*.78,h*.372)
+    time.sleep(6)
+elif phase=="old":
+    raise RuntimeError("workspace")
 if phase!="old":
-    tap(*find("setup",["打开连接设置","打开连接"],35))
-tap(*find("relay",["使用会议中继","会议中继"],35))
+    try:tap(*find("setup",["打开连接设置","打开连接"],15))
+    except RuntimeError:
+        try:find("connecting",["连接团队会话","使用会议中继"],4)
+        except RuntimeError:
+            tap(*find("setup-plus",["新建会话"],8))
+try:tap(*find("relay",["使用会议中继","会议中继"],20))
+except RuntimeError:
+    if phase!="old" or (w,h)!=(1080,2400):raise
+    find("team",["团队会话","连接团队"],10)
+    tap(w*.489,h*.206)
 time.sleep(5)
 snap("listening")
 (Path(os.environ["RUNNER_TEMP"])/("phone-"+phase)).touch()
-tap(*find("invite",["查看邀请详情","邀请详情"],125))
+for _ in range(12):
+    try:
+        tap(*find("invite",["查看邀请详情","邀请详情"],8))
+        break
+    except RuntimeError:sh("input","swipe",str(w//2),str(int(h*.8)),str(w//2),str(int(h*.5)),"450")
+else:raise RuntimeError("invitation")
 find("sender",["1230a","测试A","测试a"],25)
 tap(*find("accept",["接受已选邀请","接受已选"],25))
 time.sleep(12)
