@@ -28,7 +28,12 @@ if os.getenv("PHONE")=="true":
     marker='bounded 300 "$adb" -s "$serial" install -r'
     s=s.replace(marker, """export ANDROID_SERIAL=$serial PATH="$ANDROID_HOME/platform-tools:$PATH"
 bash "$script_dir/verify-app-link.sh" > "$evidence/old-link"
-python scripts/candidate38/phone.py old
+old_ok=true
+if ! python scripts/candidate38/phone.py old; then
+  old_ok=false
+  echo "Old Android exchange incomplete"
+  touch "$RUNNER_TEMP/failed-old"
+fi
 """ +marker)
     s+="""
 bash "$script_dir/verify-app-link.sh" > "$evidence/new-link"
@@ -36,5 +41,6 @@ python scripts/candidate38/phone.py new
 adb shell am force-stop top.maplayer.collaboration
 sleep 5
 python scripts/candidate38/phone.py restart
+test "$old_ok" = true
 """
     p.write_text(s)

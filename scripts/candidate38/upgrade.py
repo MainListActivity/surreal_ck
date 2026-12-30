@@ -698,6 +698,7 @@ def scenario(exe):
         stage="invite"
         if os.getenv("PHONE")=="true":
             for _ in range(500):
+                if (Path(os.environ["RUNNER_TEMP"])/("failed-"+phase)).exists():raise RuntimeError("peer stopped")
                 if (Path(os.environ["RUNNER_TEMP"])/("phone-"+phase)).exists():break
                 time.sleep(1)
             else:raise RuntimeError("phone not ready")
