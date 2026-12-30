@@ -162,6 +162,13 @@ expect_latest prejoin None
 expect_latest commands 1
 expect_latest active false
 record D09-awaiting-snapshot actual-command-without-authoritative-room
+# Actual repeat pointer presses while the same scoped host reply is pending.
+# Both controls are disabled; no second room request or fake room may occur.
+click_color "$output/$prefix-D09-awaiting-snapshot.png" ffeca1 72 160 38 44
+click_color "$output/$prefix-D09-awaiting-snapshot.png" ffeca1 50 60 38 44
+expect_latest commands 1
+expect_latest prejoin None
+expect_latest active false
 xdotool key F9
 expect_latest active true
 expect_latest edge Connecting
@@ -178,6 +185,9 @@ record D09-relay synthetic-authoritative-room-actual-relay-state
 xdotool key F10
 expect_latest edge Unknown
 record D09-unknown synthetic-authoritative-room-actual-unknown-state
+xdotool key F11
+expect_latest active false
+record W02-unavailable actual-capability-unavailable-existing-web-fallback
 expect_latest commands 1
 ! grep -Fq 'meeting-fixture:command=SetDevice' "$app_home/app.log" || fail 'Unexpected device command'
 ! grep -Fq 'meeting-fixture:command=Join' "$app_home/app.log" || fail 'Unexpected join command'

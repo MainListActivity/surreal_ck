@@ -6,7 +6,7 @@ use nsh_base::{button, dialog, input};
 use nsh_core::{element::ImageSrc, prelude::*};
 use surreal_ck_native_identity::meeting::{valid_code, valid_v2_code};
 
-use super::{DeviceState, EdgeStatus, MeetingCommand, MeetingState, MeetingView};
+use super::{DeviceState, EdgeStatus, MeetingCommand, MeetingState, MeetingView, RoomSnapshot};
 use crate::first_screen::{IdentitySummary, MEETING_JOIN, MEETING_START};
 
 const INK: u32 = 0x202127;
@@ -81,12 +81,83 @@ impl PrejoinRequest {
     }
 }
 
+/// Presentation witness of a snapshot accepted from the current actor.
+/// A prior room still in MeetingView is never sufficient on its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomReceipt {
+    identity_epoch: u64,
+    actor_generation: u64,
+    member_id: String,
+    room_id: String,
+    local_join_id: String,
+}
+
+impl RoomReceipt {
+    pub(crate) fn from_snapshot(
+        epoch: u64,
+        generation: u64,
+        snapshot: &RoomSnapshot,
+        view: &MeetingView,
+    ) -> Option<Self> {
+        let member_id = view.local_member.as_ref()?;
+        let join_id = snapshot.local_join_id.as_ref()?;
+        if !view.active()
+            || view.room.as_ref() != Some(snapshot)
+            || !snapshot.members.iter().any(|member| {
+                member.is_local && &member.member_id == member_id && &member.join_id == join_id
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            identity_epoch: epoch,
+            actor_generation: generation,
+            member_id: member_id.clone(),
+            room_id: snapshot.room_id.clone(),
+            local_join_id: join_id.clone(),
+        })
+    }
+
+    fn matches(&self, scope: &MeetingUiScope, view: &MeetingView) -> bool {
+        self.identity_epoch == scope.identity_epoch
+            && self.actor_generation == scope.actor_generation
+            && self.member_id == scope.member_id
+            && scope.matches(view)
+            && view.active()
+            && view.room.as_ref().is_some_and(|room| {
+                room.room_id == self.room_id
+                    && room.local_join_id.as_ref() == Some(&self.local_join_id)
+                    && room.members.iter().any(|member| {
+                        member.is_local
+                            && member.member_id == self.member_id
+                            && member.join_id == self.local_join_id
+                    })
+            })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingEntry {
+    pub request: PrejoinRequest,
+    pub microphone: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct EntryContext {
     pub scope: Signal<Option<MeetingUiScope>>,
     pub prejoin: Signal<Option<PrejoinRequest>>,
+    pub pending: Signal<Option<PendingEntry>>,
+    pub room_receipt: Signal<Option<RoomReceipt>>,
     pub invites_ready: Signal<bool>,
     pub marker: bool,
+}
+
+impl EntryContext {
+    pub(crate) fn active_room(self, view: &MeetingView) -> bool {
+        self.scope.get().as_ref().is_some_and(|scope| {
+            self.room_receipt.get().is_some_and(|receipt| receipt.matches(scope, view))
+        })
+    }
 }
 
 pub(super) fn normalized_code(draft: &str) -> Option<String> {
@@ -159,9 +230,11 @@ pub(crate) fn rail(
                     .on_press(move || go("消息"))
                     .mb(px(19.))
                     .child(
-                        image(ImageSrc::svg_markup(include_str!("../../../assets/brand.svg")))
-                            .w(px(46.))
-                            .h(px(46.)),
+                        image(ImageSrc::svg_markup(include_str!(
+                            "../../../assets/brand.svg"
+                        )))
+                        .w(px(46.))
+                        .h(px(46.)),
                     )
             },
         ));

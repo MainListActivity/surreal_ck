@@ -15,7 +15,12 @@ fn fixture_scope(epoch: u64) -> MeetingUiScope {
 }
 
 #[cfg(any(test, feature = "experimental-enterprise-meeting"))]
-fn fixture_room(scope: &MeetingUiScope, code: String, version: u64, edge: EdgeStatus) -> RoomSnapshot {
+fn fixture_room(
+    scope: &MeetingUiScope,
+    code: String,
+    version: u64,
+    edge: EdgeStatus,
+) -> RoomSnapshot {
     RoomSnapshot {
         room_id: format!("fixture-room-{}", scope.identity_epoch),
         room_code: code,
@@ -60,18 +65,71 @@ fn shell(
     view()
         .flex_1()
         .bg(rgb(0xffffff))
-        .child(view().h(px(22.)).bg(rgb(0xffe7a2)).items_center().justify_center()
-            .child(text(move || format!("示例 · 未连接真实会议 · {}", witness())).text_size(px(12.))))
-        .child(view().flex_1().min_h(px(0.)).flex_row()
-            .child(when(|| !crate::shell::narrow(), || super::formal::rail(|_| {}, || {})))
-            .child(view().flex_1()
-                .child(view().flex_row().flex_wrap().items_center().gap_3().px_4().py_2()
-                    .child(button().px_3().py_2().rounded(px(8.)).bg(move || nsh_base::theme().card).child(text(work)))
-                    .child(view().flex_1()))
-                .child(scroll().keyboard_taps(KeyboardTaps::Handled).flex_1()
-                    .child(view().w_full().items_center().pt(super::formal::page_padding).pb(px(28.))
-                        .child(view().w_full().max_w(super::formal::page_width).child(content))))))
-        .child(when(crate::shell::narrow, || super::formal::rail(|_| {}, || {})))
+        .child(
+            view()
+                .h(px(22.))
+                .flex_shrink_0()
+                .bg(rgb(0xffe7a2))
+                .items_center()
+                .justify_center()
+                .child(
+                    text(move || format!("示例 · 未连接真实会议 · {}", witness()))
+                        .text_size(px(12.)),
+                ),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .flex_row()
+                .child(when(
+                    || !crate::shell::narrow(),
+                    || super::formal::rail(|_| {}, || {}),
+                ))
+                .child(
+                    view()
+                        .flex_1()
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_3()
+                                .px_4()
+                                .py_2()
+                                .child(
+                                    button()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded(px(8.))
+                                        .bg(move || nsh_base::theme().card)
+                                        .child(text(work)),
+                                )
+                                .child(view().flex_1()),
+                        )
+                        .child(
+                            scroll()
+                                .keyboard_taps(KeyboardTaps::Handled)
+                                .flex_1()
+                                .child(
+                                    view()
+                                        .w_full()
+                                        .items_center()
+                                        .pt(super::formal::page_padding)
+                                        .pb(px(28.))
+                                        .child(
+                                            view()
+                                                .w_full()
+                                                .max_w(super::formal::page_width)
+                                                .child(content),
+                                        ),
+                                ),
+                        ),
+                ),
+        )
+        .child(when(crate::shell::narrow, || {
+            super::formal::rail(|_| {}, || {})
+        }))
 }
 
 #[cfg(any(test, feature = "experimental-enterprise-meeting"))]
@@ -86,22 +144,37 @@ fn native_fixture() -> impl IntoElement {
         invited_at: "夹具时间".into(),
     }]));
     let scope = signal(Some(initial));
-    let entry = EntryContext { scope, prejoin: signal(None), invites_ready: signal(true), marker: true };
+    let entry = EntryContext {
+        scope,
+        prejoin: signal(None),
+        pending: signal(None),
+        room_receipt: signal(None),
+        invites_ready: signal(true),
+        marker: true,
+    };
     let pending = signal(None::<String>);
     let commands = signal(Vec::<MeetingCommand>::new());
     let minimized = signal(false);
     let count = move || commands.get().len();
     effect(move || {
-        eprintln!("meeting-fixture:prejoin={:?}", entry.prejoin.get().map(|r| r.command));
+        eprintln!(
+            "meeting-fixture:prejoin={:?}",
+            entry.prejoin.get().map(|r| r.command)
+        );
     });
-    effect(move || eprintln!("meeting-fixture:active={}", state.get().active()));
+    effect(move || eprintln!("meeting-fixture:active={}", entry.active_room(&state.get())));
     effect(move || {
-        if let Some(room) = state.get().room && let Some(remote) = room.members.iter().find(|member| !member.is_local) {
+        if let Some(room) = state.get().room
+            && let Some(remote) = room.members.iter().find(|member| !member.is_local)
+        {
             eprintln!("meeting-fixture:edge={:?}", remote.edge);
         }
     });
     effect(move || eprintln!("meeting-fixture:commands={}", count()));
-    let key = KeyOptions { when: nsh_core::keymap::When::Always, ..Default::default() };
+    let key = KeyOptions {
+        when: nsh_core::keymap::When::Always,
+        ..Default::default()
+    };
     on_key_with("f8", key, move |_| {
         // Test-only account/workspace/generation switch. The old display
         // request is deliberately left for the production page to reject.
@@ -111,70 +184,154 @@ fn native_fixture() -> impl IntoElement {
         pending.set(None);
         scope.set(Some(next));
     });
-    on_key_with("f9", KeyOptions { when: nsh_core::keymap::When::Always, ..Default::default() }, move |_| {
-        // Only an explicit synthetic actor response gives the page a room.
-        if let Some(code) = pending.get_untracked() && let Some(current) = scope.get_untracked() {
-            state.apply(MeetingUpdate::Snapshot(fixture_room(&current, code, 1, EdgeStatus::Connecting)));
+    on_key_with(
+        "f9",
+        KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        },
+        move |_| {
+            // Only an explicit synthetic actor response gives the page a room.
+            if let Some(code) = pending.get_untracked()
+                && let Some(current) = scope.get_untracked()
+            {
+                let room = fixture_room(&current, code, 1, EdgeStatus::Connecting);
+                state.apply(MeetingUpdate::Snapshot(room.clone()));
+                entry.room_receipt.set(RoomReceipt::from_snapshot(
+                    current.identity_epoch,
+                    current.actor_generation,
+                    &room,
+                    &state.get(),
+                ));
+                pending.set(None);
+            }
+        },
+    );
+    on_key_with(
+        "f10",
+        KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        },
+        move |_| {
+            if let Some(mut room) = state.get().room {
+                room.version += 1;
+                room.members[1].edge = match room.members[1].edge {
+                    EdgeStatus::Connecting => EdgeStatus::Failed { retryable: true },
+                    EdgeStatus::Failed { .. } => EdgeStatus::Direct,
+                    EdgeStatus::Direct => EdgeStatus::Relay,
+                    EdgeStatus::Relay => EdgeStatus::Unknown,
+                    EdgeStatus::Unknown => EdgeStatus::Connecting,
+                };
+                state.apply(MeetingUpdate::Snapshot(room.clone()));
+                if let Some(current) = scope.get_untracked() {
+                    entry.room_receipt.set(RoomReceipt::from_snapshot(
+                        current.identity_epoch,
+                        current.actor_generation,
+                        &room,
+                        &state.get(),
+                    ));
+                }
+            }
+        },
+    );
+    on_key_with(
+        "f11",
+        KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        },
+        move |_| {
+            state.apply(MeetingUpdate::Capability(Capability::Unavailable {
+                reason: UnavailableReason::SchemaNotMigrated,
+            }));
+            scope.set(None);
+            entry.invites_ready.set(false);
             pending.set(None);
-        }
-    });
-    on_key_with("f10", KeyOptions { when: nsh_core::keymap::When::Always, ..Default::default() }, move |_| {
-        if let Some(mut room) = state.get().room {
-            room.version += 1;
-            room.members[1].edge = match room.members[1].edge {
-                EdgeStatus::Connecting => EdgeStatus::Failed { retryable: true },
-                EdgeStatus::Failed { .. } => EdgeStatus::Direct,
-                EdgeStatus::Direct => EdgeStatus::Relay,
-                EdgeStatus::Relay => EdgeStatus::Unknown,
-                EdgeStatus::Unknown => EdgeStatus::Connecting,
-            };
-            state.apply(MeetingUpdate::Snapshot(room));
-        }
-    });
-    on_key_with("f11", KeyOptions { when: nsh_core::keymap::When::Always, ..Default::default() }, move |_| {
-        state.apply(MeetingUpdate::Capability(Capability::Unavailable { reason: UnavailableReason::SchemaNotMigrated }));
-        scope.set(None);
-        entry.invites_ready.set(false);
-        pending.set(None);
-    });
-    let page = meeting_page_in_shell(state, move |command| {
-        eprintln!("meeting-fixture:command={command:?}:synthetic-only");
-        commands.update(|items| items.push(command.clone()));
-        match command {
-            MeetingCommand::Create | MeetingCommand::CreateFor { .. } => pending.set(Some("TESTROOM1".into())),
-            MeetingCommand::Join { room_code } => pending.set(Some(room_code)),
-            MeetingCommand::SetDevice { source, on } => state.apply(MeetingUpdate::Device { source, state: if on { DeviceState::On } else { DeviceState::Off } }),
-            MeetingCommand::Leave => state.apply(MeetingUpdate::Left),
-            MeetingCommand::End => state.apply(MeetingUpdate::Ended { by_host: true }),
-            MeetingCommand::RetryEdge { .. } => {},
-            _ => {},
-        }
-    }, std::rc::Rc::new(placeholder_video), minimized, entry, || true, || {});
+        },
+    );
+    let page = meeting_page_in_shell(
+        state,
+        move |command| {
+            eprintln!("meeting-fixture:command={command:?}:synthetic-only");
+            commands.update(|items| items.push(command.clone()));
+            match command {
+                MeetingCommand::Create | MeetingCommand::CreateFor { .. } => {
+                    pending.set(Some("TESTROOM1".into()));
+                }
+                MeetingCommand::Join { room_code } => pending.set(Some(room_code)),
+                MeetingCommand::SetDevice { source, on } => state.apply(MeetingUpdate::Device {
+                    source,
+                    state: if on { DeviceState::On } else { DeviceState::Off },
+                }),
+                MeetingCommand::Leave => state.apply(MeetingUpdate::Left),
+                MeetingCommand::End => state.apply(MeetingUpdate::Ended { by_host: true }),
+                MeetingCommand::RetryEdge { .. } => {}
+                _ => {}
+            }
+        },
+        std::rc::Rc::new(placeholder_video),
+        minimized,
+        entry,
+        || true,
+        || {},
+    );
+    let web_entry = || {
+        view()
+            .gap_2()
+            .child(crate::ui::secondary(
+                "在浏览器打开工作区会议",
+                || false,
+                || eprintln!("meeting-fixture:web-route:synthetic-only"),
+            ))
+            .child(crate::ui::notice(|| "网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。".into()))
+    };
+    let native_available = move || state.get().capability == Capability::Available;
     shell(
-        view().gap_4().child(page).child(
-            view().gap_2()
-                .child(crate::ui::secondary("在浏览器打开工作区会议", || false, || eprintln!("meeting-fixture:web-route:synthetic-only")))
-                .child(crate::ui::notice(|| "网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。".into())),
-        ),
-        move || scope.get().map_or_else(|| "工作区未确认".into(), |s| format!("夹具工作区 {}", s.identity_epoch)),
+        view()
+            .gap_4()
+            .child(when(move || !native_available(), web_entry))
+            .child(page)
+            .child(when(native_available, web_entry)),
+        move || {
+            scope.get().map_or_else(
+                || "工作区未确认".into(),
+                |s| format!("夹具工作区 {}", s.identity_epoch),
+            )
+        },
         move || format!("请求 {count}", count = count()),
     )
 }
 
 fn fallback_fixture() -> impl IntoElement {
     let opened = signal(0u32);
-    shell(super::formal::web_only_entry(|| true, move || {
-        opened.set(opened.get_untracked() + 1);
-        eprintln!("meeting-fixture:web-route={}:synthetic-only", opened.get_untracked());
-    }, || "网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。".into()), || "夹具工作区".into(), move || format!("网页入口 {}", opened.get()))
+    shell(
+        super::formal::web_only_entry(
+            || true,
+            move || {
+                opened.set(opened.get_untracked() + 1);
+                eprintln!(
+                    "meeting-fixture:web-route={}:synthetic-only",
+                    opened.get_untracked()
+                );
+            },
+            || "网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。".into(),
+        ),
+        || "夹具工作区".into(),
+        move || format!("网页入口 {}", opened.get()),
+    )
 }
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 pub fn formal_fixture() -> impl IntoElement {
     #[cfg(feature = "experimental-enterprise-meeting")]
-    { native_fixture() }
+    {
+        native_fixture()
+    }
     #[cfg(not(feature = "experimental-enterprise-meeting"))]
-    { fallback_fixture() }
+    {
+        fallback_fixture()
+    }
 }
 
 #[cfg(test)]
@@ -184,15 +341,25 @@ mod tests {
     use nsh_testing::Headless;
 
     #[component]
-    fn Native() -> impl IntoElement { native_fixture() }
+    fn Native() -> impl IntoElement {
+        native_fixture()
+    }
     #[component]
-    fn Fallback() -> impl IntoElement { fallback_fixture() }
+    fn Fallback() -> impl IntoElement {
+        fallback_fixture()
+    }
 
     #[test]
     fn formal_meeting_code_and_scope_contract() {
-        assert_eq!(super::super::formal::normalized_code(" abc12345 ").as_deref(), Some("ABC12345"));
+        assert_eq!(
+            super::super::formal::normalized_code(" abc12345 ").as_deref(),
+            Some("ABC12345")
+        );
         let v2 = format!("V2{}", "A".repeat(64));
-        assert_eq!(super::super::formal::normalized_code(&v2.to_lowercase()).as_deref(), Some(v2.as_str()));
+        assert_eq!(
+            super::super::formal::normalized_code(&v2.to_lowercase()).as_deref(),
+            Some(v2.as_str())
+        );
         assert!(super::super::formal::normalized_code("123").is_none());
         let scope = fixture_scope(1);
         let mut view = MeetingView::default();
@@ -207,12 +374,21 @@ mod tests {
 
     #[test]
     fn formal_meeting_real_controls_scoped_until_authoritative_response() -> Result<(), String> {
-        let mut app = Headless::start(EngineConfig::new(Root::of::<Native>())).map_err(|e|e.to_string())?;
-        app.set_viewport(Size::new(px(1440.),px(922.)))?;
+        let mut app =
+            Headless::start(EngineConfig::new(Root::of::<Native>())).map_err(|e| e.to_string())?;
+        app.set_viewport(Size::new(px(1440.), px(922.)))?;
         app.wait_for("text:发起会议")?;
         app.wait_for("示例 · 未连接真实会议 · 请求 0")?;
         app.press("立即开会")?;
         app.wait_for("会前检查")?;
+        #[cfg(all(
+            feature = "experimental-enterprise-meeting",
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        ))]
+        for control in ["预览摄像头", "检测麦克风", "测试扬声器"] {
+            app.wait_for(control)?;
+            assert!(app.press(control).is_err());
+        }
         app.press("切换入会时的麦克风状态")?;
         app.wait_for("入会时开启麦克风")?;
         app.press_key("escape")?;
@@ -229,6 +405,9 @@ mod tests {
         app.press("切换入会时的麦克风状态")?;
         app.press("确认入会")?;
         app.wait_for("示例 · 未连接真实会议 · 请求 1")?;
+        app.wait_for("正在等待会议请求确认；确认前不能再次发起或加入。")?;
+        assert!(app.press("立即开会").is_err());
+        assert!(app.press("加入").is_err());
         assert!(!app.shows("参会人数：2 / 4"));
         app.press_key("f9")?;
         app.wait_for("参会人数：2 / 4")?;
@@ -250,8 +429,33 @@ mod tests {
     }
 
     #[test]
+    fn formal_meeting_scope_loss_discards_pending_microphone_intent() -> Result<(), String> {
+        let mut app =
+            Headless::start(EngineConfig::new(Root::of::<Native>())).map_err(|e| e.to_string())?;
+        app.set_viewport(Size::new(px(1440.), px(922.)))?;
+        app.wait_for("text:发起会议")?;
+        app.press("立即开会")?;
+        app.wait_for("会前检查")?;
+        app.press("切换入会时的麦克风状态")?;
+        app.press("确认入会")?;
+        app.wait_for("示例 · 未连接真实会议 · 请求 1")?;
+        assert!(!app.shows("参会人数：2 / 4"));
+        app.press_key("f8")?;
+        app.wait_for("夹具工作区 2")?;
+        app.press_key("f9")?;
+        app.wait_for("示例 · 未连接真实会议 · 请求 1")?;
+        assert!(!app.shows("参会人数：2 / 4"));
+        app.press("立即开会")?;
+        app.wait_for("静音入会")?;
+        app.press("取消")?;
+        app.wait_for("示例 · 未连接真实会议 · 请求 1")?;
+        Ok(())
+    }
+
+    #[test]
     fn formal_meeting_real_code_invitation_and_capability_changes() -> Result<(), String> {
-        let mut app = Headless::start(EngineConfig::new(Root::of::<Native>())).map_err(|e| e.to_string())?;
+        let mut app =
+            Headless::start(EngineConfig::new(Root::of::<Native>())).map_err(|e| e.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(922.)))?;
         app.wait_for("id:formal-meeting-code")?;
         app.type_text("id:formal-meeting-code", "123")?;
@@ -282,8 +486,9 @@ mod tests {
 
     #[test]
     fn formal_meeting_web_only_route_is_not_native_entry() -> Result<(), String> {
-        let mut app = Headless::start(EngineConfig::new(Root::of::<Fallback>())).map_err(|e|e.to_string())?;
-        app.set_viewport(Size::new(px(360.),px(822.)))?;
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Fallback>()))
+            .map_err(|e| e.to_string())?;
+        app.set_viewport(Size::new(px(360.), px(822.)))?;
         app.wait_for("当前版本的原生会议暂未开放")?;
         assert!(!app.shows("输入会议号"));
         assert!(!app.shows("立即开会"));

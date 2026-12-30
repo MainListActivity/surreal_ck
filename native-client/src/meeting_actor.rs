@@ -197,7 +197,8 @@ impl Bridge {
         self.hub.video()
     }
     /// 仅由主线程事件泵调用；代际不符的迟到更新被丢弃。
-    pub fn apply(&self, generation: u64, update: MeetingUpdate) {
+    /// 返回原有代际检查是否接受，界面附属状态必须沿用这同一次准入。
+    pub fn apply(&self, generation: u64, update: MeetingUpdate) -> bool {
         let current = *self
             .shared
             .generation
@@ -205,7 +206,20 @@ impl Bridge {
             .unwrap_or_else(|p| p.into_inner());
         if generation == current {
             self.state.apply(update);
+            true
+        } else {
+            false
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn set_isolated_ui_test_generation(&self, generation: u64) {
+        // No actor, network or device is started by this test-only seam.
+        assert!(!self.shared.running.load(std::sync::atomic::Ordering::SeqCst));
+        *self
+            .shared
+            .generation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = generation;
     }
 }
 

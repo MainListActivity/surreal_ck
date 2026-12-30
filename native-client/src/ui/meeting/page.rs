@@ -116,8 +116,22 @@ pub fn meeting_page(
     send: impl Fn(MeetingCommand) + Clone + 'static,
     video: VideoSlot,
 ) -> impl IntoElement {
-    let member_id = state.get().local_member.unwrap_or_else(|| "isolated-fixture".into());
+    let member_id = state
+        .get()
+        .local_member
+        .unwrap_or_else(|| "local".into());
     state.apply(MeetingUpdate::LocalMember(member_id.clone()));
+    let room_receipt = signal(None);
+    // Existing isolated MockMeeting tests supply snapshots directly rather
+    // than through the production identity event pump.
+    effect(move || {
+        let view = state.get();
+        let next = view
+            .room
+            .as_ref()
+            .and_then(|room| RoomReceipt::from_snapshot(1, 1, room, &view));
+        room_receipt.set(next);
+    });
     meeting_page_in_shell(
         state,
         send,
@@ -131,6 +145,8 @@ pub fn meeting_page(
                 member_id,
             })),
             prejoin: signal(None),
+            pending: signal(None),
+            room_receipt,
             invites_ready: signal(true),
             marker: false,
         },
@@ -150,8 +166,10 @@ pub fn meeting_page_in_shell(
 ) -> impl IntoElement {
     let prejoin = entry.prejoin;
     let scope = entry.scope;
+    let pending_entry = entry.pending;
     let valid_request = move |request: &PrejoinRequest| {
         visible()
+            && pending_entry.get().is_none()
             && state.get().can_enter()
             && request.valid_for(scope.get().as_ref(), &state.get())
     };
@@ -187,20 +205,25 @@ pub fn meeting_page_in_shell(
     };
     let send: Send = Rc::new(move |cmd| {
         let current = state.get();
-        let starts_or_addresses_room = matches!(
+        let starts_room = matches!(
             &cmd,
-            MeetingCommand::Create
-                | MeetingCommand::CreateFor { .. }
-                | MeetingCommand::Join { .. }
-                | MeetingCommand::Invite { .. }
+            MeetingCommand::Create | MeetingCommand::CreateFor { .. } | MeetingCommand::Join { .. }
+        );
+        let addresses_room = matches!(
+            &cmd,
+            MeetingCommand::Invite { .. }
                 | MeetingCommand::RetryEdge { .. }
                 | MeetingCommand::StartShare
                 | MeetingCommand::SetDevice { on: true, .. }
+                | MeetingCommand::Leave
+                | MeetingCommand::End
         );
-        if starts_or_addresses_room && !scope.get_untracked().is_some_and(|s| s.matches(&current)) {
+        if (starts_room && !scope.get_untracked().is_some_and(|s| s.matches(&current)))
+            || (addresses_room && !entry.active_room(&current))
+        {
             return;
         }
-        // Stop/leave remain available even if the identity is changing.
+        // Device stop remains available even if the identity is changing.
         state.prepare(&cmd);
         send(cmd);
     });
@@ -211,7 +234,6 @@ pub fn meeting_page_in_shell(
     let shared = signal(None::<(String, String)>);
     let retry = signal(None::<MeetingCommand>);
     let join_with_mic = signal(false);
-    let mic_on_entry = signal(None::<PrejoinRequest>);
     let share_open = signal(false);
     let share_screen_tab = signal(false);
     let share_selected = signal(false);
@@ -219,7 +241,11 @@ pub fn meeting_page_in_shell(
     if entry.marker {
         effect(move || {
             let value = code.get();
-            eprintln!("meeting-fixture:code-length={}:valid={}", value.len(), super::formal::normalized_code(&value).is_some());
+            eprintln!(
+                "meeting-fixture:code-length={}:valid={}",
+                value.len(),
+                super::formal::normalized_code(&value).is_some()
+            );
         });
         effect(move || eprintln!("meeting-fixture:mic-choice={}", join_with_mic.get()));
     }
@@ -232,7 +258,7 @@ pub fn meeting_page_in_shell(
             code.set(String::new());
             prejoin.set(None);
             join_with_mic.set(false);
-            mic_on_entry.set(None);
+            pending_entry.set(None);
             retry.set(None);
             invite_open.set(false);
             selected.set(Vec::new());
@@ -249,11 +275,15 @@ pub fn meeting_page_in_shell(
     });
     let can_open_prejoin = move || {
         let current = state.get();
-        visible() && current.can_enter() && scope.get().is_some_and(|s| s.matches(&current))
+        visible()
+            && pending_entry.get().is_none()
+            && current.can_enter()
+            && scope.get().is_some_and(|s| s.matches(&current))
     };
     let open_prejoin = move |command| {
         let current = state.get();
         if visible()
+            && pending_entry.get_untracked().is_none()
             && current.can_enter()
             && let Some(scope) = scope.get_untracked().filter(|s| s.matches(&current))
         {
@@ -279,15 +309,15 @@ pub fn meeting_page_in_shell(
     let dock_send = request.clone();
     effect(move || {
         let current = state.get();
-        if let Some(pending) = mic_on_entry.get() {
-            if !pending.valid_for(scope.get().as_ref(), &current)
+        if let Some(pending) = pending_entry.get() {
+            if !pending.request.valid_for(scope.get().as_ref(), &current)
                 || current.error.is_some()
                 || current.capability != Capability::Available
             {
-                mic_on_entry.set(None);
-            } else if current.active() {
-                mic_on_entry.set(None);
-                let same_room = match &pending.command {
+                pending_entry.set(None);
+            } else if entry.active_room(&current) {
+                pending_entry.set(None);
+                let same_room = match &pending.request.command {
                     MeetingCommand::Join { room_code } => current
                         .room
                         .as_ref()
@@ -295,7 +325,7 @@ pub fn meeting_page_in_shell(
                     MeetingCommand::Create | MeetingCommand::CreateFor { .. } => true,
                     _ => false,
                 };
-                if same_room {
+                if pending.microphone && same_room {
                     request(MeetingCommand::SetDevice {
                         source: Source::Mic,
                         on: true,
@@ -303,7 +333,7 @@ pub fn meeting_page_in_shell(
                 }
             }
         }
-        if !current.active() && minimized.get() {
+        if !entry.active_room(&current) && minimized.get() {
             minimized.set(false);
         }
     });
@@ -374,7 +404,7 @@ pub fn meeting_page_in_shell(
             },
         ))
         .child(when(
-            move || !state.get().active(),
+            move || !entry.active_room(&state.get()),
             move || {
                 view()
                     .gap_3()
@@ -393,6 +423,10 @@ pub fn meeting_page_in_shell(
                         can_open_prejoin,
                         move || open_prejoin(MeetingCommand::Create),
                         move |room_code| open_prejoin(MeetingCommand::Join { room_code }),
+                    ))
+                    .child(when(
+                        move || pending_entry.get().is_some(),
+                        || ui::notice(|| "正在等待会议请求确认；确认前不能再次发起或加入。".into()),
                     ))
                     .child(ui::section_label("进行中 · 本机"))
                     .child(ui::card().child(ui::note(move || {
@@ -497,12 +531,12 @@ pub fn meeting_page_in_shell(
                 let body = view()
                     .gap(px(12.))
                     .child(super::formal::prejoin_stage())
-                    .child(ui::note(|| "摄像头默认关闭。检测仅在本机运行。".into()));
+                    .child(ui::note(|| "设备检测仅在本机运行，不会发起会议。".into()));
                 #[cfg(all(
                     feature = "experimental-enterprise-meeting",
                     any(target_os = "linux", target_os = "macos", target_os = "windows")
                 ))]
-                let body = body.child(prejoin_media.controls());
+                let body = body.child(prejoin_media.controls(!entry.marker && !cfg!(test)));
                 let body = body
                     .child(
                         button()
@@ -557,7 +591,13 @@ pub fn meeting_page_in_shell(
                                 let mic = join_with_mic.get_untracked();
                                 prejoin.set(None);
                                 join_with_mic.set(false);
-                                mic_on_entry.set(mic.then(|| confirm_request.clone()));
+                                // Clear a prior retryable error before setting
+                                // the waiting state; this is UI-only preparation.
+                                state.prepare(&confirm_request.command);
+                                pending_entry.set(Some(PendingEntry {
+                                    request: confirm_request.clone(),
+                                    microphone: mic,
+                                }));
                                 enter(confirm_request.command.clone());
                             }
                         },
@@ -566,12 +606,11 @@ pub fn meeting_page_in_shell(
             },
         ))
         .child(when(
-            move || state.get().active() && !scope.get().is_some_and(|s| s.matches(&state.get())),
+            move || state.get().active() && !entry.active_room(&state.get()),
             || ui::note(|| "工作区身份正在切换，等待本机会议状态确认。".into()),
         ))
         .child(when(
-            move || state.get().active() && !minimized.get()
-                && scope.get().is_some_and(|s| s.matches(&state.get())),
+            move || entry.active_room(&state.get()) && !minimized.get(),
             move || {
                 let send = active_send.clone();
                 let invite_send = send.clone();
@@ -730,12 +769,23 @@ pub fn meeting_page_in_shell(
                                                 .gap(px(10.))
                                                 .child(
                                                     text(move || {
-                                                        state.get().room.and_then(|r| {
-                                                            r.members.into_iter().find(|m| m.is_local)
-                                                        }).map_or_else(
-                                                            || "本机成员信息未确认".to_owned(),
-                                                            |member| format!("{} · 本人", member.display_name),
-                                                        )
+                                                        state
+                                                            .get()
+                                                            .room
+                                                            .and_then(|r| {
+                                                                r.members
+                                                                    .into_iter()
+                                                                    .find(|m| m.is_local)
+                                                            })
+                                                            .map_or_else(
+                                                                || "本机成员信息未确认".to_owned(),
+                                                                |member| {
+                                                                    format!(
+                                                                        "{} · 本人",
+                                                                        member.display_name
+                                                                    )
+                                                                },
+                                                            )
                                                     })
                                                     .text_size(px(18.))
                                                     .font_weight(FontWeight::SEMIBOLD),
@@ -812,78 +862,97 @@ pub fn meeting_page_in_shell(
                                         },
                                     )),
                             )
-                            .child(view().w(px(230.0)).style_when(crate::shell::narrow, |s| s.w_full()).gap_2().child(each(
-                                move || {
-                                    state
-                                        .get()
-                                        .room
-                                        .map(|r| r.members.into_iter().take(4).collect::<Vec<_>>())
-                                        .unwrap_or_default()
-                                },
-                                |m| (m.member_id.clone(), m.join_id.clone()),
-                                move |member, _| {
-                                    let send = rail_send.clone();
-                                    let video = rail_video.clone();
-                                    view()
-                                        .p_2()
-                                        .border_1()
-                                        .border_color(rgb(0x555555))
-                                        .rounded(px(8.0))
-                                        .child(text(move || {
-                                            let m = member.get();
-                                            format!(
-                                                "{}{}{}",
-                                                m.display_name,
-                                                if m.is_host { " · 主持人" } else { "" },
-                                                if m.is_local { " · 本人" } else { "" }
-                                            )
-                                        }))
-                                        .child(text(move || {
-                                            let m = member.get();
-                                            if m.is_local {
-                                                format!(
-                                                    "麦克风{} · 摄像头{}",
-                                                    m.mic.label(),
-                                                    m.camera.label()
-                                                )
-                                            } else {
-                                                format!(
-                                                    "麦克风：{} · 摄像头：{}",
-                                                    super::formal::observed_media(m.mic),
-                                                    super::formal::observed_media(m.camera)
-                                                )
-                                            }
-                                        }))
-                                        .child(text(move || member.get().edge.label()))
-                                        .child(when(
-                                            move || member.get().camera == DeviceState::On,
-                                            move || {
-                                                let m = member.get();
-                                                video(&m.member_id, &m.join_id, Source::Camera)
-                                            },
-                                        ))
-                                        .child(when(
-                                            move || {
-                                                !member.get().is_local
-                                                    && member.get().edge.can_retry()
-                                            },
-                                            move || {
-                                                let send = send.clone();
-                                                ui::secondary(
-                                                    "重试连接",
-                                                    || false,
+                            .child(
+                                view()
+                                    .w(px(230.0))
+                                    .style_when(crate::shell::narrow, |s| s.w_full())
+                                    .gap_2()
+                                    .child(each(
+                                        move || {
+                                            state
+                                                .get()
+                                                .room
+                                                .map(|r| {
+                                                    r.members
+                                                        .into_iter()
+                                                        .take(4)
+                                                        .collect::<Vec<_>>()
+                                                })
+                                                .unwrap_or_default()
+                                        },
+                                        |m| (m.member_id.clone(), m.join_id.clone()),
+                                        move |member, _| {
+                                            let send = rail_send.clone();
+                                            let video = rail_video.clone();
+                                            view()
+                                                .p_2()
+                                                .border_1()
+                                                .border_color(rgb(0x555555))
+                                                .rounded(px(8.0))
+                                                .child(text(move || {
+                                                    let m = member.get();
+                                                    format!(
+                                                        "{}{}{}",
+                                                        m.display_name,
+                                                        if m.is_host {
+                                                            " · 主持人"
+                                                        } else {
+                                                            ""
+                                                        },
+                                                        if m.is_local { " · 本人" } else { "" }
+                                                    )
+                                                }))
+                                                .child(text(move || {
+                                                    let m = member.get();
+                                                    if m.is_local {
+                                                        format!(
+                                                            "麦克风{} · 摄像头{}",
+                                                            m.mic.label(),
+                                                            m.camera.label()
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "麦克风：{} · 摄像头：{}",
+                                                            super::formal::observed_media(m.mic),
+                                                            super::formal::observed_media(m.camera)
+                                                        )
+                                                    }
+                                                }))
+                                                .child(text(move || member.get().edge.label()))
+                                                .child(when(
+                                                    move || member.get().camera == DeviceState::On,
                                                     move || {
                                                         let m = member.get();
-                                                        send(MeetingCommand::RetryEdge {
-                                                            member_id: m.member_id,
-                                                            join_id: m.join_id,
-                                                        });
+                                                        video(
+                                                            &m.member_id,
+                                                            &m.join_id,
+                                                            Source::Camera,
+                                                        )
                                                     },
-                                                )
-                                            },
-                                        ))
-                                },
-                            ))),
+                                                ))
+                                                .child(when(
+                                                    move || {
+                                                        !member.get().is_local
+                                                            && member.get().edge.can_retry()
+                                                    },
+                                                    move || {
+                                                        let send = send.clone();
+                                                        ui::secondary(
+                                                            "重试连接",
+                                                            || false,
+                                                            move || {
+                                                                let m = member.get();
+                                                                send(MeetingCommand::RetryEdge {
+                                                                    member_id: m.member_id,
+                                                                    join_id: m.join_id,
+                                                                });
+                                                            },
+                                                        )
+                                                    },
+                                                ))
+                                        },
+                                    )),
+                            ),
                     )
                     .child(text(move || {
                         format!(
@@ -951,7 +1020,7 @@ pub fn meeting_page_in_shell(
             },
         ))
         .child(when(
-            move || share_open.get() && state.get().active() && !minimized.get(),
+            move || share_open.get() && entry.active_room(&state.get()) && !minimized.get(),
             move || {
                 let send = device_send.clone();
                 dialog().on_cancel(move || share_open.set(false)).child(
@@ -1015,7 +1084,7 @@ pub fn meeting_page_in_shell(
                                 ))
                                 .child(ui::action(
                                     "开始共享",
-                                    move || !share_selected.get() || !state.get().active(),
+                                    move || !share_selected.get() || !entry.active_room(&state.get()),
                                     move || {
                                         share_open.set(false);
                                         send(MeetingCommand::StartShare);
@@ -1032,7 +1101,7 @@ pub fn meeting_page_in_shell(
                 .gap_2()
                 .style_when(
                     move || {
-                        (!state.get().active()
+                        (!entry.active_room(&state.get())
                             && !Source::ALL
                                 .iter()
                                 .any(|source| state.get().device(*source) != DeviceState::Off))
@@ -1053,7 +1122,7 @@ pub fn meeting_page_in_shell(
                                     || v.stopping
                                     || v.device(s).pending()
                                     || (v.device(s) == DeviceState::Off
-                                        && !scope.get().is_some_and(|current| current.matches(&v)))
+                                        && !entry.active_room(&v))
                                     || (s == Source::Screen && !v.active())
                             })
                             .on_press(move || {
@@ -1061,7 +1130,7 @@ pub fn meeting_page_in_shell(
                                 let v = state.get();
                                 let on = v.device(source) == DeviceState::Off
                                     && !(source == Source::Screen && v.local_sharing());
-                                if on && !scope.get_untracked().is_some_and(|current| current.matches(&v)) {
+                                if on && !entry.active_room(&v) {
                                     return;
                                 }
                                 if source == Source::Screen && on {
@@ -1142,11 +1211,12 @@ pub fn mini_bar(
     state: MeetingState,
     send: impl Fn(MeetingCommand) + Clone + 'static,
     minimized: Signal<bool>,
+    entry: EntryContext,
     restore: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let leave = send.clone();
     when(
-        move || minimized.get() && state.get().active(),
+        move || minimized.get() && entry.active_room(&state.get()),
         move || {
             let send = send.clone();
             let stop_share = send.clone();
@@ -1198,16 +1268,20 @@ pub fn mini_bar(
                     "返回会议",
                     || false,
                     move || {
-                        minimized.set(false);
-                        restore();
+                        if entry.active_room(&state.get()) {
+                            minimized.set(false);
+                            restore();
+                        }
                     },
                 ))
                 .child(ui::danger(
                     "离开会议",
                     || false,
                     move || {
-                        state.prepare(&MeetingCommand::Leave);
-                        leave(MeetingCommand::Leave);
+                        if entry.active_room(&state.get()) {
+                            state.prepare(&MeetingCommand::Leave);
+                            leave(MeetingCommand::Leave);
+                        }
                     },
                 ))
         },

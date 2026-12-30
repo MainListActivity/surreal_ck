@@ -2114,6 +2114,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib ui::meeting::
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib formal_meeting_current_generation_rejects_three_stale_receipts
           cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --example collaboration_meeting_formal_preview
           binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_meeting_formal_preview"
           cp "$binary" "$RUNNER_TEMP/native-meeting-feature-on"
@@ -2135,7 +2136,7 @@ jobs:
               timeout --kill-after=5s 120s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' bash scripts/native-client/capture-meeting-formal-preview.sh "$RUNNER_TEMP/native-meeting-feature-$mode" "$output" "$label-${width}x$height-$mode" "$width" "$height" "$mode"
             done
           done
-          test "$(wc -l < "$output/manifest.jsonl")" -eq 39
+          test "$(wc -l < "$output/manifest.jsonl")" -eq 42
       - name: Upload original native meeting fixture evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
