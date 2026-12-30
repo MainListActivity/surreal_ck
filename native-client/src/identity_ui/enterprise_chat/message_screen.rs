@@ -2280,7 +2280,13 @@ mod tests {
         app.clear("id:member-dialog-search")?;
         app.type_text("id:member-dialog-search", "no-match")?;
         app.wait_for("text:没有匹配的成员")?;
-        app.clear("id:member-dialog-search")?;
+        // Escape must close even when the native text input still has focus.
+        // Reopening starts a fresh query and retains the real invite path.
+        app.press_key("escape")?;
+        app.wait_for("新建会话")?;
+        assert!(!app.shows("id:member-dialog-search"));
+        app.press("新建会话")?;
+        app.wait_for("id:member-dialog-search")?;
         app.type_text("id:member-dialog-search", "member-1@example.invalid")?;
         app.wait_for("text:陈宇")?;
         app.press("陈宇 · member-1@example.invalid")?;

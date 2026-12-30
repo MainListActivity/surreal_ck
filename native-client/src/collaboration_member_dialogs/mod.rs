@@ -255,6 +255,18 @@ pub(crate) fn new_conversation(
     dispatch: Dispatch,
 ) -> impl IntoElement {
     let action = send(data().scope, dispatch);
+    // Escape is treated as a text-editing key by NSH's automatic keymap.
+    // While this scoped dialog owner lives, close it even from the focused
+    // search input. The owner removes this one binding when the dialog closes.
+    let cancel = action.clone();
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        },
+        move |_| cancel(Action::Close),
+    );
     let search = action.clone();
     let open = action.clone();
     let connect = action.clone();
