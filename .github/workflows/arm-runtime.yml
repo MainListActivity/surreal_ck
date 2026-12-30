@@ -5,129 +5,40 @@ on:
 permissions:
   contents: read
 jobs:
-  server-test:
-    name: Server unit tests (shard ${{ matrix.shard }}/${{ matrix.of }})
+  fixture:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-        of: [4]
-    permissions:
-      contents: read
-      actions: read
+    timeout-minutes: 100
     steps:
-      - name: Harden the runner
-        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          egress-policy: audit
-
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
+          repository: MainListActivity/surrealdb
+          ref: aa0353d1438c4fc5c6d10b70e4a7282c26657618
           persist-credentials: false
-
-      - name: Install exact Bun
-        id: setup-bun
-        timeout-minutes: 2
-        continue-on-error: true
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-
-      - name: Retry setup-bun once if acquisition failed
-        id: setup-bun-retry
-        if: steps.setup-bun.outcome != 'success'
-        timeout-minutes: 2
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-
-      - name: Require successful setup-bun acquisition
-        if: steps.setup-bun.outcome != 'success' && steps.setup-bun-retry.outcome != 'success'
-        run: exit 1
-
-      - name: Install exact pnpm and frozen dependencies
+      - name: Build isolated ARM64 database fixture
+        env:
+          SURREAL_BUILD_METADATA: sha.aa0353d1438c
+          SURREAL_BUILD_VERSION: 4.0.1-native-quota.6
+          SURREAL_BUILD_GIT_SHA: aa0353d1438c4fc5c6d10b70e4a7282c26657618
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_DEV_INCREMENTAL: "false"
+          CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "false"
+          CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+          CARGO_PROFILE_DEV_BUILD_OVERRIDE_OPT_LEVEL: "0"
+          CARGO_NET_RETRY: "5"
+          CXXFLAGS: -g0
         run: |
           set -euo pipefail
-          corepack enable
-          scripts/ci/retry-network-install.sh pnpm-bootstrap 2 60 -- corepack prepare pnpm@10.32.1 --activate
-          test "$(pnpm --version)" = "10.32.1"
-          scripts/ci/retry-network-install.sh pnpm-workspace 2 60 -- pnpm install --frozen-lockfile
-
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+          test "$(git rev-parse HEAD)" = "$SURREAL_BUILD_GIT_SHA"
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y libclang-dev clang libssl-dev protobuf-compiler libprotobuf-dev lld
+          rustup toolchain install 1.95 --profile minimal
+          cargo +1.95 build --jobs 3 --locked -p surreal-db --bin surreal --no-default-features --features allocator,jwks,cjk,storage-rocksdb,storage-tikv,storage-mem,cli
+          strip target/debug/surreal
+          target/debug/surreal version
+          sha256sum target/debug/surreal
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
           name: arm-test-fixture
-          github-token: ${{ github.token }}
-          run-id: 52700514789
-          path: ${{ runner.temp }}/arm-fixture
-      - name: Verify native ARM64 test tools
-        run: |
-          set -euo pipefail
-          uname -sm
-          test "$(uname -m)" = aarch64
-          bun -e 'console.log(Bun.version,process.arch); if(process.arch!=="arm64"||Bun.version!=="1.4.5")process.exit(1)'
-          bin="$RUNNER_TEMP/arm-fixture/surreal"
-          chmod +x "$bin"
-          echo "ebe5ae3ccf707edc781a3f68d601edcd632af72baeaf64819e2b075541709e72  $bin" | sha256sum -c -
-          "$bin" version | grep -F '4.0.1-native-quota.6+sha.aa0353d1438c'
-          echo "SURREAL_BINARY=$bin" >> "$GITHUB_ENV"
-          echo "BUN_JSC_useDFGJIT=0" >> "$GITHUB_ENV"
-          echo "FORK_EXPECTED_COMMIT=aa0353d1438c4fc5c6d10b70e4a7282c26657618" >> "$GITHUB_ENV"
-          echo "RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1" >> "$GITHUB_ENV"
-          echo "RUN_LOCAL_SURREALDB_ROW_ANALYSIS_TOOLS_TESTS=1" >> "$GITHUB_ENV"
-          echo "RUST_MIN_STACK=8388608" >> "$GITHUB_ENV"
-      - name: Verify shard completeness
-        id: shard-plan
-        run: |
-          set -euo pipefail
-          node scripts/ci/shard-server-tests.mjs --check --of ${{ matrix.of }}
-          files="$(node scripts/ci/shard-server-tests.mjs --shard ${{ matrix.shard }} --of ${{ matrix.of }})"
-          needed=false
-          if printf '%s\n' "$files" | tr ' ' '\n' | grep -E '(^|/)((template-parity|recovery)-tikv\.test\.ts)$' >/dev/null; then needed=true; fi
-          echo "tikv_needed=$needed" >> "$GITHUB_OUTPUT"
-
-      - name: Verify pinned binaries for the selected side suites
-        if: steps.shard-plan.outputs.tikv_needed == 'true'
-        run: |
-          set -euo pipefail
-          sed -i -e 's/linux-amd64/linux-arm64/g' \
-            -e 's/6cfbad02195273ff9953c170c2a476e49cde958f37712a6c38b012d9749a9aac/3836b31c7e53f203ea95966c040ea0280ec8ef752a4a8244dbe2a1973306d128/' \
-            -e 's/8db87da89a54baf8034e7dbbaca6dc0fca9ed1f2a3041e03eaabff402bebd38b/c886cb6150806ab40fffe9d362f0dc2a2d44cea6d4f89f3b70c3e552ed2aac09/' \
-            -e 's/40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903/a629c1167b818211369be480fe8fcab60c601202a09780726c1be57937144c83/' \
-            -e 's/bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb/be2cd5a376a33f1ba5da7f8173704cac42750a658ca143aa7797abde804a8cc4/' scripts/ci/install-pinned-tikv.sh
-          sed -i '/extract-production-fork.sh/c\cp "$SURREAL_BINARY" "$FORK_BINARY"' scripts/ci/tikv-shard.sh
-          cache_hit=false
-          scripts/ci/install-pinned-tikv.sh /tmp "$cache_hit"
-          echo 'SCK_CI_PINNED_TIKV_BIN_DIR=/tmp' >> "$GITHUB_ENV"
-
-      - name: 安装存证回归使用的 FFmpeg（仅片 1：ffmpeg 依赖文件按亲和规则全部落在片 1）
-        if: matrix.shard == 1
-        timeout-minutes: 6
-        run: bash scripts/ci/install-evidence-ffmpeg.sh
-
-      - name: Install pinned LiveKit server binary
-        # 真实跨进程重启回归需要真实 LiveKit 上游（signal-only 在场链）。
-        # 单二进制、sha256 固定校验防供应链替换，与 caddy/tikv 同一钉版约定。
-        run: |
-          set -euo pipefail
-          scripts/ci/retry-network-install.sh livekit 2 30 -- \
-            curl -sfL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 25 -o /tmp/livekit.tgz "https://github.com/livekit/livekit/releases/download/v1.9.0/livekit_1.9.0_linux_arm64.tar.gz"
-          echo "cebb5c55a8bd6e7e0a3ded172d63da1f89f14710f016d55bee7193dfb5d66f73  /tmp/livekit.tgz" | sha256sum -c -
-          tar -xzf /tmp/livekit.tgz -C /tmp livekit-server
-          /tmp/livekit-server --version
-
-      - name: Test server shard
-        env:
-          RUN_DELIVERY_DRY_RUN: "1"
-          LIVEKIT_BIN: /tmp/livekit-server
-          # meeting-sfu.test.ts 读取另一个变量名；缺失会静默跳过真实 LiveKit 用例。
-          LIVEKIT_SERVER_BIN: /tmp/livekit-server
-        run: |
-          set -euo pipefail
-          cd server
-          files="$(node ../scripts/ci/shard-server-tests.mjs --shard ${{ matrix.shard }} --of ${{ matrix.of }})"
-          # 与 package.json test 脚本同一 preload 约定；文件清单由分片器给出（覆盖等价性由上面的 --check 保证）。
-          # 使用标准分片的 side-suite 选择条件。
-          GITHUB_WORKFLOW="Quality gate" bun test $files --preload ./test/setup-env.ts
+          path: target/debug/surreal
+          retention-days: 1
+          if-no-files-found: error
