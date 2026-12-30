@@ -77,7 +77,8 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
                     text(move || flow.page().map(Page::title).unwrap_or_default())
                         .text_size(px(17.))
                         .line_height(px(25.))
-                        .font_weight(FontWeight::BOLD),
+                        .font_weight(FontWeight::BOLD)
+                        .translate_y(px(-1.)),
                 )
                 .child(
                     button()

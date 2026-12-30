@@ -900,6 +900,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib collaboration_settings_dialogs::tests
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib only_ready_verified_enterprise_uses_the_new_settings_dialog
           cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib settings_blocks_the_real_message_submit_without_losing_draft
           cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_settings_dialogs_preview
           test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_settings_dialogs_preview"
@@ -982,9 +983,19 @@ jobs:
             sleep 1
           fi
           sleep 1
+          if [[ "$mode" == about ]]; then
+            # The original reference was captured with the real pointer on
+            # the diagnostic navigation row. Match that observable state.
+            xdotool mousemove --window "$window" "$center_x" "$diagnostics_y"
+            sleep 0.4
+          fi
           kill -0 "$pid"
           import -silent -window "$window" "$main"
           check_image "$main"
+          if [[ "$mode" == about ]]; then
+            hover_color=$(identify -format "%[hex:p{${center_x},${diagnostics_y}}]" "$main")
+            [[ "$hover_color" == F5F6F8* ]] || fail "Actual diagnostic row hover not visible: $scene $hover_color"
+          fi
           before_edge=$(identify -format "%[hex:p{$((width-1)),22}]" "$before")
           open_edge=$(identify -format "%[hex:p{$((width-1)),22}]" "$main")
           [[ "$before_edge" == FFFFFF* ]] || fail "Initial content not white: $scene $before_edge"
@@ -1013,7 +1024,7 @@ jobs:
           manifest,scene,main,before,after,window,pid,width,height,content_height,offset,mode,about_y,diagnostics_y,difference=sys.argv[1:]
           image=pathlib.Path(main)
           def digest(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
-          row={"scene":scene,"file":image.name,"sourceCommit":os.environ["SCREENSHOT_REVISION"],"toolchain":os.environ["SCREENSHOT_TOOLCHAIN"],"platform":"Linux NSH native X11 window","windowId":window,"pid":int(pid),"width":int(width),"height":int(height),"contentRect":{"x":0,"y":int(offset),"width":int(width),"height":int(content_height)},"syntheticMarkerHeight":int(offset),"markerColorVerified":True,"deviceScaleFactor":1,"synthetic":True,"production":False,"sha256":digest(main),"bytes":image.stat().st_size,"openClick":{"x":70,"y":60},"aboutClickY":int(about_y) if mode in ("about","diagnostics") else None,"diagnosticsClickY":int(diagnostics_y) if mode=="diagnostics" else None,"closedBy":"Escape","closedVerified":True,"beforeFile":"before/"+pathlib.Path(before).name,"beforeSha256":digest(before),"afterFile":"after/"+pathlib.Path(after).name,"afterSha256":digest(after),"beforeAfterChangedPixels":float(difference.split()[0])}
+          row={"scene":scene,"file":image.name,"sourceCommit":os.environ["SCREENSHOT_REVISION"],"toolchain":os.environ["SCREENSHOT_TOOLCHAIN"],"platform":"Linux NSH native X11 window","windowId":window,"pid":int(pid),"width":int(width),"height":int(height),"contentRect":{"x":0,"y":int(offset),"width":int(width),"height":int(content_height)},"syntheticMarkerHeight":int(offset),"markerColorVerified":True,"deviceScaleFactor":1,"synthetic":True,"production":False,"sha256":digest(main),"bytes":image.stat().st_size,"openClick":{"x":70,"y":60},"aboutClickY":int(about_y) if mode in ("about","diagnostics") else None,"diagnosticsClickY":int(diagnostics_y) if mode=="diagnostics" else None,"diagnosticsHover":{"x":int(width)//2,"y":int(diagnostics_y),"color":"F5F6F8"} if mode=="about" else None,"closedBy":"Escape","closedVerified":True,"beforeFile":"before/"+pathlib.Path(before).name,"beforeSha256":digest(before),"afterFile":"after/"+pathlib.Path(after).name,"afterSha256":digest(after),"beforeAfterChangedPixels":float(difference.split()[0])}
           with open(manifest,"a",encoding="utf-8") as stream: stream.write(json.dumps(row,ensure_ascii=False)+"\n")
           PY
           CAPTURE
