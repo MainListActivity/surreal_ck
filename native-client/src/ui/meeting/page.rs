@@ -16,7 +16,7 @@ pub fn placeholder_video(member: &str, _join: &str, source: Source) -> AnyElemen
         .into_element()
 }
 
-type Send = Rc<dyn Fn(MeetingCommand)>;
+type Send = Rc<dyn Fn(MeetingCommand) -> bool>;
 
 pub fn privacy_controls(
     state: MeetingState,
@@ -116,10 +116,7 @@ pub fn meeting_page(
     send: impl Fn(MeetingCommand) + Clone + 'static,
     video: VideoSlot,
 ) -> impl IntoElement {
-    let member_id = state
-        .get()
-        .local_member
-        .unwrap_or_else(|| "local".into());
+    let member_id = state.get().local_member.unwrap_or_else(|| "local".into());
     state.apply(MeetingUpdate::LocalMember(member_id.clone()));
     let room_receipt = signal(None);
     // Existing isolated MockMeeting tests supply snapshots directly rather
@@ -134,7 +131,11 @@ pub fn meeting_page(
     });
     meeting_page_in_shell(
         state,
-        send,
+        move |command| {
+            state.prepare(&command);
+            send(command);
+            true
+        },
         video,
         signal(false),
         EntryContext {
@@ -157,7 +158,7 @@ pub fn meeting_page(
 
 pub fn meeting_page_in_shell(
     state: MeetingState,
-    send: impl Fn(MeetingCommand) + Clone + 'static,
+    send: impl Fn(MeetingCommand) -> bool + Clone + 'static,
     video: VideoSlot,
     minimized: Signal<bool>,
     entry: EntryContext,
@@ -221,11 +222,11 @@ pub fn meeting_page_in_shell(
         if (starts_room && !scope.get_untracked().is_some_and(|s| s.matches(&current)))
             || (addresses_room && !entry.active_room(&current))
         {
-            return;
+            return false;
         }
-        // Device stop remains available even if the identity is changing.
-        state.prepare(&cmd);
-        send(cmd);
+        // The presentation sender prepares and enqueues under its actual
+        // generation gate. Device stop remains available during transitions.
+        send(cmd)
     });
     let code = signal(String::new());
     let invite_open = signal(false);
@@ -233,6 +234,7 @@ pub fn meeting_page_in_shell(
     let confirm = signal(false);
     let shared = signal(None::<(String, String)>);
     let retry = signal(None::<MeetingCommand>);
+    let dispatch_notice = signal(false);
     let join_with_mic = signal(false);
     let share_open = signal(false);
     let share_screen_tab = signal(false);
@@ -260,6 +262,7 @@ pub fn meeting_page_in_shell(
             join_with_mic.set(false);
             pending_entry.set(None);
             retry.set(None);
+            dispatch_notice.set(false);
             invite_open.set(false);
             selected.set(Vec::new());
             confirm.set(false);
@@ -294,10 +297,15 @@ pub fn meeting_page_in_shell(
     let request: Send = {
         let send = send.clone();
         Rc::new(move |cmd| {
-            if !matches!(cmd, MeetingCommand::DismissError) {
-                retry.set(Some(cmd.clone()));
+            let dismiss = matches!(&cmd, MeetingCommand::DismissError);
+            let accepted = send(cmd.clone());
+            dispatch_notice.set(!accepted && !dismiss);
+            if accepted && !dismiss {
+                retry.set(Some(cmd));
+            } else if !accepted {
+                retry.set(None);
             }
-            send(cmd);
+            accepted
         })
     };
     let preflight_send = request.clone();
@@ -341,6 +349,10 @@ pub fn meeting_page_in_shell(
         .w_full()
         .gap(px(12.))
         .child(super::formal::heading())
+        .child(when(
+            move || dispatch_notice.get(),
+            || ui::notice(|| "当前会议连接未确认，未能提交该操作。请稍后重试。".into()),
+        ))
         .child(each(
             move || {
                 Source::ALL
@@ -389,7 +401,9 @@ pub fn meeting_page_in_shell(
                                             | MeetingCommand::Join { .. } => {
                                                 open_prejoin(cmd);
                                             }
-                                            _ => send(cmd),
+                                            _ => {
+                                                send(cmd);
+                                            }
                                         }
                                     }
                                 },
@@ -399,7 +413,9 @@ pub fn meeting_page_in_shell(
                     .child(ui::secondary(
                         "关闭提示",
                         || false,
-                        move || dismiss(MeetingCommand::DismissError),
+                        move || {
+                            dismiss(MeetingCommand::DismissError);
+                        },
                     ))
             },
         ))
@@ -591,14 +607,16 @@ pub fn meeting_page_in_shell(
                                 let mic = join_with_mic.get_untracked();
                                 prejoin.set(None);
                                 join_with_mic.set(false);
-                                // Clear a prior retryable error before setting
-                                // the waiting state; this is UI-only preparation.
-                                state.prepare(&confirm_request.command);
-                                pending_entry.set(Some(PendingEntry {
-                                    request: confirm_request.clone(),
-                                    microphone: mic,
-                                }));
-                                enter(confirm_request.command.clone());
+                                // A stale generation may have been replaced
+                                // before the UI sees its next actor event. Only
+                                // an accepted enqueue can put this request in
+                                // the waiting-for-authoritative-room state.
+                                if enter(confirm_request.command.clone()) {
+                                    pending_entry.set(Some(PendingEntry {
+                                        request: confirm_request.clone(),
+                                        microphone: mic,
+                                    }));
+                                }
                             }
                         },
                     ));
@@ -963,7 +981,9 @@ pub fn meeting_page_in_shell(
                     .child(ui::secondary(
                         "离开会议",
                         || false,
-                        move || leave(MeetingCommand::Leave),
+                        move || {
+                            leave(MeetingCommand::Leave);
+                        },
                     ))
                     .child(when(
                         move || state.get().is_host(),
@@ -1084,7 +1104,9 @@ pub fn meeting_page_in_shell(
                                 ))
                                 .child(ui::action(
                                     "开始共享",
-                                    move || !share_selected.get() || !entry.active_room(&state.get()),
+                                    move || {
+                                        !share_selected.get() || !entry.active_room(&state.get())
+                                    },
                                     move || {
                                         share_open.set(false);
                                         send(MeetingCommand::StartShare);
@@ -1121,8 +1143,7 @@ pub fn meeting_page_in_shell(
                                 v.capability != Capability::Available
                                     || v.stopping
                                     || v.device(s).pending()
-                                    || (v.device(s) == DeviceState::Off
-                                        && !entry.active_room(&v))
+                                    || (v.device(s) == DeviceState::Off && !entry.active_room(&v))
                                     || (s == Source::Screen && !v.active())
                             })
                             .on_press(move || {
@@ -1209,7 +1230,7 @@ pub(super) fn screen_name() -> &'static str {
 
 pub fn mini_bar(
     state: MeetingState,
-    send: impl Fn(MeetingCommand) + Clone + 'static,
+    send: impl Fn(MeetingCommand) -> bool + Clone + 'static,
     minimized: Signal<bool>,
     entry: EntryContext,
     restore: impl Fn() + Copy + 'static,
@@ -1246,7 +1267,6 @@ pub fn mini_bar(
                             "停止共享",
                             move || state.get().device(Source::Screen) == DeviceState::Stopping,
                             move || {
-                                state.prepare(&MeetingCommand::StopShare);
                                 stop_share(MeetingCommand::StopShare);
                             },
                         )
@@ -1260,7 +1280,6 @@ pub fn mini_bar(
                             source: Source::Mic,
                             on: false,
                         };
-                        state.prepare(&command);
                         send(command);
                     },
                 ))
@@ -1279,7 +1298,6 @@ pub fn mini_bar(
                     || false,
                     move || {
                         if entry.active_room(&state.get()) {
-                            state.prepare(&MeetingCommand::Leave);
                             leave(MeetingCommand::Leave);
                         }
                     },

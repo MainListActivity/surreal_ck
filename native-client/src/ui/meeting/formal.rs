@@ -155,7 +155,9 @@ pub struct EntryContext {
 impl EntryContext {
     pub(crate) fn active_room(self, view: &MeetingView) -> bool {
         self.scope.get().as_ref().is_some_and(|scope| {
-            self.room_receipt.get().is_some_and(|receipt| receipt.matches(scope, view))
+            self.room_receipt
+                .get()
+                .is_some_and(|receipt| receipt.matches(scope, view))
         })
     }
 }
@@ -195,16 +197,16 @@ enum Icon {
 }
 
 fn glyph(icon: Icon, size: f32, color: &str) -> impl IntoElement + use<> {
-    let source = match icon {
-        Icon::Chat => include_str!("../../../assets/icons/message-circle-more.svg"),
-        Icon::Video => include_str!("../../../assets/icons/video.svg"),
-        Icon::Users => include_str!("../../../assets/icons/users.svg"),
-        Icon::Folder => include_str!("../../../assets/icons/folder-closed.svg"),
-        Icon::Settings => include_str!("../../../assets/icons/settings.svg"),
+    let markup = match icon {
+        Icon::Video => crate::ui::icons::Icon::Video.markup(color),
+        Icon::Chat => crate::ui::icons::Icon::Chat.markup(color),
+        Icon::Users => crate::ui::icons::Icon::People.markup(color),
+        Icon::Folder => {
+            include_str!("../../../assets/icons/folder-closed.svg").replace("#484c55", color)
+        }
+        Icon::Settings => include_str!("../../../assets/icons/settings.svg").replace("#484c55", color),
     };
-    image(ImageSrc::svg_markup(&source.replace("#484c55", color)))
-        .w(px(size))
-        .h(px(size))
+    image(ImageSrc::svg_markup(&markup)).w(px(size)).h(px(size))
 }
 
 pub(crate) fn rail(

@@ -185,7 +185,7 @@ record D09-relay synthetic-authoritative-room-actual-relay-state
 xdotool key F10
 expect_latest edge Unknown
 record D09-unknown synthetic-authoritative-room-actual-unknown-state
-xdotool key F11
+xdotool key F7
 expect_latest active false
 record W02-unavailable actual-capability-unavailable-existing-web-fallback
 expect_latest commands 1

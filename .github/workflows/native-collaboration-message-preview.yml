@@ -2115,6 +2115,7 @@ jobs:
           set -euo pipefail
           cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib ui::meeting::
           cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib formal_meeting_current_generation_rejects_three_stale_receipts
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib formal_meeting_sender_rejects_old_ui_generation_before_new_event
           cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --example collaboration_meeting_formal_preview
           binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_meeting_formal_preview"
           cp "$binary" "$RUNNER_TEMP/native-meeting-feature-on"

@@ -1,5 +1,6 @@
 //! Isolated presentation witness: uses the actual MeetingState/page and
 //! synthetic actor updates, never starts the identity/meeting actor or network.
+#[cfg(any(test, feature = "experimental-enterprise-meeting"))]
 use super::*;
 use nsh_base::button;
 use nsh_core::prelude::*;
@@ -236,7 +237,7 @@ fn native_fixture() -> impl IntoElement {
         },
     );
     on_key_with(
-        "f11",
+        "f7",
         KeyOptions {
             when: nsh_core::keymap::When::Always,
             ..Default::default()
@@ -253,6 +254,7 @@ fn native_fixture() -> impl IntoElement {
     let page = meeting_page_in_shell(
         state,
         move |command| {
+            state.prepare(&command);
             eprintln!("meeting-fixture:command={command:?}:synthetic-only");
             commands.update(|items| items.push(command.clone()));
             match command {
@@ -262,13 +264,18 @@ fn native_fixture() -> impl IntoElement {
                 MeetingCommand::Join { room_code } => pending.set(Some(room_code)),
                 MeetingCommand::SetDevice { source, on } => state.apply(MeetingUpdate::Device {
                     source,
-                    state: if on { DeviceState::On } else { DeviceState::Off },
+                    state: if on {
+                        DeviceState::On
+                    } else {
+                        DeviceState::Off
+                    },
                 }),
                 MeetingCommand::Leave => state.apply(MeetingUpdate::Left),
                 MeetingCommand::End => state.apply(MeetingUpdate::Ended { by_host: true }),
                 MeetingCommand::RetryEdge { .. } => {}
                 _ => {}
             }
+            true
         },
         std::rc::Rc::new(placeholder_video),
         minimized,
@@ -284,7 +291,9 @@ fn native_fixture() -> impl IntoElement {
                 || false,
                 || eprintln!("meeting-fixture:web-route:synthetic-only"),
             ))
-            .child(crate::ui::notice(|| "网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。".into()))
+            .child(crate::ui::notice(|| {
+                "网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。".into()
+            }))
     };
     let native_available = move || state.get().capability == Capability::Available;
     shell(
@@ -475,7 +484,7 @@ mod tests {
         app.wait_for("示例 · 未连接真实会议 · 请求 0")?;
         app.press("接受邀请并加入")?;
         app.wait_for("加入会议 · TESTINV1")?;
-        app.press_key("f11")?;
+        app.press_key("f7")?;
         app.wait_for(UnavailableReason::SchemaNotMigrated.message())?;
         assert!(!app.shows("会前检查"));
         assert!(app.press("立即开会").is_err());

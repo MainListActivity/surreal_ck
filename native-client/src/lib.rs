@@ -661,7 +661,7 @@ pub fn Collaboration() -> impl IntoElement {
         .child(when(move || !native_meeting_available(), web_entry))
         .child(ui::meeting::meeting_page_in_shell(
             meeting_bridge.state(),
-            meeting_bridge.sender(),
+            meeting_bridge.scoped_sender(meeting_entry.scope),
             meeting_bridge.video(),
             minimized,
             meeting_entry,
@@ -672,7 +672,7 @@ pub fn Collaboration() -> impl IntoElement {
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_mini_bar = ui::meeting::mini_bar(
         meeting_bridge.state(),
-        meeting_bridge.sender(),
+        meeting_bridge.scoped_sender(meeting_entry.scope),
         minimized,
         meeting_entry,
         move || page.set(Page::Meeting),

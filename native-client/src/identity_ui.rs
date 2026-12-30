@@ -848,7 +848,10 @@ fn apply_meeting_ui_event(
         return false;
     }
     let current = (epoch, generation);
-    if receipt.get_untracked().is_some_and(|previous| previous != current) {
+    if receipt
+        .get_untracked()
+        .is_some_and(|previous| previous != current)
+    {
         // LocalMember is the new actor's first reply, before Available. It
         // must not temporarily pair an old receipt with the new identity.
         entry.room_receipt.set(None);
@@ -887,9 +890,11 @@ fn apply_meeting_ui_event(
         && let Some(snapshot) = snapshot.as_ref()
         && actor.room.as_ref() == Some(snapshot)
     {
-        entry.room_receipt.set(crate::ui::meeting::RoomReceipt::from_snapshot(
-            epoch, generation, snapshot, &actor,
-        ));
+        entry
+            .room_receipt
+            .set(crate::ui::meeting::RoomReceipt::from_snapshot(
+                epoch, generation, snapshot, &actor,
+            ));
     }
     true
 }
@@ -1681,11 +1686,15 @@ mod tests {
             member_id: "fixture-contact".into(),
             name: "fixture".into(),
         };
-        assert!(accept(5, MeetingUpdate::Invitations(vec![invitation.clone()])));
+        assert!(accept(
+            5,
+            MeetingUpdate::Invitations(vec![invitation.clone()])
+        ));
         assert!(accept(5, MeetingUpdate::Contacts(vec![contact.clone()])));
         let scope = meeting_scope(&current, receipt.get(), &bridge.state().get()).unwrap();
         entry.scope.set(Some(scope.clone()));
-        let pending = PrejoinRequest::new(scope.clone(), &bridge.state().get(), MeetingCommand::Create);
+        let pending =
+            PrejoinRequest::new(scope.clone(), &bridge.state().get(), MeetingCommand::Create);
         entry.prejoin.set(Some(pending.clone()));
         bridge
             .state()
@@ -1742,7 +1751,10 @@ mod tests {
         assert!(meeting_scope(&changed, receipt.get(), &bridge.state().get()).is_none());
         entry.scope.set(None);
         assert!(!entry.active_room(&bridge.state().get()));
-        changed.apply(next_epoch, Event::Ready(verified_view("new"), "已切换".into()));
+        changed.apply(
+            next_epoch,
+            Event::Ready(verified_view("new"), "已切换".into()),
+        );
         // Do not send an Unavailable event: model the actual bounded old
         // event being absent while the old RoomSnapshot is still cached.
         bridge.set_isolated_ui_test_generation(6);
@@ -1753,15 +1765,25 @@ mod tests {
         let next = |generation, update| {
             apply_meeting_ui_event(&bridge, receipt, entry, next_epoch, generation, update)
         };
-        assert!(next(6, MeetingUpdate::LocalMember("fixture-new-member".into())));
+        assert!(next(
+            6,
+            MeetingUpdate::LocalMember("fixture-new-member".into())
+        ));
         assert_eq!(receipt.get(), None);
         assert!(!entry.active_room(&bridge.state().get()));
         assert!(next(6, MeetingUpdate::Capability(Capability::Available)));
-        entry.scope.set(meeting_scope(&changed, receipt.get(), &bridge.state().get()));
+        entry.scope.set(meeting_scope(
+            &changed,
+            receipt.get(),
+            &bridge.state().get(),
+        ));
         assert_eq!(bridge.state().get().room, Some(old_room.clone()));
         assert!(!entry.active_room(&bridge.state().get()));
         assert!(!bridge.state().get().can_enter());
-        assert_eq!(bridge.state().get().device(Source::Mic), DeviceState::StopUnconfirmed);
+        assert_eq!(
+            bridge.state().get().device(Source::Mic),
+            DeviceState::StopUnconfirmed
+        );
         assert!(!next(5, MeetingUpdate::Snapshot(old_room)));
         assert!(!entry.active_room(&bridge.state().get()));
         assert!(next(
@@ -1769,7 +1791,10 @@ mod tests {
             MeetingUpdate::Snapshot(room("wrong-member-room", "fixture-current-member"))
         ));
         assert!(!entry.active_room(&bridge.state().get()));
-        assert!(next(6, MeetingUpdate::Snapshot(room("new-room", "fixture-new-member"))));
+        assert!(next(
+            6,
+            MeetingUpdate::Snapshot(room("new-room", "fixture-new-member"))
+        ));
         assert!(entry.active_room(&bridge.state().get()));
         text("meeting-generation-receipt-ok")
     }
@@ -1778,8 +1803,9 @@ mod tests {
     #[test]
     fn formal_meeting_current_generation_rejects_three_stale_receipts() -> Result<(), String> {
         use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<MeetingReceiptFixture>()))
-            .map_err(|e| e.to_string())?;
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<MeetingReceiptFixture>()))
+                .map_err(|e| e.to_string())?;
         app.wait_for("meeting-generation-receipt-ok")?;
         Ok(())
     }

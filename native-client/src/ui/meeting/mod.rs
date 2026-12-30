@@ -15,12 +15,12 @@ mod page;
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 mod prejoin;
+#[cfg(not(feature = "experimental-enterprise-meeting"))]
+pub(crate) use formal::web_only_entry;
 pub use formal::{EntryContext, PendingEntry, PrejoinRequest};
 #[cfg(any(test, feature = "experimental-enterprise-meeting"))]
 pub use formal::{MeetingUiScope, RoomReceipt};
 pub(crate) use formal::{page_padding, page_width, rail as formal_rail, ready_shell};
-#[cfg(not(feature = "experimental-enterprise-meeting"))]
-pub(crate) use formal::web_only_entry;
 pub use model::*;
 #[allow(unused_imports)]
 pub use page::{VideoSlot, meeting_page_in_shell, mini_bar, placeholder_video, privacy_controls};
