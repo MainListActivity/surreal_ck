@@ -71,6 +71,18 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0 numpy
           "$RUNNER_TEMP/qa/bin/python" scripts/native-client/qa-release-download.py
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 35b12eba17127dd84269dbf3c3cda1277df7fa52
+          path: candidate
+          persist-credentials: false
+      - name: Build candidate without hosted settings
+        working-directory: candidate
+        run: |
+          sudo corepack enable
+          pnpm install --frozen-lockfile --ignore-scripts
+          SCK_WEB_DELIVERY_TEMPLATE=1 pnpm --filter @surreal-ck/web build
+          test -f web/dist/index.html
       - name: Prepare disposable desktops
         shell: bash
         run: test -s packages/SHA256SUMS.txt

@@ -76,19 +76,24 @@ def run(args,url,state,account):
         browser=pw.chromium.launch(**opts)
         ctx=browser.new_context(locale="zh-CN",storage_state=state,viewport={"width":1420,"height":950})
         ctx.grant_permissions(["microphone"],origin="https://l.maplayer.top")
+        root=Path("candidate/web/dist").resolve()
         def preview(route):
-            response=route.fetch()
-            body=response.body()
-            needle=b".rpc.snapshot("
-            if needle in body and b".rpc.pollOffers(" in body and b".rpc.pollAnswers(" in body:
-                assert body.count(needle)==1
-                event("preview-renew",original=hashlib.sha256(body).hexdigest())
-                route.fulfill(response=response,body=body.replace(needle,b".rpc.renew("))
-            else:
-                if b"meeting_snapshot" in body or b"pollOffers" in body:
-                    event("module",snapshot=body.count(b".snapshot("),heartbeat=body.count(needle),offers=body.count(b"pollOffers"))
-                route.fulfill(response=response)
-        ctx.route("https://l.maplayer.top/assets/*.js",preview)
+            request=route.request
+            path=urlsplit(request.url).path
+            if request.resource_type=="document" and path in ["/","/auth/callback",urlsplit(url).path]:
+                response=route.fetch(max_redirects=0)
+                pattern=r'<script[^>]*id="sck-runtime-config"[^>]*>.*?</script>'
+                settings=re.search(pattern,response.text(),re.S)
+                if not settings: return route.fulfill(response=response)
+                body,n=re.subn(pattern,lambda _:settings[0],(root/"index.html").read_text(),flags=re.S)
+                assert n==1
+                event("candidate-web",meeting=path==urlsplit(url).path)
+                return route.fulfill(response=response,body=body)
+            if path.startswith("/assets/"):
+                asset=(root/path.lstrip("/")).resolve()
+                if root in asset.parents and asset.is_file(): return route.fulfill(path=asset)
+            route.continue_()
+        ctx.route("https://l.maplayer.top/**",preview)
         page=ctx.new_page()
         page.set_default_timeout(20000)
         page.on("dialog",lambda d:d.accept() if d.type=="confirm" else d.dismiss())
@@ -216,38 +221,38 @@ def run(args,url,state,account):
                 page.wait_for_timeout(4000)
             assert time.time()-epoch<8
             event("synced",epoch=epoch)
-            for sec,label,muted in [(0,"baseline",""),(12,"mute-a","a"),(25,"resume-a",""),(38,"mute-b","b"),(51,"resume-b","")]:
+            for sec,label,muted in [(0,"baseline",""),(12,"mute-a","a"),(25,"resume-a",""),(45,"mute-b","b"),(58,"resume-b","")]:
                 until(sec)
                 mic(role!=muted)
-                until(sec+3)
+                until(sec+(10 if label.startswith("resume") else 3))
                 record(label)
                 roster(label)
-            until(64)
+            until(83)
             if role=='a':
                 try:
                     net(True)
-                    until(75);record("cut");roster("during-cut")
-                    until(104)
+                    until(94);record("cut");roster("during-cut")
+                    until(123)
                 finally:
                     net(False)
                 event("outage-ended")
             else:
-                until(75);record("cut");roster("during-cut")
-            for sec in (113,141,173):
+                until(94);record("cut");roster("during-cut")
+            for sec in (136,175,218):
                 until(sec)
                 roster('post-'+str(sec))
                 record('recovery-'+str(sec))
-            until(187)
+            until(235)
             if role=='b':
                 if test("room-leave").is_visible(): test('room-leave').click()
                 page.wait_for_timeout(3000)
                 roster('left')
             else:
-                until(207)
+                until(255)
                 roster('after-peer-left')
             if role=='b':
                 assert test('meeting-finished').is_visible()
-                until(212)
+                until(260)
                 test('meeting-finished').locator('button').click()
                 test('meeting-code-input').fill(code)
                 test('meeting-join').click()
@@ -271,12 +276,12 @@ def run(args,url,state,account):
                 return value.get(r,[0,0])[1]>=.75 and value[r][0]>10*value['b' if r=='a' else 'a'][0]
             if linux:
                 assert heard("local-input",own) and records["empty-speaker"]["rms"]<50
-            for key in ["baseline","mute-"+own,"resume-a","resume-b","recovery-173"]:
+            for key in ["baseline","mute-"+own,"resume-a","resume-b","recovery-218"]:
                 assert heard(key,other), key
             for key in ["mute-"+other,"cut"]:
                 assert records[key].get("rms",1e8)<max(50,records['baseline']['rms']*.1), key
             assert all(e["requested"]==e["actual"] for e in log if e["event"]=="microphone")
-            assert all(e["count"]==2 for e in log if e["event"] in ("both","post-173","baseline") and "count" in e)
+            assert all(e["count"]==2 for e in log if e["event"] in ("both","post-218","baseline") and "count" in e)
             if role=='a':
                 assert sum(e.get('packets',0) for e in log)>0
             assert not test("meeting-room").is_visible()
