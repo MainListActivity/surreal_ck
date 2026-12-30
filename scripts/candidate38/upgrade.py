@@ -94,7 +94,7 @@ class Screen:
         self.extra=[]
         self.scale /= 2
         self.lines = self.recognize(buf, "11")
-        self.block = self.recognize(buf, "6") if stage not in ("login", "open-system-browser") else {}
+        self.block = self.lines if PLATFORM=="macos" else self.recognize(buf, "6") if stage not in ("login", "open-system-browser") else {}
 
     @staticmethod
     def recognize(buf, mode):
@@ -200,6 +200,12 @@ class Screen:
 
     def click(self, label, near=None):
         hits = list(self.matches(label))
+        if near and PLATFORM=="macos" and label=="进入此工作区":
+            rows=list(self.matches(near))
+            pairs=sorted((abs(y-v),x,y) for x,y in hits for u,v in rows if x>u and abs(y-v)<44)
+            if pairs:
+                gui.click(*pairs[0][1:])
+                return
         if near:
             row = self.find(near)
             require(row, "missing target row")
@@ -215,10 +221,10 @@ class Screen:
             import Quartz
             from AppKit import NSWorkspace
             front=NSWorkspace.sharedWorkspace().frontmostApplication()
-            if not front or str(front.bundleIdentifier())!="top.maplayer.collaboration":return
+            if not current_pid:return
             wins=Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly,0)
             for w in wins:
-                if w.get("kCGWindowOwnerPID")==front.processIdentifier() and w["kCGWindowBounds"]["Width"]>500:
+                if w.get("kCGWindowOwnerPID")==current_pid and w["kCGWindowBounds"]["Width"]>500:
                     subprocess.run(["screencapture","-x","-l",str(w["kCGWindowNumber"]),str(args.evidence/(name+".png"))],check=False)
                     break
             return
@@ -648,8 +654,9 @@ def sync(mark,peer=True):
         time.sleep(1)
     raise RuntimeError("peer wait")
 def scenario(exe):
-    global stage
+    global stage,current_pid
     proc=subprocess.Popen([str(exe)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    current_pid=proc.pid
     try:
         stage="login"
         time.sleep(6)
@@ -667,7 +674,9 @@ def scenario(exe):
         elif PLATFORM=="windows":windows_authenticate(account)
         else:
             mac_authenticate(account)
-            subprocess.run(["open",str(exe.parents[2])],check=True)
+            from AppKit import NSRunningApplication
+            NSRunningApplication.runningApplicationWithProcessIdentifier_(proc.pid).activateWithOptions_(3)
+            time.sleep(2)
         if role=="a":sync("login",False)
         stage="workspace"
         print(phase,role,"callback",flush=True)
@@ -719,7 +728,25 @@ def scenario(exe):
             s=wait("查看邀请详情",165,True)
             s.save("invitation")
             s.click("查看邀请详情")
-            if PLATFORM=="windows" and phase!="old":
+            if PLATFORM=="macos":
+                time.sleep(3)
+                s=Screen()
+                s.save("confirm")
+                require(any(s.find(n) for n in ("cand1230a","1230a","测试a")),"sender")
+                # Confirm buttons have the same 112x32 shape and an 8px gap.
+                im=s.image.convert("RGB")
+                step=s.scale*2
+                def gold(x,y):
+                    r,g,b=im.getpixel((round(x/step),round(y/step)))
+                    return r>228 and 175<g<240 and b<124
+                choices=[]
+                for y in range(200,gui.size().height-10,3):
+                    for x in range(66,gui.size().width-198,3):
+                        if gold(x-43,y) and gold(x+43,y) and not gold(x+60,y) and gold(x+77,y) and gold(x+163,y) and not gold(x-61,y):
+                            choices.append((x,y))
+                require(choices and choices[-1][1]-choices[0][1]<40,"two invite controls")
+                gui.click(*choices[len(choices)//2])
+            elif PLATFORM=="windows" and phase!="old":
                 time.sleep(4)
                 s=Screen()
                 require(any(s.find(n) for n in ("cand1230a","1230a","测试a")),"sender")
