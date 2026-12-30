@@ -1,16 +1,15 @@
-use crate::{auth::safe_identifier, IdentityClient, IdentityError, Result, Session};
+use crate::{IdentityClient, IdentityError, Result, Session, auth::safe_identifier};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     time::timeout,
 };
 use tokio_tungstenite::{
-    connect_async_with_config,
-    tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig, Message},
-    WebSocketStream,
+    WebSocketStream, connect_async_with_config,
+    tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 use url::Url;
 
@@ -110,13 +109,20 @@ pub(crate) async fn connect_authenticated(
     let ws_config = WebSocketConfig::default()
         .max_message_size(Some(2 * 1024 * 1024))
         .max_frame_size(Some(2 * 1024 * 1024));
+    let start = std::time::Instant::now();
     let (mut socket, _) = timeout(
         Duration::from_secs(15),
         connect_async_with_config(request, Some(ws_config), false),
     )
     .await
-    .map_err(|_| IdentityError::Network)?
-    .map_err(|_| IdentityError::Network)?;
+    .map_err(|_| {
+        eprintln!("TIMING ws-connect-timeout {:?}", start.elapsed());
+        IdentityError::Network
+    })?
+    .map_err(|_| {
+        eprintln!("TIMING ws-connect-error {:?}", start.elapsed());
+        IdentityError::Network
+    })?;
     timeout(Duration::from_secs(30), async {
         authenticate_workspace(
             &mut socket,
@@ -129,7 +135,11 @@ pub(crate) async fn connect_authenticated(
         Ok::<_, IdentityError>(())
     })
     .await
-    .map_err(|_| IdentityError::Network)??;
+    .map_err(|_| {
+        eprintln!("TIMING ws-auth-timeout {:?}", start.elapsed());
+        IdentityError::Network
+    })??;
+    eprintln!("TIMING ws-auth ok {:?}", start.elapsed());
     Ok(socket)
 }
 
@@ -179,7 +189,7 @@ pub(crate) async fn rpc_outcome<S: AsyncRead + AsyncWrite + Unpin>(
                 match response.get("id") {
                     None | Some(Value::Null) => continue,
                     Some(value) if value.as_u64() != Some(id) => {
-                        return Err(IdentityError::Database)
+                        return Err(IdentityError::Database);
                     }
                     Some(_) => {}
                 }
