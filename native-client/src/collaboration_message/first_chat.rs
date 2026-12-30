@@ -16,6 +16,62 @@ pub(super) fn dismiss(root: &Path) -> io::Result<()> {
     }
 }
 
+// This screen also builds in standalone preview crates without the host's startup module.
+#[path = "../startup/data_dir.rs"]
+mod data_dir;
+use super::{GOLD, Provenance, TINT, button};
+use nsh_core::prelude::*;
+
+const EXPLANATION: &str = "聊天和文件收发记录从这一版开始加密保存在本机。更早版本的记录没有保存，无法显示；已保存到电脑的文件不受影响。";
+
+pub(super) fn banner(source: Provenance) -> impl IntoElement {
+    let root = (source == Provenance::Live && !cfg!(test))
+        .then(data_dir::private_data_dir)
+        .flatten();
+    let visible = signal(root.as_deref().is_some_and(pending));
+    let failed = signal(false);
+    when(
+        move || visible.get(),
+        move || {
+            let root = root.clone();
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .p_3()
+                .bg(rgb(TINT))
+                .child(
+                    text(move || {
+                        if failed.get() {
+                            format!("{EXPLANATION} 无法记住关闭状态，请检查本机存储权限后重试。")
+                        } else {
+                            EXPLANATION.to_owned()
+                        }
+                    })
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(13.)),
+                )
+                .child(
+                    button()
+                        .accessibility_label("关闭本机聊天记录说明")
+                        .on_press(move || {
+                            if root.as_deref().is_some_and(|path| dismiss(path).is_ok()) {
+                                visible.set(false);
+                            } else {
+                                failed.set(true);
+                            }
+                        })
+                        .px_2()
+                        .py_1()
+                        .rounded(px(8.))
+                        .bg(rgb(GOLD))
+                        .child(text("关闭").text_size(px(13.))),
+                )
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

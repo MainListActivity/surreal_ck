@@ -9,6 +9,7 @@ pub mod model;
 mod chat_header;
 mod composer;
 mod empty_state;
+mod first_chat;
 mod message_bubble;
 mod parts;
 mod session_list;
@@ -526,32 +527,37 @@ where
 {
     let data = ui.data;
     let scope = ui.scope.clone();
-    view().flex_1().child(
-        when(
-            move || data.get().scope == scope && data.get().account.id == scope.account_id,
-            move || {
-                let open = open.clone();
-                let panel = panel.clone();
-                screen_shell(ui.clone(), move |ui| {
-                    let original = ui.clone();
+    view()
+        .flex_1()
+        .child(first_chat::banner(scope.provenance))
+        .child(
+            when(
+                move || data.get().scope == scope && data.get().account.id == scope.account_id,
+                move || {
                     let open = open.clone();
                     let panel = panel.clone();
-                    view().flex_1().min_w(px(0.)).child(
-                        when(
-                            move || data.get().selected_id.is_some(),
-                            move || live_thread_with_panel(ui.clone(), open.clone(), panel.clone()),
+                    screen_shell(ui.clone(), move |ui| {
+                        let original = ui.clone();
+                        let open = open.clone();
+                        let panel = panel.clone();
+                        view().flex_1().min_w(px(0.)).child(
+                            when(
+                                move || data.get().selected_id.is_some(),
+                                move || {
+                                    live_thread_with_panel(ui.clone(), open.clone(), panel.clone())
+                                },
+                            )
+                            .otherwise(move || thread(original.clone())),
                         )
-                        .otherwise(move || thread(original.clone())),
-                    )
-                })
-            },
+                    })
+                },
+            )
+            .otherwise(|| {
+                text("当前会话范围已失效，请重新打开消息。")
+                    .text_color(rgb(MUTED))
+                    .p_3()
+            }),
         )
-        .otherwise(|| {
-            text("当前会话范围已失效，请重新打开消息。")
-                .text_color(rgb(MUTED))
-                .p_3()
-        }),
-    )
 }
 
 fn live_thread_with_panel<P, E>(
