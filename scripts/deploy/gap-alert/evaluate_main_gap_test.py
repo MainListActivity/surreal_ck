@@ -184,7 +184,7 @@ class OriginRuntimeFingerprintTest(unittest.TestCase):
             "deployer/src/example.test.ts",
         ]
 
-    def fingerprint(self, files, env=b""):
+    def fingerprint(self, files, env=b"", version="1.3.11"):
         archive = self.directory / "release.tar.gz"
         env_path = self.directory / "env"
         env_path.write_bytes(env)
@@ -193,7 +193,13 @@ class OriginRuntimeFingerprintTest(unittest.TestCase):
                 entry = tarfile.TarInfo(path)
                 entry.size = len(value)
                 out.addfile(entry, io.BytesIO(value))
-        return fp.fingerprint_archive(str(archive), str(env_path))
+        return fp.fingerprint_archive(str(archive), str(env_path), version)
+
+    def test_runtime_version_is_required_and_part_of_identity(self):
+        self.assertNotEqual(self.fingerprint(self.files), self.fingerprint(self.files, version="1.4.5"))
+        for value in ("", "unknown", "1.4.5\nwarning"):
+            with self.assertRaises(SystemExit):
+                self.fingerprint(self.files, version=value)
 
     def test_test_only_add_modify_remove_does_not_change_runtime_fingerprint_or_gap(self):
         before = self.fingerprint(self.files)

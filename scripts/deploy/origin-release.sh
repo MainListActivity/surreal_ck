@@ -140,6 +140,12 @@ healthy() {
   return 1
 }
 
+# 版本读回失败或在比较期间发生变化时，不得复用该指纹。
+bun_version_matches() {
+  local observed
+  observed=$("$bun_bin" --no-env-file --version 2>/dev/null) && [ "$observed" = "$1" ]
+}
+
 # probe_identity_once <url> <want_pid> <want_sha>：单发身份化健康探测。
 # 同端口分发组内命中任一 socket 都可能拿到 200——只有响应头 x-origin-pid /
 # x-origin-release 同时匹配目标进程，才证实它单独健康且已在组内服务。
@@ -1569,13 +1575,14 @@ run_release() {
   # origin 激活，跳过不影响版本核对口径。active-fingerprint 只在 healthy 终态前
   # 写入：中断、回滚或手工切换后指纹缺失/失配即回退完整激活（宁可多重启不可错跳过）。
   set_phase fingerprint "comparing runtime artifact fingerprint"
-  local fp_dir="" fp_tool="" new_fp="" active_fp="" active_rel="" current_rel=""
+  local bun_version="" fp_dir="" fp_tool="" new_fp="" active_fp="" active_rel="" current_rel=""
   fp_dir=$(mktemp -d "${TMPDIR:-/tmp}/origin-fp.XXXXXX" 2>/dev/null) || fp_dir=""
   if [ -n "$fp_dir" ] && command -v python3 >/dev/null 2>&1; then
     tar -xzf "$archive" -C "$fp_dir" scripts/deploy/origin-runtime-fingerprint.py 2>/dev/null || true
     fp_tool="$fp_dir/scripts/deploy/origin-runtime-fingerprint.py"
-    if [ -f "$fp_tool" ]; then
-      new_fp=$(python3 "$fp_tool" --archive "$archive" --env-additions "$env_additions" 2>/dev/null) || new_fp=""
+    # 主机运行时不在发布包内。读不到版本时不允许跳过，也不登记未知版本。
+    if [ -f "$fp_tool" ] && bun_version=$("$bun_bin" --no-env-file --version 2>/dev/null); then
+      new_fp=$(python3 "$fp_tool" --bun-version "$bun_version" --archive "$archive" --env-additions "$env_additions" 2>/dev/null) || new_fp=""
     fi
     rm -rf "$fp_dir"
   fi
@@ -1586,7 +1593,8 @@ run_release() {
   current_rel=$(basename "$(readlink -f "$root/current" 2>/dev/null)" 2>/dev/null) || current_rel=""
   # 给原进程 30 秒消化短暂 DB 重连；持续不健康时不跳过，完整激活仍是恢复手段之一。
   if [ -n "$new_fp" ] && [ -n "$active_fp" ] && [ "$new_fp" = "$active_fp" ] \
-    && [ -n "$active_rel" ] && [ "$active_rel" = "$current_rel" ] && healthy "$health_url" 3000; then
+    && [ -n "$active_rel" ] && [ "$active_rel" = "$current_rel" ] && healthy "$health_url" 3000 \
+    && bun_version_matches "$bun_version"; then
     echo "origin skipped: fingerprint unchanged $new_fp"
     settle skipped-unchanged "origin skipped: fingerprint unchanged $new_fp"
     exit 0
@@ -1766,7 +1774,8 @@ run_release() {
     sleep "$bridge_settle_sec"
     stop_bridge
   fi
-  if [ -n "$new_fp" ]; then
+  # 交接中途若又替换了运行时，下一次仍须完整激活。
+  if [ -n "$new_fp" ] && bun_version_matches "$bun_version"; then
     local fp_tmp="$state_dir/active-fingerprint.tmp.$$"
     printf '%s %s\n' "$new_fp" "$(basename "$release")" > "$fp_tmp" && mv -f "$fp_tmp" "$state_dir/active-fingerprint"
   fi
