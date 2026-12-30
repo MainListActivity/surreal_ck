@@ -125,12 +125,23 @@ fn action_button(
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    action_button_with_width(label, accessibility, gold, 74., disabled, press)
+}
+
+fn action_button_with_width(
+    label: &'static str,
+    accessibility: &'static str,
+    gold: bool,
+    minimum: f32,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
     button()
         .accessibility_label(accessibility)
         .disabled(disabled)
         .on_press(press)
         .h(px(44.))
-        .min_w(px(74.))
+        .min_w(px(minimum))
         .px_3()
         .rounded(px(10.))
         .bg(rgb(if gold { GOLD } else { SECONDARY }))
@@ -214,10 +225,11 @@ pub(crate) fn profile(
                     move || data().is_self,
                     move || {
                         let personal = personal.clone();
-                        action_button(
+                        action_button_with_width(
                             "个人设置",
                             "个人设置",
                             false,
+                            88.,
                             || false,
                             move || personal(Action::Account),
                         )
@@ -240,10 +252,11 @@ pub(crate) fn profile(
                             move || !(data().can_message && data().person.eligible),
                             move || invite(Action::Invite(data().person.id)),
                         ))
-                        .child(action_button(
+                        .child(action_button_with_width(
                             "视频会议",
                             "发起会议",
                             false,
+                            88.,
                             move || !data().can_meeting,
                             move || meeting(Action::Meeting(data().person.id)),
                         ))
