@@ -178,10 +178,16 @@ def run(args,url,state,account):
                 page.locator('aside.side > button').first.click()
                 checkbox=page.locator('.invite-box input[type=checkbox]')
                 checkbox.first.wait_for()
-                assert checkbox.count()==1
-                checkbox.check()
+                page.wait_for_timeout(2500)
+                labels=page.locator('.invite-box label')
+                guest=labels.filter(has_text=re.compile(r"(合成.*[Bb]$|1229m-b@)",re.I))
+                host=labels.filter(has_text=re.compile(r"(合成.*[Aa]$|1229m-a@)",re.I))
+                event("candidates",count=labels.count(),host=host.count(),guest=guest.count())
+                assert guest.count()==1
+                guest.locator("input").check()
                 page.locator('.invite-box button.primary').click()
-                event("invited")
+                page.wait_for_timeout(2000)
+                event("invited",closed=not checkbox.first.is_visible())
             members.nth(1).wait_for(timeout=220000)
             roster("both")
             assert members.count()==2
