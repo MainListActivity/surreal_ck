@@ -140,7 +140,7 @@ fn project(state: &IdentityViewState, mount: &Mount, query: String) -> vm::Scree
 
 /// The target must still be a member in the current scope when opened or used.
 /// Stale directory snapshots cannot initiate an action.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Selection {
     pub(super) epoch: u64,
     workspace: String,
@@ -148,7 +148,7 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    fn new(state: &IdentityViewState, id: String) -> Option<Self> {
+    pub(super) fn new(state: &IdentityViewState, id: String) -> Option<Self> {
         let target = Self {
             epoch: state.epoch,
             workspace: state.directory.selected_slug.clone()?,
@@ -186,6 +186,7 @@ pub(super) fn selected_member(
     selected?.member(state)
 }
 
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 pub(super) fn profile_fields(
     state: Signal<IdentityViewState>,
     selected: Signal<Option<Selection>>,
