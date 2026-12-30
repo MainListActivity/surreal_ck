@@ -142,11 +142,13 @@ fn rail(ui: Presentation) -> impl IntoElement {
             move || {
                 let send = account.clone();
                 button()
-                    .accessibility_label(if data.get_untracked().scope.provenance == Provenance::Live {
-                        "账号和工作区"
-                    } else {
-                        "个人资料"
-                    })
+                    .accessibility_label(
+                        if data.get_untracked().scope.provenance == Provenance::Live {
+                            "账号和工作区"
+                        } else {
+                            "个人资料"
+                        },
+                    )
                     .on_press(move || {
                         let current = data.get_untracked();
                         send(if current.scope.provenance == Provenance::Live {

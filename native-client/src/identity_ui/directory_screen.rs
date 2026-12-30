@@ -70,15 +70,13 @@ fn contact(member: &DirectoryMember) -> vm::Contact {
 
 fn project(state: &IdentityViewState, mount: &Mount, query: String) -> vm::ScreenData {
     let current = Mount::current(state) == *mount;
-    let has_snapshot = current
-        && state.signed_in
-        && state.phase == Phase::Ready
-        && mount.workspace.is_some();
+    let has_snapshot =
+        current && state.signed_in && state.phase == Phase::Ready && mount.workspace.is_some();
     let phase = if !current || !state.signed_in && !state.busy() {
         vm::ReadPhase::Unavailable
     } else if state.busy() {
         vm::ReadPhase::Loading
-    } else if state.directory.member_read_failed {
+    } else if state.directory.member_read_failed || state.directory_switch_failed {
         vm::ReadPhase::Failed
     } else if has_snapshot {
         vm::ReadPhase::Ready
@@ -115,10 +113,13 @@ fn project(state: &IdentityViewState, mount: &Mount, query: String) -> vm::Scree
     let empty_detail = if matches!(phase, vm::ReadPhase::Ready | vm::ReadPhase::Unavailable)
         && contacts.is_empty()
     {
-        Some(crate::first_screen::members_empty(&summary_of(
-            state,
-            state.signed_in || identity_available(),
-        )).1)
+        Some(
+            crate::first_screen::members_empty(&summary_of(
+                state,
+                state.signed_in || identity_available(),
+            ))
+            .1,
+        )
     } else {
         None
     };
@@ -163,16 +164,18 @@ impl Selection {
             || !state.signed_in
             || state.phase != Phase::Ready
             || state.directory.member_read_failed
+            || state.directory_switch_failed
             || state.directory.selected_slug.as_ref() != Some(&self.workspace)
         {
             return None;
         }
-        state
+        let mut matches = state
             .directory
             .members
             .iter()
-            .find(|member| member.id == self.id)
-            .cloned()
+            .filter(|member| member.id == self.id);
+        let member = matches.next()?;
+        matches.next().is_none().then(|| member.clone())
     }
 }
 
@@ -222,7 +225,10 @@ pub(super) fn formal_panel(
     navigate: impl Fn(Page) + Copy + 'static,
     select: impl Fn(Selection) + Copy + 'static,
 ) -> impl IntoElement {
-    let current_identity = signal((state.get_untracked().epoch, state.get_untracked().directory.selected_slug));
+    let current_identity = signal((
+        state.get_untracked().epoch,
+        state.get_untracked().directory.selected_slug,
+    ));
     effect(move || {
         let current = state.get();
         let scope = (current.epoch, current.directory.selected_slug);
@@ -232,7 +238,12 @@ pub(super) fn formal_panel(
         }
     });
     view().flex_1().min_h(px(0.)).child(each(
-        move || visible().then(|| Mount::current(&state.get())).into_iter().collect::<Vec<_>>(),
+        move || {
+            visible()
+                .then(|| Mount::current(&state.get()))
+                .into_iter()
+                .collect::<Vec<_>>()
+        },
         |mount: &Mount| mount.clone(),
         move |mount, _| {
             let key = mount.get_untracked();
@@ -293,9 +304,19 @@ fn fixture() -> IdentityViewState {
         name: "合成工作区".into(),
         role: "成员",
     });
-    for (index, name) in ["林小满", "陈宇", "许知夏", "陆远", "苏晴", "周子航", "方圆", "沈言", "顾念"]
-        .into_iter()
-        .enumerate()
+    for (index, name) in [
+        "林小满",
+        "陈宇",
+        "许知夏",
+        "陆远",
+        "苏晴",
+        "周子航",
+        "方圆",
+        "沈言",
+        "顾念",
+    ]
+    .into_iter()
+    .enumerate()
     {
         state.directory.members.push(DirectoryMember {
             id: format!("example-member-{index}"),
@@ -326,7 +347,11 @@ pub(super) fn formal_fixture() -> impl IntoElement {
     view()
         .flex_1()
         .child(
-            view().h(px(22.)).bg(rgb(0xffe7a2)).items_center().justify_center()
+            view()
+                .h(px(22.))
+                .bg(rgb(0xffe7a2))
+                .items_center()
+                .justify_center()
                 .child(text("示例 · 正式通讯录夹具 · 不连接真实成员").text_size(px(12.))),
         )
         .child(formal_panel(
@@ -340,23 +365,29 @@ pub(super) fn formal_fixture() -> impl IntoElement {
         .child(when(
             move || selected_member(&state.get(), selected.get()).is_some(),
             move || {
-                nsh_base::dialog().on_cancel(move || selected.set(None)).child(
-                    profile_fields(state, selected).child(ui::secondary(
+                nsh_base::dialog()
+                    .on_cancel(move || selected.set(None))
+                    .child(profile_fields(state, selected).child(ui::secondary(
                         "关闭资料卡",
                         || false,
                         move || selected.set(None),
-                    )),
-                )
+                    )))
             },
         ))
         .child(when(
             move || account_open.get(),
             move || {
-                nsh_base::dialog().on_cancel(move || account_open.set(false)).child(
-                    ui::card()
-                        .child(text("示例 · 已打开工作区选择入口，未实际切换。"))
-                        .child(ui::secondary("关闭", || false, move || account_open.set(false))),
-                )
+                nsh_base::dialog()
+                    .on_cancel(move || account_open.set(false))
+                    .child(
+                        ui::card()
+                            .child(text("示例 · 已打开工作区选择入口，未实际切换。"))
+                            .child(ui::secondary(
+                                "关闭",
+                                || false,
+                                move || account_open.set(false),
+                            )),
+                    )
             },
         ))
 }
@@ -374,7 +405,11 @@ mod tests {
         assert_eq!(data.visible().len(), 2);
         assert_ne!(data.visible()[0].id, data.visible()[1].id);
         assert_eq!(data.scope.account_id, vm::MemberId::UnresolvedAccount);
-        assert!(data.contacts.iter().all(|row| row.job.is_none() && row.picture.is_none()));
+        assert!(
+            data.contacts
+                .iter()
+                .all(|row| row.job.is_none() && row.picture.is_none())
+        );
         assert!(data.unread_total.is_none() && data.account_online.is_none());
         let matched = project(&source, &mount, " MEMBER-1@EXAMPLE.INVALID ".into()).visible();
         assert_eq!(matched.len(), 1);
@@ -395,7 +430,10 @@ mod tests {
         assert!(!data.has_snapshot);
         assert_eq!(data.empty_label(), "未能读取通讯录，请重试。");
         source = fixture();
-        source.directory.member_read_failed = true;
+        let previous = source.directory.clone();
+        source.phase = Phase::Switch;
+        source.apply(source.epoch, Event::Failed("合成切换失败".into()));
+        assert_eq!(source.directory, previous);
         data = project(&source, &Mount::current(&source), String::new());
         assert!(data.has_old_data());
         assert_eq!(data.visible().len(), 9);
@@ -406,10 +444,16 @@ mod tests {
     fn selection_and_old_callbacks_require_current_scope_and_member_id() {
         let mut source = fixture();
         let mount = Mount::current(&source);
-        let intent = vm::ScopedIntent { scope: mount.scope(), action: vm::Intent::OpenProfile(vm::MemberId::Live("example-member-1".into())) };
+        let intent = vm::ScopedIntent {
+            scope: mount.scope(),
+            action: vm::Intent::OpenProfile(vm::MemberId::Live("example-member-1".into())),
+        };
         assert!(mount.accepts(&source, &intent));
         let target = Selection::new(&source, "example-member-1".into()).unwrap();
-        assert_eq!(target.member(&source).unwrap().email, "member-1@example.invalid");
+        assert_eq!(
+            target.member(&source).unwrap().email,
+            "member-1@example.invalid"
+        );
         assert!(Selection::new(&source, "陈宇".into()).is_none());
         source.epoch += 1;
         assert!(!mount.accepts(&source, &intent));
@@ -426,9 +470,14 @@ mod tests {
     fn SelectionFixture() -> impl IntoElement {
         let state = signal(fixture());
         let selected = signal(None::<Selection>);
-        view().flex_1()
+        view()
+            .flex_1()
             .child(formal_panel(
-                state, signal(String::new()), signal(false), || true, |_| {},
+                state,
+                signal(String::new()),
+                signal(false),
+                || true,
+                |_| {},
                 move |target| selected.set(Some(target)),
             ))
             .child(when(
@@ -437,11 +486,49 @@ mod tests {
             ))
     }
 
+    #[component]
+    fn RetryFixture() -> impl IntoElement {
+        let mut source = fixture();
+        source.directory.members.clear();
+        source.directory.selected_slug = None;
+        source.directory.member_read_failed = true;
+        let state = signal(source);
+        let account_open = signal(false);
+        view()
+            .flex_1()
+            .child(formal_panel(
+                state,
+                signal(String::new()),
+                account_open,
+                || true,
+                |_| {},
+                |_| {},
+            ))
+            .child(when(
+                move || account_open.get(),
+                || text("只打开工作区选择入口"),
+            ))
+    }
+
+    #[test]
+    fn real_retry_only_opens_explicit_workspace_choice() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<RetryFixture>()))
+                .map_err(|e| e.to_string())?;
+        app.wait_for("选择工作区后重试")?;
+        app.press("选择工作区后重试")?;
+        app.wait_for("text:只打开工作区选择入口")?;
+        app.wait_for("text:未能读取通讯录，请重试。")?;
+        Ok(())
+    }
+
     #[test]
     fn real_directory_component_opens_current_member_profile_by_id() -> Result<(), String> {
         use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<SelectionFixture>()))
-            .map_err(|e| e.to_string())?;
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<SelectionFixture>()))
+                .map_err(|e| e.to_string())?;
         app.wait_for("陈宇 · member-1@example.invalid")?;
         app.press("陈宇 · member-1@example.invalid")?;
         app.wait_for("text:member-1@example.invalid")?;

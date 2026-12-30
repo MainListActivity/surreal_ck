@@ -197,6 +197,8 @@ struct IdentityViewState {
     signed_in: bool,
     status: String,
     directory: DirectoryView,
+    /// UI status only; a failed switch keeps the existing DirectoryView unchanged.
+    directory_switch_failed: bool,
     #[cfg(feature = "experimental-enterprise-signaling")]
     chat: enterprise_chat::ViewState,
 }
@@ -213,6 +215,7 @@ impl IdentityViewState {
             }
             .into(),
             directory: DirectoryView::default(),
+            directory_switch_failed: false,
             #[cfg(feature = "experimental-enterprise-signaling")]
             chat: enterprise_chat::ViewState::default(),
         }
@@ -230,6 +233,7 @@ impl IdentityViewState {
         self.phase = Phase::Idle;
         self.signed_in = false;
         self.directory = DirectoryView::default();
+        self.directory_switch_failed = false;
         self.status = message;
     }
     fn begin_login(&mut self) -> u64 {
@@ -256,6 +260,7 @@ impl IdentityViewState {
         self.chat.invalidate();
         self.epoch = self.next_epoch();
         self.phase = Phase::Switch;
+        self.directory_switch_failed = false;
         Some(self.epoch)
     }
     /// 返回的 URL 只交给系统浏览器；其余事件不能触发任何外部动作。
@@ -270,14 +275,13 @@ impl IdentityViewState {
             }
             Event::Ready(view, message) if self.busy() => {
                 self.directory = view;
+                self.directory_switch_failed = false;
                 self.status = message;
                 self.phase = Phase::Ready;
                 self.signed_in = true;
             }
             Event::Failed(message) if self.busy() => {
-                if self.signed_in {
-                    self.directory.member_read_failed = true;
-                }
+                self.directory_switch_failed = self.signed_in;
                 self.status = message;
                 self.phase = if self.signed_in {
                     Phase::Ready
@@ -986,10 +990,13 @@ pub(crate) fn enterprise_identity(
     effect(move || {
         if let Some(target) = contact_chat.get() {
             let current = state.get();
-            let member = target.member(&current).filter(|member| {
-                !member.pending && !current.chat.is_local(&member.id)
-            });
-            if member.is_none() || !current.directory.can_chat || current.chat.contact_request_failed() {
+            let member = target
+                .member(&current)
+                .filter(|member| !member.pending && !current.chat.is_local(&member.id));
+            if member.is_none()
+                || !current.directory.can_chat
+                || current.chat.contact_request_failed()
+            {
                 contact_chat.set(None);
             } else if current.chat.can_choose() {
                 contact_chat.set(None);
@@ -1244,7 +1251,8 @@ pub(crate) fn enterprise_identity(
         .child(when(
             move || {
                 page.get() == crate::first_screen::Page::Members
-                    && directory_screen::selected_member(&state.get(), member_dialog.get()).is_some()
+                    && directory_screen::selected_member(&state.get(), member_dialog.get())
+                        .is_some()
             },
             move || {
                 #[cfg(feature = "experimental-enterprise-signaling")]
@@ -1258,7 +1266,9 @@ pub(crate) fn enterprise_identity(
                         !current.directory.can_chat
                             || !current.chat.can_contact()
                             || directory_screen::selected_member(&current, member_dialog.get())
-                                .is_none_or(|member| member.pending || current.chat.is_local(&member.id))
+                                .is_none_or(|member| {
+                                    member.pending || current.chat.is_local(&member.id)
+                                })
                     },
                     move || {
                         let current = state.get_untracked();
@@ -1295,15 +1305,17 @@ pub(crate) fn enterprise_identity(
                         let meeting = meeting_state.get();
                         !meeting.can_enter()
                             || directory_screen::selected_member(&state.get(), member_dialog.get())
-                                .is_none_or(|member| member.pending || meeting.local_member.as_ref() == Some(&member.id))
+                                .is_none_or(|member| {
+                                    member.pending
+                                        || meeting.local_member.as_ref() == Some(&member.id)
+                                })
                     },
                     move || {
                         let meeting = meeting_state.get_untracked();
                         if let Some(member) = directory_screen::selected_member(
                             &state.get_untracked(),
                             member_dialog.get_untracked(),
-                        )
-                            && meeting.can_enter()
+                        ) && meeting.can_enter()
                             && !member.pending
                             && meeting.local_member.as_ref() != Some(&member.id)
                         {

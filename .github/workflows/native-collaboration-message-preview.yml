@@ -350,6 +350,14 @@ jobs:
           PY
           }
           capture "$scene"
+          if [[ "$scene" == formal-mobile-failed ]]; then
+            # Read failure remains visible. The real button opens only the
+            # current workspace choice; the isolated host cannot switch it.
+            xdotool mousemove --window "$window" 180 218 click 1
+            sleep 1
+            capture formal-mobile-failed-chooser
+            ! cmp -s "$output/$scene.png" "$output/formal-mobile-failed-chooser.png"
+          fi
           if [[ "$scene" == formal-mobile-message-thread ]]; then
             # Actual mobile formal adapter: press the existing Back button,
             # then the one current conversation row, with no state injection.
@@ -383,7 +391,7 @@ jobs:
           import json, pathlib, sys
           manifest = pathlib.Path(sys.argv[1])
           rows = [json.loads(line) for line in manifest.read_text().splitlines()]
-          assert len(rows) == 11
+          assert len(rows) == 12
           assert {(row["scene"], row["width"], row["height"]) for row in rows} == {
               ("desktop-1440x900", 1440, 922), ("compact-1024x768", 1024, 790),
               ("mobile-360x800", 360, 822),
@@ -392,6 +400,7 @@ jobs:
               ("formal-mobile-360x800", 360, 822),
               ("formal-mobile-empty", 360, 822),
               ("formal-mobile-failed", 360, 822),
+              ("formal-mobile-failed-chooser", 360, 822),
               ("formal-mobile-message-thread", 360, 822),
               ("formal-mobile-message-list", 360, 822),
               ("formal-mobile-message-reopened", 360, 822),
@@ -399,7 +408,7 @@ jobs:
           for row in rows:
               assert row["contentRect"] == {"x": 0, "y": 22, "width": row["width"], "height": row["height"] - 22}
               assert row["syntheticMarkerHeight"] == 22 and row["markerColorVerified"]
-          print("Verified eleven original native-window PNGs with independent 22px sample bar and full content geometry.")
+          print("Verified twelve original native-window PNGs with independent 22px sample bar and full content geometry.")
           PY
       - name: Preserve only original synthetic images and manifest
         if: always() && steps.screenshots.outcome != 'skipped'

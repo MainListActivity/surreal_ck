@@ -96,9 +96,10 @@ impl ScreenData {
             .iter()
             .filter(|member| {
                 member.name.to_lowercase().contains(&query)
-                    || member.email.as_ref().is_some_and(|email| {
-                        email.to_lowercase().contains(&query)
-                    })
+                    || member
+                        .email
+                        .as_ref()
+                        .is_some_and(|email| email.to_lowercase().contains(&query))
             })
             .cloned()
             .collect()

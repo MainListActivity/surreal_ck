@@ -1268,7 +1268,6 @@ pub fn CollaborationMessageFixture() -> impl IntoElement {
     identity_ui::message_formal_fixture()
 }
 
-
 // Standalone Linux contacts fixture for the exact presentation adapter. Not a
 // route of App and never compiled into a release build.
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
