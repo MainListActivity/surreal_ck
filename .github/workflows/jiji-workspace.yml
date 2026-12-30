@@ -5,6 +5,12 @@ on:
     paths: ['native-identity/src/members.rs', '.github/workflows/jiji-workspace.yml', 'native-client/src/identity_ui.rs']
   workflow_dispatch:
     inputs:
+      mobile:
+        type: boolean
+        default: false
+      cross:
+        type: boolean
+        default: false
       gui:
         type: boolean
         default: false
@@ -17,7 +23,7 @@ permissions:
   actions: read
 jobs:
   identity-tests:
-    if: ${{ !inputs.group_check && !inputs.gui }}
+    if: ${{ !inputs.group_check && !inputs.gui && !inputs.mobile && !inputs.cross }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -28,7 +34,7 @@ jobs:
           toolchain: '1.99.1'
       - run: cargo test --locked --manifest-path native-identity/Cargo.toml --lib
   build:
-    if: ${{ !inputs.group_check && !inputs.gui }}
+    if: ${{ !inputs.group_check && !inputs.gui && !inputs.mobile && !inputs.cross }}
     strategy:
       fail-fast: false
       matrix:
@@ -239,4 +245,49 @@ jobs:
         with:
           name: synthetic-views
           path: evidence/
+          retention-days: 1
+
+  mobile:
+    if: inputs.mobile && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-signed-android
+          run-id: 52748655913
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Require the same authorized certificate
+        run: |
+          curl -fsSL --retry 3 https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/Jiji-android.apk -o old.apk
+          echo '0d7511a503b9ee7ff5829a14ffc7d03a3efe2165d9d8772c76c618417c510f4a  old.apk' | sha256sum -c -
+          (cd packages && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
+          tools="$ANDROID_HOME/build-tools/35.0.1"
+          test -x "$tools/apksigner" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.1'
+          for apk in old.apk packages/Jiji-android.apk; do
+            "$tools/aapt" dump badging "$apk" | grep "^package: name='top.maplayer.collaboration' "
+            digest=$("$tools/apksigner" verify --print-certs "$apk" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}')
+            echo "$apk $digest"
+            test "$digest" = 'e15927e237e1e0bccf18cada0ecf0ef0d73bb7b5701d39463acd4eddee6d28c6'
+          done
+      - name: In-place install with original app data
+        env:
+          ANDROID_SMOKE_PROFILE: google-api35
+        run: |
+          python3 scripts/candidate38/mobile.py
+          test -c /dev/kvm
+          if ! command -v setfacl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y acl; fi
+          getfacl --absolute-names /dev/kvm > "$RUNNER_TEMP/kvm.before"
+          trap 'sudo setfacl --restore="$RUNNER_TEMP/kvm.before"' EXIT
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          bash scripts/native-client/android-install-smoke.sh packages/Jiji-android.apk "$RUNNER_TEMP/mobile"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: upgrade-android
+          path: ${{ runner.temp }}/mobile/*.png
           retention-days: 1
