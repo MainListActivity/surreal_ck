@@ -106,6 +106,9 @@ mod preview {
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 fn main() -> impl std::process::Termination {
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    let _profile = nsh_app_native_client::collaboration_message::preview_after_close()
+        .expect("isolated preview profile");
     let args: Vec<String> = std::env::args().collect();
     let size = match args.windows(2).find(|pair| pair[0] == "--size") {
         Some(pair) if pair[1] == "1024x768" => (1024, 790),
