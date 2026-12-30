@@ -8,7 +8,12 @@ use crate::collaboration_message::{
 };
 use crate::collaboration_panels::{self as panels_ui, model as pane};
 use crate::identity_ui::member_dialog_screen;
+mod parallel_screen;
 mod side_panels;
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub(in crate::identity_ui) fn activity_parallel_fixture(is_parallel: bool) -> impl IntoElement {
+    parallel_screen::isolated_fixture(is_parallel)
+}
 use crate::first_screen::Page;
 use side_panels::{Panels, SearchRequest};
 use std::rc::Rc;
@@ -85,7 +90,7 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
         picture: None,
     };
     let mut conversations = Vec::new();
-    // The only presently available list is the verified bound direct conversation.
+    // The legacy direct mode retains only its verified bound conversation.
     // Do not interpret per-peer in-memory caches as an authorized history index.
     if let Some(id) = mount.conversation.as_ref()
         && let Some(peer) = chat.peer.as_ref()
@@ -144,9 +149,21 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
             time_label: messages
                 .last()
                 .map_or_else(String::new, |row| row.time_label.clone()),
-            unread: None,
-            pinned: None,
-            muted: None,
+            unread: chat.activity().and_then(|a| u32::try_from(a.unread).ok()),
+            pinned: chat.activity().map(|a| a.pinned),
+            muted: chat.activity().map(|a| a.muted),
+            activity_writable: chat.activity().is_some() && chat.status.is_empty(),
+            text_only: false,
+            draft_writable: true,
+            latest_received: chat
+                .activity()
+                .and_then(|a| a.latest.as_ref())
+                .map(|id| vm::MessageId::Stable(id.as_str().to_owned())),
+            connection_note: if chat.phase == ChatPhase::Connected && chat.status.is_empty() {
+                Some("本机会话连接已建立；成员全局在线状态未提供。".into())
+            } else {
+                Some("本机连通状态未确认；成员全局在线状态未提供。".into())
+            },
             announcement: None,
             messages,
             thread_phase: if chat.phase == ChatPhase::Connected {
@@ -172,6 +189,8 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
         } else {
             vm::ReadPhase::Unavailable
         },
+        parallel_mode: false,
+        list_status: None,
         query: String::new(),
         filter: vm::Filter::All,
         expanded_composer: false,
@@ -192,6 +211,22 @@ fn target_for_retry(chat: &ViewState, id: &vm::MessageId) -> Option<usize> {
     chat.messages
         .iter()
         .position(|row| row.id.as_str() == id && row.mine && row.delivery == Delivery::Failed)
+}
+
+fn target_for_read(chat: &ViewState, id: &vm::MessageId) -> Option<(ConversationId, Change)> {
+    let vm::MessageId::Stable(id) = id else {
+        return None;
+    };
+    let activity = chat.activity()?;
+    let cid = chat.conversation_id()?.clone();
+    let latest = activity
+        .latest
+        .as_ref()
+        .filter(|latest| latest.as_str() == id.as_str() && activity.unread > 0)?;
+    chat.messages
+        .iter()
+        .any(|row| !row.mine && &row.id == latest)
+        .then(|| (cid, Change::ReadThrough(latest.clone())))
 }
 
 fn no_asset(_: &str) -> Option<String> {
@@ -285,6 +320,9 @@ fn formal_panel_impl(
     options: (impl Fn() -> bool + Copy + 'static, bool, bool, bool),
 ) -> impl IntoElement {
     let (allow_submit, file_index_enabled, member_marker, assistant_marker) = options;
+    let parallel = parallel_screen::Controller::new(state, commands.clone());
+    let host_visible = visible;
+    let visible = move || host_visible() && !parallel.active();
     let setup_open = signal(false);
     let new_dialog = signal(None::<member_vm::Scope>);
     let new_query = signal(String::new());
@@ -348,9 +386,10 @@ fn formal_panel_impl(
     });
     let setup_commands = commands.clone();
     let member_commands = commands.clone();
-    view()
+    let legacy = view()
         .flex_1()
         .min_h(px(0.))
+        .style_when(move || parallel.active(), |style| style.hidden())
         .child(each(
             move || Mount::current(&state.get()).into_iter().collect::<Vec<_>>(),
             |mount: &Mount| mount.clone(),
@@ -392,6 +431,7 @@ fn formal_panel_impl(
                     // account/storage backend and never survive scope changes.
                     projected.mobile_thread = previous.mobile_thread;
                     projected.expanded_composer = previous.expanded_composer;
+                    projected.filter = previous.filter;
                     let before_panel = update_panels.data.get_untracked();
                     let mut next_panel = before_panel.clone();
                     side_panels::refresh_details(&mut next_panel, &key_update, &projected);
@@ -428,6 +468,22 @@ fn formal_panel_impl(
                         vm::Intent::BackToList => {
                             send_panels.open(None);
                             data.update(|d| d.mobile_thread = false);
+                        }
+                        vm::Intent::ReadThrough { conversation, id }
+                            if visible()
+                                && allow_submit()
+                                && lifecycle().name() == "active"
+                                && !setup_open.get_untracked()
+                                && new_dialog.get_untracked().is_none()
+                                && send_panels.data.get_untracked().kind.is_none()
+                                && snapshot.chat.status.is_empty()
+                                && key.owns(&conversation)
+                                && data.get_untracked().selected_id.as_deref() == Some(conversation.as_str())
+                                && (!crate::shell::narrow() || data.get_untracked().mobile_thread) =>
+                        {
+                            if let Some((cid, change)) = target_for_read(&snapshot.chat, &id) {
+                                send_action(state, &commands, super::Action::Change(cid, change));
+                            }
                         }
                         vm::Intent::ChangeDraft { conversation, text }
                             if key.owns(&conversation) =>
@@ -534,6 +590,7 @@ fn formal_panel_impl(
                             }
                         }
                         vm::Intent::OpenTool(vm::Tool::Meetings) => navigate(Page::Meeting),
+                        vm::Intent::OpenTool(vm::Tool::ParallelMode) if visible() => setup_open.set(true),
                         vm::Intent::OpenTool(vm::Tool::Contacts) => navigate(Page::Members),
                         vm::Intent::OpenTool(vm::Tool::Files) => navigate(Page::Files),
                         vm::Intent::OpenTool(vm::Tool::Settings) => navigate(Page::Settings),
@@ -547,12 +604,11 @@ fn formal_panel_impl(
                                 unavailable();
                             }
                         }
-                        vm::Intent::SelectFilter(vm::Filter::All) => {}
+                        vm::Intent::SelectFilter(filter) => data.update(|d| d.filter = filter),
                         vm::Intent::DismissNotice => data.update(|d| d.notice = None),
                         // No fabricated unread, groups, search hits, files, AI or delivery state.
                         vm::Intent::OpenTool(_)
                         | vm::Intent::Search(_)
-                        | vm::Intent::SelectFilter(_)
                         | vm::Intent::RetryRead(_)
                         | vm::Intent::OpenAttachment { .. } => unavailable(),
                         _ => {}
@@ -586,6 +642,27 @@ fn formal_panel_impl(
                                 setup_open.set(true);
                             }
                         }
+                        action @ (pane::Intent::Pin(_) | pane::Intent::Mute(_)) => {
+                            let current = panel_send.data.get_untracked();
+                            if current.kind != Some(pane::PanelKind::Details)
+                                || !current.activity_writable
+                                || !snapshot.chat.status.is_empty()
+                                || lifecycle().name() != "active"
+                                || !allow_submit()
+                                || setup_open.get_untracked()
+                                || new_dialog.get_untracked().is_some()
+                            {
+                                return;
+                            }
+                            if let (Some(cid), Some(activity)) = (snapshot.chat.conversation_id(), snapshot.chat.activity()) {
+                                let change = match action {
+                                    pane::Intent::Pin(value) if activity.pinned != value => Change::Pin(value),
+                                    pane::Intent::Mute(value) if activity.muted != value => Change::Mute(value),
+                                    _ => return,
+                                };
+                                send_action(state, &panel_commands, super::Action::Change(cid.clone(), change));
+                            }
+                        }
                         pane::Intent::SearchHistory(query) => {
                             panel_send.search(
                                 state,
@@ -617,8 +694,7 @@ fn formal_panel_impl(
                             panel_send.locate(&snapshot, &panel_key, &id)
                         }
                         pane::Intent::DismissNotice => panel_send.data.update(|p| p.notice = None),
-                        // No file index, new member-detail dialog, preference writes,
-                        // group actions or other permissions are added by this PR.
+                        // Other permissions remain outside this direct adapter.
                         _ => {}
                     }
                 });
@@ -870,11 +946,21 @@ fn formal_panel_impl(
                                 || px((window().height.0 - keyboard_height().0 - 100.).max(140.)),
                             )
                             .child(panel(state, setup_commands.clone(), stop_tools))
+                            .child(ui::action(
+                                "启用多会话与在线群聊（文字）",
+                                move || !parallel.can_start(),
+                                move || {
+                                    // A live legacy direct/transfer worker must be
+                                    // explicitly stopped by its existing controls first.
+                                    if parallel.start() { setup_open.set(false); }
+                                },
+                            ))
+                            .child(ui::note(|| "多会话模式仅文字。请先完成原单聊的文件收发或通话并确认断开，再启用；原单聊连接仍保留。".into()))
                             .child(ui::note(move || {
                                 if file_index_enabled {
-                                    "多会话、群聊、置顶、免打扰和跨会话历史搜索暂未开通。"
+                                    "跨会话历史搜索暂未开通。"
                                 } else {
-                                    "多会话、群聊、置顶、免打扰、历史搜索和文件汇总暂未开通。"
+                                    "跨会话历史搜索和文件汇总暂未开通。"
                                 }
                                 .to_owned()
                             }))
@@ -885,7 +971,19 @@ fn formal_panel_impl(
                             )),
                     )
             },
-        ))
+        ));
+    view().flex_1().min_h(px(0.)).child(legacy).child(when(
+        move || parallel.active(),
+        move || {
+            parallel.screen(
+                host_visible,
+                allow_submit,
+                navigate,
+                account_open,
+                stop_tools,
+            )
+        },
+    ))
 }
 
 #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
@@ -1421,6 +1519,215 @@ pub(in crate::identity_ui) fn file_index_preview_fixture() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn formal_activity_projects_muted_unread_and_rejects_stale_read_id() {
+        let mut source = fixture();
+        let first = source.chat.messages[0].id.clone();
+        let mut activity = Activity::default();
+        activity.unread = 2;
+        activity.pinned = true;
+        activity.muted = true;
+        activity.latest = Some(first.clone());
+        source.chat.activity = Some(activity);
+        let mount = Mount::current(&source).unwrap();
+        let data = project(&source, &mount);
+        assert_eq!(data.unread_total(), Some(2));
+        assert_eq!(data.badge_total(), Some(0));
+        assert_eq!(data.selected().unwrap().pinned, Some(true));
+        let old = vm::MessageId::Stable(first.as_str().into());
+        assert!(target_for_read(&source.chat, &old).is_some());
+        let newer = source.chat.direct.as_ref().unwrap().message_id(false, 2);
+        source.chat.messages.push(Message {
+            id: newer.clone(),
+            mine: false,
+            text: "后到消息".into(),
+            delivery: Delivery::Sent,
+            at: std::time::SystemTime::now(),
+        });
+        source.chat.activity.as_mut().unwrap().latest = Some(newer.clone());
+        assert!(target_for_read(&source.chat, &old).is_none());
+        assert!(
+            target_for_read(&source.chat, &vm::MessageId::Stable(newer.as_str().into())).is_some()
+        );
+        assert!(
+            target_for_read(&source.chat, &vm::MessageId::Example(newer.as_str().into())).is_none()
+        );
+    }
+
+    struct ActivityUiSeed {
+        state: IdentityViewState,
+        commands: async_channel::Sender<Command>,
+        updates: async_channel::Receiver<Activity>,
+    }
+
+    static ACTIVITY_UI_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static ACTIVITY_UI_SEED: std::sync::Mutex<Option<ActivityUiSeed>> = std::sync::Mutex::new(None);
+
+    struct ActivityActor {
+        commands: async_channel::Sender<Command>,
+        done: std::sync::mpsc::Receiver<()>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for ActivityActor {
+        fn drop(&mut self) {
+            self.commands.close();
+            let finished = self.done.recv_timeout(std::time::Duration::from_secs(5));
+            if finished.is_ok()
+                || matches!(
+                    finished,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+                )
+            {
+                let result = self.worker.take().unwrap().join();
+                if !std::thread::panicking() {
+                    result.expect("isolated activity actor failed");
+                }
+            } else if !std::thread::panicking() {
+                panic!("isolated activity actor exceeded cleanup bound");
+            }
+            drop(ACTIVITY_UI_SEED.lock().unwrap().take());
+        }
+    }
+
+    #[component]
+    fn ActivityUiFixture() -> impl IntoElement {
+        let seed = ACTIVITY_UI_SEED
+            .lock()
+            .unwrap()
+            .take()
+            .expect("prepared activity fixture");
+        let state = signal(seed.state);
+        let updates = seed.updates;
+        let count = signal(0u32);
+        spawn(async move {
+            while let Ok(activity) = updates.recv().await {
+                state.update(|s| s.chat.activity = Some(activity));
+                count.update(|n| *n += 1);
+            }
+        });
+        view()
+            .flex_1()
+            .child(text(move || {
+                let source = state.get();
+                let data = project(&source, &Mount::current(&source).unwrap());
+                let activity = source.chat.activity().unwrap();
+                format!(
+                    "活动实证:{}:{}:{}:{}:{:?}",
+                    count.get(),
+                    activity.unread,
+                    activity.pinned,
+                    activity.muted,
+                    data.badge_total()
+                )
+            }))
+            .child(formal_panel(
+                state,
+                seed.commands,
+                signal(false),
+                || true,
+                |_| {},
+                || {},
+            ))
+    }
+
+    #[test]
+    fn formal_activity_controls_write_real_isolated_encrypted_archive() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let _gate = ACTIVITY_UI_GATE.lock().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut source = fixture();
+        let direct = source.chat.direct.as_ref().unwrap().clone();
+        let owner = "synthetic-activity-owner";
+        let archive = Archive::isolated_ui_test_archive(directory.path(), owner, direct.clone());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            archive.restore().await.unwrap();
+            for seq in 1..=2 {
+                archive
+                    .record(Message {
+                        id: direct.message_id(false, seq),
+                        mine: false,
+                        text: format!("真实隔离收件 {seq}"),
+                        delivery: Delivery::Sent,
+                        at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(seq),
+                    })
+                    .await
+                    .unwrap();
+            }
+            source.chat.messages = archive.restore().await.unwrap();
+            source.chat.activity = Some(archive.activity().await.unwrap());
+        });
+        let (commands, receive) = async_channel::unbounded();
+        let (publish, updates) = async_channel::unbounded();
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let actual = archive.clone();
+        let expected = direct.conversation.clone();
+        let worker = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                while let Ok(command) = receive.recv().await {
+                    let Command::Chat(7, 4, Action::Change(cid, change)) = command else {
+                        panic!("unexpected activity command");
+                    };
+                    assert_eq!(cid, expected);
+                    let state = actual.change(change).await.unwrap();
+                    if publish.send(state).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let _ = done_tx.send(());
+        });
+        let actor = ActivityActor {
+            commands: commands.clone(),
+            done,
+            worker: Some(worker),
+        };
+        *ACTIVITY_UI_SEED.lock().unwrap() = Some(ActivityUiSeed {
+            state: source,
+            commands,
+            updates,
+        });
+        {
+            let mut app =
+                nsh_testing::Headless::start(EngineConfig::new(Root::of::<ActivityUiFixture>()))
+                    .map_err(|e| e.to_string())?;
+            app.set_viewport(Size::new(px(1440.), px(900.)))?;
+            app.wait_for("text:活动实证:0:2:false:false:Some(2)")?;
+            app.wait_for("text:真实隔离收件 2")?;
+            app.press("会话详情")?;
+            app.press("置顶")?;
+            app.wait_for("text:活动实证:1:2:true:false:Some(2)")?;
+            app.press("免打扰")?;
+            app.wait_for("text:活动实证:2:2:true:true:Some(0)")?;
+            app.press("关闭侧栏")?;
+            app.press("标为已读")?;
+            app.wait_for("text:活动实证:3:0:true:true:Some(0)")?;
+        }
+        drop(actor);
+        runtime.block_on(async {
+            let saved = archive.activity().await.unwrap();
+            assert_eq!(saved.unread, 0);
+            assert!(saved.pinned && saved.muted && saved.reminder().is_none());
+            #[cfg(feature = "experimental-enterprise-files")]
+            {
+                // Existing isolated test-only shared key; a new archive instance
+                // must read back the exact real encrypted local activity.
+                let reopened = archive.isolated_ui_file_peer(owner, direct);
+                reopened.restore().await.unwrap();
+                assert_eq!(reopened.activity().await.unwrap(), saved);
+            }
+        });
+        Ok(())
+    }
+
     #[test]
     fn authoritative_projection_keeps_identity_order_and_unknown_capabilities() {
         let fixture = fixture();

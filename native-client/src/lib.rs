@@ -1415,3 +1415,15 @@ pub fn CollaborationAssistantDialogFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::assistant_dialog_formal_fixture()
 }
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+#[component]
+pub fn CollaborationChatActivityFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::activity_parallel_fixture()
+}

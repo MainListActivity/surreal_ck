@@ -152,7 +152,7 @@ fn rail(ui: Presentation) -> impl IntoElement {
                         .style_when(tool.is_none(), |s| s.font_weight(FontWeight::SEMIBOLD)),
                 )
                 .child(when(
-                    move || tool.is_none() && data.get().unread_total().is_some_and(|n| n > 0),
+                    move || tool.is_none() && data.get().badge_total().is_some_and(|n| n > 0),
                     move || {
                         view()
                             .absolute()
@@ -163,7 +163,7 @@ fn rail(ui: Presentation) -> impl IntoElement {
                             .border_color(rgb(SURFACE))
                             .child(badge(move || {
                                 data.get()
-                                    .unread_total()
+                                    .badge_total()
                                     .map(|n| n.to_string())
                                     .unwrap_or_default()
                             }))
@@ -321,6 +321,22 @@ where
         .child(when(
             move || data.get().scope.provenance == Provenance::Example,
             preview_mark,
+        ))
+        .child(when(
+            move || data.get().list_status.is_some(),
+            move || {
+                text(move || {
+                    format!(
+                        "会话状态未确认：{}",
+                        data.get().list_status.unwrap_or_default()
+                    )
+                })
+                .px_3()
+                .py_2()
+                .text_size(px(13.))
+                .bg(rgb(TINT))
+                .text_color(rgb(INK))
+            },
         ))
         .child(
             view()
@@ -595,6 +611,21 @@ where
                 .flex_1()
                 .min_w(px(0.))
                 .child(chat_header::header(&ui))
+                .child(when(
+                    move || data.get().scope.provenance == Provenance::Live
+                        && data.get().selected().is_some_and(|c| c.kind == model::ConversationKind::Group),
+                    move || {
+                        view()
+                            .px(px(12.))
+                            .py(px(8.))
+                            .gap_1()
+                            .bg(rgb(TINT))
+                            .child(text("在线群聊：所有成员须同时在线，并与其他每位成员建立连接。离线期间不能收消息。仅支持文字。")
+                                .text_size(px(12.)))
+                            .child(text(move || data.get().selected().and_then(|c| c.connection_note.clone()).unwrap_or_else(|| "连接尚未确认。".into()))
+                                .text_size(px(12.)))
+                    },
+                ))
                 .child(
                     view()
                         .flex_1()

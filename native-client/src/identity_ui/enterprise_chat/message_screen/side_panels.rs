@@ -53,6 +53,11 @@ pub(super) fn initial(mount: &Mount, messages: &vm::ScreenData) -> pane::PanelDa
         }),
         can_open_member: false,
         can_open_connection_settings: current.is_some(),
+        can_open_files: true,
+        pinned: current.and_then(|conversation| conversation.pinned),
+        muted: current.and_then(|conversation| conversation.muted),
+        activity_writable: current.is_some_and(|conversation| conversation.activity_writable),
+        connection_note: current.and_then(|conversation| conversation.connection_note.clone()),
         member_count,
         members,
         file_rows: Vec::new(),
@@ -81,6 +86,10 @@ pub(super) fn refresh_details(
     panel.member_count = fresh.member_count;
     panel.members = fresh.members;
     panel.can_open_connection_settings = fresh.can_open_connection_settings;
+    panel.pinned = fresh.pinned;
+    panel.muted = fresh.muted;
+    panel.activity_writable = fresh.activity_writable;
+    panel.connection_note = fresh.connection_note;
     panel.history_search_available = fresh.history_search_available;
     if let Some(conversation) = messages.selected() {
         for hit in &mut panel.history_rows {

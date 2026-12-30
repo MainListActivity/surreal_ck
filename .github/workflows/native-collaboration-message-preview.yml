@@ -33,6 +33,9 @@ on:
       - 'native-client/src/collaboration_input_menus/**'
       - 'native-client/src/collaboration_assistant_dialog/**'
       - 'native-client/examples/collaboration_assistant_dialog_preview.rs'
+      - 'native-client/examples/collaboration_chat_activity_preview.rs'
+      - 'native-client/src/identity_ui/enterprise_chat/parallel.rs'
+      - 'scripts/native-client/capture-chat-activity-preview.sh'
       - 'web/src/collaboration/**'
 
 permissions:
@@ -2065,5 +2068,117 @@ jobs:
             ${{ runner.temp }}/native-input-menus-preview/selection/*.png
             ${{ runner.temp }}/native-input-menus-preview/guard/*.png
             ${{ runner.temp }}/native-input-menus-preview/manifest.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+
+  linux-chat-activity-parallel-preview:
+    name: Linux NSH formal conversation activity and online groups (isolated)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify native host and checked-out revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-chat-activity-preview-target" >> "$GITHUB_ENV"
+      - name: Install bounded Linux native and virtual display dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+      - name: Fetch locked Rust dependencies (bounded)
+        shell: bash
+        run: |
+          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Exercise native activity controls, real encrypted archive and existing group contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags=(--locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files)
+          cargo test "${flags[@]}" --lib formal_activity_
+          cargo test "${flags[@]}" --lib collaboration::history::activity::tests
+          cargo test "${flags[@]}" --lib identity_ui::enterprise_chat::parallel::tests
+          cargo build "${flags[@]}" --example collaboration_chat_activity_preview
+          test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_chat_activity_preview"
+      - name: Capture actual native conversation activity and group states (DPR 1)
+        id: screenshots
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-chat-activity-preview"
+          mkdir -p "$root"
+          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_chat_activity_preview"
+          export SCREENSHOT_REVISION="$EXPECTED_HEAD"
+          export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
+          for spec in desktop:1440:900 compact:1024:768 mobile:360:800; do
+            IFS=: read -r size width height <<< "$spec"
+            for mode in direct parallel; do
+              xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp" bash scripts/native-client/capture-chat-activity-preview.sh "$binary" "$root" "$size" "$width" "$height" "$mode"
+            done
+          done
+          xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp" bash scripts/native-client/capture-chat-activity-preview.sh "$binary" "$root" mobile 360 800 first-chat
+          python3 - "$root" <<'PY'
+          import hashlib,json,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          rows=[json.loads(line) for line in (root/'manifest.jsonl').read_text().splitlines()]
+          assert len(rows)==53, len(rows)
+          assert len({r['scene'] for r in rows})==53
+          assert len(list(root.glob('*.png')))==53
+          assert len(list(root.glob('*.log')))==7
+          for row in rows:
+              path=root/(row['scene']+'.png')
+              assert row['synthetic'] is True and row['production'] is False
+              assert row['deviceScaleFactor']==1 and row['markerColorVerified'] is True
+              assert row['contentRect']==[0,22,*row['content']]
+              assert row['size']==[row['content'][0],row['content'][1]+22]
+              if row['mode']=='first-chat':
+                  assert row['firstChatBannerHeight']==63 and row['firstChatProfile']=='first'
+              else:
+                  assert row['firstChatBannerHeight'] is None and row['firstChatProfile']=='preclosed'
+              assert hashlib.sha256(path.read_bytes()).hexdigest()==row['sha256']
+          for size in ('desktop','compact','mobile'):
+              direct=(root/(size+'-direct.log')).read_text()
+              parallel=(root/(size+'-parallel.log')).read_text()
+              assert 'direct=2:true:false' in direct and 'direct=2:true:true' in direct
+              assert parallel.count('chat-activity-fixture:send=')==2
+              assert parallel.count('chat-activity-fixture:join=')==1
+              assert parallel.count('chat-activity-fixture:listen=')==1
+              assert 'group=true:3:Some(Sending):1' in parallel
+              assert 'group=true:3:Some(Sent):2' in parallel
+              assert 'group=false:2:Some(Failed):0' in parallel
+          assert 'chat-activity-fixture:send=' not in (root/'mobile-first-chat.log').read_text()
+          assert (root/'mobile-first-chat.log').read_text().count('chat-activity-fixture:listen=')==1
+          print('Original isolated native activity screenshots and actual synthetic Handle receipts verified.')
+          PY
+      - name: Preserve original native images, synthetic receipts and manifest
+        if: always() && steps.screenshots.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-collaboration-chat-activity-parallel-preview
+          path: |
+            ${{ runner.temp }}/native-chat-activity-preview/*.png
+            ${{ runner.temp }}/native-chat-activity-preview/*.log
+            ${{ runner.temp }}/native-chat-activity-preview/manifest.jsonl
           if-no-files-found: warn
           retention-days: 7

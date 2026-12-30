@@ -76,6 +76,11 @@ fn from_selected(messages: &message::ScreenData, kind: Option<pane::PanelKind>) 
         history: snapshot,
         can_open_member: true,
         can_open_connection_settings: false,
+        can_open_files: true,
+        pinned: None,
+        muted: None,
+        activity_writable: false,
+        connection_note: None,
         member_count: selected.and_then(|c| c.member_count),
         members,
         file_rows,
@@ -119,6 +124,11 @@ pub fn initial(scene: &str) -> (message::ScreenData, pane::PanelData) {
                 unread: Some(0),
                 pinned: None,
                 muted: None,
+                activity_writable: false,
+                text_only: false,
+                draft_writable: true,
+                latest_received: None,
+                connection_note: None,
                 announcement: None,
                 messages: Vec::new(),
                 thread_phase: message::ReadPhase::Ready,
@@ -199,7 +209,10 @@ pub fn handle(
             }
         }
         pane::Intent::ReadAgain(_kind) => panel.notice = Some("仅为示例 · 未发起真实读取。".into()),
-        pane::Intent::OpenConnectionSettings | pane::Intent::LoadMoreHistory => {}
+        pane::Intent::OpenConnectionSettings
+        | pane::Intent::LoadMoreHistory
+        | pane::Intent::Pin(_)
+        | pane::Intent::Mute(_) => {}
         pane::Intent::DismissNotice => panel.notice = None,
     }
 }
