@@ -3,7 +3,7 @@
 //! 宿主负责明确选源/确认发送、选择新的接收路径，复用file_dialogs与file_ui。
 //! 关闭顺序：同步request_stop文件，立即由Peer关闭Chat，再等待这里的真实shutdown。
 //! 已保存结果必须由原主会话owner结算，不能因旧generation丢弃，也不能自动显示给
-//! 下一登录账号/工作区。这里仅保留内存回执，不实现跨身份转发、持久存储或加密。
+//! 下一登录账号/工作区。原始路径只留在原会话回执，索引只写无路径的确认信息。
 use crate::{enterprise_peer::LeaseObserver, file_dialogs};
 use std::{
     path::PathBuf,
@@ -89,6 +89,7 @@ struct PendingOffer {
     size: u64,
 }
 struct Shared {
+    archive: std::sync::OnceLock<crate::collaboration::history::Archive>,
     context: FileContext,
     transfer: Transfer,
     stop: watch::Sender<bool>,
@@ -176,6 +177,9 @@ pub(crate) struct FileHandle {
     cancellations: mpsc::Sender<Cancellation>,
 }
 impl FileHandle {
+    pub(crate) fn bind_archive(&self, store: crate::collaboration::history::Archive) -> bool {
+        self.shared.archive.set(store).is_ok()
+    }
     pub(crate) fn session(&self) -> FileSession {
         self.shared.context.session
     }
@@ -308,6 +312,7 @@ impl FileOwner {
         let (closure_tx, closure) = watch::channel(None);
         let termination = chat.termination_observer();
         let shared = Arc::new(Shared {
+            archive: Default::default(),
             context,
             transfer: Transfer::new(chat, events),
             stop,
@@ -351,15 +356,29 @@ impl FileOwner {
             let cancellation_result = cancellation_worker.await;
             let result = lifecycle.transfer.shutdown().await;
             let known_committed = lifecycle.transfer.known_committed();
+            // Reconcile against the final ledger even if UI delivery was cancelled.
+            let indexed = if let Some(store) = lifecycle.archive.get() {
+                store.index(lifecycle.transfer.receipts()).await.is_ok()
+            } else {
+                true
+            };
             let cleanup_error = match (command_result, event_result, cancellation_result) {
                 (Ok(()), Ok(()), Ok(())) => None,
                 _ => Some("文件处理任务异常退出，宿主清理未完全确认".into()),
             };
-            let stop_reason = lifecycle
+            let prior = lifecycle
                 .reason
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
+            let stop_reason = if indexed {
+                prior
+            } else {
+                Some(format!(
+                    "{} 文件回执已保留，本机文件索引未写入。",
+                    prior.unwrap_or_default()
+                ))
+            };
             closure_tx.send_replace(Some(FileClosure {
                 context: lifecycle.context.clone(),
                 result,
@@ -529,6 +548,23 @@ async fn events_worker(
                     *pending = None
                 }
                 _ => {}
+            }
+        }
+        if let Event::Completed { id, .. } = &event
+            && let Some(store) = shared.archive.get()
+        {
+            let rows = shared
+                .transfer
+                .receipts()
+                .into_iter()
+                .filter(|r| r.id == *id)
+                .collect();
+            if store.index(rows).await.is_err() {
+                shared
+                    .reason
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert_with(|| "文件已确认，但索引首次写入失败，关闭时重试".into());
             }
         }
         let notice = FileNotice {

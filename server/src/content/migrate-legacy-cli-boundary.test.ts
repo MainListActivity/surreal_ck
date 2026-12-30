@@ -158,7 +158,7 @@ function installSurrealSpiesOnce(): void {
   if (spiesInstalled.value) return;
   spiesInstalled.value = true;
   for (const method of ["connect", "query", "select", "create", "upsert", "relate", "close", "use"] as const) {
-    originalSurrealMethods.set(method, (Surreal.prototype as unknown as Record<string, unknown>)[method]);
+    originalSurrealMethods.set(method, Object.getOwnPropertyDescriptor(Surreal.prototype, method));
   }
   spyOn(Surreal.prototype, "connect").mockImplementation(async function (this: object, _url: string, options?: {
     namespace?: string;
@@ -227,7 +227,7 @@ function installSurrealSpiesOnce(): void {
 
 const scopes = new WeakMap<object, { role: Role; database: string }>();
 const connectIndexes = new WeakMap<object, number>();
-const originalSurrealMethods = new Map<string, unknown>();
+const originalSurrealMethods = new Map<string, PropertyDescriptor | undefined>();
 const spiesInstalled = { value: false };
 
 beforeEach(() => {
@@ -238,7 +238,10 @@ beforeEach(() => {
 afterAll(() => {
   // 复原原型方法：Bun 可能在同一进程/VM 中继续运行其它测试文件。
   for (const [method, original] of originalSurrealMethods) {
-    (Surreal.prototype as unknown as Record<string, unknown>)[method] = original;
+    // 继承的方法不能写回子类，否则会遮住后续测试在父类安装的包装。
+    if (original) Object.defineProperty(Surreal.prototype, method, original);
+    else Reflect.deleteProperty(Surreal.prototype, method);
+    expect(Object.getOwnPropertyDescriptor(Surreal.prototype, method)).toEqual(original);
   }
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });

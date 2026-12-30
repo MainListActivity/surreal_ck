@@ -16,6 +16,9 @@ pub(crate) mod search;
 mod vault;
 use vault::Vault;
 
+#[cfg(feature = "experimental-enterprise-files")]
+pub(crate) mod files;
+
 #[derive(Clone)]
 #[allow(dead_code)]
 pub(crate) enum ClearTarget {

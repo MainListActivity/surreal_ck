@@ -65,6 +65,17 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
             })
         })
         .p(px(22.))
+        // Keep the full three-line diagnostic notice and the actual 44px
+        // toolbar target on the narrow screen. Reduce only surplus bottom
+        // padding, not the notice's font, line height, or hit area. If text
+        // needs more room the minimum-height card can still grow.
+        .pb(move || {
+            px(if flow.page() == Some(Page::Diagnostics) && window().width.0 <= 400. {
+                18.
+            } else {
+                22.
+            })
+        })
         .gap(px(14.))
         .rounded(px(18.))
         .bg(rgb(0xffffff))
