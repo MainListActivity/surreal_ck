@@ -36,7 +36,10 @@ function isSafeCache(file: string, step: Step): boolean {
       && config.workspaces === "native-client" && config.key === "macos-arm64-dependencies-only-v2";
   }
   if (action === "actions/setup-node") return config.cache === undefined && config["package-manager-cache"] === false;
-  if (action === "oven-sh/setup-bun") return config["bun-download-url"] === undefined && config["bun-version"] === "1.3.11";
+  if (action === "oven-sh/setup-bun") {
+    const version = file.endsWith("/quality-gate.yml") ? "1.4.5" : "1.3.11";
+    return config["bun-download-url"] === undefined && config["bun-version"] === version;
+  }
   if (["actions/setup-python", "actions/setup-java", "msys2/setup-msys2", "opentofu/setup-opentofu"].includes(action)) {
     return config.cache === undefined ? action !== "msys2/setup-msys2" : config.cache === false;
   }

@@ -44,7 +44,7 @@ impl std::fmt::Display for Unavailable {
 impl Capability {
     pub fn availability(self) -> Result<(), Unavailable> {
         match self {
-            Self::Parallel | Self::Group | Self::Unread | Self::Pin | Self::Mute
+            Self::Parallel | Self::Group | Self::Unread | Self::Pin | Self::Mute | Self::Search
                 if cfg!(feature = "experimental-enterprise-signaling") =>
             {
                 Ok(())

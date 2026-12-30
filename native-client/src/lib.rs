@@ -12,6 +12,7 @@ mod call_bridge;
 mod call_ui;
 pub mod collaboration;
 pub mod collaboration_contacts;
+pub mod collaboration_files;
 #[cfg(feature = "experimental-enterprise-signaling")]
 pub mod collaboration_message;
 #[cfg(feature = "experimental-enterprise-files")]
@@ -119,6 +120,7 @@ pub fn Collaboration() -> impl IntoElement {
             && identity.get().workspace.is_some()
             && !connected.get()
     };
+    let team_files_page = move || page.get() == Page::Files && team_messages();
     let quick_jump = signal(false);
     on_key("mod+k", move |_| {
         if !onboarding() {
@@ -683,6 +685,7 @@ pub fn Collaboration() -> impl IntoElement {
     let identity_ui::IdentityPanels {
         account,
         directory,
+        file_directory,
         chat,
         diagnostics,
     } = identity_ui::enterprise_identity(
@@ -700,6 +703,7 @@ pub fn Collaboration() -> impl IntoElement {
                 page.set(target);
             },
         },
+        team_files_page,
         #[cfg(feature = "experimental-enterprise-meeting")]
         &meeting_bridge,
         #[cfg(feature = "experimental-enterprise-meeting")]
@@ -716,6 +720,13 @@ pub fn Collaboration() -> impl IntoElement {
         .min_h(px(0.))
         .style_when(move || !contacts_page(), |style| style.hidden())
         .child(directory);
+    // The existing direct/guest file panel remains mounted under its original
+    // root. The enterprise index page never mounts another FileTools owner.
+    let enterprise_files_page = view()
+        .flex_1()
+        .min_h(px(0.))
+        .style_when(move || !team_files_page(), |style| style.hidden())
+        .child(file_directory);
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_diagnostics =
         {
@@ -1112,7 +1123,7 @@ pub fn Collaboration() -> impl IntoElement {
                 .min_h(px(0.))
                 .pb(|| px((keyboard_height().0 - safe_area().bottom.0).max(0.)))
                 .style_when(onboarding, |style| style.hidden())
-                .child(when(move || wide() && !team_message_page() && !contacts_page(), nav))
+                .child(when(move || wide() && !team_message_page() && !contacts_page() && !team_files_page(), nav))
                 .child(when(
                     move || wide() && page.get().shows_conversation_column() && !team_messages(),
                     move || {
@@ -1138,7 +1149,7 @@ pub fn Collaboration() -> impl IntoElement {
                                 .keyboard_taps(KeyboardTaps::Handled)
                                 .flex_1()
                                 .style_when(
-                                    move || !page.get().uses_content_scroll() || contacts_page(),
+                                    move || !page.get().uses_content_scroll() || contacts_page() || team_files_page(),
                                     |style| style.hidden(),
                                 )
                                 .child(
@@ -1183,6 +1194,7 @@ pub fn Collaboration() -> impl IntoElement {
                                 ),
                         )
                         .child(members_page)
+                        .child(enterprise_files_page)
                         .child(
                             view()
                                 .flex_1()
@@ -1206,7 +1218,7 @@ pub fn Collaboration() -> impl IntoElement {
         )
         .child(meeting_mini_bar)
         .child(account_panel)
-        .child(when(move || !wide() && !onboarding() && !team_message_page() && !contacts_page() && keyboard_height().0 == 0., nav))
+        .child(when(move || !wide() && !onboarding() && !team_message_page() && !contacts_page() && !team_files_page() && keyboard_height().0 == 0., nav))
 }
 
 fn bubble_fill(mine: bool) -> AdaptiveColor {
@@ -1275,4 +1287,13 @@ pub fn CollaborationMessageFixture() -> impl IntoElement {
 pub fn CollaborationContactsFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::contacts_formal_fixture()
+}
+
+// Standalone Linux file-page fixture for the formal presentation adapter.
+// Never registered by App or compiled into a release bundle.
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+#[component]
+pub fn CollaborationFilesFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::files_formal_fixture()
 }
