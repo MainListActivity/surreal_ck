@@ -1,6 +1,7 @@
 //! 只使用构建时固定的企业端点。令牌留在后台内存，不交给 UI、不写日志或磁盘。
 use crate::ui;
 mod directory_screen;
+mod file_screen;
 use nsh_core::element::AnyElement;
 use nsh_core::prelude::*;
 use std::sync::Arc;
@@ -782,6 +783,7 @@ fn summary_of(state: &IdentityViewState, available: bool) -> crate::first_screen
 pub(crate) struct IdentityPanels {
     pub account: AnyElement,
     pub directory: AnyElement,
+    pub file_directory: AnyElement,
     pub chat: AnyElement,
     pub diagnostics: AnyElement,
 }
@@ -801,6 +803,7 @@ pub(crate) fn enterprise_identity(
         impl Fn() -> bool + Copy + 'static,
         impl Fn(crate::first_screen::Page) + Copy + 'static,
     >,
+    files_visible: impl Fn() -> bool + Copy + 'static,
     #[cfg(feature = "experimental-enterprise-meeting")] meeting: &crate::meeting_actor::Bridge,
     #[cfg(feature = "experimental-enterprise-meeting")] prejoin: Signal<
         Option<crate::ui::meeting::MeetingCommand>,
@@ -1336,6 +1339,19 @@ pub(crate) fn enterprise_identity(
                     )))
             },
         ));
+    #[cfg(feature = "experimental-enterprise-files")]
+    let channel = move |current: &IdentityViewState| {
+        if current.directory.can_chat {
+            files.presentation_channel(current.epoch, current.chat.generation)
+        } else {
+            crate::collaboration_files::model::TransferState::Unavailable
+        }
+    };
+    #[cfg(not(feature = "experimental-enterprise-files"))]
+    let channel =
+        |_: &IdentityViewState| crate::collaboration_files::model::TransferState::Unavailable;
+    let file_directory =
+        file_screen::formal_panel(state, account_open, files_visible, navigate, channel);
     let diagnostics = view().gap_2();
     #[cfg(feature = "experimental-enterprise-media")]
     let diagnostics = diagnostics.child(media.view());
@@ -1355,9 +1371,15 @@ pub(crate) fn enterprise_identity(
     IdentityPanels {
         account: account.into_element(),
         directory: directory.into_element(),
+        file_directory: file_directory.into_element(),
         chat: chat_panel.into_element(),
         diagnostics: diagnostics.into_element(),
     }
+}
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub(crate) fn files_formal_fixture() -> impl IntoElement {
+    file_screen::formal_fixture()
 }
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]

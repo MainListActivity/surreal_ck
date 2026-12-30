@@ -207,6 +207,28 @@ impl FileTools {
                 binding.key == Key { epoch, generation } && binding.scope.is_current()
             }));
     }
+    /// Read-only presentation of this current binding. Never exposes names,
+    /// paths, file metadata, transfer receipts, or changes the binding.
+    pub(crate) fn presentation_channel(
+        self,
+        epoch: u64,
+        generation: u64,
+    ) -> crate::collaboration_files::model::TransferState {
+        use crate::collaboration_files::model::TransferState;
+        let Some(binding) = self.binding.get() else {
+            return TransferState::NoChannel;
+        };
+        if self.identity.get() == Some(epoch)
+            && binding.key == (Key { epoch, generation })
+            && binding.scope.is_current()
+            && self.connected.get()
+        {
+            TransferState::Connected
+        } else {
+            TransferState::Unknown
+        }
+    }
+
     /// 原身份主owner必须结算；取走后由调用者负责保留，不能向下一身份自动展示。
     fn take_closure(self, key: Key, session: FileSession) -> Option<FileClosure> {
         let result = self
