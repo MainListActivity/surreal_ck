@@ -5,6 +5,9 @@ on:
     paths: ['native-identity/src/members.rs', '.github/workflows/jiji-workspace.yml', 'native-client/src/identity_ui.rs']
   workflow_dispatch:
     inputs:
+      wincheck:
+        type: boolean
+        default: false
       records:
         type: boolean
         default: false
@@ -41,7 +44,7 @@ permissions:
   actions: read
 jobs:
   identity-tests:
-    if: ${{ !inputs.layout && !inputs.group_check && !inputs.gui && !inputs.mobile && !inputs.cross }}
+    if: ${{ !inputs.wincheck && !inputs.layout && !inputs.group_check && !inputs.gui && !inputs.mobile && !inputs.cross }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -52,7 +55,7 @@ jobs:
           toolchain: '1.99.1'
       - run: cargo test --locked --manifest-path native-identity/Cargo.toml --lib
   build:
-    if: ${{ !inputs.layout && !inputs.group_check && !inputs.gui && !inputs.mobile && !inputs.cross }}
+    if: ${{ !inputs.wincheck && !inputs.layout && !inputs.group_check && !inputs.gui && !inputs.mobile && !inputs.cross }}
     strategy:
       fail-fast: false
       matrix:
@@ -527,3 +530,12 @@ jobs:
           name: layout360
           path: views/
           retention-days: 3
+
+  wincheck:
+    if: inputs.wincheck && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python scripts/candidate38/wincheck.py
