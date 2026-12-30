@@ -1596,6 +1596,7 @@ mod enterprise_chat {
         GroupFrame(Vec<u8>),
         Listening(String),
         Inbox(Vec<Invitation>),
+        AcceptRetry(&'static str),
         Negotiating(String),
         Recovering,
         Open(LeaseObserver),
@@ -1795,6 +1796,13 @@ mod enterprise_chat {
                         self.selected_invitation = None;
                     }
                     self.invitations = invitations
+                }
+                Update::AcceptRetry(reason) if self.phase == ChatPhase::Listening && self.busy => {
+                    self.archive_conversation();
+                    self.busy = false;
+                    self.status = format!(
+                        "{reason}。尚未提交接受，请检查网络，邀请仍在列表时可再次点击接受。"
+                    );
                 }
                 Update::Negotiating(message)
                     if matches!(self.phase, ChatPhase::Listening | ChatPhase::Negotiating) =>
@@ -2146,6 +2154,14 @@ mod enterprise_chat {
         Err(unavailable.into())
     }
 
+    // Only before accept_via. Never replay an ambiguous write.
+    fn accept_preflight<T>(result: Result<T, IdentityError>) -> Result<Option<T>, String> {
+        match result {
+            Ok(connection) => Ok(Some(connection)),
+            Err(IdentityError::Network | IdentityError::Http(408 | 502..=504)) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
     async fn connection(session: Arc<Session>, slug: &str) -> Result<SignalConnection, String> {
         let (client, database) = configured()?;
         SignalConnection::connect(&client, session, &database, slug)
@@ -2551,14 +2567,27 @@ mod enterprise_chat {
                         }
                         Action::Accept(id) if peer.is_none() => {
                             if !invitations.iter().any(|invitation| invitation.id == id) { break "该邀请不在最近真实列表中，请重新启用并检查。".into(); }
+                            let (client, database) = match configured() {
+                                Ok(config) => config,
+                                Err(error) => break error,
+                            };
+                            let connection = match accept_preflight(SignalConnection::connect(&client, session.clone(), &database, &slug).await) {
+                                Ok(Some(connection)) => connection,
+                                Ok(None) => {
+                                    if !emit(&out, epoch, generation, Update::AcceptRetry("工作区或连接校验超时或网络不可用")) { break "聊天界面已关闭。".into(); }
+                                    continue;
+                                }
+                                Err(error) => break format!("接受前校验失败，尚未提交：{error}"),
+                            };
+                            let Ok(route) = chat_route(&session, relay).await else {
+                                if !emit(&out, epoch, generation, Update::AcceptRetry("聊天连接配置不可用")) { break "聊天界面已关闭。".into(); }
+                                continue;
+                            };
                             link.target=invitations.iter().find(|r|r.id==id).unwrap().sender.clone();
-                            let result = async {
-                                let connection = connection(session.clone(), &slug).await?;
-                                EnterprisePeer::accept_via(connection, &id, chat_route(&session, relay).await?).await
-                            }.await;
+                            let result = EnterprisePeer::accept_via(connection, &id, route).await;
                             match result {
                                 Ok((next, next_events)) => { peer = Some(next); events = Some(next_events); invitations.clear(); if !emit(&out, epoch, generation, Update::Negotiating("已接受并提交应答，等待真实聊天通道连通。".into())) { break "聊天界面已关闭。".into(); } }
-                                Err(error) => break format!("接受未完成：{error}。不会自动重复提交。"),
+                                Err(error) => break format!("接受结果未确认：{error}。不会自动重复提交，请重新连接后核对邀请状态。"),
                             }
                         }
                         Action::Reject(id) if peer.is_none() => {
@@ -3135,6 +3164,48 @@ mod enterprise_chat {
             state.apply(next, Update::Stopped("未确认".into(), false));
             assert_eq!(state.phase, ChatPhase::CloseFailed);
             assert_eq!(state.enable(), None);
+        }
+        #[test]
+        fn accept_timeout_keeps_the_invitation_and_releases_the_peer() {
+            assert_eq!(
+                accept_preflight::<()>(Err(IdentityError::Network)),
+                Ok(None)
+            );
+            assert_eq!(
+                accept_preflight::<()>(Err(IdentityError::Http(504))),
+                Ok(None)
+            );
+            assert!(accept_preflight::<()>(Err(IdentityError::Forbidden)).is_err());
+            assert_eq!(accept_preflight(Ok(42)), Ok(Some(42)));
+            let mut state = listening();
+            let invite = Invitation {
+                id: "one".into(),
+                sender: "user:a".into(),
+                name: "A".into(),
+            };
+            state.apply(state.generation, Update::Inbox(vec![invite.clone()]));
+            state.selected_invitation = Some(invite.clone());
+            state.select_peer(MemberChoice {
+                id: invite.sender.clone(),
+                name: invite.name.clone(),
+                pending: false,
+            });
+            state.busy = true;
+            state.apply(
+                state.generation.wrapping_add(1),
+                Update::AcceptRetry("工作区或连接校验超时或网络不可用"),
+            );
+            assert!(state.busy);
+            state.apply(
+                state.generation,
+                Update::AcceptRetry("工作区或连接校验超时或网络不可用"),
+            );
+            assert!(state.can_choose() && state.peer.is_none());
+            assert!(state.status.contains("尚未提交"));
+            assert_eq!(state.invitations, vec![invite.clone()]);
+            assert_eq!(state.selected_invitation, Some(invite));
+            state.apply(state.generation, Update::Inbox(vec![]));
+            assert!(state.selected_invitation.is_none() && state.invitations.is_empty());
         }
         #[test]
         fn enterprise_chat_invitation_refresh_never_substitutes_confirmed_target() {
