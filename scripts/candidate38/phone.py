@@ -28,10 +28,14 @@ def snap(name):
 stage="chrome"
 try:
     assert "package:" in sh("pm","path","com.android.chrome")
+    if phase in ("restart","reboot"):
+        # Only the disposable emulator browser. Keep the candidate app and its data.
+        assert os.environ["ANDROID_SERIAL"].startswith("emulator-")
+        assert "Success" in sh("pm","clear","com.android.chrome")
     stage="chrome-start"
     sh("am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p","com.android.chrome")
     stage="chrome-setup"
-    for _ in range(7 if phase=="old" or (phase=="new" and os.getenv("RECORDS")=="true") else 0):
+    for _ in range(7):
         time.sleep(3)
         result=sh("uiautomator","dump","/data/local/tmp/first.xml")
         if "dumped" not in result:
