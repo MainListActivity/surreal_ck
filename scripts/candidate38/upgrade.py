@@ -590,6 +590,7 @@ stage="setup"
 role=sys.argv[1]
 assert role in ("a","b") and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
 account=json.loads(Path(os.environ.pop("JIJI_FIXTURE_FILE")).read_text())
+baseline=os.getenv("BASELINE")=="true"
 keycheck=os.getenv("KEYCHECK")=="true"
 paired=os.getenv("PAIR")=="true"
 partner=os.environ.get("PEER","c")
@@ -683,11 +684,16 @@ def scenario(exe):
                     return
                 time.sleep(3)
             raise RuntimeError("guidance")
-        if phase!="old":
+        if phase not in ("old","old_restart"):
             time.sleep(7)
             s=Screen();s.save("accepted")
             if s.find("关闭连接设置"):s.click("关闭连接设置")
         s=wait(COMPOSE,80,True);s.save("connected")
+        if phase=="old_restart":
+            time.sleep(10)
+            s=Screen();s.save("after-reconnect")
+            assert not s.find("3223456789") and not s.find("8423456789")
+            print("OLD_REOPEN",role,"prior messages absent",flush=True)
         if phase=="restart":
             for text in ["32"+os.environ["ROUND"],"84"+os.environ["ROUND"]]:require(s.find(text),"missing restart")
             print("RESTORED",role,flush=True)
@@ -695,7 +701,7 @@ def scenario(exe):
         outgoing=("32" if role=="a" else "84")+args.nonce
         incoming=("84" if role=="a" else "32")+args.nonce
         s.click(COMPOSE);gui.write(outgoing,interval=.07);time.sleep(2)
-        if phase=="old":
+        if phase in ("old","old_restart"):
             for _ in range(26):
                 draft=Screen()
                 buttons=[xy for xy in draft.action_buttons(True) if 0<xy[1]-s.find(COMPOSE)[1]<150]
@@ -719,17 +725,19 @@ def scenario(exe):
         if proc.poll() is None:proc.terminate();proc.wait(15)
         audit()
 fail=[]
-for phase in (["new"] if keycheck else ["old","new","restart"]):
+for phase in (["old","old_restart"] if baseline else ["new"] if keycheck else ["old","new","restart"]):
     args=SimpleNamespace(role=role,nonce=("23456789" if phase=="old" else os.environ["ROUND"]),evidence=Path("evidence")/role/phase)
     args.evidence.mkdir(parents=True)
     source=Path("old" if phase=="old" else "packages")
     digest=(source/"SHA256SUMS.txt").read_text().split()[0].lower()
-    if phase!="restart":exe=install(source,where,digest)
+    if phase not in ("restart","old_restart"):exe=install(source,where,digest)
     if phase!="old" and PLATFORM=="linux" and not paired:
         for sender in "ab":
             saved=home/("zz-test-"+sender+"-23456789.bin")
             if saved.is_file():
                 print("SAVED-FILE",phase,role,sender,saved.read_bytes()==hashlib.shake_256((sender+"23456789").encode()).digest(131071),flush=True)
+    if baseline:
+        print("LEGACY",phase,role,"app_dir",chat.parent.exists(),"files",sum(x.is_file() for x in chat.parent.rglob("*")),"same_exe",hashlib.file_digest(exe.open("rb"),"sha256").hexdigest(),flush=True)
     audit()
     try:scenario(exe)
     except Exception:fail.append(phase)

@@ -8,6 +8,9 @@ on:
       mobile:
         type: boolean
         default: false
+      baseline:
+        type: boolean
+        default: false
       keycheck:
         type: boolean
         default: false
@@ -205,6 +208,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: jiji-cand-1230
     env:
+      BASELINE: ${{ inputs.baseline }}
       KEYCHECK: ${{ inputs.keycheck }}
     timeout-minutes: 42
     steps:
