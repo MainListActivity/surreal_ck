@@ -29,10 +29,11 @@ pub fn files(ui: Presentation) -> impl IntoElement {
                     && state.files.phase == ReadPhase::Unavailable
             },
             || {
-                view()
-                    .gap_2()
-                    .px_2()
-                    .child(text("请关闭侧栏，使用消息中的文件收发入口。").text_size(px(13.)).text_color(rgb(MUTED)))
+                view().gap_2().px_2().child(
+                    text("请关闭侧栏，使用消息中的文件收发入口。")
+                        .text_size(px(13.))
+                        .text_color(rgb(MUTED)),
+                )
             },
         ))
         .child(each(

@@ -85,7 +85,7 @@ fn panel(ui: Presentation) -> impl IntoElement {
     let files_ui = ui.clone();
     let history_ui = ui.clone();
     let dismiss = ui.intent_dispatch();
-    scroll().flex_1().child(
+    scroll().test_id("collaboration-side-panel-scroll").flex_1().child(
         view()
             .p(px(22.))
             .gap(px(6.))

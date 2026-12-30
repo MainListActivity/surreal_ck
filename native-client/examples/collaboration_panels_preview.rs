@@ -107,9 +107,9 @@ fn main() -> impl std::process::Termination {
     #[cfg(feature = "experimental-enterprise-signaling")]
     if args.iter().any(|arg| arg == "--formal-fixture") {
         return nsh_platform_linux::run_app(
-            nsh_platform_linux::AppSource::Rust(
-                nsh_platform_linux::Root::of::<nsh_app_native_client::CollaborationPanelsFixture>(),
-            ),
+            nsh_platform_linux::AppSource::Rust(nsh_platform_linux::Root::of::<
+                nsh_app_native_client::CollaborationPanelsFixture,
+            >()),
             nsh_platform_linux::AppOptions {
                 title: "吉吉会话侧栏 · 正式夹具（非生产）".into(),
                 app_id: "local.jiji.panels-formal-fixture".into(),

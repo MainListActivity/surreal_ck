@@ -181,7 +181,6 @@ impl PanelData {
             .cloned()
             .collect()
     }
-
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

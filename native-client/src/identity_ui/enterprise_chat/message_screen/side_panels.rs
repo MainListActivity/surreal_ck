@@ -1,10 +1,10 @@
 //! Presentation of the current verified direct conversation. The host retains
 //! identity, membership and existing connect/file ownership.
-use super::{Mount, vm};
 use super::super::{Action, Command, IdentityViewState, search, send_action};
+use super::{Mount, vm};
+use crate::collaboration_panels::model as pane;
 use nsh_core::prelude::*;
 use std::{cell::RefCell, rc::Rc, time::Duration};
-use crate::collaboration_panels::model as pane;
 
 fn snapshot(phase: vm::ReadPhase) -> pane::Snapshot {
     pane::Snapshot {
@@ -84,7 +84,10 @@ pub(super) fn refresh_details(
     panel.history_search_available = fresh.history_search_available;
     if let Some(conversation) = messages.selected() {
         for hit in &mut panel.history_rows {
-            hit.can_locate = conversation.messages.iter().any(|row| row.id == hit.message_id);
+            hit.can_locate = conversation
+                .messages
+                .iter()
+                .any(|row| row.id == hit.message_id);
         }
     }
 }
@@ -102,7 +105,6 @@ pub(super) fn clear_open_state(panel: &mut pane::PanelData, kind: Option<pane::P
         vm::ReadPhase::Unavailable
     });
 }
-
 
 // One controller per verified identity/conversation mount. Cursors are opaque
 // archive values, not reconstructed from the visible message window.
@@ -265,9 +267,7 @@ impl Panels {
                     reply,
                 ),
             );
-            let result = response
-                .await
-                .unwrap_or_else(|_| Err("读取未完成".into()));
+            let result = response.await.unwrap_or_else(|_| Err("读取未完成".into()));
             let active = state.get_untracked();
             if !visible() || !caller.current_request(&active, &mount, revision, &keyword) {
                 return;
@@ -307,12 +307,7 @@ impl Panels {
         self.data.set(panel);
     }
 
-    pub(super) fn locate(
-        &self,
-        source: &IdentityViewState,
-        mount: &Mount,
-        id: &vm::MessageId,
-    ) {
+    pub(super) fn locate(&self, source: &IdentityViewState, mount: &Mount, id: &vm::MessageId) {
         let panel = self.data.get_untracked();
         if Mount::current(source).as_ref() != Some(mount)
             || panel.kind != Some(pane::PanelKind::History)
@@ -415,7 +410,10 @@ fn checked_page(
             file_name: None, // no file index was requested
         });
     }
-    Ok(MappedPage { rows, next: page.next })
+    Ok(MappedPage {
+        rows,
+        next: page.next,
+    })
 }
 
 fn read_error(error: &str) -> &'static str {
@@ -423,8 +421,12 @@ fn read_error(error: &str) -> &'static str {
         "成员不可用" | "会话不可用" => "当前成员或会话不可用，读取权限未确认。",
         "当前用户无权访问此工作区"
         | "当前令牌未切换至此工作区；请先显式切换工作区"
-        | "数据库拒绝认证或查询；未读取成员" => "当前工作区读取权限未确认，请重新选择工作区。",
-        "登录已过期" | "登录会话已过期，请重新登录" => "登录已过期，请重新登录后搜索。",
+        | "数据库拒绝认证或查询；未读取成员" => {
+            "当前工作区读取权限未确认，请重新选择工作区。"
+        }
+        "登录已过期" | "登录会话已过期，请重新登录" => {
+            "登录已过期，请重新登录后搜索。"
+        }
         "网络请求失败或超时，请重试" => "网络读取失败，请连接网络后重试。",
         "暂未开通" => "本机聊天记录暂不可用，请重新选择工作区后重试。",
         "无法读取聊天记录，请解锁系统密钥库并重新搜索。原记录已保留。" => {
@@ -492,25 +494,44 @@ mod tests {
         let make_page = || search::Page {
             conversation: direct.conversation.clone(),
             hits: vec![
-                Hit { sender: direct.peer.clone(), row: newer.clone() },
-                Hit { sender: direct.peer.clone(), row: outside.clone() },
+                Hit {
+                    sender: direct.peer.clone(),
+                    row: newer.clone(),
+                },
+                Hit {
+                    sender: direct.peer.clone(),
+                    row: outside.clone(),
+                },
             ],
             next: None,
         };
         let mapped = checked_page(&source, &mount, &panel, false, make_page()).unwrap();
         assert_eq!(mapped.rows.len(), 2);
-        assert_eq!(mapped.rows[0].message_id, vm::MessageId::Stable(newer.id.as_str().into()));
+        assert_eq!(
+            mapped.rows[0].message_id,
+            vm::MessageId::Stable(newer.id.as_str().into())
+        );
         assert!(mapped.rows[0].can_locate);
         assert_eq!(mapped.rows[1].body, outside.text);
         assert!(!mapped.rows[1].can_locate);
         assert!(mapped.rows.iter().all(|hit| hit.file_name.is_none()));
         let mut earlier = panel.clone();
         earlier.history_rows.push(mapped.rows[0].clone());
-        let second = checked_page(&source, &mount, &earlier, true, search::Page {
-            conversation: direct.conversation.clone(),
-            hits: vec![Hit { sender: direct.peer.clone(), row: outside.clone() }],
-            next: None,
-        }).unwrap();
+        let second = checked_page(
+            &source,
+            &mount,
+            &earlier,
+            true,
+            search::Page {
+                conversation: direct.conversation.clone(),
+                hits: vec![Hit {
+                    sender: direct.peer.clone(),
+                    row: outside.clone(),
+                }],
+                next: None,
+            },
+        )
+        .unwrap();
         assert_eq!(second.rows, mapped.rows);
         assert!(checked_page(&source, &mount, &earlier, true, make_page()).is_err());
 
@@ -520,9 +541,18 @@ mod tests {
         let mut wrong_sender = make_page();
         wrong_sender.hits[0].sender = "unrelated-example-member".into();
         assert!(checked_page(&source, &mount, &panel, false, wrong_sender).is_err());
-        let empty = checked_page(&source, &mount, &panel, false, search::Page {
-            conversation: direct.conversation.clone(), hits: vec![], next: None,
-        }).unwrap();
+        let empty = checked_page(
+            &source,
+            &mount,
+            &panel,
+            false,
+            search::Page {
+                conversation: direct.conversation.clone(),
+                hits: vec![],
+                next: None,
+            },
+        )
+        .unwrap();
         assert!(empty.rows.is_empty());
     }
 
@@ -533,9 +563,10 @@ mod tests {
             "当前成员或会话不可用，读取权限未确认。"
         );
         assert_eq!(read_error("读取未完成"), "读取未完成，请重试。");
-        assert!(read_error("无法读取聊天记录，请解锁系统密钥库并重新搜索。原记录已保留。")
-            .contains("原记录已保留"));
+        assert!(
+            read_error("无法读取聊天记录，请解锁系统密钥库并重新搜索。原记录已保留。")
+                .contains("原记录已保留")
+        );
         assert_ne!(read_error("登录已过期"), "未找到匹配的本机聊天记录。");
     }
-
 }

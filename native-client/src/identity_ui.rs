@@ -1548,9 +1548,9 @@ mod enterprise_chat {
     use crate::reliable::{Effect, Link, MAGIC};
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::formal_fixture;
+    pub(super) use message_screen::formal_panel;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::panels_formal_fixture;
-    pub(super) use message_screen::formal_panel;
     use std::collections::BTreeMap;
     use surreal_ck_native_identity::SignalConnection;
     use surreal_ck_native_signaling::Signaling;
