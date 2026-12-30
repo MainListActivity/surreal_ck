@@ -141,10 +141,20 @@ pub fn Collaboration() -> impl IntoElement {
         }
     });
     let open_settings = move || {
-        if !onboarding() && !identity.get_untracked().loading {
+        let summary = identity.get_untracked();
+        if collaboration_settings_dialogs::model::formal_settings_available(
+            team_messages(),
+            guest_mode.get_untracked(),
+            &summary,
+        ) {
             account_open.set(false);
             quick_jump.set(false);
             settings.open();
+        } else {
+            // The standalone, guest and unconfigured enterprise client retain
+            // their original full settings page and all existing actions.
+            settings.close();
+            page.set(Page::Settings);
         }
     };
     on_key("mod+k", move |_| {

@@ -909,7 +909,9 @@ mod tests {
                 },
                 || {},
             ))
-            .child(text(move || format!("设置前后草稿：{}", state.get().chat.draft)))
+            .child(text(move || {
+                format!("设置前后草稿：{}", state.get().chat.draft)
+            }))
             .child(text(move || {
                 format!("设置隔离提交：{}:{}", count.get(), receipt.get())
             }))
@@ -918,10 +920,14 @@ mod tests {
 
     #[test]
     fn settings_blocks_the_real_message_submit_without_losing_draft() -> Result<(), String> {
+        use nsh_core::prelude::{Size, px};
         use nsh_engine::{EngineConfig, Root};
         let mut app =
             nsh_testing::Headless::start(EngineConfig::new(Root::of::<SettingsGuardFixture>()))
                 .map_err(|error| error.to_string())?;
+        // The desktop layout genuinely exposes the settings rail while the
+        // current chat remains mounted. The narrow chat intentionally does not.
+        app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.wait_for("text:输入消息，Shift + Enter 换行")?;
         app.type_text("text:输入消息，Shift + Enter 换行", "modal-kept")?;
         app.wait_for("设置")?;

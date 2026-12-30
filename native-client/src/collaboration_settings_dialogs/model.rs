@@ -1,6 +1,23 @@
 //! Pure UI navigation; no setting value, account mutation, or diagnostic collection.
 use nsh_core::prelude::*;
 
+// A settings layout selection only, not an authorization decision. The
+// existing verified workspace summary must be ready before using the new
+// enterprise modal. All other paths keep the original settings page.
+pub(crate) fn formal_settings_available(
+    team_messages: bool,
+    guest: bool,
+    identity: &crate::first_screen::IdentitySummary,
+) -> bool {
+    team_messages
+        && !guest
+        && identity.configured
+        && identity.signed_in
+        && !identity.loading
+        && identity.workspace.is_some()
+        && identity.workspace_slug.is_some()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Settings,
@@ -83,5 +100,41 @@ impl Flow {
             _ => {}
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::first_screen::IdentitySummary;
+
+    #[test]
+    fn only_ready_verified_enterprise_uses_the_new_settings_dialog() {
+        let mut identity = IdentitySummary {
+            signed_in: true,
+            configured: true,
+            workspace: Some("合成工作区".into()),
+            workspace_slug: Some("example-workspace".into()),
+            ..IdentitySummary::default()
+        };
+        assert!(formal_settings_available(true, false, &identity));
+        assert!(!formal_settings_available(false, false, &identity));
+        assert!(!formal_settings_available(true, true, &identity));
+        identity.configured = false;
+        assert!(!formal_settings_available(true, false, &identity));
+        identity.configured = true;
+        identity.loading = true;
+        assert!(!formal_settings_available(true, false, &identity));
+        identity.loading = false;
+        identity.signed_in = false;
+        assert!(!formal_settings_available(true, false, &identity));
+        identity.signed_in = true;
+        identity.workspace_slug = None;
+        assert!(!formal_settings_available(true, false, &identity));
+        assert!(!formal_settings_available(
+            true,
+            false,
+            &IdentitySummary::default()
+        ));
     }
 }
