@@ -127,6 +127,7 @@ fn panel(ui: Presentation) -> impl IntoElement {
                             .child(
                                 text(move || data.get().status_text().unwrap_or_default())
                                     .text_size(px(13.))
+                                    .line_height(px(20.))
                                     .text_color(rgb(MUTED)),
                             )
                             .child(when(
@@ -140,7 +141,9 @@ fn panel(ui: Presentation) -> impl IntoElement {
                                             }
                                         })
                                         .px_3()
-                                        .py_1()
+                                        .h(px(44.))
+                                        .items_start()
+                                        .justify_center()
                                         .rounded(px(8.))
                                         .bg(rgb(TINT))
                                         .child(text("重试").text_size(px(13.)))
@@ -171,13 +174,16 @@ fn panel(ui: Presentation) -> impl IntoElement {
                             .bg(rgb(TINT))
                             .child(
                                 text(move || data.get().notice.unwrap_or_default())
-                                    .text_size(px(13.)),
+                                    .text_size(px(13.))
+                                    .line_height(px(20.)),
                             )
                             .child(
                                 button()
                                     .on_press(move || dismiss(Intent::DismissNotice))
                                     .px_2()
-                                    .py_1()
+                                    .h(px(44.))
+                                    .items_start()
+                                    .justify_center()
                                     .rounded(px(6.))
                                     .bg(rgb(GOLD))
                                     .child(text("关闭").text_size(px(12.))),
