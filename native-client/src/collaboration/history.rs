@@ -552,3 +552,88 @@ mod tests {
         assert!(find("absent").await.is_err());
     }
 }
+
+#[cfg(all(test, feature = "experimental-enterprise-files"))]
+#[tokio::test]
+#[ignore]
+async fn real_vault_roundtrip38() {
+    use std::time::{Duration, UNIX_EPOCH};
+    use surreal_ck_peer_transport::transfer::TransferReceipt;
+    let root = PathBuf::from(std::env::var_os("TEST_ROOT").unwrap());
+    let stage = std::env::var("STAGE").unwrap();
+    let d = Direct::new("db", "a", "b", "inv").unwrap();
+    let row = Message {
+        id: d.message_id(false, 1),
+        mine: false,
+        delivery: Delivery::Sent,
+        text: "runtime marker 38".into(),
+        at: UNIX_EPOCH + Duration::from_secs(7),
+    };
+    let archive = Archive::new(&root, "owner", d);
+    let path = archive.dir.join(format!("{}.json", row.id.as_str()));
+    let vault = root.join("chat/.vault");
+    let receipt = TransferReceipt {
+        id: "a".repeat(32),
+        name: "test-38.pdf".into(),
+        size: 37,
+        sent: false,
+        at: row.at,
+    };
+    if stage == "missing" || stage == "service" {
+        let err = archive.restore().await.unwrap_err();
+        let msg = restore_error(&err);
+        println!("diagnostic {msg}");
+        assert!(msg.contains(if stage == "missing" {
+            "secret-tool"
+        } else {
+            "解锁"
+        }));
+        assert!(!vault.exists());
+        return;
+    }
+    if stage == "create" {
+        assert!(archive.restore().await.unwrap().is_empty());
+        archive.save(row.clone()).await.unwrap();
+        archive.index(vec![receipt.clone()]).await.unwrap();
+    }
+    let original = fs::read(&path).unwrap();
+    assert!(
+        original.starts_with(b"JJH2")
+            && !original
+                .windows(row.text.len())
+                .any(|w| w == row.text.as_bytes())
+    );
+    if stage == "loss" {
+        let moved = root.join("backup");
+        fs::rename(&vault, &moved).unwrap();
+        let error = archive.restore().await.unwrap_err();
+        assert!(restore_error(&error).contains("保留"));
+        assert!(!vault.exists() && fs::read(&path).unwrap() == original);
+        fs::rename(&moved, &vault).unwrap();
+        println!("reference absent, original retained");
+        return;
+    }
+    assert!(archive.restore().await.unwrap() == vec![row.clone()]);
+    let page = archive
+        .search(None, " MARKER ".into(), None, 10)
+        .await
+        .unwrap();
+    assert!(page.hits.len() == 1 && page.hits[0].row == row);
+    let indexed = files::list(
+        root,
+        "owner".into(),
+        "a".into(),
+        "db".into(),
+        vec!["b".into()],
+        files::Query {
+            conversation: None,
+            text: ".PDF".into(),
+            before: None,
+            limit: 10,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(indexed.rows.len() == 1 && indexed.rows[0].transfer_id == receipt.id);
+    println!("runtime {stage}: message, search, file receipt, encrypted data verified");
+}

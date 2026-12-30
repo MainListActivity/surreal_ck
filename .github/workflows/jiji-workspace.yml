@@ -1,22 +1,8 @@
-name: Jiji workspace candidates
-on:
-  push:
-    branches: [feat/jiji-real-1227]
-    paths: ['native-identity/src/members.rs', '.github/workflows/jiji-workspace.yml', 'native-client/src/identity_ui.rs']
-  workflow_dispatch:
+name: Candidate storage runtime
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  identity-tests:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
-        with:
-          toolchain: '1.99.1'
-      - run: cargo test --locked --manifest-path native-identity/Cargo.toml --lib
   build:
     strategy:
       fail-fast: false
@@ -24,7 +10,7 @@ jobs:
         include:
           - { target: linux, os: ubuntu-24.04 }
           - { target: windows, os: windows-2022 }
-          - { target: macos, os: macos-15 }
+          - { target: macos, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     defaults:
@@ -45,94 +31,40 @@ jobs:
           python-version: '3.12'
       - run: mkdir packages
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb imagemagick fonts-noto-cjk
+        run: sudo apt-get update && sudo apt-get -o DPkg::Lock::Timeout=240 install -y clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb imagemagick fonts-noto-cjk
 
       - name: Public PKCE configuration
         run: |
           grep '^SURREAL_CK_' native-client/config/enterprise-public.env >> "$GITHUB_ENV"
-      - name: Build collaboration with the manual update channel
+      - name: Build and test the same storage module
         run: |
-          target='${{ matrix.target }}'
-          python scripts/native-client/check-public-inputs.py --platform "$target"
-          features=desktop,github-manual-updates,experimental-enterprise-meeting,experimental-enterprise-files
-          case "$target" in
-            macos) features+=,experimental-macos-video ;;
-            windows) features+=,experimental-windows-video ;;
-          esac
-          build_client() {
-            cargo build --release --locked --manifest-path native-client/Cargo.toml --bin surreal-collaboration --features "$features" "$@"
-          }
-          case "$target" in
-            linux)
-              build_client
-              mkdir Jiji
-              cp native-client/target/release/surreal-collaboration Jiji/Jiji
-              cp native-client/assets/icons/Lucide-LICENSE Jiji/
-              ldd Jiji/Jiji | tee deps.txt
-              if grep -q 'not found' deps.txt; then exit 1; fi
-              tar czf packages/Jiji-linux-x64.tar.gz Jiji
-              mkdir installed
-              tar xzf packages/Jiji-linux-x64.tar.gz -C installed
-              xvfb-run -a bash -ec 'installed/Jiji/Jiji & pid=$!; sleep 12; kill -0 "$pid"; import -window root packages/linux.png; kill "$pid"'
-              ;;
-            windows)
-              build_client
-              cp native-client/target/release/surreal-collaboration.exe packages/Jiji-windows-x64.exe
-              ;;
-            macos)
-              rustup target add x86_64-apple-darwin
-              build_client --target x86_64-apple-darwin
-              build_client --target aarch64-apple-darwin
-              lipo -create native-client/target/{x86_64,aarch64}-apple-darwin/release/surreal-collaboration -output universal
-              lipo universal -verify_arch arm64 x86_64
-              python scripts/native-client/bundle-workspace.py universal dmg/吉吉.app
-              codesign --force --sign - dmg/吉吉.app
-              codesign --verify --deep --strict dmg/吉吉.app
-              python native-client/scripts/brand_icon.py verify-bundle dmg/吉吉.app
-              ln -s /Applications dmg/Applications
-              hdiutil create -srcfolder dmg -volname Jiji -format UDZO packages/Jiji-macos-universal.dmg
-              hdiutil verify packages/Jiji-macos-universal.dmg
-              mkdir installed
-              hdiutil attach -nobrowse -readonly -mountpoint "$PWD/installed" packages/Jiji-macos-universal.dmg
-              ditto installed/吉吉.app "$RUNNER_TEMP/吉吉.app"
-              hdiutil detach "$PWD/installed"
-              "$RUNNER_TEMP/吉吉.app/Contents/MacOS/surreal-collaboration" &
-              pid=$!
-              sleep 12
-              kill -0 "$pid"
-              screencapture -x packages/macos.png
-              kill "$pid"
-              ;;
-          esac
-      - if: matrix.target == 'windows'
-        shell: pwsh
+          export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+          cd native-client
+          args=(--locked --lib --features desktop,github-manual-updates,experimental-enterprise-meeting,experimental-enterprise-files)
+          cargo test "${args[@]}" collaboration::history
+          cargo test "${args[@]}" --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          bin=$(jq -r 'select(.executable!=null and .profile.test==true) | .executable' "$RUNNER_TEMP/build.json" | tail -1)
+          if [[ "$RUNNER_OS" == Windows ]]; then bin="$(cygpath -u "$bin")"; fi
+          echo "BIN=$bin" >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        name: Missing secret tool and no keyring service
         run: |
-          $original = Get-FileHash packages/Jiji-windows-x64.exe
-          Copy-Item packages/Jiji-windows-x64.exe "$env:LOCALAPPDATA/Jiji.exe"
-          if ((Get-FileHash "$env:LOCALAPPDATA/Jiji.exe").Hash -ne $original.Hash) { throw 'checksum' }
-          $original.Hash
-          $p = Start-Process "$env:LOCALAPPDATA/Jiji.exe" -PassThru
-          Start-Sleep 12
-          $p.Refresh()
-          if ($p.HasExited -or !$p.Responding -or !$p.MainWindowHandle) { throw 'no responsive window' }
-          Add-Type -AssemblyName System.Windows.Forms
-          $s = [Drawing.Bitmap]::new([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width,[Windows.Forms.Screen]::PrimaryScreen.Bounds.Height)
-          [Drawing.Graphics]::FromImage($s).CopyFromScreen(0,0,0,0,$s.Size)
-          $s.Save("$PWD/packages/windows.png",[Drawing.Imaging.ImageFormat]::Png)
-          $p.Kill()
-
-      - name: Verify archive and record checksums
-        run: |
-          cd packages
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            shasum -a 256 Jiji-* > SHA256SUMS.txt
-            shasum -a 256 -c SHA256SUMS.txt
-            exit 0
+          if ! test -x /usr/bin/secret-tool; then
+            TEST_ROOT="$RUNNER_TEMP/empty" STAGE=missing "$BIN" real_vault_roundtrip38 --ignored --nocapture
           fi
-          sha256sum Jiji-* > SHA256SUMS.txt
-          sha256sum -c SHA256SUMS.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: jiji-workspace-${{ matrix.target }}
-          path: packages/
-          if-no-files-found: error
+          sudo apt-get -o DPkg::Lock::Timeout=240 install -y libsecret-tools gnome-keyring dbus-x11
+          DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNNER_TEMP/absent" TEST_ROOT="$RUNNER_TEMP/busless" STAGE=service "$BIN" real_vault_roundtrip38 --ignored --nocapture
+      - name: Separate processes with a real OS key
+        run: |
+          cat > "$RUNNER_TEMP/probe.sh" <<'SH'
+          set -eu
+          export TEST_ROOT="$RUNNER_TEMP/test38"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export HOME="$RUNNER_TEMP/newhome"; mkdir -p "$HOME"
+            openssl rand -hex 32 | tr -d '\n' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+          fi
+          for stage in create restart loss recover;do
+            STAGE=$stage "$BIN" real_vault_roundtrip38 --ignored --nocapture
+          done
+          SH
+          if [[ "$RUNNER_OS" == Linux ]];then dbus-run-session -- bash "$RUNNER_TEMP/probe.sh";else bash "$RUNNER_TEMP/probe.sh";fi
