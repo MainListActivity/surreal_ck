@@ -161,7 +161,8 @@ class BoundedDownloadTests(unittest.TestCase):
     def test_local_pages_exit_is_classified_without_tool_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "wrangler"
-            binary.write_text('#!/bin/bash\necho "EADDRINUSE hidden-output" >&2\nexit 23\n')
+            binary.write_text('#!/bin/bash\n[[ " $* " == *" --port 0 --inspector-port 0 "* ]] || exit 24\n'
+                              'echo "bind(): Address already in use hidden-output" >&2\nexit 23\n')
             binary.chmod(0o755)
             result = subprocess.run(["node", str(RETRY.with_name("pages-route-wrangler.mjs"))],
                                     env={**os.environ, "WRANGLER_BIN": str(binary)},
