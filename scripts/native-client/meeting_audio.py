@@ -137,6 +137,11 @@ def run(args,url,state,account):
         def until(seconds):
             page.wait_for_timeout(max(1,int(1000*(epoch+seconds-time.time()))))
         try:
+            def response(r):
+                if "meeting" in urlsplit(r.url).path and r.request.resource_type in ["fetch","xhr"]:
+                    suffix=urlsplit(r.url).path.split("/")[-1]
+                    event("http",status=r.status,op=suffix if suffix in ["state","join","heartbeat","offers","answers","signal","snapshot","invite","leave","end","ice","poll","presence","refresh"] else "-")
+            page.on("response",response)
             event("open",platform=sys.platform,device="pulse-speaker-monitor" if linux else "chromium-virtual-input-and-remote-track")
             page.goto(url,wait_until="domcontentloaded",timeout=90000)
             for _ in range(105):
@@ -191,18 +196,12 @@ def run(args,url,state,account):
             members.nth(1).wait_for(timeout=220000)
             roster("both")
             assert members.count()==2
-            chat=test("meeting-chat-input")
-            if role=='a':
-                page.wait_for_function("()=>document.querySelector('[data-testid=meeting-chat-input]')?.disabled===false",timeout=90000)
-                page.wait_for_timeout(3000)
-                epoch=int(time.time())+15
-                chat.fill('sync'+str(epoch))
-                chat.press('Enter')
-            else:
-                msg=test("meeting-chat").locator('li').filter(has_text='sync').first
-                msg.wait_for(timeout=95000)
-                epoch=int(re.search(r'sync(\d{10})',msg.inner_text())[1])
-                assert -5<epoch-time.time()<30
+            epoch=int(os.environ["SAMPLE_TIME"])
+            while time.time()<epoch:
+                roster("waiting")
+                if test("meeting-finished").is_visible(): raise RuntimeError("premature finish")
+                page.wait_for_timeout(4000)
+            assert time.time()-epoch<8
             event("synced",epoch=epoch)
             for sec,label,muted in [(0,"baseline",""),(12,"mute-a","a"),(25,"resume-a",""),(38,"mute-b","b"),(51,"resume-b","")]:
                 until(sec)
@@ -270,6 +269,8 @@ def run(args,url,state,account):
             assert not test("meeting-room").is_visible()
             event("validated")
         except Exception as exc:
+            if test('meeting-finished').is_visible():
+                event("finished",reason=re.sub("[^一-龥 ]","",test('meeting-finished').locator('h2').inner_text())[:40])
             event("page-state",site=urlsplit(page.url).hostname in ("l.maplayer.top","auth.maplayer.top"),visible=[k for k in ["meeting-screen","meeting-code-input","meeting-finished","meeting-room","meeting-create","prejoin-enter","room-mic","meeting-chat-input"] if test(k).is_visible()])
             event("failure",error=type(exc).__name__,line=traceback.extract_tb(exc.__traceback__)[0].lineno)
             snap('failure')

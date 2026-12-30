@@ -83,6 +83,7 @@ jobs:
             ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|.steps[]|select(.name=="Prepare disposable desktops" and .conclusion=="success")]|length')
             if [[ "$ready" == "2" ]]; then
               start=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|.steps[]|select(.name=="Prepare disposable desktops")|.completed_at|fromdateiso8601]|max')
+              echo "SAMPLE_TIME=$((start+245))" >> "$GITHUB_ENV"
               sleep "$((start+60-$(date +%s)))"
               exit 0
             fi
