@@ -1,7 +1,13 @@
 //! Presentation adapter for the existing, verified direct-chat state.
 use super::*;
-use crate::collaboration_message::{self as screen, model as vm};
+use crate::collaboration_member_dialogs::{self as members_ui, model as member_vm};
+use crate::collaboration_message::{
+    self as screen,
+    input_menus::{self as menus, Menu},
+    model as vm,
+};
 use crate::collaboration_panels::{self as panels_ui, model as pane};
+use crate::identity_ui::member_dialog_screen;
 mod side_panels;
 use crate::first_screen::Page;
 use side_panels::{Panels, SearchRequest};
@@ -244,7 +250,7 @@ pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
         visible,
         navigate,
         stop_tools,
-        (allow_submit, false),
+        (allow_submit, false, false, false),
     )
 }
 
@@ -265,7 +271,7 @@ pub(in crate::identity_ui) fn formal_panel_with_index(
         visible,
         navigate,
         stop_tools,
-        (allow_submit, true),
+        (allow_submit, true, false, false),
     )
 }
 
@@ -276,10 +282,34 @@ fn formal_panel_impl(
     visible: impl Fn() -> bool + Copy + 'static,
     navigate: impl Fn(Page) + Copy + 'static,
     stop_tools: impl Fn() + Copy + 'static,
-    options: (impl Fn() -> bool + Copy + 'static, bool),
+    options: (impl Fn() -> bool + Copy + 'static, bool, bool, bool),
 ) -> impl IntoElement {
-    let (allow_submit, file_index_enabled) = options;
+    let (allow_submit, file_index_enabled, member_marker, assistant_marker) = options;
     let setup_open = signal(false);
+    let new_dialog = signal(None::<member_vm::Scope>);
+    let new_query = signal(String::new());
+    let assistant_open = signal(None::<Mount>);
+    effect(move || {
+        let snapshot = state.get();
+        if assistant_open.get().as_ref().is_some_and(|opened| {
+            !visible()
+                || setup_open.get()
+                || new_dialog.get().is_some()
+                || !allow_submit()
+                || Mount::current(&snapshot).as_ref() != Some(opened)
+        }) {
+            assistant_open.set(None);
+        }
+    });
+    effect(move || {
+        let snapshot = state.get();
+        if new_dialog.get().as_ref().is_some_and(|opened| {
+            !visible() || member_dialog_screen::scope(&snapshot).as_ref() != Some(opened)
+        }) {
+            new_dialog.set(None);
+            new_query.set(String::new());
+        }
+    });
     // Keep the original invitation flow reachable: initial enabling does not
     // close setup, a new verified invitation is visible, and successful binding
     // opens the actual thread. The old identity's setup is never restored.
@@ -306,6 +336,7 @@ fn formal_panel_impl(
                 .iter()
                 .any(|id| epoch != identity.epoch || !invitations.contains(id))
         {
+            new_dialog.set(None);
             setup_open.set(true);
         } else if epoch != identity.epoch {
             setup_open.set(false);
@@ -316,6 +347,7 @@ fn formal_panel_impl(
         }
     });
     let setup_commands = commands.clone();
+    let member_commands = commands.clone();
     view()
         .flex_1()
         .min_h(px(0.))
@@ -325,6 +357,27 @@ fn formal_panel_impl(
             move |mount, _| {
                 let key = mount.get_untracked();
                 let data = signal(project(&state.get_untracked(), &key));
+                let menu = signal(None::<Menu>);
+                #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+                if assistant_marker {
+                    effect(move || eprintln!("input-menu-fixture:state={:?}", menu.get()));
+                }
+                let menu_key = key.clone();
+                effect(move || {
+                    let snapshot = state.get();
+                    let current = data.get();
+                    if menu.get().is_some()
+                        && (!visible()
+                            || !allow_submit()
+                            || setup_open.get()
+                            || new_dialog.get().is_some()
+                            || assistant_open.get().is_some()
+                            || Mount::current(&snapshot).as_ref() != Some(&menu_key)
+                            || (window().width.0 <= 820. && !current.mobile_thread))
+                    {
+                        menu.set(None);
+                    }
+                });
                 let panels = Panels::new(&key, &data.get_untracked());
                 let update_panels = panels.clone();
                 let key_update = key.clone();
@@ -361,7 +414,10 @@ fn formal_panel_impl(
                 let send = Rc::new(move |intent: vm::ScopedIntent| {
                     let key = &message_key;
                     let snapshot = state.get_untracked();
-                    if !key.accepts(&snapshot, &intent) {
+                    if !key.accepts(&snapshot, &intent)
+                        || assistant_open.get_untracked().is_some()
+                        || menu.get_untracked().is_some()
+                    {
                         return;
                     }
                     let unavailable = || data.update(|d| d.notice = Some("暂未开通".into()));
@@ -379,12 +435,18 @@ fn formal_panel_impl(
                             state.update(|s| s.chat.draft = text);
                         }
                         vm::Intent::SubmitDraft { conversation }
-                            if key.owns(&conversation) && allow_submit() =>
+                            if key.owns(&conversation)
+                                && allow_submit()
+                                && new_dialog.get_untracked().is_none()
+                                && !setup_open.get_untracked() =>
                         {
                             submit_message(state, &commands, None);
                         }
                         vm::Intent::RetryMessage { conversation, id }
-                            if key.owns(&conversation) && allow_submit() =>
+                            if key.owns(&conversation)
+                                && allow_submit()
+                                && new_dialog.get_untracked().is_none()
+                                && !setup_open.get_untracked() =>
                         {
                             if let Some(index) = target_for_retry(&snapshot.chat, &id) {
                                 submit_message(state, &commands, Some(index));
@@ -393,7 +455,54 @@ fn formal_panel_impl(
                         vm::Intent::ToggleComposer => {
                             data.update(|d| d.expanded_composer = !d.expanded_composer)
                         }
-                        vm::Intent::OpenTool(vm::Tool::NewConversation) => setup_open.set(true),
+                        vm::Intent::OpenTool(vm::Tool::NewConversation) if visible() => {
+                            setup_open.set(false);
+                            new_query.set(String::new());
+                            new_dialog.set(member_dialog_screen::scope(&snapshot));
+                            #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+                            if member_marker {
+                                eprintln!("member-dialog-fixture:open=new");
+                                if let Some(opened) = new_dialog.get_untracked() {
+                                    let result = member_dialog_screen::new_data(
+                                        &snapshot,
+                                        &opened,
+                                        String::new(),
+                                        snapshot.chat.phase == ChatPhase::Off,
+                                    );
+                                    eprintln!(
+                                        "member-dialog-fixture:members={}:failure={}:identity={}",
+                                        result.matches().len(),
+                                        result.failure.is_some(),
+                                        opened.local.is_some()
+                                    );
+                                }
+                            }
+                        }
+                        vm::Intent::OpenTool(
+                            tool @ (vm::Tool::Emoji | vm::Tool::Mention | vm::Tool::SendMode),
+                        ) if visible()
+                            && allow_submit()
+                            && key.can_chat
+                            && key.conversation.is_some()
+                            && new_dialog.get_untracked().is_none()
+                            && !setup_open.get_untracked() =>
+                        {
+                            menu.set(Some(match tool {
+                                vm::Tool::Emoji => Menu::Faces,
+                                vm::Tool::Mention => Menu::Mention,
+                                _ => Menu::SendMode,
+                            }));
+                        }
+                        vm::Intent::OpenTool(vm::Tool::Ask)
+                            if visible()
+                                && key.can_chat
+                                && key.conversation.is_some()
+                                && !setup_open.get_untracked()
+                                && new_dialog.get_untracked().is_none()
+                                && allow_submit() =>
+                        {
+                            assistant_open.set(Some(key.clone()));
+                        }
                         vm::Intent::OpenTool(vm::Tool::Details) => {
                             if !visible() {
                                 return;
@@ -454,6 +563,8 @@ fn formal_panel_impl(
                 let dispatch_panel = Rc::new(move |intent: pane::ScopedIntent| {
                     let snapshot = state.get_untracked();
                     if !visible()
+                        || assistant_open.get_untracked().is_some()
+                        || menu.get_untracked().is_some()
                         || Mount::current(&snapshot).as_ref() != Some(&panel_key)
                         || !panel_send.accepts(&panel_key, &intent)
                     {
@@ -512,10 +623,46 @@ fn formal_panel_impl(
                     }
                 });
                 let pane_data = panels.data;
+                let insert_key = key.clone();
+                let can_insert = Rc::new(move |index: usize| {
+                    let snapshot = state.get();
+                    menu.get() == Some(Menu::Faces)
+                        && visible()
+                        && allow_submit()
+                        && !setup_open.get()
+                        && new_dialog.get().is_none()
+                        && assistant_open.get().is_none()
+                        && Mount::current(&snapshot).as_ref() == Some(&insert_key)
+                        && insert_key.conversation.is_some()
+                        && insert_key.can_chat
+                        && snapshot.chat.phase == ChatPhase::Connected
+                        && !snapshot.chat.busy
+                        && menus::FACES.get(index).is_some_and(|face| {
+                            snapshot.chat.draft.len().saturating_add(face.len()) <= MAX_TEXT_BYTES
+                        })
+                });
+                let insert_allowed = can_insert.clone();
+                let insert = Rc::new(move |index| {
+                    if insert_allowed(index) {
+                        // Revalidate the current authorized mount and available
+                        // byte budget above; this is only local draft text.
+                        state.update(|s| s.chat.draft.push_str(menus::FACES[index]));
+                        menu.set(None);
+                    }
+                });
+                let close = Rc::new(move || menu.set(None));
+                let menu_hooks = menus::Hooks {
+                    toolbar: element_ref(),
+                    menu,
+                    can_insert,
+                    insert,
+                    close,
+                };
                 screen::screen_with_live_panel_slot(
                     screen::Presentation::new(data, send, no_asset)
                         .with_history_cap(compact_history_cap)
-                        .with_history_ref(panels.history_ref()),
+                        .with_history_ref(panels.history_ref())
+                        .with_input_menu_hooks(menu_hooks),
                     move || {
                         let current = data.get();
                         let panel = pane_data.get();
@@ -580,6 +727,136 @@ fn formal_panel_impl(
                     .child(text("正在读取工作区会话…"))
             },
         ))
+        .child(each(
+            move || {
+                let current = state.get();
+                new_dialog
+                    .get()
+                    .filter(|expected| {
+                        visible()
+                            && member_dialog_screen::scope(&current).as_ref() == Some(expected)
+                    })
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            },
+            |scope: &member_vm::Scope| scope.clone(),
+            move |scope, _| {
+                let commands = member_commands.clone();
+                let read = move || {
+                    let current = state.get();
+                    member_dialog_screen::new_data(
+                        &current,
+                        &scope.get(),
+                        new_query.get(),
+                        current.chat.phase == ChatPhase::Off,
+                    )
+                };
+                let dispatch = Rc::new(move |intent_scope: member_vm::Scope, action| {
+                    let current = state.get_untracked();
+                    let expected = scope.get_untracked();
+                    if !visible()
+                        || intent_scope != expected
+                        || new_dialog.get_untracked().as_ref() != Some(&expected)
+                        || member_dialog_screen::scope(&current).as_ref() != Some(&expected)
+                    {
+                        return;
+                    }
+                    let current_view = member_dialog_screen::new_data(
+                        &current,
+                        &expected,
+                        new_query.get_untracked(),
+                        current.chat.phase == ChatPhase::Off,
+                    );
+                    use member_vm::Action;
+                    match action {
+                        Action::Close => new_dialog.set(None),
+                        Action::Search(query) => {
+                            new_query.set(query);
+                            #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+                            if member_marker {
+                                let result = member_dialog_screen::new_data(
+                                    &current,
+                                    &expected,
+                                    new_query.get_untracked(),
+                                    current.chat.phase == ChatPhase::Off,
+                                );
+                                eprintln!(
+                                    "member-dialog-fixture:search={}:{}",
+                                    result.query,
+                                    result.matches().len()
+                                );
+                            }
+                        }
+                        Action::Invite(id)
+                            if current_view
+                                .matches()
+                                .iter()
+                                .any(|row| row.id == id && row.eligible)
+                                && member_dialog_screen::can_invite_now(&current, &id) =>
+                        {
+                            new_dialog.set(None);
+                            setup_open.set(true);
+                            send_action(state, &commands, super::Action::Invite(id));
+                        }
+                        Action::Connect | Action::Relay if current_view.can_connect => {
+                            new_dialog.set(None);
+                            setup_open.set(true);
+                            send_action(
+                                state,
+                                &commands,
+                                if action == Action::Connect {
+                                    super::Action::Enable
+                                } else {
+                                    super::Action::EnableRelay
+                                },
+                            );
+                        }
+                        Action::ConnectionSettings if current_view.settings => {
+                            new_dialog.set(None);
+                            setup_open.set(true);
+                            #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+                            if member_marker {
+                                eprintln!("member-dialog-fixture:route=connection-settings");
+                            }
+                        }
+                        Action::RetryDirectory if current_view.can_retry_directory => {
+                            new_dialog.set(None);
+                            account_open.set(true);
+                        }
+                        _ => {}
+                    }
+                });
+                members_ui::new_conversation(read, member_marker, dispatch)
+            },
+        ))
+        .child(each(
+            move || {
+                let snapshot = state.get();
+                assistant_open
+                    .get()
+                    .filter(|opened| {
+                        visible()
+                            && !setup_open.get()
+                            && new_dialog.get().is_none()
+                            && allow_submit()
+                            && Mount::current(&snapshot).as_ref() == Some(opened)
+                    })
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            },
+            |mount: &Mount| mount.clone(),
+            move |mount, _| {
+                let expected = mount.get_untracked();
+                crate::collaboration_assistant_dialog::screen(assistant_marker, move || {
+                    if assistant_open.get_untracked().as_ref() == Some(&expected)
+                        && Mount::current(&state.get_untracked()).as_ref() == Some(&expected)
+                        && visible()
+                    {
+                        assistant_open.set(None);
+                    }
+                })
+            },
+        ))
         .child(when(
             move || visible() && setup_open.get() && Mount::current(&state.get()).is_some(),
             move || {
@@ -608,6 +885,94 @@ fn formal_panel_impl(
                             )),
                     )
             },
+        ))
+}
+
+#[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
+pub(in crate::identity_ui) fn member_fixture_source(known: bool) -> IdentityViewState {
+    let mut state = IdentityViewState::new(true);
+    state.signed_in = true;
+    state.phase = Phase::Ready;
+    state.epoch = 7;
+    state.directory.selected_slug = Some("example-workspace".into());
+    state.directory.workspaces.push(WorkspaceChoice {
+        pending: false,
+        slug: "example-workspace".into(),
+        name: "合成工作区".into(),
+        role: "成员",
+    });
+    state.directory.can_chat = true;
+    for (index, name) in [
+        "林小满",
+        "陈宇",
+        "许知夏",
+        "陆远",
+        "苏晴",
+        "周子航",
+        "方圆",
+        "沈言",
+        "顾念",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("example-member-{index}");
+        state.directory.members.push(DirectoryMember {
+            id: id.clone(),
+            name: name.into(),
+            email: format!("member-{index}@example.invalid"),
+            pending: index == 8,
+            admin: index == 3,
+        });
+        state.directory.chat_members.push(MemberChoice {
+            id,
+            name: name.into(),
+            pending: index == 8,
+        });
+    }
+    state.chat.generation = 4;
+    if known {
+        state.chat.phase = ChatPhase::Listening;
+        state.chat.member_id = "example-member-3".into();
+    }
+    state
+}
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub(in crate::identity_ui) fn member_new_formal_fixture() -> impl IntoElement {
+    let unknown = std::env::args().any(|arg| arg == "--unknown");
+    let failed = std::env::args().any(|arg| arg == "--failed");
+    let mut source = member_fixture_source(!unknown);
+    if failed {
+        source.directory.member_read_failed = true;
+    }
+    let state = signal(source);
+    let (commands, events) = async_channel::unbounded();
+    spawn(async move {
+        while let Ok(command) = events.recv().await {
+            if let Command::Chat(epoch, generation, Action::Invite(id)) = command {
+                eprintln!("member-dialog-fixture:invite={epoch}:{generation}:{id}:synthetic-only");
+            }
+        }
+    });
+    view()
+        .flex_1()
+        .child(
+            view()
+                .h(px(22.))
+                .bg(rgb(0xffe7a2))
+                .items_center()
+                .justify_center()
+                .child(text("示例 · 正式成员弹层夹具 · 不连接真实成员").text_size(px(12.))),
+        )
+        .child(formal_panel_impl(
+            state,
+            commands,
+            signal(false),
+            || true,
+            |_| {},
+            || {},
+            (|| true, false, true, false),
         ))
 }
 
@@ -712,6 +1077,48 @@ pub(in crate::identity_ui) fn formal_fixture() -> impl IntoElement {
             || true,
             |_| {},
             || {},
+        ))
+}
+
+// Actual formal D10 entry with a purely synthetic authorized direct mount.
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub(in crate::identity_ui) fn assistant_dialog_formal_fixture() -> impl IntoElement {
+    let state = signal(fixture());
+    effect(move || {
+        let snapshot = state.get();
+        let draft = &snapshot.chat.draft;
+        eprintln!("input-menu-fixture:draft={draft}");
+        eprintln!(
+            "input-menu-fixture:draft-bytes={}:newlines={}",
+            draft.len(),
+            draft.matches('\n').count()
+        );
+    });
+    let (commands, input) = async_channel::unbounded();
+    spawn(async move {
+        while input.recv().await.is_ok() {
+            // Every command is unexpected in this isolated D10 demonstration.
+            eprintln!("assistant-dialog-fixture:unexpected-command");
+        }
+    });
+    view()
+        .flex_1()
+        .child(
+            view()
+                .h(px(22.))
+                .bg(rgb(0xffe7a2))
+                .items_center()
+                .justify_center()
+                .child(text("示例 · 正式输入区夹具 · 不连接真实会话").text_size(px(12.))),
+        )
+        .child(formal_panel_impl(
+            state,
+            commands,
+            signal(false),
+            || true,
+            |_| {},
+            || {},
+            (|| true, false, false, true),
         ))
 }
 
@@ -1180,6 +1587,167 @@ mod tests {
         app.press("发送消息")?;
         app.wait_for("text:设置隔离提交：1:true:modal-kept")?;
         assert!(app.press("发送消息").is_err());
+        Ok(())
+    }
+
+    #[component]
+    fn AssistantGuardFixture() -> impl IntoElement {
+        let state = signal(fixture());
+        let (commands, events) = async_channel::unbounded();
+        let count = signal(0u32);
+        spawn(async move {
+            while events.recv().await.is_ok() {
+                count.update(|value| *value += 1);
+            }
+        });
+        on_key_with(
+            "f8",
+            KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                ..Default::default()
+            },
+            move |_| state.update(|s| s.chat.generation += 1),
+        );
+        view()
+            .flex_1()
+            .child(formal_panel(
+                state,
+                commands,
+                signal(false),
+                || true,
+                |_| {},
+                || {},
+            ))
+            .child(text(move || {
+                format!("吉吉草稿：{}", state.get().chat.draft)
+            }))
+            .child(text(move || format!("吉吉事件数：{}", count.get())))
+            .child(text(move || {
+                format!("吉吉会话代次：{}", state.get().chat.generation)
+            }))
+    }
+
+    #[test]
+    fn formal_assistant_availability_preserves_draft_and_never_dispatches() -> Result<(), String> {
+        use nsh_core::prelude::{Size, px};
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<AssistantGuardFixture>()))
+                .map_err(|error| error.to_string())?;
+        app.set_viewport(Size::new(px(1440.), px(900.)))?;
+        app.wait_for("text:输入消息，Shift + Enter 换行")?;
+        app.type_text("text:输入消息，Shift + Enter 换行", "assistant-kept")?;
+        app.wait_for("text:吉吉草稿：assistant-kept")?;
+        app.wait_for("问问吉吉")?;
+        app.press("问问吉吉")?;
+        app.wait_for("text:私聊 AI 暂未开通")?;
+        for label in ["回顾最近的消息", "提取评审待办", "帮我起草回复"] {
+            app.wait_for(&format!("text:{label}"))?;
+            assert!(
+                app.press(label).is_err(),
+                "Static suggestion is actionable: {label}"
+            );
+        }
+        assert!(!app.shows("插入输入框"));
+        app.press_key("enter")?;
+        let _ = app.press("发送消息");
+        let _ = app.press("核对后重发");
+        app.press("关闭问问吉吉")?;
+        app.wait_for("text:吉吉草稿：assistant-kept")?;
+        app.wait_for("text:吉吉事件数：0")?;
+        assert!(!app.shows("text:私聊 AI 暂未开通"));
+        app.press("问问吉吉")?;
+        app.wait_for("text:私聊 AI 暂未开通")?;
+        app.press_key("escape")?;
+        assert!(!app.shows("text:私聊 AI 暂未开通"));
+        app.wait_for("text:吉吉草稿：assistant-kept")?;
+        app.press("问问吉吉")?;
+        app.wait_for("text:私聊 AI 暂未开通")?;
+        app.press_key("f8")?;
+        app.wait_for("text:吉吉会话代次：5")?;
+        assert!(!app.shows("text:私聊 AI 暂未开通"));
+        app.wait_for("text:吉吉事件数：0")?;
+        app.wait_for("text:吉吉草稿：assistant-kept")?;
+        Ok(())
+    }
+
+    #[test]
+    fn formal_input_menus_only_append_local_text_and_show_real_availability() -> Result<(), String>
+    {
+        use nsh_core::prelude::{Size, px};
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<AssistantGuardFixture>()))
+                .map_err(|error| error.to_string())?;
+        app.set_viewport(Size::new(px(1440.), px(900.)))?;
+        app.wait_for("text:输入消息，Shift + Enter 换行")?;
+        app.type_text("text:输入消息，Shift + Enter 换行", "menu-kept")?;
+        app.wait_for("text:吉吉草稿：menu-kept")?;
+        app.press("表情")?;
+        app.wait_for(menus::FACES[0])?;
+        app.press_key("enter")?;
+        app.wait_for("text:吉吉事件数：0")?;
+        app.press(menus::FACES[0])?;
+        app.wait_for("text:吉吉草稿：menu-kept(＾▽＾)")?;
+        assert!(!app.shows(menus::FACES[1]));
+        app.press("提及成员")?;
+        app.wait_for("text:提及成员暂未开通")?;
+        assert!(app.press("提及成员暂未开通").is_err());
+        app.press_key("escape")?;
+        assert!(!app.shows("text:提及成员暂未开通"));
+        app.press("发送方式")?;
+        app.wait_for("text:当前固定方式，暂不可切换")?;
+        app.wait_for("text:Enter 发送")?;
+        app.wait_for("text:Shift + Enter 换行")?;
+        assert!(app.press("Ctrl / ⌘ + Enter 发送").is_err());
+        app.press_key("enter")?;
+        app.wait_for("text:吉吉事件数：0")?;
+        app.press_key("escape")?;
+        assert!(!app.shows("text:当前固定方式，暂不可切换"));
+        app.press("发送方式")?;
+        app.wait_for("text:当前固定方式，暂不可切换")?;
+        app.press("发送消息")?;
+        assert!(!app.shows("text:当前固定方式，暂不可切换"));
+        app.wait_for("text:吉吉草稿：menu-kept(＾▽＾)")?;
+        app.wait_for("text:吉吉事件数：0")?;
+        app.press("表情")?;
+        app.wait_for(menus::FACES[0])?;
+        app.press_key("f8")?;
+        app.wait_for("text:吉吉会话代次：5")?;
+        assert!(!app.shows(menus::FACES[1]));
+        app.wait_for("text:吉吉草稿：menu-kept(＾▽＾)")?;
+        app.wait_for("text:吉吉事件数：0")?;
+        app.press("问问吉吉")?;
+        app.wait_for("text:私聊 AI 暂未开通")?;
+        let _ = app.press("表情");
+        assert!(!app.shows(menus::FACES[0]));
+        app.press("关闭问问吉吉")?;
+        app.wait_for("text:吉吉草稿：menu-kept(＾▽＾)")?;
+        app.wait_for("text:吉吉事件数：0")?;
+        // After explicit close, the existing real submit path is available
+        // again. This fixture only records a synthetic local command.
+        app.press("发送消息")?;
+        app.wait_for("text:吉吉事件数：1")?;
+        app.wait_for("text:吉吉草稿：")?;
+        Ok(())
+    }
+
+    #[test]
+    fn formal_input_menus_retry_is_available_after_explicit_close() -> Result<(), String> {
+        use nsh_core::prelude::{Size, px};
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<AssistantGuardFixture>()))
+                .map_err(|error| error.to_string())?;
+        app.set_viewport(Size::new(px(1440.), px(900.)))?;
+        app.wait_for("发送方式")?;
+        app.press("发送方式")?;
+        app.wait_for("text:当前固定方式，暂不可切换")?;
+        app.press_key("escape")?;
+        assert!(!app.shows("text:当前固定方式，暂不可切换"));
+        app.wait_for("text:吉吉事件数：0")?;
+        app.press("核对后重发")?;
+        app.wait_for("text:吉吉事件数：1")?;
         Ok(())
     }
 
@@ -2001,6 +2569,77 @@ mod tests {
         assert!(!app.shows("预览会话文件"));
         app.press("关闭侧栏")?;
         assert!(!app.shows("text:currentonly.pdf"));
+        Ok(())
+    }
+
+    #[component]
+    fn NewMemberDialogFixture() -> impl IntoElement {
+        let state = signal(member_fixture_source(true));
+        let (commands, events) = async_channel::unbounded();
+        let receipt = signal(String::new());
+        spawn(async move {
+            while let Ok(command) = events.recv().await {
+                if let Command::Chat(epoch, generation, Action::Invite(id)) = command {
+                    receipt.set(format!("邀请命令:{epoch}:{generation}:{id}"));
+                }
+            }
+        });
+        view()
+            .flex_1()
+            .child(formal_panel(
+                state,
+                commands,
+                signal(false),
+                || true,
+                |_| {},
+                || {},
+            ))
+            .child(text(move || receipt.get()))
+    }
+
+    #[test]
+    fn formal_new_member_dialog_searches_authorized_members_without_faking_a_conversation()
+    -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<NewMemberDialogFixture>()))
+                .map_err(|error| error.to_string())?;
+        app.set_viewport(Size::new(px(1440.), px(900.)))?;
+        app.wait_for("新建会话")?;
+        app.press("新建会话")?;
+        app.wait_for("id:member-dialog-search")?;
+        app.wait_for("text:连接设置 / 收到的邀请")?;
+        app.press("连接设置")?;
+        app.wait_for("关闭连接设置")?;
+        assert!(!app.shows("id:member-dialog-search"));
+        app.press("关闭连接设置")?;
+        app.wait_for("新建会话")?;
+        app.press("新建会话")?;
+        app.wait_for("id:member-dialog-search")?;
+        app.type_text("id:member-dialog-search", "member-8@example.invalid")?;
+        app.wait_for("text:待加入 · 不可邀请")?;
+        let _ = app.press("顾念 · member-8@example.invalid");
+        assert!(!app.shows("text:邀请命令:7:4:example-member-8"));
+        app.clear("id:member-dialog-search")?;
+        app.type_text("id:member-dialog-search", "member-3@example.invalid")?;
+        app.wait_for("text:没有匹配的成员")?;
+        assert!(!app.shows("text:陆远"));
+        app.clear("id:member-dialog-search")?;
+        app.type_text("id:member-dialog-search", "no-match")?;
+        app.wait_for("text:没有匹配的成员")?;
+        // Escape must close even when the native text input still has focus.
+        // Reopening starts a fresh query and retains the real invite path.
+        app.press_key("escape")?;
+        app.wait_for("新建会话")?;
+        assert!(!app.shows("id:member-dialog-search"));
+        app.press("新建会话")?;
+        app.wait_for("id:member-dialog-search")?;
+        app.type_text("id:member-dialog-search", "member-1@example.invalid")?;
+        app.wait_for("text:陈宇")?;
+        app.press("陈宇 · member-1@example.invalid")?;
+        app.wait_for("text:邀请命令:7:4:example-member-1")?;
+        app.wait_for("关闭连接设置")?;
+        assert!(!app.shows("id:member-dialog-search"));
         Ok(())
     }
 }

@@ -9,6 +9,9 @@ use super::{
 
 pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
     let data = ui.data;
+    let hooks = ui.input_menu_hooks.clone();
+    let toolbar_hooks = hooks.clone();
+    let pointer_hooks = hooks.clone();
     let change = ui.intent_dispatch();
     let submit = ui.intent_dispatch();
     let key_submit = ui.intent_dispatch();
@@ -24,7 +27,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
             thread.id == target && thread.can_compose && !thread.draft.trim().is_empty()
         })
     };
-    view()
+    let root = view()
         .mx(gutter)
         .mb(move || {
             px(if narrow() {
@@ -115,8 +118,8 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                     Intent::ToggleComposer,
                 )),
         )
-        .child(
-            view()
+        .child({
+            let toolbar = view()
                 .flex_row()
                 .items_center()
                 .gap(move || px(if compact(data) { 0. } else { 6. }))
@@ -151,6 +154,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                 ))
                 .child(
                     button()
+                        .accessibility_label("问问吉吉")
                         .on_press({
                             let dispatch = ui.intent_dispatch();
                             move || dispatch(Intent::OpenTool(Tool::Ask))
@@ -185,6 +189,15 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                                     },
                                 )
                                 .on_press(move || {
+                                    // The sender is within the overlay's toolbar
+                                    // anchor. A mouse/tap closes an open menu,
+                                    // without dispatching a send or losing draft.
+                                    if let Some(hooks) = pointer_hooks.as_ref()
+                                        && hooks.menu.get_untracked().is_some()
+                                    {
+                                        (hooks.close)();
+                                        return;
+                                    }
                                     if eligible(&submit_gate) {
                                         submit(Intent::SubmitDraft {
                                             conversation: submit_target.clone(),
@@ -215,6 +228,21 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                                 .justify_center()
                                 .child(glyph(Icon::Down, 15.)),
                         ),
-                ),
+                );
+            if let Some(hooks) = toolbar_hooks {
+                toolbar.element_ref(&hooks.toolbar)
+            } else {
+                toolbar
+            }
+        });
+    if let Some(hooks) = hooks {
+        let active = hooks.menu;
+        root.style_when(
+            move || active.get().is_some(),
+            |style| style.border_color(rgb(0xeaca52)),
         )
+        .child(super::input_menus::screen(hooks))
+    } else {
+        root
+    }
 }
