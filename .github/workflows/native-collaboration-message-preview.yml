@@ -27,6 +27,10 @@ on:
       - 'native-client/src/lib.rs'
       - 'native-client/src/collaboration_settings_dialogs/**'
       - 'native-client/examples/collaboration_settings_dialogs_preview.rs'
+      - 'native-client/src/collaboration_member_dialogs/**'
+      - 'native-client/src/identity_ui/member_dialog_screen.rs'
+      - 'native-client/examples/collaboration_member_dialogs_formal_preview.rs'
+      - 'native-client/src/collaboration_input_menus/**'
       - 'native-client/src/collaboration_assistant_dialog/**'
       - 'native-client/examples/collaboration_assistant_dialog_preview.rs'
       - 'web/src/collaboration/**'
@@ -1305,6 +1309,285 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  linux-member-dialogs-formal-preview:
+    name: Linux NSH formal member dialogs (isolated)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify native host and checked-out revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-member-dialogs-formal-target" >> "$GITHUB_ENV"
+      - name: Install bounded Linux native and virtual display dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends             clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev             xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+      - name: Fetch locked Rust dependencies (bounded)
+        shell: bash
+        run: |
+          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 --             cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+
+      - name: Build and test the formal member dialogs and old connection flow
+        shell: bash
+        run: |
+          set -euo pipefail
+          command=(cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib)
+          "${command[@]}" member_dialog_screen::tests
+          "${command[@]}" formal_new_member_dialog_searches_authorized_members_without_faking_a_conversation
+          "${command[@]}" existing_listen_and_accept_flow_opens_the_bound_conversation
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_member_dialogs_formal_preview
+          test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_member_dialogs_formal_preview"
+      - name: Capture real member and new conversation windows (DPR 1)
+        id: screenshots
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-member-dialogs-formal-preview"
+          mkdir -p "$root/before" "$root/after"
+          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_member_dialogs_formal_preview"
+          export SCREENSHOT_REVISION="$EXPECTED_HEAD"
+          export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
+          cat > "$RUNNER_TEMP/capture-native-member-dialog.sh" <<'CAPTURE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          binary=$1; root=$2; scene=$3; width=$4; content_height=$5; mode=$6
+          offset=22; height=$((content_height+offset))
+          flags=()
+          case "$mode" in
+            new|empty|unknown|failed) flags+=(--new) ;;
+          esac
+          [[ "$mode" != unknown ]] || flags+=(--unknown)
+          [[ "$mode" != failed ]] || flags+=(--failed)
+          app_home="$(mktemp -d "$RUNNER_TEMP/member-preview-home.XXXXXX")"
+          mkdir -m 700 "$app_home/runtime"
+          env -i HOME="$app_home" PATH="$PATH" DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" XDG_RUNTIME_DIR="$app_home/runtime" LANG=C.UTF-8 GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1 GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 "$binary" --size "${width}x${content_height}" "${flags[@]}" > "$app_home/app.log" 2>&1 &
+          pid=$!
+          cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
+          trap cleanup EXIT
+          fail() { echo "$1" >&2; cat "$app_home/app.log" >&2; exit 1; }
+          window=''
+          for _ in $(seq 1 100); do
+            kill -0 "$pid" 2>/dev/null || fail "Native fixture exited ($scene)"
+            window=$(xdotool search --onlyvisible --all --pid "$pid" --name '^吉吉成员弹层' 2>/dev/null | head -n 1 || true)
+            [[ -z "$window" ]] || break
+            sleep 0.2
+          done
+          test -n "$window" || fail "Native window missing ($scene)"
+          test "$(xdotool getwindowpid "$window")" = "$pid"
+          xdotool windowsize "$window" "$width" "$height"
+          for _ in $(seq 1 40); do
+            observed=$(xwininfo -id "$window" | awk '/Width:/{w=$2}/Height:/{h=$2} END{print w, h}')
+            [[ "$observed" == "$width $height" ]] && break
+            sleep 0.2
+          done
+          [[ "$observed" == "$width $height" ]] || fail "Wrong native window size ($scene)"
+          check_image() {
+            local png=$1 dimensions top left right content_right
+            dimensions=$(identify -format '%w %h' "$png")
+            [[ "$dimensions" == "$width $height" ]] || fail "Actual PNG size differs ($scene)"
+            read -r top left right content_right <<< "$(identify -format "%[hex:p{0,0}] %[hex:p{0,21}] %[hex:p{$((width-1)),21}] %[hex:p{$((width-1)),22}]" "$png")"
+            for edge in "$top" "$left" "$right"; do
+              [[ "$edge" == FFE7A2* ]] || fail "22px marker absent ($scene)"
+            done
+            [[ "$content_right" != FFE7A2* ]] || fail "Content starts at wrong offset ($scene)"
+          }
+          xdotool windowfocus --sync "$window"
+          xdotool mousemove --window "$window" 2 2
+          sleep 1
+          before="$root/before/$scene.png"; after="$root/after/$scene.png"; main="$root/$scene.png"
+          import -silent -window "$window" "$before"; check_image "$before"
+          case "$width" in
+            1440) first_y=248; plus_x=392; plus_y=61 ;;
+            1024) first_y=227; plus_x=334; plus_y=55 ;;
+            360) first_y=194; plus_x=322; plus_y=55 ;;
+            *) exit 1 ;;
+          esac
+          case "$mode" in
+            other|self|pending)
+              case "$mode" in other) index=0 ;; self) index=3 ;; pending) index=8 ;; esac
+              witness="member-dialog-fixture:open=profile:example-member-$index"
+              click_x=$((width/2)); click_y=$((first_y+index*62)) ;;
+            *)
+              witness='member-dialog-fixture:open=new'
+              click_x=$plus_x; click_y=$plus_y ;;
+          esac
+          xdotool mousemove --window "$window" "$click_x" "$click_y" click 1
+          for _ in $(seq 1 25); do
+            grep -Fxq "$witness" "$app_home/app.log" && break
+            sleep 0.2
+          done
+          grep -Fxq "$witness" "$app_home/app.log" || fail "Actual native opening not observed ($scene)"
+          query_witness=''
+          case "$mode" in
+            new|empty) query_witness='member-dialog-fixture:members=8:failure=false:identity=true' ;;
+            unknown) query_witness='member-dialog-fixture:members=0:failure=false:identity=false' ;;
+            failed) query_witness='member-dialog-fixture:members=0:failure=true:identity=true' ;;
+          esac
+          if [[ -n "$query_witness" ]]; then
+            grep -Fxq "$query_witness" "$app_home/app.log" || fail "Exact directory state not observed ($scene)"
+          fi
+          xdotool mousemove --window "$window" 2 2
+          sleep 1
+          if [[ "$mode" == empty ]]; then
+            # Measure the actual open white card in its original window to
+            # target the real search field, not an injected or prefilled model.
+            initial="$app_home/open.png"
+            import -silent -window "$window" "$initial"
+            search_y=$(python3 - "$initial" "$width" "$height" <<'PY'
+          import subprocess,sys
+          name,w,h=sys.argv[1],int(sys.argv[2]),int(sys.argv[3]); card=min(440,int(w*.94)); x=(w-card)//2+12
+          raw=subprocess.check_output(['convert',name,'-alpha','off','-colorspace','sRGB','-depth','8','rgb:-'])
+          assert len(raw)==w*h*3
+          groups=[]; begin=None
+          for y in range(22,h):
+              pixel=raw[(y*w+x)*3:(y*w+x)*3+3]
+              if min(pixel)>=250:
+                  if begin is None: begin=y
+              elif begin is not None:
+                  groups.append((y-begin,begin)); begin=None
+          if begin is not None: groups.append((h-begin,begin))
+          length,top=max(groups); assert length>120,(length,top)
+          print(top+88)
+          PY
+            )
+            xdotool mousemove --window "$window" "$((width/2))" "$search_y" click 1
+            xdotool type --clearmodifiers --delay 45 'no-match'
+            for _ in $(seq 1 25); do
+              grep -Fxq 'member-dialog-fixture:search=no-match:0' "$app_home/app.log" && break
+              sleep 0.2
+            done
+            grep -Fxq 'member-dialog-fixture:search=no-match:0' "$app_home/app.log" || fail "Real empty search edit not observed ($scene)"
+            query_witness='member-dialog-fixture:search=no-match:0'
+          fi
+          xdotool mousemove --window "$window" 2 2
+          sleep 1
+          import -silent -window "$window" "$main"; check_image "$main"
+          before_edge=$(identify -format "%[hex:p{$((width-1)),22}]" "$before")
+          open_edge=$(identify -format "%[hex:p{$((width-1)),22}]" "$main")
+          [[ "$open_edge" != "$before_edge" ]] || fail "No modal overlay visible ($scene)"
+          xdotool key Escape
+          xdotool mousemove --window "$window" 2 2
+          sleep 1
+          import -silent -window "$window" "$after"; check_image "$after"
+          after_edge=$(identify -format "%[hex:p{$((width-1)),22}]" "$after")
+          [[ "$after_edge" == "$before_edge" ]] || fail "Modal did not close ($scene)"
+          difference=$(compare -metric AE "$before" "$after" null: 2>&1 || true)
+          header_rect=''; header_hits=0; header_center_y=''
+          if [[ "$mode" == new ]]; then
+            # The moved connection action must be really reachable at both
+            # vertical edges of its 44px target in every viewport, including
+            # the narrow 360px title row. Locate its actual solid surface.
+            header_rect=$(python3 - "$main" "$width" "$height" <<'PYHEADER'
+          import subprocess,sys
+          name,w,h=sys.argv[1],int(sys.argv[2]),int(sys.argv[3]); card=min(440,int(w*.94)); left=(w-card)//2
+          raw=subprocess.check_output(['convert',name,'-alpha','off','-colorspace','sRGB','-depth','8','rgb:-'])
+          assert len(raw)==w*h*3
+          def pixel(x,y): return raw[(y*w+x)*3:(y*w+x)*3+3]
+          runs=[]; begin=None
+          for y in range(22,h):
+              if min(pixel(left+12,y))>=250:
+                  if begin is None: begin=y
+              elif begin is not None:
+                  runs.append((y-begin,begin)); begin=None
+          if begin is not None: runs.append((h-begin,begin))
+          length,top=max(runs); assert length>120,(length,top)
+          points=[(x,y) for y in range(top+5,min(top+65,h)) for x in range(left+84,left+card-42)
+                  if all(abs(v-t)<=1 for v,t in zip(pixel(x,y),(244,245,247)))]
+          assert points,'no measured header connection action'
+          xs,ys=zip(*points); x,y=min(xs),min(ys); rw,rh=max(xs)-x+1,max(ys)-y+1
+          assert rw>=44 and 43<=rh<=44 and x>=left+90 and x+rw<=left+card-60,(x,y,rw,rh,left,card)
+          print(x,y,rw,rh)
+          PYHEADER
+            )
+            read -r hx hy hw hh <<< "$header_rect"
+            header_x=$((hx+hw/2)); header_center_y=$((hy+hh/2))
+            for dy in -21 21; do
+              xdotool mousemove --window "$window" "$plus_x" "$plus_y" click 1
+              sleep 0.5
+              xdotool mousemove --window "$window" "$header_x" "$((header_center_y+dy))" click 1
+              header_hits=$((header_hits+1)); actual=0
+              for _ in $(seq 1 25); do
+                actual=$(grep -Fxc 'member-dialog-fixture:route=connection-settings' "$app_home/app.log" || true)
+                [[ "$actual" == "$header_hits" ]] && break
+                sleep 0.2
+              done
+              [[ "$actual" == "$header_hits" ]] || fail "Real connection header edge $dy not activated ($scene)"
+              xdotool key Escape
+              xdotool mousemove --window "$window" 2 2
+              sleep 0.5
+              check="$app_home/route-closed.png"
+              import -silent -window "$window" "$check"
+              [[ "$(identify -format "%[hex:p{$((width-1)),22}]" "$check")" == "$before_edge" ]] || fail "Original connection setting modal did not close ($scene)"
+            done
+          fi
+          python3 - "$root/manifest.jsonl" "$scene" "$main" "$before" "$after" "$window" "$pid" "$width" "$height" "$content_height" "$difference" "$mode" "$witness" "$query_witness" "$click_x" "$click_y" "$header_rect" "$header_center_y" "$header_hits" <<'PY'
+          import hashlib,json,os,pathlib,sys
+          manifest,scene,main,before,after,window,pid,width,height,content_height,difference,mode,witness,query_witness,x,y,header_rect,header_y,header_hits=sys.argv[1:]
+          def digest(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+          changed=float(difference.split()[0])
+          row={"scene":scene,"file":pathlib.Path(main).name,"sourceCommit":os.environ["SCREENSHOT_REVISION"],"toolchain":os.environ["SCREENSHOT_TOOLCHAIN"],"platform":"Linux NSH native X11 window","windowId":window,"pid":int(pid),"width":int(width),"height":int(height),"contentRect":{"x":0,"y":22,"width":int(width),"height":int(content_height)},"syntheticMarkerHeight":22,"markerColorVerified":True,"deviceScaleFactor":1,"synthetic":True,"production":False,"sha256":digest(main),"bytes":pathlib.Path(main).stat().st_size,"mode":mode,"routeWitness":witness,"queryWitness":query_witness,"openClick":{"x":int(x),"y":int(y)},"closedVerified":True,"beforeFile":"before/"+pathlib.Path(before).name,"afterFile":"after/"+pathlib.Path(after).name,"beforeSha256":digest(before),"afterSha256":digest(after),"beforeAfterChangedPixels":changed}
+          if mode=='new':
+              row['headerAction']={'label':'连接设置 / 收到的邀请','rect':list(map(int,header_rect.split())),'edgeY':[int(header_y)-21,int(header_y)+21],'confirmedPresses':int(header_hits)}
+              assert int(header_hits)==2
+          with open(manifest,'a',encoding='utf-8') as stream: stream.write(json.dumps(row,ensure_ascii=False)+'\n')
+          assert changed==0,(scene,changed)
+          PY
+          CAPTURE
+          chmod +x "$RUNNER_TEMP/capture-native-member-dialog.sh"
+          for viewport in 'desktop 1440 900' 'compact 1024 768' 'mobile 360 800'; do
+            read -r group width height <<< "$viewport"
+            for pair in 'D06-member-profile other' 'D06-self-profile self' 'D06-pending-profile pending' 'D07-new-chat new' 'D07-search-empty empty' 'D07-identity-unknown unknown' 'D07-read-failed failed'; do
+              read -r label mode <<< "$pair"
+              scene="$group-$label-${width}x${height}"
+              timeout --kill-after=5s 40s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-member-dialog.sh" "$binary" "$root" "$scene" "$width" "$height" "$mode"
+            done
+          done
+          python3 - "$root/manifest.jsonl" <<'PY'
+          import json,pathlib,sys
+          states=['D06-member-profile','D06-self-profile','D06-pending-profile','D07-new-chat','D07-search-empty','D07-identity-unknown','D07-read-failed']
+          expected={(f'{group}-{label}-{w}x{h}',w,h+22) for group,w,h in [('desktop',1440,900),('compact',1024,768),('mobile',360,800)] for label in states}
+          rows=[json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+          assert len(rows)==21 and {(r['scene'],r['width'],r['height']) for r in rows}==expected
+          assert all(r['closedVerified'] and r['beforeAfterChangedPixels']==0 and r['markerColorVerified'] and r['synthetic'] and not r['production'] for r in rows)
+          assert sum(r.get('headerAction',{}).get('confirmedPresses',0) for r in rows)==6
+          print('21 actual isolated member dialog windows and six header action edge hits verified.')
+          PY
+      - name: Preserve original synthetic images and manifest
+        if: always() && steps.screenshots.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-collaboration-member-dialogs-formal-preview
+          path: |
+            ${{ runner.temp }}/native-member-dialogs-formal-preview/*.png
+            ${{ runner.temp }}/native-member-dialogs-formal-preview/before/*.png
+            ${{ runner.temp }}/native-member-dialogs-formal-preview/after/*.png
+            ${{ runner.temp }}/native-member-dialogs-formal-preview/manifest.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+
   linux-assistant-dialog-preview:
     name: Linux NSH formal assistant availability (isolated)
     if: github.event.pull_request.head.repo.full_name == github.repository
@@ -1520,5 +1803,253 @@ jobs:
             ${{ runner.temp }}/native-assistant-dialog-preview/before/*.png
             ${{ runner.temp }}/native-assistant-dialog-preview/after/*.png
             ${{ runner.temp }}/native-assistant-dialog-preview/manifest.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+
+  linux-input-menus-preview:
+    name: Linux NSH formal input menus (isolated)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify native host and checked-out revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-input-menus-preview-target" >> "$GITHUB_ENV"
+      - name: Install bounded Linux native and virtual display dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends             clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev             xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+      - name: Fetch locked Rust dependencies (bounded)
+        shell: bash
+        run: |
+          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 --             cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Build and test actual scoped input menus
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib formal_input_menus_only_append_local_text_and_show_real_availability
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_assistant_dialog_preview
+          test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_assistant_dialog_preview"
+      - name: Capture actual native input menus and local text action (DPR 1)
+        id: screenshots
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-input-menus-preview"
+          mkdir -p "$root/before" "$root/after" "$root/selection"
+          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_assistant_dialog_preview"
+          export SCREENSHOT_REVISION="$EXPECTED_HEAD"
+          export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
+          cat > "$RUNNER_TEMP/capture-native-input-menus.sh" <<'CAPTURE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          binary=$1; output=$2; scene=$3; width=$4; content_height=$5; mode=$6
+          offset=22
+          height=$((content_height+offset))
+          app_home="$(mktemp -d "$RUNNER_TEMP/preview-home.XXXXXX")"
+          mkdir -m 700 "$app_home/runtime"
+          env -i HOME="$app_home" PATH="$PATH" DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" XDG_RUNTIME_DIR="$app_home/runtime" LANG=C.UTF-8 GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1 GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 "$binary" --size "${width}x${content_height}" > "$app_home/app.log" 2>&1 &
+          pid=$!
+          cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
+          trap cleanup EXIT
+          fail() { echo "$1" >&2; cat "$app_home/app.log" >&2; exit 1; }
+          window=''
+          for _ in $(seq 1 100); do
+            kill -0 "$pid" 2>/dev/null || fail "Native fixture exited ($scene)"
+            window=$(xdotool search --onlyvisible --all --pid "$pid" --name '^吉吉问问吉吉' 2>/dev/null | head -n 1 || true)
+            if [[ -n "$window" ]]; then break; fi
+            sleep 0.2
+          done
+          test -n "$window" || fail "Native window not found ($scene)"
+          test "$(xdotool getwindowpid "$window")" = "$pid"
+          xdotool windowsize "$window" "$width" "$height"
+          sleep 1
+          for _ in $(seq 1 40); do
+            observed=$(xwininfo -id "$window" | awk '/Width:/{w=$2}/Height:/{h=$2} END{print w, h}')
+            [[ "$observed" == "$width $height" ]] && break
+            sleep 0.2
+          done
+          test "$observed" = "$width $height" || fail "Native window refused size: $scene $observed"
+          xdotool windowfocus --sync "$window"
+          xdotool mousemove --window "$window" 2 2
+          sleep 1
+          before="$output/before/$scene.png"
+          main="$output/$scene.png"
+          after="$output/after/$scene.png"
+          selection="$output/selection/$scene.png"
+          capture() {
+            kill -0 "$pid"
+            import -silent -window "$window" "$1"
+            local dimensions top left_edge right_edge content_right
+            dimensions=$(identify -format '%w %h' "$1")
+            test "$dimensions" = "$width $height" || fail "PNG geometry differs from real window: $scene $dimensions"
+            read -r top left_edge right_edge content_right <<< "$(identify -format "%[hex:p{0,0}] %[hex:p{0,21}] %[hex:p{$((width-1)),21}] %[hex:p{$((width-5)),22}]" "$1")"
+            for edge in "$top" "$left_edge" "$right_edge"; do
+              [[ "$edge" == FFE7A2* ]] || fail "22px synthetic marker not verified: $scene"
+            done
+            [[ "$content_right" != FFE7A2* ]] || fail "Content starts at wrong offset: $scene"
+          }
+          click() { xdotool mousemove --window "$window" "$1" "$2" click 1; }
+          clear_hover() { xdotool mousemove --window "$window" 2 2; sleep 1; }
+          state_now() { grep '^input-menu-fixture:state=' "$app_home/app.log" | tail -n1 || true; }
+          expect_state() {
+            for _ in $(seq 1 50); do
+              [[ "$(state_now)" == "input-menu-fixture:state=$1" ]] && return
+              kill -0 "$pid"
+              sleep 0.1
+            done
+            fail "Actual menu state $1 missing: $scene"
+          }
+          latest_draft() { grep '^input-menu-fixture:draft=' "$app_home/app.log" | tail -n1 || true; }
+          no_commands() {
+            ! grep -Fq "assistant-dialog-fixture:unexpected-command" "$app_home/app.log" || fail "Unexpected command issued: $scene"
+          }
+          same() {
+            local difference
+            difference=$(compare -metric AE "$1" "$2" null: 2>&1 || true)
+            python3 - "$difference" <<'PY'
+          import sys
+          value=float(sys.argv[1].split()[0])
+          assert value==0, value
+          PY
+          }
+          case "$width" in
+            1440) face_x=496; mention_x=536; mode_x=1369; toolbar_y=866; left_x=540; face_y=606; mention_y=762; mode_y=744; mode_inside_x=1286; send_x=1312 ;;
+            1024) face_x=419; mention_x=453; mode_x=972; toolbar_y=743; left_x=460; face_y=482; mention_y=639; mode_y=621; mode_inside_x=884; send_x=930 ;;
+            360) face_x=36; mention_x=65; mode_x=316; toolbar_y=776; left_x=120; face_y=515; mention_y=672; mode_y=654; mode_inside_x=220; send_x=275 ;;
+            *) exit 1 ;;
+          esac
+          case "$mode" in
+            faces) open_x=$face_x; expected='Some(Faces)'; choice_x=$left_x; choice_y=$face_y ;;
+            mention) open_x=$mention_x; expected='Some(Mention)'; choice_x=$left_x; choice_y=$mention_y ;;
+            send-mode) open_x=$mode_x; expected='Some(SendMode)'; choice_x=$mode_inside_x; choice_y=$mode_y ;;
+            *) exit 1 ;;
+          esac
+          expect_state None
+          [[ "$(latest_draft)" == 'input-menu-fixture:draft=' ]] || fail "Unexpected starting draft: $scene"
+          capture "$before"
+          click "$open_x" "$toolbar_y"
+          expect_state "$expected"
+          clear_hover
+          capture "$main"
+          changed=$(compare -metric AE "$before" "$main" null: 2>&1 || true)
+          python3 - "$changed" <<'PY'
+          import sys
+          assert float(sys.argv[1].split()[0])>1000
+          PY
+          if [[ "$mode" != faces ]]; then
+            click "$choice_x" "$choice_y"
+            expect_state "$expected"
+            clear_hover
+            capture "$app_home/static.png"
+            same "$main" "$app_home/static.png"
+          fi
+          xdotool key Return
+          expect_state "$expected"
+          [[ "$(latest_draft)" == 'input-menu-fixture:draft=' ]] || fail "Enter modified draft from menu: $scene"
+          no_commands
+          xdotool key Escape
+          expect_state None
+          clear_hover
+          capture "$after"
+          same "$before" "$after"
+          # Each menu closes by an actual outside click without changing the
+          # underlying view. The faces action is independently exercised.
+          click "$open_x" "$toolbar_y"
+          expect_state "$expected"
+          click 4 "$((height/2))"
+          expect_state None
+          clear_hover
+          capture "$app_home/outside.png"
+          same "$before" "$app_home/outside.png"
+          if [[ "$mode" == faces ]]; then
+            click "$open_x" "$toolbar_y"
+            expect_state "$expected"
+            click "$choice_x" "$choice_y"
+            expect_state None
+            for _ in $(seq 1 50); do
+              [[ "$(latest_draft)" == 'input-menu-fixture:draft=(＾▽＾)' ]] && break
+              sleep 0.1
+            done
+            [[ "$(latest_draft)" == 'input-menu-fixture:draft=(＾▽＾)' ]] || fail "Real face text not appended: $scene"
+            clear_hover
+            capture "$selection"
+            # Even with a real nonempty synthetic draft, a key or a click on
+            # the underlying sender while a menu is open cannot send it.
+            click "$mode_x" "$toolbar_y"
+            expect_state 'Some(SendMode)'
+            xdotool key Return
+            expect_state 'Some(SendMode)'
+            no_commands
+            click "$send_x" "$toolbar_y"
+            expect_state None
+            [[ "$(latest_draft)" == 'input-menu-fixture:draft=(＾▽＾)' ]] || fail "Menu changed existing draft: $scene"
+          else
+            [[ "$(latest_draft)" == 'input-menu-fixture:draft=' ]] || fail "Static menu changed empty draft: $scene"
+          fi
+          no_commands
+          python3 - "$output/manifest.jsonl" "$scene" "$mode" "$main" "$before" "$after" "$selection" "$window" "$pid" "$width" "$height" "$content_height" "$open_x" "$toolbar_y" "$choice_x" "$choice_y" "$changed" <<'PY'
+          import hashlib,json,os,pathlib,sys
+          manifest,scene,mode,main,before,after,selection,window,pid,width,height,content_height,open_x,toolbar_y,choice_x,choice_y,changed=sys.argv[1:]
+          image=pathlib.Path(main)
+          def digest(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+          row={"scene":scene,"mode":mode,"file":image.name,"sourceCommit":os.environ["SCREENSHOT_REVISION"],"toolchain":os.environ["SCREENSHOT_TOOLCHAIN"],"platform":"Linux NSH native X11 window","windowId":window,"pid":int(pid),"width":int(width),"height":int(height),"contentRect":{"x":0,"y":22,"width":int(width),"height":int(content_height)},"syntheticMarkerHeight":22,"markerColorVerified":True,"deviceScaleFactor":1,"synthetic":True,"production":False,"sha256":digest(main),"bytes":image.stat().st_size,"openClick":{"x":int(open_x),"y":int(toolbar_y)},"choiceClick":{"x":int(choice_x),"y":int(choice_y)},"openChangedPixels":float(changed.split()[0]),"closedBy":"Escape","closedVerified":True,"beforeFile":"before/"+pathlib.Path(before).name,"beforeSha256":digest(before),"afterFile":"after/"+pathlib.Path(after).name,"afterSha256":digest(after),"beforeAfterChangedPixels":0,"outsideClosedVerified":True,"unexpectedCommands":0,"staticAfterChangedPixels":0 if mode!="faces" else None,"draftAfterChoice":"(＾▽＾)" if mode=="faces" else "","selectionFile":"selection/"+pathlib.Path(selection).name if mode=="faces" else None,"selectionSha256":digest(selection) if mode=="faces" else None,"nonemptySendBlocked":mode=="faces"}
+          with open(manifest,"a",encoding="utf-8") as stream: stream.write(json.dumps(row,ensure_ascii=False)+"\n")
+          PY
+          CAPTURE
+          chmod +x "$RUNNER_TEMP/capture-native-input-menus.sh"
+          for viewport in 'desktop 1440 900' 'compact 1024 768' 'mobile 360 800'; do
+            read -r group width height <<< "$viewport"
+            for state in 'M01-emoji faces' 'M02-mention mention' 'M03-send-mode send-mode'; do
+              read -r label mode <<< "$state"
+              scene="$group-$label-${width}x${height}"
+              timeout --kill-after=5s 60s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-input-menus.sh" "$binary" "$root" "$scene" "$width" "$height" "$mode"
+            done
+          done
+          python3 - "$root/manifest.jsonl" <<'PY'
+          import json,pathlib,sys
+          rows=[json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+          expected={(f"{group}-{state}-{w}x{h}",w,h+22) for group,w,h in [("desktop",1440,900),("compact",1024,768),("mobile",360,800)] for state in ["M01-emoji","M02-mention","M03-send-mode"]}
+          assert len(rows)==9 and {(r["scene"],r["width"],r["height"]) for r in rows}==expected
+          for row in rows:
+              assert row["markerColorVerified"] and row["syntheticMarkerHeight"]==22 and row["closedVerified"]
+              assert row["beforeAfterChangedPixels"]==row["unexpectedCommands"]==0 and row["outsideClosedVerified"]
+              assert row["nonemptySendBlocked"] if row["mode"]=="faces" else row["staticAfterChangedPixels"]==0
+          print("Nine real native input menus, static unavailable actions, exact closing, local face insertion and no sending verified.")
+          PY
+      - name: Preserve only original synthetic images and manifest
+        if: always() && steps.screenshots.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-collaboration-input-menus-formal-preview
+          path: |
+            ${{ runner.temp }}/native-input-menus-preview/*.png
+            ${{ runner.temp }}/native-input-menus-preview/before/*.png
+            ${{ runner.temp }}/native-input-menus-preview/after/*.png
+            ${{ runner.temp }}/native-input-menus-preview/selection/*.png
+            ${{ runner.temp }}/native-input-menus-preview/manifest.jsonl
           if-no-files-found: warn
           retention-days: 7

@@ -127,11 +127,13 @@ fn content() -> impl IntoElement {
                     .font_weight(FontWeight::BOLD),
             )
             .child(
-                text("不会读取或上传聊天记录、扣额度、修改或发送草稿。下方仅为功能设想，不可操作。")
-                    .w_full()
-                    .text_size(px(13.))
-                    .line_height(px(19.5))
-                    .text_color(rgb(MUTED)),
+                text(
+                    "不会读取或上传聊天记录、扣额度、修改或发送草稿。下方仅为功能设想，不可操作。",
+                )
+                .w_full()
+                .text_size(px(13.))
+                .line_height(px(19.5))
+                .text_color(rgb(MUTED)),
             ),
     );
     for label in ["回顾最近的消息", "提取评审待办", "帮我起草回复"] {

@@ -27,6 +27,7 @@ pub struct Presentation {
     pub resolve_asset: AssetResolver,
     history_cap: Option<fn() -> Points>,
     history_ref: Option<ElementRef>,
+    input_menu_hooks: Option<crate::collaboration_input_menus::Hooks>,
     scope: ScreenScope,
 }
 
@@ -43,6 +44,7 @@ impl Presentation {
             resolve_asset,
             history_cap: None,
             history_ref: None,
+            input_menu_hooks: None,
             scope,
         }
     }
@@ -58,6 +60,15 @@ impl Presentation {
     /// after the host verifies a search hit belongs to this exact mount.
     pub fn with_history_ref(mut self, history_ref: ElementRef) -> Self {
         self.history_ref = Some(history_ref);
+        self
+    }
+
+    /// Optional real-host toolbar anchor and scoped local input-menu callbacks.
+    pub(crate) fn with_input_menu_hooks(
+        mut self,
+        hooks: crate::collaboration_input_menus::Hooks,
+    ) -> Self {
+        self.input_menu_hooks = Some(hooks);
         self
     }
 

@@ -9,6 +9,8 @@ use super::{
 
 pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
     let data = ui.data;
+    let hooks = ui.input_menu_hooks.clone();
+    let toolbar_hooks = hooks.clone();
     let change = ui.intent_dispatch();
     let submit = ui.intent_dispatch();
     let key_submit = ui.intent_dispatch();
@@ -24,7 +26,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
             thread.id == target && thread.can_compose && !thread.draft.trim().is_empty()
         })
     };
-    view()
+    let root = view()
         .mx(gutter)
         .mb(move || {
             px(if narrow() {
@@ -115,8 +117,8 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                     Intent::ToggleComposer,
                 )),
         )
-        .child(
-            view()
+        .child({
+            let toolbar = view()
                 .flex_row()
                 .items_center()
                 .gap(move || px(if compact(data) { 0. } else { 6. }))
@@ -216,6 +218,21 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                                 .justify_center()
                                 .child(glyph(Icon::Down, 15.)),
                         ),
-                ),
+                );
+            if let Some(hooks) = toolbar_hooks {
+                toolbar.element_ref(&hooks.toolbar)
+            } else {
+                toolbar
+            }
+        });
+    if let Some(hooks) = hooks {
+        let active = hooks.menu;
+        root.style_when(
+            move || active.get().is_some(),
+            |style| style.border_color(rgb(0xeaca52)),
         )
+        .child(crate::collaboration_input_menus::screen(hooks))
+    } else {
+        root
+    }
 }
