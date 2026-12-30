@@ -29,7 +29,10 @@ done
 # 字体归属——构建链的一部分，浏览器依赖必须在链内安装，不允许由调用方另写一步
 # （今天的事故正是「一处装一处不装」）。
 cd web
-../scripts/ci/retry-network-install.sh chromium-full 2 120 -- npx playwright install --with-deps chromium
+# sudo 启动的 apt 可能在外层 timeout 退出后继续持锁。系统事务只执行一次，
+# 受作业总时限约束；仅浏览器文件下载使用网络超时与重试。
+pnpm exec playwright install-deps chromium
+../scripts/ci/retry-network-install.sh chromium-full 2 120 -- pnpm exec playwright install chromium
 cd ..
 
 pnpm --filter @surreal-ck/web build

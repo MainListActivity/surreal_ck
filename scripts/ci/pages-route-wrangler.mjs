@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import { checkRoutes, logRoutes } from "./pages-route-contract.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const binary = process.env.WRANGLER_BIN ?? execFileSync("bash",
+  [join(root, "scripts/ci/resolve-pages-wrangler.sh")], { cwd: root, encoding: "utf8" }).trim();
 const scratch = mkdtempSync(join(tmpdir(), "sck-pages-route-"));
 const processes = new Set();
 
@@ -28,21 +30,29 @@ function stop(child) {
   }
 }
 
-async function serve(directory) {
+async function serve(directory, site) {
   const port = await reservePort();
   const url = `http://127.0.0.1:${port}`;
-  const child = spawn("bash", [join(root, "scripts/ci/wrangler-production.sh"), "pages", "dev", directory,
+  const child = spawn(binary, ["pages", "dev", directory,
     "--ip", "127.0.0.1", "--port", String(port), "--no-show-interactive-dev-session"], {
     cwd: scratch,
-    stdio: "ignore",
+    stdio: ["ignore", "pipe", "pipe"],
     detached: true,
     env: { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false" },
   });
   processes.add(child);
+  // 仅输出已知故障分类，不把工具原始输出、配置或路径发到公共日志。
+  let reason = "unknown";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => {
+    const match = /EADDRINUSE|EACCES|ENOENT|ENOSPC|ERR_RUNTIME_FAILURE|ERR_MODULE_NOT_FOUND|EADDRNOTAVAIL|ECONNRESET|ETIMEDOUT/u.exec(chunk.toString());
+    if (match) reason = match[0];
+  });
   let launchError = false;
   child.once("error", () => { launchError = true; });
   for (let n = 0; n < 80; n++) {
-    if (child.exitCode !== null || launchError) throw new Error("Wrangler Pages exited during local startup");
+    if (child.exitCode !== null || child.signalCode || launchError) {
+      throw new Error(`Wrangler Pages startup site=${site} exit=${child.exitCode} signal=${child.signalCode} spawnError=${launchError} reason=${reason}`);
+    }
     try {
       const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(1000) });
       await res.body?.cancel();
@@ -62,8 +72,8 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
 try {
   const appDir = resolve(process.argv[2] ?? join(root, "web/dist"));
   const statusDir = resolve(process.argv[3] ?? join(root, "status/dist"));
-  const app = await serve(appDir);
-  const status = await serve(statusDir);
+  const app = await serve(appDir, "app");
+  const status = await serve(statusDir, "status");
   const results = await checkRoutes({ app, status });
   logRoutes("local", results);
   assert(results.every(r => r.kind === "ok"), "Built Pages routes violated the HTTP contract");
@@ -88,7 +98,7 @@ try {
   const withoutClaims = text.split(/\r?\n/u)
     .filter(line => !/^\s*\/claims\/:slug\/:token\/?\s/u.test(line)).join("\n");
   writeFileSync(redirects, withoutClaims.trimEnd() + "\n" + incidentRules);
-  const negative = await checkRoutes({ app: await serve(broken) });
+  const negative = await checkRoutes({ app: await serve(broken, "negative") });
   logRoutes("a70e8e58-negative", negative);
   assert.deepEqual(negative.filter(r => r.kind !== "ok").map(({ id, kind, reason, status }) =>
     [id, kind, reason, status]), [
