@@ -186,7 +186,7 @@ pub(super) fn selected_member(
     selected?.member(state)
 }
 
-#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+#[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
 pub(super) fn profile_fields(
     state: Signal<IdentityViewState>,
     selected: Signal<Option<Selection>>,

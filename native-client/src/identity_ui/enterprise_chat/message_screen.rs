@@ -1,8 +1,8 @@
 //! Presentation adapter for the existing, verified direct-chat state.
 use super::*;
+use crate::collaboration_member_dialogs::{self as members_ui, model as member_vm};
 use crate::collaboration_message::{self as screen, model as vm};
 use crate::collaboration_panels::{self as panels_ui, model as pane};
-use crate::collaboration_member_dialogs::{self as members_ui, model as member_vm};
 use crate::identity_ui::member_dialog_screen;
 mod side_panels;
 use crate::first_screen::Page;
@@ -394,14 +394,16 @@ fn formal_panel_impl(
                             state.update(|s| s.chat.draft = text);
                         }
                         vm::Intent::SubmitDraft { conversation }
-                            if key.owns(&conversation) && allow_submit()
+                            if key.owns(&conversation)
+                                && allow_submit()
                                 && new_dialog.get_untracked().is_none()
                                 && !setup_open.get_untracked() =>
                         {
                             submit_message(state, &commands, None);
                         }
                         vm::Intent::RetryMessage { conversation, id }
-                            if key.owns(&conversation) && allow_submit()
+                            if key.owns(&conversation)
+                                && allow_submit()
                                 && new_dialog.get_untracked().is_none()
                                 && !setup_open.get_untracked() =>
                         {
@@ -420,8 +422,18 @@ fn formal_panel_impl(
                             if member_marker {
                                 eprintln!("member-dialog-fixture:open=new");
                                 if let Some(opened) = new_dialog.get_untracked() {
-                                    let result = member_dialog_screen::new_data(&snapshot, &opened, String::new(), snapshot.chat.phase == ChatPhase::Off);
-                                    eprintln!("member-dialog-fixture:members={}:failure={}:identity={}", result.matches().len(), result.failure.is_some(), opened.local.is_some());
+                                    let result = member_dialog_screen::new_data(
+                                        &snapshot,
+                                        &opened,
+                                        String::new(),
+                                        snapshot.chat.phase == ChatPhase::Off,
+                                    );
+                                    eprintln!(
+                                        "member-dialog-fixture:members={}:failure={}:identity={}",
+                                        result.matches().len(),
+                                        result.failure.is_some(),
+                                        opened.local.is_some()
+                                    );
                                 }
                             }
                         }
@@ -614,28 +626,43 @@ fn formal_panel_impl(
         .child(each(
             move || {
                 let current = state.get();
-                new_dialog.get().filter(|expected| visible()
-                    && member_dialog_screen::scope(&current).as_ref() == Some(expected))
-                    .into_iter().collect::<Vec<_>>()
+                new_dialog
+                    .get()
+                    .filter(|expected| {
+                        visible()
+                            && member_dialog_screen::scope(&current).as_ref() == Some(expected)
+                    })
+                    .into_iter()
+                    .collect::<Vec<_>>()
             },
             |scope: &member_vm::Scope| scope.clone(),
             move |scope, _| {
                 let commands = member_commands.clone();
                 let read = move || {
                     let current = state.get();
-                    member_dialog_screen::new_data(&current, &scope.get(), new_query.get(),
-                        current.chat.phase == ChatPhase::Off)
+                    member_dialog_screen::new_data(
+                        &current,
+                        &scope.get(),
+                        new_query.get(),
+                        current.chat.phase == ChatPhase::Off,
+                    )
                 };
                 let dispatch = Rc::new(move |intent_scope: member_vm::Scope, action| {
                     let current = state.get_untracked();
                     let expected = scope.get_untracked();
-                    if !visible() || intent_scope != expected
+                    if !visible()
+                        || intent_scope != expected
                         || new_dialog.get_untracked().as_ref() != Some(&expected)
-                        || member_dialog_screen::scope(&current).as_ref() != Some(&expected) {
+                        || member_dialog_screen::scope(&current).as_ref() != Some(&expected)
+                    {
                         return;
                     }
-                    let current_view = member_dialog_screen::new_data(&current, &expected,
-                        new_query.get_untracked(), current.chat.phase == ChatPhase::Off);
+                    let current_view = member_dialog_screen::new_data(
+                        &current,
+                        &expected,
+                        new_query.get_untracked(),
+                        current.chat.phase == ChatPhase::Off,
+                    );
                     use member_vm::Action;
                     match action {
                         Action::Close => new_dialog.set(None),
@@ -643,13 +670,26 @@ fn formal_panel_impl(
                             new_query.set(query);
                             #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
                             if member_marker {
-                                let result = member_dialog_screen::new_data(&current, &expected,
-                                    new_query.get_untracked(), current.chat.phase == ChatPhase::Off);
-                                eprintln!("member-dialog-fixture:search={}:{}", result.query, result.matches().len());
+                                let result = member_dialog_screen::new_data(
+                                    &current,
+                                    &expected,
+                                    new_query.get_untracked(),
+                                    current.chat.phase == ChatPhase::Off,
+                                );
+                                eprintln!(
+                                    "member-dialog-fixture:search={}:{}",
+                                    result.query,
+                                    result.matches().len()
+                                );
                             }
                         }
-                        Action::Invite(id) if current_view.matches().iter().any(|row| row.id == id && row.eligible)
-                            && member_dialog_screen::can_invite_now(&current, &id) => {
+                        Action::Invite(id)
+                            if current_view
+                                .matches()
+                                .iter()
+                                .any(|row| row.id == id && row.eligible)
+                                && member_dialog_screen::can_invite_now(&current, &id) =>
+                        {
                             new_dialog.set(None);
                             setup_open.set(true);
                             send_action(state, &commands, super::Action::Invite(id));
@@ -657,9 +697,15 @@ fn formal_panel_impl(
                         Action::Connect | Action::Relay if current_view.can_connect => {
                             new_dialog.set(None);
                             setup_open.set(true);
-                            send_action(state, &commands, if action == Action::Connect {
-                                super::Action::Enable
-                            } else { super::Action::EnableRelay });
+                            send_action(
+                                state,
+                                &commands,
+                                if action == Action::Connect {
+                                    super::Action::Enable
+                                } else {
+                                    super::Action::EnableRelay
+                                },
+                            );
                         }
                         Action::ConnectionSettings if current_view.settings => {
                             new_dialog.set(None);
@@ -714,14 +760,39 @@ pub(in crate::identity_ui) fn member_fixture_source(known: bool) -> IdentityView
     state.epoch = 7;
     state.directory.selected_slug = Some("example-workspace".into());
     state.directory.workspaces.push(WorkspaceChoice {
-        pending: false, slug: "example-workspace".into(), name: "合成工作区".into(), role: "成员",
+        pending: false,
+        slug: "example-workspace".into(),
+        name: "合成工作区".into(),
+        role: "成员",
     });
     state.directory.can_chat = true;
-    for (index, name) in ["林小满", "陈宇", "许知夏", "陆远", "苏晴", "周子航", "方圆", "沈言", "顾念"].into_iter().enumerate() {
+    for (index, name) in [
+        "林小满",
+        "陈宇",
+        "许知夏",
+        "陆远",
+        "苏晴",
+        "周子航",
+        "方圆",
+        "沈言",
+        "顾念",
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let id = format!("example-member-{index}");
-        state.directory.members.push(DirectoryMember { id: id.clone(), name: name.into(),
-            email: format!("member-{index}@example.invalid"), pending: index == 8, admin: index == 3 });
-        state.directory.chat_members.push(MemberChoice { id, name: name.into(), pending: index == 8 });
+        state.directory.members.push(DirectoryMember {
+            id: id.clone(),
+            name: name.into(),
+            email: format!("member-{index}@example.invalid"),
+            pending: index == 8,
+            admin: index == 3,
+        });
+        state.directory.chat_members.push(MemberChoice {
+            id,
+            name: name.into(),
+            pending: index == 8,
+        });
     }
     state.chat.generation = 4;
     if known {
@@ -736,7 +807,9 @@ pub(in crate::identity_ui) fn member_new_formal_fixture() -> impl IntoElement {
     let unknown = std::env::args().any(|arg| arg == "--unknown");
     let failed = std::env::args().any(|arg| arg == "--failed");
     let mut source = member_fixture_source(!unknown);
-    if failed { source.directory.member_read_failed = true; }
+    if failed {
+        source.directory.member_read_failed = true;
+    }
     let state = signal(source);
     let (commands, events) = async_channel::unbounded();
     spawn(async move {
@@ -746,10 +819,25 @@ pub(in crate::identity_ui) fn member_new_formal_fixture() -> impl IntoElement {
             }
         }
     });
-    view().flex_1()
-        .child(view().h(px(22.)).bg(rgb(0xffe7a2)).items_center().justify_center()
-            .child(text("示例 · 正式成员弹层夹具 · 不连接真实成员").text_size(px(12.))))
-        .child(formal_panel_impl(state, commands, signal(false), || true, |_| {}, || {}, (|| true, false, true)))
+    view()
+        .flex_1()
+        .child(
+            view()
+                .h(px(22.))
+                .bg(rgb(0xffe7a2))
+                .items_center()
+                .justify_center()
+                .child(text("示例 · 正式成员弹层夹具 · 不连接真实成员").text_size(px(12.))),
+        )
+        .child(formal_panel_impl(
+            state,
+            commands,
+            signal(false),
+            || true,
+            |_| {},
+            || {},
+            (|| true, false, true),
+        ))
 }
 
 #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
@@ -2157,15 +2245,26 @@ mod tests {
                 }
             }
         });
-        view().flex_1().child(formal_panel(state, commands, signal(false), || true, |_| {}, || {}))
+        view()
+            .flex_1()
+            .child(formal_panel(
+                state,
+                commands,
+                signal(false),
+                || true,
+                |_| {},
+                || {},
+            ))
             .child(text(move || receipt.get()))
     }
 
     #[test]
-    fn formal_new_member_dialog_searches_authorized_members_without_faking_a_conversation() -> Result<(), String> {
+    fn formal_new_member_dialog_searches_authorized_members_without_faking_a_conversation()
+    -> Result<(), String> {
         use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<NewMemberDialogFixture>()))
-            .map_err(|error| error.to_string())?;
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<NewMemberDialogFixture>()))
+                .map_err(|error| error.to_string())?;
         app.press("新建会话")?;
         app.wait_for("id:member-dialog-search")?;
         app.type_text("id:member-dialog-search", "member-8@example.invalid")?;

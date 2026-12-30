@@ -1390,7 +1390,12 @@ pub fn CollaborationConfirmedFileIndexFixture() -> impl IntoElement {
     identity_ui::confirmed_file_index_fixture()
 }
 
-#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop", feature = "experimental-enterprise-signaling"))]
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
 #[component]
 pub fn CollaborationMemberDialogsFixture() -> impl IntoElement {
     apply_theme();

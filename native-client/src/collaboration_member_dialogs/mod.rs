@@ -8,9 +8,9 @@ use nsh_core::prelude::*;
 
 pub(crate) mod model;
 mod parts;
-use model::{Action, Profile, Scope};
 #[cfg(feature = "experimental-enterprise-signaling")]
 use model::NewConversation;
+use model::{Action, Profile, Scope};
 use parts::*;
 
 type Dispatch = Rc<dyn Fn(Scope, Action)>;
@@ -210,9 +210,13 @@ pub(crate) fn profile(
                     move || data().is_self,
                     move || {
                         let personal = personal.clone();
-                        action_button("个人设置", "个人设置", false, || false, move || {
-                            personal(Action::Account)
-                        })
+                        action_button(
+                            "个人设置",
+                            "个人设置",
+                            false,
+                            || false,
+                            move || personal(Action::Account),
+                        )
                     },
                 )
                 .otherwise(move || {
@@ -315,7 +319,10 @@ pub(crate) fn new_conversation(
                     button()
                         .accessibility_label(move || {
                             let person = person.get();
-                            Some(SharedString::from(format!("{} · {}", person.name, person.email)))
+                            Some(SharedString::from(format!(
+                                "{} · {}",
+                                person.name, person.email
+                            )))
                         })
                         .disabled(move || !person.get().eligible)
                         .disabled_style(|s| s.opacity(0.7))
@@ -333,10 +340,18 @@ pub(crate) fn new_conversation(
                             view()
                                 .flex_1()
                                 .min_w(px(0.))
-                                .child(text(move || person.get().name).text_size(px(14.)).truncate())
+                                .child(
+                                    text(move || person.get().name)
+                                        .text_size(px(14.))
+                                        .truncate(),
+                                )
                                 .child(when(
                                     move || person.get().pending,
-                                    || text("待加入 · 不可邀请").text_size(px(12.)).text_color(rgb(MUTED)),
+                                    || {
+                                        text("待加入 · 不可邀请")
+                                            .text_size(px(12.))
+                                            .text_color(rgb(MUTED))
+                                    },
                                 )),
                         )
                         .child(when(move || person.get().eligible, chat_icon))
@@ -359,30 +374,46 @@ pub(crate) fn new_conversation(
                         .flex_row()
                         .flex_wrap()
                         .gap_2()
-                        .child(action_button("连接团队会话", "连接团队会话", true, || false, move || {
-                            connect(Action::Connect)
-                        }))
-                        .child(action_button("使用会议中继", "使用会议中继", false, || false, move || {
-                            relay(Action::Relay)
-                        }))
+                        .child(action_button(
+                            "连接团队会话",
+                            "连接团队会话",
+                            true,
+                            || false,
+                            move || connect(Action::Connect),
+                        ))
+                        .child(action_button(
+                            "使用会议中继",
+                            "使用会议中继",
+                            false,
+                            || false,
+                            move || relay(Action::Relay),
+                        ))
                 },
             ))
             .child(when(
                 move || data().settings,
                 move || {
                     let setup = setup.clone();
-                    action_button("连接设置 / 收到的邀请", "连接设置", false, || false, move || {
-                        setup(Action::ConnectionSettings)
-                    })
+                    action_button(
+                        "连接设置 / 收到的邀请",
+                        "连接设置",
+                        false,
+                        || false,
+                        move || setup(Action::ConnectionSettings),
+                    )
                 },
             ))
             .child(when(
                 move || data().can_retry_directory,
                 move || {
                     let retry = retry.clone();
-                    action_button("选择工作区后重试", "选择工作区后重试", false, || false, move || {
-                        retry(Action::RetryDirectory)
-                    })
+                    action_button(
+                        "选择工作区后重试",
+                        "选择工作区后重试",
+                        false,
+                        || false,
+                        move || retry(Action::RetryDirectory),
+                    )
                 },
             )),
     )

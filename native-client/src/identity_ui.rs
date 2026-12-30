@@ -1283,27 +1283,41 @@ pub(crate) fn enterprise_identity(
     let profile_action = std::rc::Rc::new(move |target: directory_screen::Selection, action| {
         use crate::collaboration_member_dialogs::model::Action;
         let current = state.get_untracked();
-        let Some(member) = target.member(&current) else { return; };
+        let Some(member) = target.member(&current) else {
+            return;
+        };
         match action {
             Action::Close => member_dialog.set(None),
             Action::Account
                 if member_dialog_screen::scope(&current)
-                    .and_then(|scope| scope.local).as_ref() == Some(&member.id) => {
+                    .and_then(|scope| scope.local)
+                    .as_ref()
+                    == Some(&member.id) =>
+            {
                 member_dialog.set(None);
                 account_open.set(true);
             }
             #[cfg(feature = "experimental-enterprise-signaling")]
-            Action::Invite(id) if id == member.id
-                && member_dialog_screen::can_contact(&current, &member.id) => {
+            Action::Invite(id)
+                if id == member.id && member_dialog_screen::can_contact(&current, &member.id) =>
+            {
                 member_dialog.set(None);
                 page.set(crate::first_screen::Page::Messages);
                 if member_dialog_screen::can_invite_now(&current, &member.id) {
-                    enterprise_chat::send_action(state, &contact_start, enterprise_chat::Action::Invite(member.id));
+                    enterprise_chat::send_action(
+                        state,
+                        &contact_start,
+                        enterprise_chat::Action::Invite(member.id),
+                    );
                 } else {
                     // Preserve the existing connect-first flow. The deferred
                     // UI selection rechecks the authenticated local member and
                     // exact chat generation before sending any invitation.
-                    enterprise_chat::send_action(state, &contact_start, enterprise_chat::Action::Enable);
+                    enterprise_chat::send_action(
+                        state,
+                        &contact_start,
+                        enterprise_chat::Action::Enable,
+                    );
                     contact_chat.set(Some((state.get_untracked().chat.generation, target)));
                 }
             }
@@ -1311,7 +1325,9 @@ pub(crate) fn enterprise_identity(
             Action::Meeting(id) if id == member.id && member_meeting_allowed(&member) => {
                 member_dialog.set(None);
                 page.set(crate::first_screen::Page::Meeting);
-                prejoin.set(Some(crate::ui::meeting::MeetingCommand::CreateFor { member_id: member.id }));
+                prejoin.set(Some(crate::ui::meeting::MeetingCommand::CreateFor {
+                    member_id: member.id,
+                }));
             }
             _ => {}
         }
@@ -1423,7 +1439,12 @@ pub(crate) fn confirmed_file_index_fixture() -> impl IntoElement {
     enterprise_chat::file_index_preview_fixture()
 }
 
-#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop", feature = "experimental-enterprise-signaling"))]
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
 pub(crate) fn member_dialogs_formal_fixture() -> impl IntoElement {
     if std::env::args().any(|arg| arg == "--new") {
         enterprise_chat::member_new_formal_fixture().into_element()
