@@ -8,6 +8,9 @@ on:
       mobile:
         type: boolean
         default: false
+      mac_pair:
+        type: boolean
+        default: false
       cross:
         type: boolean
         default: false
@@ -195,7 +198,7 @@ jobs:
         run: python3 scripts/candidate38/run.py
 
   installed:
-    if: inputs.gui && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    if: (inputs.gui || inputs.cross) && github.ref == 'refs/heads/qa/jiji-015-candidate38'
     runs-on: ubuntu-24.04
     environment: jiji-cand-1230
     timeout-minutes: 42
@@ -220,10 +223,24 @@ jobs:
           sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip zenity xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 libsecret-tools gnome-keyring
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Wait for desktop readiness
+        if: inputs.cross
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..100}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx ready; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
       - name: GUI upgrade
         env:
           QA_A: ${{ secrets.JIJI_CAND_A }}
-          QA_B: ${{ secrets.JIJI_CAND_C }}
+          PEER: ${{ inputs.mac_pair && 'b' || 'c' }}
+          PAIR: ${{ inputs.cross }}
+          QA_B: ${{ !inputs.cross && secrets.JIJI_CAND_C || '' }}
         run: |
           set -eu
           umask 077
@@ -232,6 +249,11 @@ jobs:
           unset QA_A QA_B
           trap 'rm -f "$RUNNER_TEMP/a.json" "$RUNNER_TEMP/b.json"' EXIT
           export ROUND=98765432
+          if [[ "$PAIR" == true ]]; then
+            sleep 15
+            JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json" xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/candidate38/linux.sh a
+            exit 0
+          fi
           JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json" xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/candidate38/linux.sh a &
           a=$!
           JIJI_FIXTURE_FILE="$RUNNER_TEMP/b.json" xvfb-run -n 93 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/candidate38/linux.sh b &
@@ -295,19 +317,13 @@ jobs:
   cross:
     if: inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
     environment: jiji-cand-1230
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-2022
-            target: windows
-            file: Jiji-windows-x64.exe
-            hash: 236c5d50cf07c5202a67b470e3e4fa40b5227cfdb30db25fbdea983f9e0af8cf
-          - os: macos-15-intel
-            target: macos
-            file: Jiji-macos-universal.dmg
-            hash: c7d598c6054f1065dec79801d380eaf667dbfda30f552eb419a85c3e6b9d887b
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ inputs.mac_pair && 'macos-15-intel' || 'windows-2022' }}
+    env:
+      PEER: ${{ inputs.mac_pair && 'b' || 'c' }}
+      PAIR: 'true'
+      TARGET: ${{ inputs.mac_pair && 'macos' || 'windows' }}
+      FILE: ${{ inputs.mac_pair && 'Jiji-macos-universal.dmg' || 'Jiji-windows-x64.exe' }}
+      DIGEST: ${{ inputs.mac_pair && 'c7d598c6054f1065dec79801d380eaf667dbfda30f552eb419a85c3e6b9d887b' || '236c5d50cf07c5202a67b470e3e4fa40b5227cfdb30db25fbdea983f9e0af8cf' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -315,15 +331,15 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: jiji-workspace-${{ matrix.target }}
+          name: jiji-workspace-${{ env.TARGET }}
           run-id: 52715774983
           github-token: ${{ github.token }}
           path: packages
       - shell: bash
         run: |
           mkdir old
-          curl -fsSL --retry 3 https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/${{ matrix.file }} -o old/${{ matrix.file }}
-          echo '${{ matrix.hash }}  ${{ matrix.file }}' >old/SHA256SUMS.txt
+          curl -fsSL --retry 3 https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/${{ env.FILE }} -o old/${{ env.FILE }}
+          echo '${{ env.DIGEST }}  ${{ env.FILE }}' >old/SHA256SUMS.txt
           cat packages/SHA256SUMS.txt
       - if: runner.os == 'Windows'
         run: |
@@ -342,19 +358,26 @@ jobs:
           brew install tesseract tesseract-lang
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - shell: bash
+        run: echo ready > ready.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ready
+          path: ready.txt
+          retention-days: 1
       - if: runner.os == 'Windows'
         env:
-          QA: ${{ secrets.JIJI_CAND_A }}
+          QA: ${{ secrets.JIJI_CAND_C }}
           ROUND: '98765432'
         run: |
-          $env:JIJI_FIXTURE_FILE = Join-Path $env:RUNNER_TEMP "qa-a.json"
+          $env:JIJI_FIXTURE_FILE = Join-Path $env:RUNNER_TEMP "qa-b.json"
           $env:PATH = "C:\Program Files\Tesseract-OCR;$env:PATH"
           $env:TESSDATA_PREFIX = Join-Path $env:RUNNER_TEMP "ocr"
           $env:PYTHONUTF8 = "1"
           try {
             [IO.File]::WriteAllText($env:JIJI_FIXTURE_FILE, $env:QA)
             Remove-Item Env:QA
-            python scripts/candidate38/upgrade.py a
+            python scripts/candidate38/upgrade.py b
             if ($LASTEXITCODE -ne 0) { throw 'incomplete' }
           } finally {
             Remove-Item -Force -ErrorAction SilentlyContinue $env:JIJI_FIXTURE_FILE
@@ -370,3 +393,9 @@ jobs:
           printf '%s' "$QA" > "$JIJI_FIXTURE_FILE"
           unset QA
           "$RUNNER_TEMP/qa/bin/python" scripts/candidate38/upgrade.py b
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && runner.os == 'Windows'
+        with:
+          name: desktop-views
+          path: evidence/
+          retention-days: 1

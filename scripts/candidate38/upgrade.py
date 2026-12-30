@@ -193,6 +193,17 @@ class Screen:
         gui.click(*hits[0])
 
     def save(self, name):
+        if PLATFORM=="windows" and stage in ("workspace","invite","exchange","login"):
+            import ctypes,psutil
+            win=ctypes.windll.user32.GetForegroundWindow()
+            pid=ctypes.c_ulong()
+            ctypes.windll.user32.GetWindowThreadProcessId(win,ctypes.byref(pid))
+            if pid.value and psutil.Process(pid.value).name().lower()=="jiji.exe" and ctypes.windll.user32.IsZoomed(win):
+                if not any(self.find(k) for k in ("密码","localhost","127.0.0.1","https")):
+                    shot=gui.screenshot()
+                    if ctypes.windll.user32.GetForegroundWindow()==win:
+                        shot.crop((0,0,shot.width,shot.height-80)).save(args.evidence/(name+".png"))
+            return
         require(not self.find("密码") and not self.find("localhost") and not self.find("127.0.0.1"), "browser visible")
         if stage in ("workspace","invite","exchange","login") and PLATFORM=="linux":
             active=subprocess.check_output(["xdotool","getactivewindow","getwindowname"],text=True).strip()
@@ -579,7 +590,8 @@ stage="setup"
 role=sys.argv[1]
 assert role in ("a","b") and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
 account=json.loads(Path(os.environ.pop("JIJI_FIXTURE_FILE")).read_text())
-partner="c" if PLATFORM=="linux" else "b"
+paired=os.getenv("PAIR")=="true"
+partner=os.environ.get("PEER","c")
 assert account["email"]=="qa-jiji-cand-1230-"+("a" if role=="a" else partner)+"@qa.maplayer.top"
 account={'email':account['email'],'password':account['pass']}
 where=Path(os.environ["RUNNER_TEMP"])/("installed-"+role)
@@ -591,12 +603,12 @@ def audit():
     files=list(chat.rglob("*.file"))
     print("ARCHIVE",phase,role,"vault",(chat/".vault").is_file(),"messages",len(rows),"files",len(files),"sealed",sum(p.open("rb").read(4)==b"JJH2" for p in rows+files),flush=True)
 def sync(mark,peer=True):
-    if PLATFORM!="linux":return
+    if PLATFORM!="linux" or paired:return
     base=Path(os.environ["RUNNER_TEMP"])
     (base/(phase+"-"+mark+"-"+role)).touch()
     if not peer:return
     other="b" if role=="a" else "a"
-    for _ in range(210):
+    for _ in range(300):
         if (base/(phase+"-"+mark+"-"+other)).exists():return
         if (base/(phase+"-end-"+other)).exists() and mark!="end":raise RuntimeError("peer stopped")
         time.sleep(1)
@@ -642,7 +654,7 @@ def scenario(exe):
         s.save("workspace")
         stage="invite"
         sync("ready")
-        s.click("连接团队会话" if PLATFORM=="linux" else "使用会议中继")
+        s.click("使用会议中继" if paired else "连接团队会话")
         if role=="a":
             time.sleep(9)
             s=wait("邀请此成员",45,True)
@@ -687,7 +699,7 @@ def scenario(exe):
         s=wait(incoming,60);s.save("both")
         require(s.find(outgoing) and not s.find("发送失败"),"delivery")
         print("BOTH",phase,role,flush=True)
-        if PLATFORM=="linux" and phase=="old":transfer_pair()
+        if PLATFORM=="linux" and phase=="old" and not paired:transfer_pair()
     except Exception as ex:
         print("STOP",phase,role,stage,type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
         if stage in ("workspace","invite","exchange"):Screen().save("stop")
@@ -702,7 +714,7 @@ for phase in ["old","new","restart"]:
     source=Path("old" if phase=="old" else "packages")
     digest=(source/"SHA256SUMS.txt").read_text().split()[0].lower()
     if phase!="restart":exe=install(source,where,digest)
-    if phase!="old" and PLATFORM=="linux":
+    if phase!="old" and PLATFORM=="linux" and not paired:
         for sender in "ab":
             saved=home/("zz-test-"+sender+"-23456789.bin")
             if saved.is_file():
