@@ -69,7 +69,9 @@ fn private(dir: &Path) -> io::Result<()> {
         $acl.SetAccessRuleProtection($true,$false)
         $acl.SetOwner($sid)
         $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-        Set-Acl -LiteralPath $env:JJ_HISTORY -AclObject $acl
+        # An inherited PowerShell 7 module path can prevent Windows PowerShell
+        # from loading Set-Acl. Apply the same protected DACL directly.
+        [IO.Directory]::SetAccessControl($env:JJ_HISTORY, $acl)
         "#).env("JJ_HISTORY",dir).output()?;
         if !result.status.success() {
             return Err(vault::unavailable());
@@ -319,6 +321,35 @@ mod tests {
         assert!(store.vault.set(Vault::fixture()).is_ok());
         store
     }
+    #[cfg(windows)]
+    #[test]
+    fn private_history_protects_directory_and_new_files_for_current_user() {
+        let root = tempfile::tempdir().unwrap();
+        let chat = root.path().join("chat");
+        private(&chat).unwrap();
+        fs::write(chat.join("record"), b"test").unwrap();
+        private(&chat).unwrap();
+        let status = vault::powershell(
+            r#"
+            $ErrorActionPreference='Stop'
+            $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+            $dir=[IO.Directory]::GetAccessControl($env:JJ_HISTORY)
+            if (!$dir.AreAccessRulesProtected) { exit 1 }
+            $file=[IO.File]::GetAccessControl([IO.Path]::Combine($env:JJ_HISTORY,'record'))
+            foreach ($acl in @($dir,$file)) {
+                $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+                if ($rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid -or
+                    $rules[0].AccessControlType -ne 'Allow' -or
+                    $rules[0].FileSystemRights -ne 'FullControl') { exit 2 }
+            }
+            "#,
+        )
+        .env("JJ_HISTORY", &chat)
+        .status()
+        .unwrap();
+        assert!(status.success());
+    }
+
     #[tokio::test]
     async fn migrate_protect_clear_and_reject_missing_key() {
         let dir = tempfile::tempdir().unwrap();
