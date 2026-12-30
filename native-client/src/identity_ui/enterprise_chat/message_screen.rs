@@ -1625,7 +1625,7 @@ mod tests {
         let home = commands.clone();
         view()
             .flex_1()
-            .child(button().accessibility_label("切换到会话夹具").on_press(move || on_side.set(true))
+            .child(nsh_base::button().accessibility_label("切换到会话夹具").on_press(move || on_side.set(true))
                 .child(text("切换到会话夹具")))
             .child(text(move || receipt.get()))
             .child(text(move || if late.get() { "旧查询已回" } else { "" }))

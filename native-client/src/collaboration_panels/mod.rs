@@ -43,10 +43,7 @@ impl Presentation {
         }
     }
 
-    pub fn with_confirmed_index(
-        mut self,
-        index: impl Fn() -> AnyElement + 'static,
-    ) -> Self {
+    pub fn with_confirmed_index(mut self, index: impl Fn() -> AnyElement + 'static) -> Self {
         self.confirmed_index = Some(Rc::new(index));
         self
     }

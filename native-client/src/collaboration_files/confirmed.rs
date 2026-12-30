@@ -125,7 +125,7 @@ pub fn search_box(ui: Presentation) -> impl IntoElement {
         )
 }
 
-fn row_icon(row: Signal<Record>) -> impl IntoElement {
+fn row_icon(row: ReadSignal<Record>) -> impl IntoElement {
     view()
         .w(px(37.))
         .h(px(43.))
@@ -159,7 +159,7 @@ fn row_icon(row: Signal<Record>) -> impl IntoElement {
         ))
 }
 
-fn card(row: Signal<Record>) -> impl IntoElement {
+fn card(row: ReadSignal<Record>) -> impl IntoElement {
     // Deliberately a view, not a disabled or hidden file-open button.
     // The receipt says nothing about whether a path still exists.
     view()
@@ -308,7 +308,16 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
                     .justify_center()
                     .rounded(px(9.))
                     .bg(rgb(TINT))
-                    .child(text(move || if data.get().phase == Phase::Ready { "重新查询" } else { "重试" }).text_size(px(13.))),
+                    .child(
+                        text(move || {
+                            if data.get().phase == Phase::Ready {
+                                "重新查询"
+                            } else {
+                                "重试"
+                            }
+                        })
+                        .text_size(px(13.)),
+                    )
             },
         ))
 }

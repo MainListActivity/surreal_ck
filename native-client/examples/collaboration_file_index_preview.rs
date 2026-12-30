@@ -1,5 +1,10 @@
 //! Actual native formal index UI with a synthetic receipt actor, never login.
-#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop", feature = "experimental-enterprise-files"))]
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
 fn main() -> impl std::process::Termination {
     let args: Vec<String> = std::env::args().collect();
     let size = match args.windows(2).find(|pair| pair[0] == "--size") {
@@ -20,7 +25,12 @@ fn main() -> impl std::process::Termination {
     )
 }
 
-#[cfg(not(all(debug_assertions, target_os = "linux", feature = "desktop", feature = "experimental-enterprise-files")))]
+#[cfg(not(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+)))]
 fn main() -> std::process::ExitCode {
     eprintln!("确认文件索引夹具仅在 Linux 开发构建中可用。");
     std::process::ExitCode::FAILURE
