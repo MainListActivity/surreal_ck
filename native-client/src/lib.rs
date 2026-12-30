@@ -11,6 +11,8 @@ mod bridge;
 mod call_bridge;
 mod call_ui;
 pub mod collaboration;
+#[cfg(feature = "experimental-enterprise-signaling")]
+mod collaboration_assistant_dialog;
 pub mod collaboration_contacts;
 pub mod collaboration_files;
 mod collaboration_member_dialogs;
@@ -1400,4 +1402,16 @@ pub fn CollaborationConfirmedFileIndexFixture() -> impl IntoElement {
 pub fn CollaborationMemberDialogsFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::member_dialogs_formal_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+#[component]
+pub fn CollaborationAssistantDialogFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::assistant_dialog_formal_fixture()
 }

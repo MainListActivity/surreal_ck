@@ -1415,6 +1415,16 @@ pub(crate) fn contacts_formal_fixture() -> impl IntoElement {
     feature = "desktop",
     feature = "experimental-enterprise-signaling"
 ))]
+pub(crate) fn assistant_dialog_formal_fixture() -> impl IntoElement {
+    enterprise_chat::assistant_dialog_formal_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
 pub(crate) fn message_formal_fixture() -> impl IntoElement {
     enterprise_chat::formal_fixture()
 }
@@ -1594,6 +1604,8 @@ mod enterprise_chat {
     use crate::enterprise_peer::{EnterprisePeer, LeaseObserver};
     use crate::first_screen::{self, Delivery, Message};
     use crate::reliable::{Effect, Link, MAGIC};
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::assistant_dialog_formal_fixture;
     #[cfg(all(
         debug_assertions,
         target_os = "linux",
