@@ -15,6 +15,8 @@ pub mod collaboration_contacts;
 pub mod collaboration_files;
 #[cfg(feature = "experimental-enterprise-signaling")]
 pub mod collaboration_message;
+#[cfg(feature = "experimental-enterprise-signaling")]
+pub mod collaboration_panels;
 #[cfg(feature = "experimental-enterprise-files")]
 mod enterprise_file_tools;
 #[cfg(feature = "experimental-enterprise-files")]
@@ -1296,4 +1298,18 @@ pub fn CollaborationContactsFixture() -> impl IntoElement {
 pub fn CollaborationFilesFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::files_formal_fixture()
+}
+
+// Independent Linux development fixture of the formal side-panel adapter.
+// Explicit synthetic actor replies only; the release App has no such route.
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+#[component]
+pub fn CollaborationPanelsFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::panels_formal_fixture()
 }
