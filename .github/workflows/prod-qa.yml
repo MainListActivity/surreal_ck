@@ -23,6 +23,7 @@ on:
           - "all-readonly"
           - "all-including-write"
           - "d45-workspace-switcher"
+          - "archive-transfer"
           - "d45-workspace-roundtrip"
           - "record-picker-580"
           - "live-cross-tab-07h"
@@ -203,6 +204,13 @@ jobs:
             workbook-trash-deep-acceptance) echo "files=e2e/prod-qa/items/workbook-trash-deep-acceptance.spec.ts" >> "$GITHUB_OUTPUT" ;;
             *) echo "files=e2e/prod-qa/items/${ITEM}.spec.ts" >> "$GITHUB_OUTPUT" ;;
           esac
+      - name: Require production archive selection
+        if: inputs.item == 'archive-transfer'
+        env:
+          QA_BASE_URL: ${{ inputs.base_url }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$QA_BASE_URL" = https://l.maplayer.top
       - name: Require explicit D45 production selection
         if: inputs.item == 'd45-workspace-roundtrip'
         env:
@@ -289,6 +297,13 @@ jobs:
           rc=$?
           set -e
           cd "$GITHUB_WORKSPACE"
+          if test "$ITEM" = archive-transfer; then
+            test "$rc" -eq 0
+            grep -Eq '^[[:space:]]*1 passed' /tmp/pw-out.txt
+            # gzip, response start ms, total ms, encoded bytes, decoded bytes, static control (head ms, total ms, bytes)
+            grep -xE 'ARCHIVE_TRANSFER [01]( [0-9]+){7}' /tmp/pw-out.txt
+            exit 0
+          fi
           if test "$ITEM" = d45-workspace-roundtrip; then
             if test "$rc" -eq 0 && grep -Eq '^[[:space:]]*1 passed' /tmp/pw-out.txt; then
               echo 'D45_ROUNDTRIP_PASSED'
@@ -307,7 +322,7 @@ jobs:
       # 记录渐进输入值——与合成监控同一泄露面，同一清洗实现（len>=4 前缀全覆盖）。
       - name: Scrub credentials from artifacts
         id: scrub
-        if: ${{ always() && inputs.item != 'd45-workspace-roundtrip' }}
+        if: ${{ always() && inputs.item != 'archive-transfer' && inputs.item != 'd45-workspace-roundtrip' }}
         env:
           QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
           QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
@@ -340,7 +355,7 @@ jobs:
           path: artifact-staging/e2e/prod-qa/test-results/claims-portal-full/
           retention-days: 30
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ always() && inputs.item != 'd45-workspace-roundtrip' && inputs.item != 'claims-portal-full' && steps.scrub.outcome == 'success' }}
+        if: ${{ always() && inputs.item != 'archive-transfer' && inputs.item != 'd45-workspace-roundtrip' && inputs.item != 'claims-portal-full' && steps.scrub.outcome == 'success' }}
         with:
           name: qa-results-${{ inputs.item }}
           path: artifact-staging/

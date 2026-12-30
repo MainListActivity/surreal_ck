@@ -6,8 +6,8 @@ import { tokenMatchesWorkspaceScope } from "../switch-workspace";
 import { MeetingRpcError } from "./rpc";
 import { closeSurrealBounded } from "../surreal-close";
 
-type QueryConn = Pick<SurrealConn, "query">;
-type MemberConn = Pick<SurrealConn, "query" | "close">;
+type QueryConn = Pick<SurrealConn, "query"> & Partial<Pick<SurrealConn, "subscribe">>;
+type MemberConn = QueryConn & Pick<SurrealConn, "close">;
 
 type SessionDeps = {
   currentToken(): string | null;
@@ -41,6 +41,18 @@ const defaults: SessionDeps = {
 export function createMeetingV1Connection(dbName: string, workspaceConn: QueryConn, deps = defaults) {
   const subject = parseUserFromToken(deps.currentToken())?.subject;
   let closed = false;
+  let onReady: (() => void) | undefined;
+  let watched: QueryConn | undefined;
+  let unsubscribe: (() => void) | undefined;
+
+  function watch(conn: QueryConn | undefined) {
+    if (watched === conn) return;
+    unsubscribe?.();
+    watched = conn;
+    unsubscribe = conn?.subscribe?.("connected", () => {
+      if (!closed && watched === conn) onReady?.();
+    });
+  }
   let pending: PendingConnection | undefined;
 
   async function release(): Promise<void> {
@@ -54,6 +66,9 @@ export function createMeetingV1Connection(dbName: string, workspaceConn: QueryCo
   }
 
   return {
+    onReconnect(callback: () => void) {
+      onReady = callback;
+    },
     async query<T>(sql: string, bindings?: Record<string, unknown>): Promise<T[]> {
       const source = deps.currentToken();
       if (closed || !subject || !source || parseUserFromToken(source)?.subject !== subject) {
@@ -62,6 +77,7 @@ export function createMeetingV1Connection(dbName: string, workspaceConn: QueryCo
       }
       if (tokenMatchesWorkspaceScope(source, { dbName, role: "participant" })) {
         void release();
+        watch(workspaceConn);
         return workspaceConn.query<T>(sql, bindings);
       }
       if (!tokenMatchesWorkspaceScope(source, { dbName, role: "admin" })) {
@@ -92,10 +108,13 @@ export function createMeetingV1Connection(dbName: string, workspaceConn: QueryCo
       const entry = pending;
       const conn = await entry.conn;
       if (!isCurrent(source) || pending !== entry) throw new MeetingRpcError("denied");
+      watch(conn);
       return conn.query<T>(sql, bindings);
     },
     async close(): Promise<void> {
       closed = true;
+      watch(undefined);
+      onReady = undefined;
       await release();
     },
   };

@@ -1,5 +1,5 @@
 import { clearBooks, snapshotKey } from "./auth";
-import { decodeJwtPayload, tokenMatchesWorkspaceScope } from "./switch-workspace";
+import { decodeJwtPayload, tokenMatchesWorkspaceEntry } from "./switch-workspace";
 import { createStartupSession } from "./startup-workspace";
 
 export type BookLink = { id: string; name: string };
@@ -8,7 +8,7 @@ function scope(token: string | null, slug: string) {
   const p = decodeJwtPayload(token);
   if (!p || !slug || typeof p.iss !== "string" || typeof p.sub !== "string" || !p.sub
     || p.ns !== "main" || typeof p.db !== "string" || (p.ac !== "admin" && p.ac !== "participant")
-    || !tokenMatchesWorkspaceScope(token, { dbName: p.db, role: p.ac })) return;
+    || !tokenMatchesWorkspaceEntry(token, { dbName: p.db, role: p.ac })) return;
   return JSON.stringify([p.iss, p.sub, p.ns, p.db, p.ac, slug]);
 }
 
@@ -40,7 +40,7 @@ export async function reopen(slug: string | undefined, current: () => string | n
   const result = await createStartupSession(current)?.request({ recheckSlug: slug });
   if (token !== current()) return;
   const target = result?.kind === "choices" ? result.workspaces[0] : undefined;
-  if (!target || target.pending || target.availability || target.slug !== slug || !tokenMatchesWorkspaceScope(token, target)) {
+  if (!target || target.pending || target.availability || target.slug !== slug || !tokenMatchesWorkspaceEntry(token, target)) {
     clearBooks();
     return { denied: result?.kind === "choices" && (!target || target.availability === "inactive") };
   }

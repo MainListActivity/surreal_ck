@@ -648,3 +648,40 @@ test.each([false, true])("中继同伴更换席位，保留直连首轮并限制
   await h.controller.tick();
   expect(h.edges).toHaveLength(5);
 });
+
+test("复网唤醒立即替换停滞的续租，迟到的旧快照不能覆盖新状态", async () => {
+  const h = harness(undefined, true);
+  await h.controller.create();
+  const snapshot = await h.rpc.snapshot("room", ME);
+  let finish!: (snapshot: MeetingSnapshot) => void;
+  let calls = 0;
+  h.rpc.renew = async () => ++calls === 1 ? new Promise((resolve) => { finish = resolve; }) : snapshot;
+  const stalled = h.controller.tick();
+  h.clock.now += 1000;
+  h.controller.wake(true);
+  await stalled;
+  expect(calls).toBe(2);
+  finish({ ...snapshot, members: [] });
+  await Bun.sleep(1);
+  expect(h.controller.view.phase).toBe("live");
+  h.controller.wake(true);
+  expect(calls).toBe(2);
+});
+
+test("仅已连通的成员断开时提示重连，换席后保留，媒体恢复后消失", async () => {
+  const h = harness(undefined, true);
+  await h.controller.create();
+  h.setMembers([ME, HIGH]);
+  await h.controller.tick();
+  const notice = () => h.controller.view.peers[0]?.reconnecting;
+  expect(notice()).toBe(false);
+  h.edges[0]!.connect();
+  h.edges[0]!.state = "connecting";
+  h.edges[0]!.options.events.onState("connecting");
+  expect(notice()).toBe(true);
+  h.setMembers([ME, "9" + "8".repeat(63)]);
+  await h.controller.tick();
+  expect(notice()).toBe(true);
+  h.edges[1]!.connect();
+  expect(notice()).toBe(false);
+});

@@ -440,6 +440,8 @@ export const meetingEn: MeetingMessages = {
     noStatements: "This meeting has no saved statements.",
   },
   meetingScreen: {
+    reconnectingAudio: "Reconnecting. The other person cannot hear you yet.",
+    reconnectingPeer: "Reconnecting",
     member: "Member",
     guest: "Guest",
     workspaceMember: "Workspace member",
