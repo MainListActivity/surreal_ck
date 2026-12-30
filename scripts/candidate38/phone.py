@@ -65,7 +65,7 @@ try:
             u=urlsplit(p.url)
             return (u.scheme,u.netloc,u.path)==("https","auth.maplayer.top","/login/ck")
         for _ in range(25):
-            pages=[p for c in browser.contexts for p in c.pages if trusted(p) and p.locator('input[autocomplete=username]:visible').count()]
+            pages=[p for c in browser.contexts for p in c.pages if trusted(p) and p.evaluate("document.visibilityState")=="visible" and p.locator('input[autocomplete=username]:visible').count()]
             if len(pages)==1 or pkg in focused():break
             time.sleep(2)
         print("Login forms",len(pages),"returned",pkg in focused(),flush=True)
