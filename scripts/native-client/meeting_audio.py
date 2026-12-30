@@ -80,7 +80,7 @@ def run(args,url,state,account):
         def preview(route):
             request=route.request
             path=urlsplit(request.url).path
-            if request.resource_type=="document" and path in ["/","/auth/callback",urlsplit(url).path]:
+            if request.resource_type=="document" and not path.startswith("/api/"):
                 response=route.fetch(max_redirects=0)
                 pattern=r'<script[^>]*id="sck-runtime-config"[^>]*>.*?</script>'
                 settings=re.search(pattern,response.text(),re.S)
@@ -95,6 +95,14 @@ def run(args,url,state,account):
             route.continue_()
         ctx.route("https://l.maplayer.top/**",preview)
         page=ctx.new_page()
+        def track(ws):
+            def sent(data):
+                if isinstance(data,str): data=data.encode()
+                for action in ("snapshot","renew","join","poll_offers","poll_answers"):
+                    if ("fn::meeting_"+action+"(").encode() in data:
+                        event("wire",op=action)
+            ws.on("framesent",sent)
+        page.on("websocket",track)
         page.set_default_timeout(20000)
         page.on("dialog",lambda d:d.accept() if d.type=="confirm" else d.dismiss())
         test=page.get_by_test_id
@@ -174,7 +182,7 @@ def run(args,url,state,account):
                     page.locator('button[type=submit]:visible').click()
                 page.wait_for_timeout(1000)
             assert page.url==url and test("meeting-code-input").is_visible()
-            event("lobby")
+            event("lobby",candidate=page.evaluate("()=>Array.from(document.scripts).some(s=>s.src.includes('/assets/main-') && s.src.endsWith('.js'))"),local_script=any((root/Path(urlsplit(src).path).relative_to("/")).exists() for src in page.locator("script[src]").evaluate_all("els=>els.map(e=>e.src)") if urlsplit(src).path.startswith('/assets/main-')))
             if linux:
                 record("local-input","synthetic")
                 record("empty-speaker")

@@ -1,4 +1,4 @@
-name: Isolated browser renewal preview on official desktop handoff
+name: Candidate heartbeat check on official desktop handoff
 on:
   push:
     branches: [qa/jiji-gui-1227]
