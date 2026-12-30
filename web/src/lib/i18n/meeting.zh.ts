@@ -355,6 +355,8 @@ export const meetingZh = {
     noStatements: "这场会议还没有保存的发言。",
   },
   meetingScreen: {
+    reconnectingAudio: "正在重新连接，对方暂时听不到你",
+    reconnectingPeer: "正在重新连接",
     member: "成员",
     guest: "访客",
     workspaceMember: "工作区成员",

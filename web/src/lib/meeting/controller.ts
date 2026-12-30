@@ -24,7 +24,7 @@ export const TICK_MS = 1500;
 export const STEADY_TICK_MS = 10_000;
 export const WARMUP_MS = 15_000;
 export const ATTEMPT_TTL_MS = 35_000;
-const REJOIN_DIRECT_MS = 5_000;
+const REJOIN_DIRECT_MS = 2_000;
 const RECENT_RELAY_MS = 150_000;
 export const EDGE_RETRY_MS = 15_000;
 export const RELAY_RETRY_MS = 2000;
@@ -36,6 +36,7 @@ export type MeetingPhase = "idle" | "joining" | "live" | "ended" | "left" | "rem
 export type PeerStatus = "waiting" | "connecting" | "direct" | "relay" | "failed";
 
 export type MeetingPeerView = {
+  reconnecting?: boolean;
   member: string;
   joinId: string;
   status: PeerStatus;
@@ -120,6 +121,9 @@ export class MeetingController {
   #lastWake = 0;
   #localJoin: string | null = null;
   #peers = new Map<string, PeerEntry>();
+  #recentMedia = new Map<string, number>();
+  #wakePending = false;
+  #interruptRenew?: () => void;
   #recentRelay = new Map<string, number>();
   #overflow = 0;
   #chat: ChatEntry[] = [];
@@ -155,6 +159,7 @@ export class MeetingController {
         member: peer.member,
         joinId: peer.joinId,
         status: peerStatus(peer),
+        reconnecting: this.#recovering(peer),
         chat: peer.edge?.chat === true && peer.edge.edge.chatOpen,
         tracks: { ...(peer.edge?.tracks ?? {}) },
       })),
@@ -241,11 +246,24 @@ export class MeetingController {
     this.#terminate("ended");
   }
 
-  wake(): void {
+  #recovering(peer: PeerEntry): boolean {
+    return !!this.#deps.recoverV1Seat && peer.edge?.edge.state !== "connected" &&
+      (peer.failed || this.#recentMedia.has(peer.member));
+  }
+
+  wake(networkRestored = false): void {
     const now = this.#now();
-    if (this.#phase !== "live" || now - Math.max(this.#lastWake, this.#lastSeatAck) < STEADY_TICK_MS) return;
+    if (this.#phase !== "live") return;
+    if (networkRestored && this.#deps.recoverV1Seat) {
+      if (now - this.#lastWake < 500) return;
+      if (this.#ticking) {
+        this.#wakePending = true;
+        this.#interruptRenew?.();
+        return;
+      }
+    } else if (now - Math.max(this.#lastWake, this.#lastSeatAck) < STEADY_TICK_MS) return;
     this.#lastWake = now;
-    void this.tick();
+    void this.tick().finally(() => this.#scheduleTick());
   }
 
   async tick(): Promise<void> {
@@ -271,6 +289,10 @@ export class MeetingController {
       this.#handleError(error);
     } finally {
       this.#ticking = false;
+      if (this.#wakePending) {
+        this.#wakePending = false;
+        if (this.#lastSeatAck <= started) this.wake(true);
+      }
       this.#emit();
     }
   }
@@ -307,7 +329,10 @@ export class MeetingController {
     const now = this.#now();
     if (now - this.#liveStartedAt < (this.#deps.intervals?.warmupMs ?? WARMUP_MS)) return true;
     if (!this.#meshActive()) return false;
+    const gap = now - this.#lastSeatAck;
+    if (this.#deps.recoverV1Seat && gap >= 12_000 && gap < 150_000) return true;
     for (const peer of this.#peers.values()) {
+      if (this.#recovering(peer) && now - (this.#recentMedia.get(peer.member) ?? 0) < 60_000) return true;
       if (!peer.edge) {
         if (!peer.failed) return true;
       } else {
@@ -347,7 +372,21 @@ export class MeetingController {
     if (!room || !joinId) return;
     let snapshot: MeetingSnapshot;
     try {
-      snapshot = await this.#deps.rpc.renew(room.id, joinId);
+      const renewal = this.#deps.rpc.renew(room.id, joinId);
+      if (!this.#deps.recoverV1Seat) snapshot = await renewal;
+      else {
+        // 仅幂等续租允许超时后重试。迟到的快照不能覆盖新席位，join 始终串行。
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          snapshot = await Promise.race([renewal, new Promise<never>((_, reject) => {
+            this.#interruptRenew = () => reject(new Error("renew interrupted"));
+            timer = setTimeout(this.#interruptRenew, 5_000);
+          })]);
+        } finally {
+          this.#interruptRenew = undefined;
+          clearTimeout(timer);
+        }
+      }
     } catch (error) {
       // V1 短睡期间席位可能已被同伴清扫。只对短时中断重新走正常入会授权。
       const gap = this.#now() - this.#lastSeatAck;
@@ -411,11 +450,15 @@ export class MeetingController {
     const visible = others.slice(0, MAX_PEERS);
     this.#overflow = others.length - visible.length;
     const now = this.#now();
+    for (const [member, at] of this.#recentMedia) {
+      if (now - at > RECENT_RELAY_MS) this.#recentMedia.delete(member);
+    }
     for (const [member, at] of this.#recentRelay) {
       if (now - at > RECENT_RELAY_MS) this.#recentRelay.delete(member);
     }
     const keep = new Set(visible.map((m) => m.join_id));
     for (const [joinId, peer] of this.#peers) {
+      if (peer.edge?.edge.state === "connected" && this.#deps.recoverV1Seat) this.#recentMedia.set(peer.member, now);
       if (keep.has(joinId) && peer.edge?.edge.state === "connected" && peer.lastRoute === "relay" && this.#deps.recoverV1Seat) {
         this.#recentRelay.set(peer.member, now);
       }
@@ -479,6 +522,7 @@ export class MeetingController {
           if (peer.edge !== entry) return;
           if (state === "failed") this.#failEdge(peer);
           if (state === "connected") {
+            if (this.#deps.recoverV1Seat) this.#recentMedia.set(peer.member, this.#now());
             peer.recoveringRelay = false;
             if (route === "relay" && this.#deps.recoverV1Seat) this.#recentRelay.set(peer.member, this.#now());
             else this.#recentRelay.delete(peer.member);
@@ -615,7 +659,7 @@ export class MeetingController {
     entry.answered = true;
     try {
       await entry.edge.acceptAnswer(row.answer);
-      entry.startedAt = this.#now();
+      if (!peer.recoveringRelay) entry.startedAt = this.#now();
     } catch {
       this.#failEdge(peer);
     }
@@ -640,7 +684,8 @@ export class MeetingController {
     const relayNext = peer.lastRoute === "direct" && (this.#ice?.relay.length ?? 0) > 0;
     // 首次中继失败可快速再试一次，之后恢复常规退避。
     const retryRelay = peer.recoveringRelay && peer.lastRoute === "relay" && peer.lastAttempt === 2;
-    peer.retryAt = this.#now() + (relayNext || retryRelay ? RELAY_RETRY_MS : EDGE_RETRY_MS);
+    const immediate = relayNext && peer.recoveringRelay && peer.lastAttempt === 1;
+    peer.retryAt = this.#now() + (immediate ? 0 : relayNext || retryRelay ? RELAY_RETRY_MS : EDGE_RETRY_MS);
   }
 
   #handleError(error: unknown): void {
@@ -677,6 +722,7 @@ export class MeetingController {
     this.#leaseTimer = null;
     for (const peer of this.#peers.values()) peer.edge?.edge.close();
     this.#peers.clear();
+    this.#recentMedia.clear();
     this.#recentRelay.clear();
     this.#deps.onTerminated?.(this.#phase);
     this.#emit();

@@ -86,3 +86,29 @@ describe("V1 会议成员会话", () => {
     expect(f.close).toHaveBeenCalledTimes(2);
   });
 });
+
+test("只监听会议所用的数据库连接，关闭后解除唤醒", async () => {
+  const ready = mock(() => {});
+  const stop = mock(() => {});
+  let signal!: () => void;
+  const connection = createMeetingV1Connection("ws_test", {
+    query: async <T>() => [] as T[],
+    subscribe(event, cb) {
+      expect(event).toBe("connected");
+      signal = cb;
+      return stop;
+    },
+  }, {
+    currentToken: () => participant,
+    exchange: async () => { throw new Error(); },
+    connect: async () => { throw new Error(); },
+  });
+  connection.onReconnect(ready);
+  await connection.query("RETURN true");
+  signal();
+  expect(ready).toHaveBeenCalledTimes(1);
+  await connection.close();
+  signal();
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(ready).toHaveBeenCalledTimes(1);
+});

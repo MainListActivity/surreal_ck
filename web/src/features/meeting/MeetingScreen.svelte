@@ -206,6 +206,12 @@
     }
   }
 
+  function networkRestored(): void {
+    controller?.wake(true);
+  }
+
+  v1Connection.onReconnect(networkRestored);
+
   function wakeMeeting(): void {
     if (document.visibilityState === "visible") controller?.wake();
   }
@@ -221,10 +227,10 @@
     refreshMembers();
     stopInvitations = startIdleRefresh("invitations", refreshInvitations);
     window.addEventListener("pagehide", onPageHide);
-    window.addEventListener("online", wakeMeeting);
+    window.addEventListener("online", networkRestored);
     document.addEventListener("visibilitychange", wakeMeeting);
     return () => {
-      window.removeEventListener("online", wakeMeeting);
+      window.removeEventListener("online", networkRestored);
       document.removeEventListener("visibilitychange", wakeMeeting);
     };
   });
@@ -658,6 +664,9 @@
         <button class="icon" onclick={copyCode} aria-label={copy.copyMeetingCode}><Copy size={14} />{copied ? copy.copied : copy.copyCode}</button>
         <span class="count"><Users size={14} />{view.memberCount ?? peers.length + 1} {copy.participantSuffix}</span>
         {#if view.overflow > 0}<span class="warn">{copy.overflowPrefix} {view.overflow} {copy.overflowSuffix}</span>{/if}
+        {#if peers.some((peer) => peer.reconnecting)}
+          <span class="warn" role="status" data-testid="meeting-reconnecting">{copy.reconnectingAudio}</span>
+        {/if}
         {#if view.error}<span class="error">{meetingFeedback(view.error, meetingZh.feedback.rpc, feedbackCopy.rpc)}</span>{/if}
       </div>
       {#if view.media && view.media.topology !== "mesh" && view.room && view.localJoin}
@@ -692,7 +701,7 @@
             {#if peer.tracks.microphone}
               <MediaTrackView track={peer.tracks.microphone} kind="audio" label={copy.peerAudio(nameOf(peer.member))} />
             {/if}
-            <span class="tag">{nameOf(peer.member)}{view.room?.host === peer.member ? copy.hostSuffix : ""} · {STATUS_LABELS[peer.status]}</span>
+            <span class="tag">{nameOf(peer.member)}{view.room?.host === peer.member ? copy.hostSuffix : ""} · {peer.reconnecting ? copy.reconnectingPeer : STATUS_LABELS[peer.status]}</span>
           </div>
         {/each}
       </div>
@@ -701,7 +710,7 @@
         <ul class="members" data-testid="meeting-members">
           <li>{nameOf(view.localMember)}{copy.selfSuffix}</li>
           {#each peers as peer (peer.joinId)}
-            <li>{nameOf(peer.member)} <small>{STATUS_LABELS[peer.status]}</small></li>
+            <li>{nameOf(peer.member)} <small>{peer.reconnecting ? copy.reconnectingPeer : STATUS_LABELS[peer.status]}</small></li>
           {/each}
         </ul>
         {#if view.isHost}
