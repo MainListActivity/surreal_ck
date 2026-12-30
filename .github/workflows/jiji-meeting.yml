@@ -1,4 +1,4 @@
-name: Conference on two desktops using the explicit guest selection
+name: Isolated browser renewal preview on official desktop handoff
 on:
   push:
     branches: [qa/jiji-gui-1227]
