@@ -111,13 +111,24 @@ def run(args,url,state,account):
                 raw=np.frombuffer(data,dtype='<i2')
             else:
                 data=page.evaluate("""async () => {
-                  const el=document.querySelector('[data-testid="meeting-peer"] audio');
-                  if(!el?.srcObject){await new Promise(r=>setTimeout(r,7000));return []}
                   const c=new AudioContext({sampleRate:48000}); await c.resume();
-                  const source=c.createMediaStreamSource(el.srcObject), tap=c.createScriptProcessor(4096,1,1), a=[];
+                  const bus=c.createGain(), tap=c.createScriptProcessor(4096,1,1), a=[];
+                  let source=null,stream=null;
+                  function update(){
+                    const el=document.querySelector('[data-testid="meeting-peer"] audio');
+                    const current=el?.srcObject||null;
+                    if(stream===current) return;
+                    source?.disconnect();
+                    stream=current;
+                    source=current?c.createMediaStreamSource(current):null;
+                    source?.connect(bus);
+                  }
+                  update();
+                  const poll=setInterval(update,100);
                   tap.onaudioprocess=e=>{a.push(...e.inputBuffer.getChannelData(0))};
-                  source.connect(tap);tap.connect(c.destination);
-                  await new Promise(r=>setTimeout(r,7000));tap.disconnect();source.disconnect();await c.close();
+                  bus.connect(tap);tap.connect(c.destination);
+                  await new Promise(r=>setTimeout(r,7000));clearInterval(poll);
+                  tap.disconnect();source?.disconnect();await c.close();
                   return a.map(v=>Math.round(v*32767))
                 }""")
                 raw=np.asarray(data,dtype='<i2')
@@ -253,6 +264,7 @@ def run(args,url,state,account):
             assert not test("meeting-room").is_visible()
             event("validated")
         except Exception as exc:
+            event("page-state",site=urlsplit(page.url).hostname in ("l.maplayer.top","auth.maplayer.top"),visible=[k for k in ["meeting-screen","meeting-code-input","meeting-finished","meeting-room","meeting-create","prejoin-enter","room-mic","meeting-chat-input"] if test(k).is_visible()])
             event("failure",error=type(exc).__name__,line=traceback.extract_tb(exc.__traceback__)[0].lineno)
             snap('failure')
             raise

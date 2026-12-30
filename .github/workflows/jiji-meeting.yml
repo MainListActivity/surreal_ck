@@ -79,14 +79,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for _ in {1..5}; do
+          for _ in {1..90}; do
             ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|.steps[]|select(.name=="Prepare disposable desktops" and .conclusion=="success")]|length')
             if [[ "$ready" == "2" ]]; then
               start=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|.steps[]|select(.name=="Prepare disposable desktops")|.completed_at|fromdateiso8601]|max')
-              sleep "$((start+670-$(date +%s)))"
+              sleep "$((start+60-$(date +%s)))"
               exit 0
             fi
-            sleep 610
+            sleep 30
           done
           exit 1
       - name: Run paired synthetic desktops
@@ -102,7 +102,7 @@ jobs:
           sha256sum packages/Jiji-linux-x64.tar.gz
           (cd packages && sha256sum -c SHA256SUMS.txt)
           sudo mkdir /sys/fs/cgroup/jiji-test /sys/fs/cgroup/jiji-audio
-          if [[ "$ROLE" == a ]]; then sleep 32; fi
+          if [[ "$ROLE" == a ]]; then sleep 20; fi
           export JIJI_FIXTURE_FILE="$RUNNER_TEMP/peer.json"
           trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
           printf '%s' "$QA_B" > "$JIJI_FIXTURE_FILE"

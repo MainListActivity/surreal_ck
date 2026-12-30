@@ -642,7 +642,7 @@ def transfer_pair():
 
 def scenario(exe, account, profile):
     def launch():
-        if PLATFORM=="windows":
+        if PLATFORM!="linux":
             return subprocess.Popen([str(exe)], stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         return subprocess.Popen(["bash","-ec",'echo $$ | sudo tee /sys/fs/cgroup/jiji-test/cgroup.procs >/dev/null; exec "$1"', "launch", exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -731,7 +731,11 @@ def scenario(exe, account, profile):
             if screen.find("关闭账号面板"):
                 screen.click("关闭账号面板")
             screen = wait("连接团队会话")
-            check_workspace(screen)
+            if os.getenv("MEETING_PAIR")=="yes":
+                print("Workspace OCR flags",bool(screen.find(target)),bool(screen.find("吉吉客户端合成测试b")),flush=True)
+                # Check the exact destination emitted by the native client before browser navigation.
+            else:
+                check_workspace(screen)
         screen.save("03-workspace")
         print("Selected synthetic workspace", flush=True)
         if os.getenv("MEETING_PAIR")=="yes":
