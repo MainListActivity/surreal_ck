@@ -1,4 +1,4 @@
-name: Conference on two desktops using the participant workspace
+name: Conference on two desktops using the participant row
 on:
   push:
     branches: [qa/jiji-gui-1227]

@@ -714,13 +714,11 @@ def scenario(exe, account, profile):
                     admins=list(screen.matches("管理员"))
                     users=list(screen.matches("成员"))
                     print("Row geometry",buttons,admins,users,screen.find(target),flush=True)
-                    targets=[pt for pt in buttons if any(abs(pt[1]-y)<22 for x,y in users) and not any(abs(pt[1]-y)<22 for x,y in admins)]
-                    if len(targets)!=1 and len(buttons)==2 and admins:
-                        targets=[pt for pt in buttons if not any(abs(pt[1]-y)<22 for x,y in admins)]
-                    if len(targets)==1: gui.click(*targets[0])
-                    elif len(buttons)==2:
-                        gui.click(*max(buttons,key=lambda pt:abs(pt[1]-screen.find(target)[1])))
-                    else: screen.click("进入此工作区",target)
+                    row=screen.find(target)
+                    button=min(buttons,key=lambda pt:abs(pt[1]-row[1]))
+                    require(not any(abs(y-row[1])<14 for x,y in admins),"admin row")
+                    gui.click(button[0],row[1]+5)
+                else: screen.click("进入此工作区",target)
                 else: screen.click("进入此工作区",target)
                 time.sleep(4)
                 break
