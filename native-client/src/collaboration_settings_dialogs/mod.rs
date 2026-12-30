@@ -1,0 +1,282 @@
+//! Settings navigation for the actual application. No synthetic preferences.
+use nsh_base::button;
+use nsh_core::prelude::*;
+
+pub mod model;
+mod parts;
+use model::{Action, Flow, Page, Route};
+use parts::*;
+
+pub fn screen(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoElement {
+    screen_with_top(flow, navigate, || view().h(px(0.)))
+}
+
+fn screen_with_top<E: IntoElement + 'static>(
+    flow: Flow,
+    navigate: impl Fn(Route) + Copy + 'static,
+    top: impl Fn() -> E + Copy + 'static,
+) -> impl IntoElement {
+    when(
+        move || flow.page().is_some(),
+        move || {
+            // Use the existing native modal host. It owns cancellation and
+            // keeps underlying input/keyboard events out of the obscured page.
+            nsh_base::dialog()
+                .on_cancel(move || flow.close())
+                .child(
+                    view().flex_1().child(top()).child(
+                        view()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgba(0x12162445).to_hsla())
+                            .child(
+                                button()
+                                    .absolute()
+                                    .left(px(0.))
+                                    .right(px(0.))
+                                    .top(px(0.))
+                                    .bottom(px(0.))
+                                    .accessibility_label("关闭设置弹层")
+                                    .on_press(move || flow.close()),
+                            )
+                            .child(card(flow, navigate)),
+                    ),
+                )
+        },
+    )
+}
+
+fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoElement {
+    let send = move |action| {
+        if let Some(route) = flow.apply(action) {
+            navigate(route);
+        }
+    };
+    view()
+        .w(|| px((window().width.0 * 0.94).min(440.)))
+        .p(px(22.))
+        .gap(px(14.))
+        .rounded(px(18.))
+        .bg(rgb(0xffffff))
+        .text_color(rgb(INK))
+        .shadow([BoxShadow {
+            offset_x: px(0.),
+            offset_y: px(8.),
+            blur: px(48.),
+            spread: px(0.),
+            color: rgba(0x19192126).into(),
+            inset: false,
+        }])
+        .child(
+            view()
+                .h(px(34.))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    text(move || flow.page().map(Page::title).unwrap_or_default())
+                        .text_size(px(17.))
+                        .line_height(px(25.))
+                        .font_weight(FontWeight::BOLD),
+                )
+                .child(
+                    button()
+                        .accessibility_label("关闭设置")
+                        .on_press(move || send(Action::Close))
+                        .w(px(34.))
+                        .h(px(34.))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(9.))
+                        .hover(|s| s.bg(rgb(SURFACE)))
+                        .child(close_icon()),
+                ),
+        )
+        .child(when(
+            move || flow.page() == Some(Page::Settings),
+            move || {
+                view()
+                    .gap(px(14.))
+                    .child(information("紧凑会话列表", "暂未开放"))
+                    .child(information("按 Enter 发送消息", "当前方式，不可更改"))
+                    .child(navigation("管理账号与工作区", false, move || {
+                        send(Action::Navigate(Route::Account))
+                    }))
+                    .child(navigation("关于吉吉协作", true, move || send(Action::About)))
+            },
+        ))
+        .child(when(
+            move || flow.page() == Some(Page::About),
+            move || {
+                view()
+                    .gap(px(14.))
+                    .child(
+                        text("团队协作客户端")
+                            .text_size(px(14.))
+                            .line_height(px(21.)),
+                    )
+                    .child(
+                        text(concat!("当前版本：", env!("CARGO_PKG_VERSION")))
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(rgb(MUTED)),
+                    )
+                    .child(when(crate::first_screen::is_preview, || {
+                        text(crate::first_screen::PREVIEW_LABEL)
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(rgb(MUTED))
+                    }))
+                    .child(navigation("关于与更新", false, move || {
+                        send(Action::Navigate(Route::Updates))
+                    }))
+                    .child(navigation("开发者诊断", false, move || {
+                        send(Action::DiagnosticInfo)
+                    }))
+            },
+        ))
+        .child(when(
+            move || flow.page() == Some(Page::Diagnostics),
+            move || {
+                view()
+                    .gap(px(14.))
+                    .child(
+                        text("仅供开发与排障")
+                            .text_size(px(14.))
+                            .line_height(px(21.)),
+                    )
+                    .child(
+                        text(crate::first_screen::DIAGNOSTICS_NOTICE)
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(rgb(MUTED)),
+                    )
+                    .child(navigation("打开开发者诊断", false, move || {
+                        send(Action::Navigate(Route::Diagnostics))
+                    }))
+            },
+        ))
+}
+
+#[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
+fn test_marker() -> impl IntoElement {
+    view()
+        .h(px(22.))
+        .bg(rgb(0xffe7a2))
+        .items_center()
+        .justify_center()
+        .child(text("示例 · 正式设置夹具 · 不连接真实服务").text_size(px(12.)))
+}
+
+#[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
+#[component]
+pub fn Fixture() -> impl IntoElement {
+    // The exact formal UI and controller, with an isolated route witness.
+    // No account login, actual diagnostic activity, network or update starts.
+    let flow = Flow::new();
+    let destination = signal("测试未触发导航".to_owned());
+    let draft = signal(String::new());
+    let submissions = signal(0u32);
+    view()
+        .flex_1()
+        .child(test_marker())
+        .child(
+            view()
+                .flex_1()
+                .bg(rgb(0xffffff))
+                .gap_3()
+                .p_4()
+                .child(
+                    button()
+                        .accessibility_label("设置")
+                        .on_press(move || flow.open())
+                        .h(px(44.))
+                        .w(px(120.))
+                        .bg(rgb(SURFACE))
+                        .rounded(px(9.))
+                        .items_center()
+                        .justify_center()
+                        .child(text("设置")),
+                )
+                .child(
+                    nsh_base::input()
+                        .placeholder("夹具输入")
+                        .value(move || draft.get())
+                        .on_change(move |value: &str| draft.set(value.into()))
+                        .on_submit(move |_: &str| submissions.update(|value| *value += 1)),
+                )
+                .child(text(move || format!("夹具草稿：{}", draft.get())))
+                .child(text(move || format!("夹具提交次数：{}", submissions.get())))
+                .child(text(move || destination.get())),
+        )
+        .child(screen_with_top(
+            flow,
+            move |route| {
+                destination.set(
+                    match route {
+                        Route::Account => "夹具记录：原账号与工作区入口（未登录）",
+                        Route::Updates => "夹具记录：原关于与更新页面（未更新）",
+                        Route::Diagnostics => "夹具记录：原诊断页面（未启动诊断）",
+                    }
+                    .into(),
+                );
+            },
+            test_marker,
+        ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_engine::{EngineConfig, Root};
+
+    #[test]
+    fn settings_routes_and_unavailable_preferences_are_truthful() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<Fixture>()))
+            .map_err(|error| error.to_string())?;
+        app.wait_for("设置")?;
+        app.press("设置")?;
+        app.wait_for("text:紧凑会话列表")?;
+        app.wait_for("text:暂未开放")?;
+        assert!(app.press("紧凑会话列表").is_err());
+        assert!(app.press("按 Enter 发送消息").is_err());
+        app.press("管理账号与工作区")?;
+        app.wait_for("text:夹具记录：原账号与工作区入口（未登录）")?;
+        assert!(!app.shows("关闭设置"));
+        app.press("设置")?;
+        app.wait_for("关于吉吉协作")?;
+        app.press("关于吉吉协作")?;
+        app.wait_for(concat!("text:当前版本：", env!("CARGO_PKG_VERSION")))?;
+        app.press("关于与更新")?;
+        app.wait_for("text:夹具记录：原关于与更新页面（未更新）")?;
+        app.press("设置")?;
+        app.wait_for("关于吉吉协作")?;
+        app.press("关于吉吉协作")?;
+        app.wait_for("开发者诊断")?;
+        app.press("开发者诊断")?;
+        app.wait_for("text:仅供开发与排障")?;
+        app.press("打开开发者诊断")?;
+        app.wait_for("text:夹具记录：原诊断页面（未启动诊断）")?;
+        assert!(!app.shows("关闭设置"));
+        Ok(())
+    }
+
+    #[test]
+    fn closing_settings_retains_underlying_draft() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<Fixture>()))
+            .map_err(|error| error.to_string())?;
+        app.wait_for("text:夹具输入")?;
+        app.type_text("text:夹具输入", "kept")?;
+        app.press("设置")?;
+        app.wait_for("text:紧凑会话列表")?;
+        app.press_key("enter")?;
+        if app.shows("关闭设置") {
+            app.press_key("escape")?;
+        }
+        app.wait_for("text:夹具草稿：kept")?;
+        app.wait_for("text:夹具提交次数：0")?;
+        assert!(!app.shows("关闭设置"));
+        Ok(())
+    }
+}
