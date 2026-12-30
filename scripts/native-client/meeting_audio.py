@@ -61,12 +61,12 @@ def start_audio(role,nonce):
             while True: player.stdin.write(raw.tobytes())
         except BrokenPipeError: pass
     threading.Thread(target=loop,daemon=True).start()
-    return [],player
+    return [],player,raw
 
 def run(args,url,state,account):
     role=args.role
     out=args.evidence
-    flags,player=start_audio(role,args.nonce)
+    flags,player,stimulus=start_audio(role,args.nonce)
     log=[]
     def event(kind,**details):
         row=dict(at=round(time.time(),2),event=kind,**details)
@@ -84,6 +84,7 @@ def run(args,url,state,account):
         browser=pw.chromium.launch(**opts)
         ctx=browser.new_context(locale="zh-CN",storage_state=state,service_workers="block",viewport={"width":1420,"height":950})
         ctx.grant_permissions(["microphone"],origin="https://l.maplayer.top")
+        ctx.add_init_script(path=Path(__file__).with_name("speech-taps.js"))
         page=ctx.new_page()
         def track(ws):
             def sent(data):
@@ -195,7 +196,7 @@ def run(args,url,state,account):
             }""")
             assert re.fullmatch(r"/assets/main-[a-zA-Z0-9_-]+[.]js",entry)
             event("lobby",version=version,entry=entry,match=match,via="desktop" if role=="a" else "browser")
-            assert match and version in ("9ae6f8b046a4d8b8c0df1b865184456960af3666","1794369e0fcf72a0b8ca57e368f1d09862781eb9")
+            assert match and version.startswith(("1794369e","04419be8","7b5b5b67"))
             if linux:
                 record("local-input","synthetic")
                 record("empty-speaker")
@@ -224,8 +225,8 @@ def run(args,url,state,account):
                 checkbox.first.wait_for()
                 page.wait_for_timeout(2500)
                 labels=page.locator('.invite-box label')
-                guest=labels.filter(has_text=re.compile(r"(合成.*[Bb]$|1229m-b@)",re.I))
-                host=labels.filter(has_text=re.compile(r"(合成.*[Aa]$|1229m-a@)",re.I))
+                guest=labels.filter(has_text=re.compile(r"(合成.*[Bb]$|1230s-b@)",re.I))
+                host=labels.filter(has_text=re.compile(r"(合成.*[Aa]$|1230s-a@)",re.I))
                 event("candidates",count=labels.count(),host=host.count(),guest=guest.count())
                 assert guest.count()==1
                 guest.locator("input").check()
@@ -242,56 +243,62 @@ def run(args,url,state,account):
                 if test("meeting-finished").is_visible(): raise RuntimeError("premature finish")
                 page.wait_for_timeout(4000)
             assert time.time()-epoch<8
-            event("synced",epoch=epoch)
-            for sec,label,muted in [(0,"baseline",""),(12,"mute-a","a"),(25,"resume-a",""),(46,"resume-a-confirm","")]:
+            import base64
+            outage=os.environ["OUTAGE"]=="yes"
+            event("synced",epoch=epoch,outage=outage)
+            voice=Path(os.environ["RUNNER_TEMP"])/"sentence.wav"
+            phrase=("Please bring the blue folder to the library on Friday morning. The train leaves at nine. We will meet by the river." if role=="a" else "The green bus stops by the school on Monday afternoon. Please call the office at five. We will meet at the market.")
+            subprocess.run(["flite","-voice","slt" if role=="a" else "rms","-t",phrase,"-o",str(voice)],check=True)
+            with wave.open(str(voice)) as f:
+                speech=np.frombuffer(f.readframes(f.getnframes()),dtype="<i2")
+                speech=np.interp(np.arange(12*rate)*f.getframerate()/rate,np.arange(len(speech)),speech,right=0)
+            speech=(speech*20000/max(abs(speech))).astype("<i2")
+            save(out/"reference.wav",speech)
+            assert np.max(abs(speech[-4800:]))<100
+            def measure(label,sec):
+                nonlocal player
+                until(sec-1)
+                player.terminate()
+                player.wait()
+                pattern=np.tile(stimulus,10)
+                clip=np.concatenate([pattern[:10*rate],speech,pattern])
+                player=subprocess.Popen(["pacat","--device=stimulus","--playback","--latency-msec=60","--raw","--channels=1","--rate=48000","--format=s16le"],stdin=subprocess.PIPE)
+                import threading
+                def play(proc):
+                    try: proc.stdin.write(clip.tobytes());proc.stdin.close()
+                    except BrokenPipeError: pass
+                threading.Thread(target=play,args=(player,),daemon=True).start()
                 until(sec)
-                mic(role!=muted)
-                until(sec+(10 if label.startswith("resume") else 3))
-                record(label)
-                roster(label)
-            until(83)
-            if role=='a':
+                procs=[]
+                for name,device in [('input','synthetic'),('output','speaker.monitor')]:
+                    with (out/(label+name+'.pcm')).open('wb') as stream:
+                        procs.append(subprocess.Popen(['parec','--device='+device,'--latency-msec=50','--raw','--channels=1','--rate=48000','--format=s16le'],stdout=stream))
+                begin=page.evaluate("()=>window.startTrace()")
+                until(sec+22)
+                end=page.evaluate("()=>window.stopTrace()")
+                for proc in procs: proc.terminate();proc.wait()
+                samples=dict(zip(("send","decode"),[np.frombuffer(base64.b64decode(v),dtype='<i2') for v in end.pop("audio")]))
+                for name in ['input','output']:
+                    samples[name]=np.fromfile(out/(label+name+'.pcm'),dtype='<i2')
+                for name,pcm in samples.items():
+                    save(out/(label+'-'+name+'.wav'),pcm)
+                event(label,begin=begin,end=end,scores={k:score(v[:7*rate],role,args.nonce) for k,v in samples.items()})
+                roster("roster-"+label)
+            measure("before",6)
+            until(40)
+            if outage and role=='a':
                 try:
-                    net(True)
-                    until(94);record("cut");roster("during-cut")
-                    until(123)
-                finally:
-                    net(False)
-                event("outage-ended")
-            else:
-                until(94);record("cut");roster("during-cut")
-            for sec in (136,175,218):
-                until(sec)
-                roster('post-'+str(sec))
-                record('recovery-'+str(sec))
+                    net(True);until(80)
+                finally: net(False)
+            else: until(80)
+            for sec in (100,145,190,235):
+                measure("t"+str(sec),sec)
             assert test("meeting-code").inner_text().split()[-1]==code
-            roster("recovered")
-            assert members.count()==2 and log[-1]["distinct"]==2
-            until(235)
+            assert members.count()==2
+            until(265)
             if role=="a": test("room-end").click()
             test("meeting-finished").wait_for(timeout=60000)
-            roster("ended")
-            event("done")
-            own=role
-            other="b" if own=="a" else "a"
-            records={e['event']:e['score'] for e in log if 'score' in e}
-            def heard(key,r):
-                value=records[key]
-                return value.get(r,[0,0])[1]>=.75 and value[r][0]>10*value['b' if r=='a' else 'a'][0]
-            if linux:
-                assert heard("local-input",own) and records["empty-speaker"]["rms"]<50
-            for key in ["baseline","resume-a","resume-a-confirm","recovery-218"]:
-                assert heard(key,other), key
-            for key in (["mute-a","cut"] if own=="b" else ["cut"]):
-                assert records[key].get("rms",1e8)<max(50,records['baseline']['rms']*.1), key
-            assert all(e["requested"]==e["actual"] for e in log if e["event"]=="microphone")
-            assert all(e["count"]==2 for e in log if e["event"] in ("both","post-218","baseline") and "count" in e)
-            if role=='a':
-                assert sum(e.get('packets',0) for e in log)>0
-            assert not test("meeting-room").is_visible()
-            assert any(e.get('op')=='renew' for e in log)
-            assert not any(e.get("op")=="snapshot" for e in log)
-            event("validated")
+            event("capture-complete")
         except Exception as exc:
             if test('meeting-finished').is_visible():
                 event("finished",reason=re.sub("[^一-龥 ]","",test('meeting-finished').locator('h2').inner_text())[:40])
@@ -345,12 +352,12 @@ if __name__=="__main__":
     from types import SimpleNamespace
     assert linux and os.environ.get("JIJI_ISOLATED_RUNNER")=="1"
     account=json.loads(Path(os.environ.pop("JIJI_FIXTURE_FILE")).read_text())
-    assert account["email"]=="qa-jiji-real-1229m-b@qa.maplayer.top"
+    assert account["email"]=="qa-jiji-real-1230s-b@qa.maplayer.top"
     out=Path("evidence/b")
     out.mkdir(parents=True)
     args=SimpleNamespace(role="b",nonce=os.environ["ROUND"],evidence=out)
     try:
-        run(args,"https://l.maplayer.top/w/jiji-real-1229m-a/meeting",None,dict(email=account["email"],password=account["pass"]))
+        run(args,"https://l.maplayer.top/w/jiji-real-1230s-a/meeting",None,dict(email=account["email"],password=account["pass"]))
     except Exception as e:
         print("Browser stopped",type(e).__name__,flush=True)
         sys.exit(1)

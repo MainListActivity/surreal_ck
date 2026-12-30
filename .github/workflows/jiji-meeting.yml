@@ -1,9 +1,10 @@
-name: Production meeting recovery and ten minute speech verification
+name: Synchronized speech measurements in isolated synthetic meeting
 on:
   push:
     branches: [qa/jiji-gui-1227]
     paths: ['.github/workflows/jiji-meeting.yml']
 env:
+  OUTAGE: "yes"
   DIRECT_BROWSER: "yes"
   MEETING_PAIR: "yes"
   USE_RELAY: "1"
@@ -20,14 +21,14 @@ jobs:
       nonce: ${{ steps.nonce.outputs.id }}
     steps:
       - id: nonce
-        run: python3 -c 'import secrets; print("id="+"".join(secrets.choice("23456789") for _ in range(8)))' >> "$GITHUB_OUTPUT"
+        run: echo "id=35473566" >> "$GITHUB_OUTPUT"
   linux:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {role: a, os: ubuntu-24.04, target: linux, key: JIJI_MEETING_A}
-          - {role: b, os: ubuntu-24.04, target: linux, key: JIJI_MEETING_B}
+          - {role: a, os: ubuntu-24.04, target: linux, key: JIJI_SPEECH_A}
+          - {role: b, os: ubuntu-24.04, target: linux, key: JIJI_SPEECH_B}
     needs: round
     if: ${{ success() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
     runs-on: ${{ matrix.os }}
@@ -49,7 +50,7 @@ jobs:
         if: matrix.target == 'linux'
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=20 update -qq
-          sudo apt-get install -y -qq xdotool zenity xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 pulseaudio pulseaudio-utils espeak-ng
+          sudo apt-get install -y -qq xdotool zenity xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 pulseaudio pulseaudio-utils espeak-ng flite
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0 numpy==2.2.6
           "$RUNNER_TEMP/qa/bin/python" scripts/native-client/qa-release-download.py

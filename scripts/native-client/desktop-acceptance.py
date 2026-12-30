@@ -757,7 +757,7 @@ def scenario(exe, account, profile):
             screen.save("04-meeting-entry")
             screen.click("打开工作区会议")
             stage="conference-handoff"
-            expected="https://l.maplayer.top/w/jiji-real-1229m-a/meeting"
+            expected="https://l.maplayer.top/w/jiji-real-1230s-a/meeting"
             if PLATFORM=="linux":
                 link=pathlib.Path.home()/"meeting-url"
                 for _ in range(20):
