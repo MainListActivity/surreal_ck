@@ -106,6 +106,7 @@ def run(args,url,state,account):
             labels=[hashlib.sha256(v.encode()).hexdigest()[:12] for v in names]
             event(label,count=len(names),distinct=len(set(labels)),labels=labels,status=test("meeting-peer").evaluate_all("els=>els.map(el=>el.dataset.status)"))
             snap(label)
+            return len(set(labels))
         def is_on(name):
             return 'on' in (test(name).get_attribute("class") or "").split()
         def mic(enable):
@@ -234,9 +235,8 @@ def run(args,url,state,account):
                 page.wait_for_timeout(2000)
                 event("invited",closed=not checkbox.first.is_visible())
             members.nth(1).wait_for(timeout=220000)
-            roster("both")
+            assert roster("both")==2
             assert members.count()==2
-            assert log[-1]['distinct']==2
             epoch=int(os.environ["SAMPLE_TIME"])
             while time.time()<epoch:
                 if not any(e["event"]=="waiting" for e in log): roster("waiting")

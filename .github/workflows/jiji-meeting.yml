@@ -4,7 +4,7 @@ on:
     branches: [qa/jiji-gui-1227]
     paths: ['.github/workflows/jiji-meeting.yml']
 env:
-  OUTAGE: "no"
+  OUTAGE: "yes"
   DIRECT_BROWSER: "yes"
   MEETING_PAIR: "yes"
   USE_RELAY: "1"
