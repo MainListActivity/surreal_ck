@@ -16,9 +16,6 @@ pub(super) fn dismiss(root: &Path) -> io::Result<()> {
     }
 }
 
-// This screen also builds in standalone preview crates without the host's startup module.
-#[path = "../startup/data_dir.rs"]
-mod data_dir;
 use super::{GOLD, Provenance, TINT, button};
 use nsh_core::prelude::*;
 
@@ -26,7 +23,7 @@ const EXPLANATION: &str = "聊天和文件收发记录从这一版开始加密�
 
 pub(super) fn banner(source: Provenance) -> impl IntoElement {
     let root = (source == Provenance::Live && !cfg!(test))
-        .then(data_dir::private_data_dir)
+        .then(crate::startup::private_data_dir)
         .flatten();
     banner_at(root)
 }
