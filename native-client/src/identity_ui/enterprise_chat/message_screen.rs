@@ -1586,7 +1586,52 @@ mod tests {
     static FILE_INDEX_SEED: std::sync::Mutex<Option<SeededFileIndex>> = std::sync::Mutex::new(None);
 
     #[cfg(feature = "experimental-enterprise-files")]
-    fn prepare_file_index_fixture() -> std::sync::MutexGuard<'static, ()> {
+    struct FileIndexTestActor {
+        commands: async_channel::Sender<Command>,
+        done: std::sync::mpsc::Receiver<()>,
+        worker: std::thread::JoinHandle<()>,
+    }
+
+    #[cfg(feature = "experimental-enterprise-files")]
+    static FILE_INDEX_ACTOR: std::sync::Mutex<Option<FileIndexTestActor>> =
+        std::sync::Mutex::new(None);
+
+    #[cfg(feature = "experimental-enterprise-files")]
+    struct FileIndexTestGuard {
+        _exclusive: std::sync::MutexGuard<'static, ()>,
+    }
+
+    #[cfg(feature = "experimental-enterprise-files")]
+    impl Drop for FileIndexTestGuard {
+        fn drop(&mut self) {
+            // The test's Headless instance drops before this guard. Close the
+            // fixture channel explicitly, even when a UI assertion fails, and
+            // bound cleanup independently of the original 5s UI assertions.
+            let actor = FILE_INDEX_ACTOR.lock().expect("isolated actor slot").take();
+            if let Some(actor) = actor {
+                actor.commands.close();
+                match actor.done.recv_timeout(std::time::Duration::from_secs(5)) {
+                    Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        let joined = actor.worker.join();
+                        if !std::thread::panicking() {
+                            joined.expect("isolated file index actor panicked");
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        eprintln!("isolated file index fixture cleanup exceeded 5s");
+                        if !std::thread::panicking() {
+                            panic!("isolated file index fixture did not stop");
+                        }
+                    }
+                }
+            }
+            // Covers an engine start error before the component takes its seed.
+            drop(FILE_INDEX_SEED.lock().expect("isolated seed slot").take());
+        }
+    }
+
+    #[cfg(feature = "experimental-enterprise-files")]
+    fn prepare_file_index_fixture() -> FileIndexTestGuard {
         use surreal_ck_peer_transport::transfer::TransferReceipt;
         let guard = FILE_INDEX_TEST_GATE
             .lock()
@@ -1666,7 +1711,7 @@ mod tests {
             archive,
             direct,
         });
-        guard
+        FileIndexTestGuard { _exclusive: guard }
     }
 
     #[cfg(feature = "experimental-enterprise-files")]
@@ -1683,9 +1728,11 @@ mod tests {
             .expect("prepared isolated index")
             .take()
             .expect("seeded index must be ready before opening Headless UI");
-        std::thread::spawn(move || {
+        let (done, completion) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
             let SeededFileIndex {
-                directory: _directory,
+                directory,
                 archive,
                 direct,
             } = seed;
@@ -1695,9 +1742,25 @@ mod tests {
                 .expect("isolated index read runtime");
             runtime.block_on(async move {
                 let mut failed_more = false;
-                while let Ok(Ok(Command::Chat(epoch, generation, Action::Files(query, reply)))) =
-                    tokio::time::timeout(std::time::Duration::from_secs(40), input.recv()).await
-                {
+                // Keep the isolated receiver alive for the lifetime of the
+                // actual test, not an arbitrary elapsed idle interval while
+                // Headless scrolls. A non-file command is a fixture error, not
+                // a silent channel shutdown.
+                loop {
+                    let command = match input.recv().await {
+                        Ok(command) => command,
+                        Err(_) => {
+                            eprintln!(
+                                "isolated file index fixture channel closed at {}ms",
+                                started.elapsed().as_millis()
+                            );
+                            break;
+                        }
+                    };
+                    let Command::Chat(epoch, generation, Action::Files(query, reply)) = command
+                    else {
+                        panic!("unexpected command in isolated file index fixture");
+                    };
                     let key = query.text.clone();
                     let range = if query.conversation.is_some() {
                         "会话"
@@ -1705,6 +1768,10 @@ mod tests {
                         "工作区"
                     };
                     let append = query.before.is_some();
+                    eprintln!(
+                        "isolated file index command at {}ms: {range}:{key}:{append}",
+                        started.elapsed().as_millis()
+                    );
                     if epoch != 7
                         || generation != 4
                         || query.limit != 50
@@ -1759,7 +1826,18 @@ mod tests {
                     }
                 }
             });
+            drop(runtime);
+            drop(directory);
+            let _ = done.send(());
         });
+        let mut actor = FILE_INDEX_ACTOR.lock().expect("isolated actor slot");
+        assert!(actor.is_none());
+        *actor = Some(FileIndexTestActor {
+            commands: commands.clone(),
+            done: completion,
+            worker,
+        });
+        drop(actor);
         let receipt = signal(String::new());
         let late = signal(false);
         spawn(async move {
