@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
+mod activity;
 mod vault;
 use vault::Vault;
 
@@ -159,16 +160,7 @@ impl Archive {
         .await?
     }
     pub async fn save(&self, row: Message) -> io::Result<Message> {
-        let store = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _lock = lock(&store.root)?;
-            let vault = store.vault.get().ok_or_else(invalid)?;
-            if store.generation.get() != Some(&fs::read(store.dir.join(".v2"))?) {
-                return Err(invalid());
-            }
-            persist(&store.dir, row, vault)
-        })
-        .await?
+        self.record(row).await.map(|(message, _)| message)
     }
 }
 fn aad(path: &Path) -> io::Result<String> {
@@ -180,7 +172,7 @@ fn aad(path: &Path) -> io::Result<String> {
     }
     Ok(value)
 }
-fn encrypted(path: &Path, row: &Message, vault: &Vault) -> io::Result<NamedTempFile> {
+fn encrypted(path: &Path, row: &impl serde::Serialize, vault: &Vault) -> io::Result<NamedTempFile> {
     let bytes = vault.seal(&aad(path)?, serde_json::to_vec(&(1, row))?)?;
     let mut tmp = NamedTempFile::new_in(path.parent().ok_or_else(invalid)?)?;
     tmp.write_all(&bytes)?;

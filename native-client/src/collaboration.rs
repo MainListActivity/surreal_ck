@@ -44,7 +44,9 @@ impl std::fmt::Display for Unavailable {
 impl Capability {
     pub fn availability(self) -> Result<(), Unavailable> {
         match self {
-            Self::Parallel | Self::Group if cfg!(feature = "experimental-enterprise-signaling") => {
+            Self::Parallel | Self::Group | Self::Unread | Self::Pin | Self::Mute
+                if cfg!(feature = "experimental-enterprise-signaling") =>
+            {
                 Ok(())
             }
             _ => Err(Unavailable),
@@ -134,3 +136,26 @@ impl Direct {
 
 #[cfg(feature = "experimental-enterprise-signaling")]
 pub(crate) mod history;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    pub unread: u64,
+    pub muted: bool,
+    pub pinned: bool,
+    pub latest: Option<MessageId>,
+    #[serde(skip)]
+    live: Option<MessageId>,
+}
+impl Activity {
+    pub fn reminder(&self) -> Option<&MessageId> {
+        self.live
+            .as_ref()
+            .filter(|_| !self.muted && self.unread > 0)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Pin(bool),
+    Mute(bool),
+    ReadThrough(MessageId),
+}
