@@ -5,6 +5,9 @@ on:
     paths: ['native-identity/src/members.rs', '.github/workflows/jiji-workspace.yml', 'native-client/src/identity_ui.rs']
   workflow_dispatch:
     inputs:
+      records:
+        type: boolean
+        default: false
       layout:
         type: boolean
         default: false
@@ -214,6 +217,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: jiji-cand-1230
     env:
+      RECORDS: ${{ inputs.records }}
       BASELINE: ${{ inputs.baseline }}
       KEYCHECK: ${{ inputs.keycheck }}
     timeout-minutes: 42

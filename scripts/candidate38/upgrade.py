@@ -487,12 +487,12 @@ def file_buttons(image):
             if not flag and start is not None:
                 yield start,i
                 start=None
-    panel=mask.crop((180,620,650,970))
+    panel=mask.crop((100,620,650,990))
     for top,bottom in spans(panel.getprojection()[1]):
         if 26<=bottom-top<=42:
             for left,right in spans(panel.crop((0,top,panel.width,bottom)).getprojection()[0]):
                 if 50<=right-left<=160:
-                    yield (180+(left+right)//2,620+(top+bottom)//2,right-left)
+                    yield (100+(left+right)//2,620+(top+bottom)//2,right-left)
 
 
 def transfer_pair():
@@ -763,6 +763,32 @@ def scenario(exe):
         if phase=="restart":
             for text in ["32"+os.environ["ROUND"],"84"+os.environ["ROUND"]]:require(s.find(text),"missing restart")
             print("RESTORED",role,flush=True)
+            if PLATFORM=="linux" and not paired:
+                window_id=subprocess.check_output(["xdotool","getactivewindow"]).strip()
+                subprocess.run(["xdotool","windowmove",window_id,"100","30","windowsize",window_id,"1120","930"],check=True)
+                time.sleep(1)
+                geo=subprocess.check_output(["xdotool","getwindowgeometry","--shell",window_id],text=True)
+                coords=dict(line.split("=",1) for line in geo.splitlines() if "=" in line)
+                right=int(coords["X"])+int(coords["WIDTH"])
+                top=int(coords["Y"])
+                Screen().save("restored-resized")
+                gui.click(right-146,top+80)
+                time.sleep(2)
+                Screen().save("search-panel")
+                gui.click(right-150,top+194)
+                gui.write(os.environ["ROUND"],interval=.1)
+                time.sleep(3)
+                result=Screen()
+                result.save("search-result")
+                print("SEARCH",role,[result.find(v+os.environ["ROUND"]) is not None for v in ["32","84"]],flush=True)
+                gui.click(right-38,top+152)
+                time.sleep(1)
+                gui.click(right-30,top+80)
+                time.sleep(1)
+                Screen().save("details-panel")
+                gui.click(right-220,top+196)
+                time.sleep(3)
+                Screen().save("restored-files")
             return
         outgoing=("32" if role=="a" else "84")+args.nonce
         incoming=("84" if role=="a" else "32")+args.nonce
@@ -791,7 +817,7 @@ def scenario(exe):
         if proc.poll() is None:proc.terminate();proc.wait(15)
         audit()
 fail=[]
-for phase in (["old","old_restart"] if baseline else ["new"] if keycheck else ["old","new","restart"]):
+for phase in (["new","restart"] if os.getenv("RECORDS")=="true" else ["old","old_restart"] if baseline else ["new"] if keycheck else ["old","new","restart"]):
     args=SimpleNamespace(role=role,nonce=("23456789" if phase=="old" else os.environ["ROUND"]),evidence=Path("evidence")/role/phase)
     args.evidence.mkdir(parents=True)
     source=Path("old" if phase=="old" else "packages")
