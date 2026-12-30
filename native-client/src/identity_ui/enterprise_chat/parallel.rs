@@ -24,6 +24,7 @@ pub(crate) struct Snapshot {
 }
 #[derive(Clone)]
 pub(crate) struct Channel {
+    pub activity: Option<Activity>,
     pub peer: Option<String>,
     pub conversation: Option<ConversationId>,
     pub connected: bool,
@@ -35,6 +36,7 @@ pub(crate) struct Channel {
 }
 #[derive(Clone, Default)]
 pub(crate) struct Group {
+    pub activity: Option<Activity>,
     pub members: Vec<String>,
     pub joined: BTreeSet<String>,
     pub messages: Vec<GroupMessage>,
@@ -52,6 +54,7 @@ pub(crate) enum Request {
     Accept(Lane, String),
     Reject(Lane, String),
     Send(ConversationId, String),
+    Change(ConversationId, Change),
     Join(Vec<String>),
     Leave(ConversationId),
     Close(Lane),
@@ -144,6 +147,7 @@ impl Peer {
                 .iter()
                 .map(|i| (i.id.clone(), i.sender.clone()))
                 .collect(),
+            activity: self.state.activity().cloned(),
             messages: self.state.messages.clone(),
         }
     }
@@ -223,16 +227,16 @@ fn group_row(store: &Archive, sender: &str, nonce: &str, text: String) -> Result
 }
 // Sender is taken from the authenticated channel, never from the incoming body.
 // The sender/body pair lives inside the existing authenticated on-disk envelope.
-async fn persist(store: &Archive, sender: &str, mut row: Message) -> ResultOf<Message> {
+async fn persist(store: &Archive, sender: &str, mut row: Message) -> ResultOf<(Message, Activity)> {
     let text = std::mem::take(&mut row.text);
     row.text = serde_json::to_string(&(sender, &text)).map_err(|_| UNAVAILABLE)?;
     if row.text.len() > 16384 {
         return Err("群消息过长".into());
     }
     row.delivery = Delivery::Sent;
-    let mut saved = store.save(row).await.map_err(|_| "群聊记录保存失败")?;
+    let (mut saved, state) = store.record(row).await.map_err(|_| "群聊记录保存失败")?;
     saved.text = text;
-    Ok(saved)
+    Ok((saved, state))
 }
 fn append(group: &mut Group, message: GroupMessage) {
     if !group.messages.iter().any(|m| m.row.id == message.row.id) {
@@ -253,6 +257,42 @@ impl Group {
             self.ready = false;
             fail_pending(self);
         }
+    }
+}
+impl Snapshot {
+    fn conversations(
+        &self,
+    ) -> impl Iterator<Item = (&ConversationId, &Activity, Option<std::time::SystemTime>)> {
+        self.directs
+            .values()
+            .filter_map(|channel| {
+                Some((
+                    channel.conversation.as_ref()?,
+                    channel.activity.as_ref()?,
+                    channel.messages.last().map(|m| m.at),
+                ))
+            })
+            .chain(self.groups.iter().filter_map(|(id, group)| {
+                Some((
+                    id,
+                    group.activity.as_ref()?,
+                    group.messages.last().map(|m| m.row.at),
+                ))
+            }))
+    }
+    pub fn ordered(&self) -> Vec<ConversationId> {
+        let mut rows = self.conversations().collect::<Vec<_>>();
+        rows.sort_by_key(|(id, a, time)| (!a.pinned, std::cmp::Reverse(*time), *id));
+        rows.into_iter().map(|(id, _, _)| id.clone()).collect()
+    }
+    pub fn unread_total(&self) -> u64 {
+        self.conversations()
+            .fold(0u64, |n, (_, a, _)| n.saturating_add(a.unread))
+    }
+    pub fn badge_total(&self) -> u64 {
+        self.conversations()
+            .filter(|(_, a, _)| !a.muted)
+            .fold(0u64, |n, (_, a, _)| n.saturating_add(a.unread))
     }
 }
 impl Hub {
@@ -414,6 +454,7 @@ impl Hub {
             }
             let group = self.state.groups.entry(cid.clone()).or_default();
             group.members = ids.clone();
+            group.activity = Some(store.activity().await.map_err(|_| "群聊状态无法读取")?);
             group.messages = restored;
             self.stores.insert(cid.clone(), store);
         }
@@ -510,7 +551,8 @@ impl Hub {
                     .ok_or(UNAVAILABLE)?;
                 let store = self.stores.get(&cid).ok_or(CLOSED)?;
                 let row = group_row(store, &peer, &nonce, text)?;
-                let row = persist(store, &peer, row).await?;
+                let (row, state) = persist(store, &peer, row).await?;
+                group.activity = Some(state);
                 let id = row.id.clone();
                 append(
                     group,
@@ -538,7 +580,7 @@ impl Hub {
                     m.confirmed.insert(peer);
                     if m.confirmed.len() + 1 == group.members.len() {
                         let store = self.stores.get(&cid).ok_or(CLOSED)?;
-                        m.row = persist(store, &self.state.local, m.row.clone()).await?;
+                        m.row = persist(store, &self.state.local, m.row.clone()).await?.0;
                     }
                 }
             }
@@ -576,6 +618,26 @@ impl Hub {
                 Ok(Response::Accepted)
             }
             Request::Send(cid, text) => self.send(cid, text),
+            Request::Change(cid, change) => {
+                if let Some(p) = self
+                    .peers
+                    .values()
+                    .find(|p| p.connected() && p.state.conversation_id() == Some(&cid))
+                {
+                    p.queue(Action::Change(cid, change))?;
+                } else {
+                    let group = self
+                        .state
+                        .groups
+                        .get_mut(&cid)
+                        .filter(|g| g.joined.contains(&self.state.local))
+                        .ok_or(UNAVAILABLE)?;
+                    let store = self.stores.get(&cid).ok_or(CLOSED)?;
+                    group.activity =
+                        Some(store.change(change).await.map_err(|_| "群聊状态保存失败")?);
+                }
+                Ok(Response::Accepted)
+            }
             Request::Join(ids) => self.join(ids).await,
             Request::Leave(cid) => {
                 let group = self.state.groups.remove(&cid).ok_or(CLOSED)?;
@@ -757,6 +819,35 @@ pub(super) async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn muted_groups_still_count_unread_and_pin_is_stable() {
+        let mut state = Snapshot::default();
+        let one = Direct::group("db", "a", &ids("abc")).conversation;
+        let two = Direct::group("db", "a", &ids("abd")).conversation;
+        let mut a = Activity::default();
+        a.unread = 2;
+        let mut b = a.clone();
+        b.pinned = true;
+        b.muted = true;
+        b.unread = 4;
+        state.groups.insert(
+            one.clone(),
+            Group {
+                activity: Some(a),
+                ..Group::default()
+            },
+        );
+        state.groups.insert(
+            two.clone(),
+            Group {
+                activity: Some(b),
+                ..Group::default()
+            },
+        );
+        assert_eq!(state.ordered(), [two, one]);
+        assert_eq!(state.unread_total(), 6);
+        assert_eq!(state.badge_total(), 2);
+    }
     #[test]
     fn invite_cooldown_covers_parallel_lanes() {
         let mut gate = InviteGate::default();

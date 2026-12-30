@@ -1539,7 +1539,7 @@ mod enterprise_chat {
     use super::*;
     mod message_screen;
     use crate::collaboration::{
-        ConversationId, Direct,
+        Activity, Change, ConversationId, Direct,
         history::{self, Archive},
     };
     use crate::enterprise_peer::{EnterprisePeer, LeaseObserver};
@@ -1571,6 +1571,7 @@ mod enterprise_chat {
         #[allow(dead_code)]
         ClearLocal(history::ClearTarget),
         Parallel(parallel::Port),
+        Change(ConversationId, Change),
         GroupFrame(Vec<u8>),
         Enable,
         EnableRelay,
@@ -1591,7 +1592,8 @@ mod enterprise_chat {
         Open(LeaseObserver),
         Text(String, LeaseObserver),
         Bound(Direct, Vec<Message>, LeaseObserver),
-        Incoming(Message, LeaseObserver, oneshot::Sender<()>),
+        Activity(ConversationId, Activity, LeaseObserver),
+        Incoming(Message, Activity, LeaseObserver, oneshot::Sender<()>),
         Queued(u64, Message, LeaseObserver),
         Rejected,
         Stopped(String, bool),
@@ -1623,6 +1625,7 @@ mod enterprise_chat {
         drafts: BTreeMap<String, String>,
         history: BTreeMap<String, Vec<Message>>,
         direct: Option<Direct>,
+        activity: Option<Activity>,
         sequence: u64,
     }
     impl ViewState {
@@ -1675,6 +1678,12 @@ mod enterprise_chat {
                 history::ClearTarget::Conversation(d.conversation.clone(), d.local.clone())
             })
         }
+        pub(super) fn activity(&self) -> Option<&Activity> {
+            if self.phase != ChatPhase::Connected || self.direct.is_none() {
+                return None;
+            }
+            self.activity.as_ref()
+        }
         pub(super) fn conversation_id(&self) -> Option<&ConversationId> {
             self.direct.as_ref().map(|d| &d.conversation)
         }
@@ -1714,6 +1723,7 @@ mod enterprise_chat {
             Some(Action::Send(operation, row))
         }
         fn archive_conversation(&mut self) {
+            self.activity = None;
             self.direct = None;
             let draft = std::mem::take(&mut self.draft);
             let messages = std::mem::take(&mut self.messages);
@@ -1743,7 +1753,8 @@ mod enterprise_chat {
                 | Update::Text(_, lease)
                 | Update::Queued(_, _, lease)
                 | Update::Bound(_, _, lease)
-                | Update::Incoming(_, lease, _)
+                | Update::Activity(_, _, lease)
+                | Update::Incoming(_, _, lease, _)
                     if matches!(self.phase, ChatPhase::Negotiating | ChatPhase::Connected)
                         && !lease.is_active() =>
                 {
@@ -1803,6 +1814,7 @@ mod enterprise_chat {
                     {
                         self.messages.clear();
                     }
+                    self.activity = None;
                     self.direct = Some(direct);
                     self.sequence = 0;
                     history::merge(&mut self.messages, rows);
@@ -1813,9 +1825,17 @@ mod enterprise_chat {
                     self.phase = ChatPhase::Connected;
                     self.status.clear();
                 }
-                Update::Incoming(message, lease, accepted)
+                Update::Activity(id, state, lease)
+                    if self.conversation_id() == Some(&id)
+                        && lease.is_active()
+                        && matches!(self.phase, ChatPhase::Connected | ChatPhase::Negotiating) =>
+                {
+                    self.activity = Some(state);
+                }
+                Update::Incoming(message, activity, lease, accepted)
                     if self.phase == ChatPhase::Connected && lease.is_active() =>
                 {
+                    self.activity = Some(activity);
                     first_screen::record(&mut self.messages, message);
                     let _ = accepted.send(());
                 }
@@ -2442,6 +2462,8 @@ mod enterprise_chat {
                                         };
                                         if !active.lease_active() || session.ensure_current().is_err() { break "成员会话已失效".into() }
                                         if !emit(&out,epoch,generation,Update::Bound(direct,rows,active.lease_observer())){break "聊天界面已关闭".into()}
+                                        let Ok(activity)=store.activity().await else {break "会话状态无法读取，原文件已保留".into()};
+                                        if !emit(&out,epoch,generation,Update::Activity(store.direct.conversation.clone(),activity,active.lease_observer())){break "聊天界面已关闭".into()}
                                         archive=Some(store);
                                     }
                                     if parallel && active.send_frame(parallel::PROBE).await.is_err(){retry=true;continue}
@@ -2453,9 +2475,9 @@ mod enterprise_chat {
                                 Some(Effect::Incoming(id,text))=>{
                                     let Some(store)=&archive else {break "聊天记录尚未就绪".into()};
                                     let row=Message {id:store.direct.message_id(false,id),mine:false,text,delivery:Delivery::Sent,at:std::time::SystemTime::now()};
-                                    let Ok(message)=store.save(row).await else {break "聊天记录保存失败，未发送回执".into()};
+                                    let Ok((message,activity))=store.record(row).await else {break "聊天记录保存失败，未发送回执".into()};
                                     let (accepted,receipt)=oneshot::channel();
-                                    if !emit(&out,epoch,generation,Update::Incoming(message,active.lease_observer(),accepted)){break "聊天缓冲已满".into()}
+                                    if !emit(&out,epoch,generation,Update::Incoming(message,activity,active.lease_observer(),accepted)){break "聊天缓冲已满".into()}
                                     tokio::select! {
                                         _=&mut stop=>break "聊天停止请求已处理。".into(),
                                         accepted=receipt=>if accepted.is_err(){retry=true;continue;}
@@ -2533,6 +2555,12 @@ mod enterprise_chat {
                         Action::GroupFrame(frame) if parallel && group_capable && link.ready=>{
                             let Some(active)=peer.as_ref() else {break "群聊通道已断开".into()};
                             if active.send_frame(&frame).await.is_err(){retry=true;continue}
+                        }
+                        Action::Change(id,change)=>{
+                            let Some(store)=archive.as_ref().filter(|s|s.direct.conversation==id) else{continue};
+                            let Some(active)=peer.as_ref().filter(|p|p.lease_active())else{continue};
+                            let Ok(state)=store.change(change).await else{break "会话状态保存失败，请重新连接".into()};
+                            if !emit(&out,epoch,generation,Update::Activity(id,state,active.lease_observer())){break "聊天界面已关闭".into()}
                         }
                         Action::Send(operation,row) if link.established=>{
                             let (Some(store),Some(seq))=(&archive,link.next_sequence()) else {break "聊天记录尚未就绪".into()};
@@ -2637,6 +2665,12 @@ mod enterprise_chat {
                 }
             }
             Action::Stop | Action::ClearLocal(_) => next.chat.stop(),
+            Action::Change(id, _) => {
+                if next.chat.conversation_id() != Some(id) || next.chat.activity().is_none() {
+                    return;
+                }
+                next.chat.generation
+            }
             Action::Send(_, _) => {
                 if next.chat.phase != ChatPhase::Connected || next.chat.busy {
                     return;
