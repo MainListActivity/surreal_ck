@@ -43,7 +43,7 @@ for key,name,opts,x,y,witness in cases:
             snap(mode+"-home")
             click(x,y)
             snap(mode+"-menu")
-            click(x-108,115)
+            click(x-108,350)
             shot=snap(mode)
             gold=sum(r>240 and 185<g<236 and b<113 for r,g,b in shot.crop((0,0,int(key),350)).getdata())
             print("PANEL",key,mode,gold,flush=True)
