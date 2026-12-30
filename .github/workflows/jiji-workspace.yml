@@ -5,15 +5,19 @@ on:
     paths: ['native-identity/src/members.rs', '.github/workflows/jiji-workspace.yml', 'native-client/src/identity_ui.rs']
   workflow_dispatch:
     inputs:
+      gui:
+        type: boolean
+        default: false
       group_check:
         description: Run cloud group verification only
         type: boolean
         default: false
 permissions:
   contents: read
+  actions: read
 jobs:
   identity-tests:
-    if: ${{ !inputs.group_check }}
+    if: ${{ !inputs.group_check && !inputs.gui }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -24,7 +28,7 @@ jobs:
           toolchain: '1.99.1'
       - run: cargo test --locked --manifest-path native-identity/Cargo.toml --lib
   build:
-    if: ${{ !inputs.group_check }}
+    if: ${{ !inputs.group_check && !inputs.gui }}
     strategy:
       fail-fast: false
       matrix:
@@ -183,3 +187,56 @@ jobs:
           JIJI_CAND_C: ${{ secrets.JIJI_CAND_C }}
           NODE_PATH: ${{ runner.temp }}/browser/node_modules
         run: python3 scripts/candidate38/run.py
+
+  installed:
+    if: inputs.gui && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    runs-on: ubuntu-24.04
+    environment: jiji-cand-1230
+    timeout-minutes: 42
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: 52715774983
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Verify and prepare
+        run: |
+          mkdir old
+          curl -fsSL --retry 3 https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/Jiji-linux-x64.tar.gz -o old/Jiji-linux-x64.tar.gz
+          echo "1bfd72d6c6a3ec9d8e2188196640bdb5c5574bdc3ba4a1ce9201a4d83ebff407  Jiji-linux-x64.tar.gz" >old/SHA256SUMS.txt
+          (cd old && sha256sum -c SHA256SUMS.txt)
+          (cd packages && sha256sum -c SHA256SUMS.txt)
+          sudo apt-get update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip zenity xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 libsecret-tools gnome-keyring
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: GUI upgrade
+        env:
+          QA_A: ${{ secrets.JIJI_CAND_A }}
+          QA_B: ${{ secrets.JIJI_CAND_B }}
+        run: |
+          set -eu
+          umask 077
+          printf '%s' "$QA_A" > "$RUNNER_TEMP/a.json"
+          printf '%s' "$QA_B" > "$RUNNER_TEMP/b.json"
+          unset QA_A QA_B
+          trap 'rm -f "$RUNNER_TEMP/a.json" "$RUNNER_TEMP/b.json"' EXIT
+          export ROUND=98765432
+          JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json" xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/candidate38/linux.sh a &
+          a=$!
+          JIJI_FIXTURE_FILE="$RUNNER_TEMP/b.json" xvfb-run -n 93 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/candidate38/linux.sh b &
+          b=$!
+          fail=0
+          wait "$a" || fail=1
+          wait "$b" || fail=1
+          exit "$fail"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: synthetic-views
+          path: evidence/
+          retention-days: 1
