@@ -15,6 +15,7 @@ mod activity;
 pub(crate) mod search;
 mod vault;
 use vault::Vault;
+pub(crate) use vault::restore_error;
 
 #[cfg(feature = "experimental-enterprise-files")]
 pub(crate) mod files;
