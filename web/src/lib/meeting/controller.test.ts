@@ -23,7 +23,7 @@ test("访客失去授权心跳时主动关闭已有媒体边", async () => {
   const controller = new MeetingController({
     rpc: {
       ...base.rpc,
-      snapshot: () => stalled ? new Promise<never>(() => undefined) : base.rpc.snapshot("room", ME),
+      renew: () => stalled ? new Promise<never>(() => undefined) : base.rpc.snapshot("room", ME),
     },
     fetchIce: async () => ({ direct: [], relay: [], expiresAtMs: Infinity }),
     createEdge: (options) => {
@@ -92,7 +92,7 @@ type Harness = {
   clock: { now: number };
 };
 
-function harness(ice: MeetingIce = { direct: [], relay: [{ urls: ["turn:t"], username: "u", credential: "c" }], expiresAtMs: 10 ** 13 }): Harness {
+function harness(ice: MeetingIce = { direct: [], relay: [{ urls: ["turn:t"], username: "u", credential: "c" }], expiresAtMs: 10 ** 13 }, recoverV1Seat = false): Harness {
   let members = [ME];
   let status: "open" | "ended" = "open";
   const clock = { now: 1_000_000 };
@@ -147,6 +147,7 @@ function harness(ice: MeetingIce = { direct: [], relay: [{ urls: ["turn:t"], use
     localTrack: () => null,
     randomId: () => (seq++ === 0 ? ME : String(seq).padStart(64, "a")),
     now: () => clock.now,
+    recoverV1Seat,
     onTerminated: (phase) => terminated.push(phase),
     autoTick: false,
   });
@@ -274,7 +275,7 @@ describe("Web 会议状态机（V1 网状房间）", () => {
 
     const gone = harness();
     await gone.controller.create();
-    gone.rpc.snapshot = async () => {
+    gone.rpc.renew = async () => {
       throw new MeetingRpcError("not_found");
     };
     await gone.controller.tick();
@@ -284,7 +285,7 @@ describe("Web 会议状态机（V1 网状房间）", () => {
   test("散会过程中房间先失效，主持人看到的仍是会议已结束", async () => {
     const h = harness();
     await h.controller.create();
-    h.rpc.snapshot = async () => {
+    h.rpc.renew = async () => {
       throw new MeetingRpcError("not_found");
     };
     h.rpc.end = async () => {
@@ -372,7 +373,7 @@ test("Mesh→switching：关闭旧边、等设备释放才确认；保持房间�
   const base = harness(); base.setMembers([ME, HIGH]);
   const read = base.rpc.snapshot;
   let state: NonNullable<MeetingSnapshot["media"]> = { topology: "mesh", generation: 0, recording: false, interrupted: false, stopped: false };
-  base.rpc.snapshot = async (room, join) => ({ ...await read(room, join), media: state });
+  base.rpc.renew = async (room, join) => ({ ...await read(room, join), media: state });
   const edges: FakeEdge[] = []; const acks: number[] = []; let release!: () => void;
   const c = new MeetingController({ rpc: base.rpc, fetchIce: async () => ({ direct:[], relay:[], expiresAtMs:1e15 }),
     createEdge: o => { const e = new FakeEdge(o); edges.push(e); return e; }, localTrack: () => null, randomId: () => ME, autoTick:false,
@@ -398,7 +399,7 @@ test.each([0, 2])("请求预算：捎带下稳态每轮恰好一次心跳且慢�
   let heldSnapshots = 0;
   const rpc = {
     ...base.rpc,
-    snapshot: async () => {
+    renew: async () => {
       // 固定按快照数推迟 Answer；无需碰巧将一次异步回包卡在某个毫秒。
       const hold = answerRows.length > 0 && heldSnapshots < deferAnswerSnapshots;
       if (hold) heldSnapshots++;
@@ -423,7 +424,7 @@ test.each([0, 2])("请求预算：捎带下稳态每轮恰好一次心跳且慢�
   const counting = new Proxy(rpc, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
-      if (prop === "snapshot") return async (...args: unknown[]) => { counts.snapshot++; return (value as CallableFunction)(...args); };
+      if (prop === "renew") return async (...args: unknown[]) => { counts.snapshot++; return (value as CallableFunction)(...args); };
       return value;
     },
   });
@@ -482,7 +483,7 @@ test("长时浸泡：3 小时等比心跳链全程存活，故障窗自愈，预
   let answerRows: MeetingSdpRow[] = [];
   const rpc = {
     ...base.rpc,
-    snapshot: async () => {
+    renew: async () => {
       counts.snapshot++;
       if (base.clock.now < failUntil) { counts.failed++; throw new Error("network stalled"); }
       return {
@@ -553,4 +554,64 @@ test("长时浸泡：3 小时等比心跳链全程存活，故障窗自愈，预
   expect(counts.failed).toBeLessThanOrEqual(5);
   expect(recoveryTick).toBeGreaterThan(0);
   await controller.leave();
+});
+
+test("日常会议跨过两次 45 秒租期仍在会，每轮只续租一次", async () => {
+  const h = harness();
+  const read = h.rpc.snapshot;
+  let until = h.clock.now + 45_000;
+  let renewals = 0;
+  h.rpc.renew = async (room, join) => {
+    if (h.clock.now >= until) throw new MeetingRpcError("expired");
+    until = h.clock.now + 45_000;
+    renewals++;
+    return read(room, join);
+  };
+  await h.controller.create();
+  for (let i = 0; i < 10; i++) {
+    h.clock.now += 10_000;
+    await h.controller.tick();
+  }
+  expect(renewals).toBe(10);
+  expect(h.controller.view.phase).toBe("live");
+  h.clock.now += 46_000;
+  await h.controller.tick();
+  expect(h.controller.view.phase).toBe("ended");
+});
+
+test("V1 短睡后按原会议号重新授权，离开后不会复活", async () => {
+  const h = harness(undefined, true);
+  await h.controller.create();
+  h.rpc.renew = async () => { throw new MeetingRpcError("not_found"); };
+  let calls = 0;
+  h.rpc.join = async (code, join) => {
+    calls++;
+    expect(code).toBe("CODE");
+    expect(join).not.toBe(ME);
+    h.setMembers([join, HIGH]);
+    return { ...await h.rpc.snapshot("room", join), local_join: join };
+  };
+  h.clock.now += 52_000;
+  await h.controller.tick();
+  expect(h.controller.view.phase).toBe("live");
+  expect(h.controller.view.peers).toHaveLength(1);
+  await h.controller.leave();
+  h.clock.now += 60_000;
+  h.controller.wake();
+  await h.controller.tick();
+  expect(calls).toBe(1);
+  expect(h.controller.view.phase).toBe("left");
+});
+
+test("V1 明确拒绝、正常移除或长时间挂起不自动重入", async () => {
+  for (const [gap, code] of [[50_000, "denied"], [1_000, "not_found"], [180_000, "expired"]] as const) {
+    const h = harness(undefined, true);
+    await h.controller.create();
+    h.rpc.renew = async () => { throw new MeetingRpcError(code); };
+    let joins = 0;
+    h.rpc.join = async () => { joins++; throw new MeetingRpcError("denied"); };
+    h.clock.now += gap;
+    await h.controller.tick();
+    expect(joins).toBe(0);
+  }
 });
