@@ -291,3 +291,82 @@ jobs:
           name: upgrade-android
           path: ${{ runner.temp }}/mobile/*.png
           retention-days: 1
+
+  cross:
+    if: inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    environment: jiji-cand-1230
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: windows
+            file: Jiji-windows-x64.exe
+            hash: 236c5d50cf07c5202a67b470e3e4fa40b5227cfdb30db25fbdea983f9e0af8cf
+          - os: macos-15-intel
+            target: macos
+            file: Jiji-macos-universal.dmg
+            hash: c7d598c6054f1065dec79801d380eaf667dbfda30f552eb419a85c3e6b9d887b
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-${{ matrix.target }}
+          run-id: 52715774983
+          github-token: ${{ github.token }}
+          path: packages
+      - shell: bash
+        run: |
+          mkdir old
+          curl -fsSL --retry 3 https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/${{ matrix.file }} -o old/${{ matrix.file }}
+          echo '${{ matrix.hash }}  ${{ matrix.file }}' >old/SHA256SUMS.txt
+          cat packages/SHA256SUMS.txt
+      - if: runner.os == 'Windows'
+        run: |
+          choco install tesseract --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw 'ocr' }
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP/ocr"
+          foreach ($lang in @("chi_sim","eng")) {
+            curl.exe --retry 3 --fail --location "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@4.1.0/$lang.traineddata" -o "$dir/$lang.traineddata"
+            if ($LASTEXITCODE -ne 0) { throw 'language' }
+          }
+          python -m pip install -q pywinauto==0.6.9 psutil pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          Start-Process $edge -ArgumentList @("--no-first-run","--no-default-browser-check","--disable-sync","--force-renderer-accessibility","about:blank")
+      - if: runner.os == 'macOS'
+        run: |
+          brew install tesseract tesseract-lang
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - if: runner.os == 'Windows'
+        env:
+          QA: ${{ secrets.JIJI_CAND_A }}
+          ROUND: '98765432'
+        run: |
+          $env:JIJI_FIXTURE_FILE = Join-Path $env:RUNNER_TEMP "qa-a.json"
+          $env:PATH = "C:\Program Files\Tesseract-OCR;$env:PATH"
+          $env:TESSDATA_PREFIX = Join-Path $env:RUNNER_TEMP "ocr"
+          $env:PYTHONUTF8 = "1"
+          try {
+            [IO.File]::WriteAllText($env:JIJI_FIXTURE_FILE, $env:QA)
+            Remove-Item Env:QA
+            python scripts/candidate38/upgrade.py a
+            if ($LASTEXITCODE -ne 0) { throw 'incomplete' }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $env:JIJI_FIXTURE_FILE
+          }
+      - if: runner.os == 'macOS'
+        env:
+          QA: ${{ secrets.JIJI_CAND_B }}
+          ROUND: '98765432'
+        run: |
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/b.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA" > "$JIJI_FIXTURE_FILE"
+          unset QA
+          "$RUNNER_TEMP/qa/bin/python" scripts/candidate38/upgrade.py b

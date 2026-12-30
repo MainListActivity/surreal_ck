@@ -354,6 +354,7 @@ def windows_authenticate(account):
                     field.click_input()
                     require(trusted(doc) and field.has_keyboard_focus(), "issuer focus")
                     for char in account[key]:
+                        require(trusted(doc) and field.has_keyboard_focus(),"issuer focus")
                         send_keys("{"+char+"}" if char in "{}^%+()~" else char, pause=.02, with_spaces=True)
                 require(trusted(doc) and edits[1].has_keyboard_focus(), "issuer submit")
                 gui.press("enter")
@@ -595,6 +596,7 @@ def scenario(exe):
         stage="login"
         time.sleep(6)
         require(proc.poll() is None,"exit")
+        print("RUNNING",PLATFORM,phase,role,flush=True)
         if PLATFORM=="macos":subprocess.run(["open",str(exe.parents[2])],check=True)
         if PLATFORM=="windows":
             from pywinauto import Desktop
@@ -605,7 +607,9 @@ def scenario(exe):
         if PLATFORM=="linux":
             with sync_playwright() as pw:authenticate(pw,None,account)
         elif PLATFORM=="windows":windows_authenticate(account)
-        else:mac_authenticate(account)
+        else:
+            mac_authenticate(account)
+            subprocess.run(["open",str(exe.parents[2])],check=True)
         stage="workspace"
         print(phase,role,"callback",flush=True)
         for i in range(22):
@@ -624,7 +628,7 @@ def scenario(exe):
         else:raise RuntimeError("workspace")
         s.save("workspace")
         stage="invite"
-        s.click("连接团队会话")
+        s.click("连接团队会话" if PLATFORM=="linux" else "使用会议中继")
         if role=="a":
             time.sleep(4)
             s=wait("邀请此成员",45,True)
