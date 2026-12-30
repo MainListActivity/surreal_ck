@@ -25,6 +25,7 @@ fn frame(
     marker: bool,
     action: Rc<dyn Fn(Action)>,
     minimum: f32,
+    header_action: impl IntoElement + 'static,
     content: impl IntoElement + 'static,
 ) -> impl IntoElement {
     let cancel = action.clone();
@@ -86,6 +87,8 @@ fn frame(
                                                 .line_height(px(25.))
                                                 .font_weight(FontWeight::BOLD),
                                         )
+                                        .child(view().flex_1())
+                                        .child(header_action)
                                         .child(
                                             button()
                                                 .accessibility_label(close_label)
@@ -153,6 +156,7 @@ pub(crate) fn profile(
         marker,
         action,
         if initial.is_self { 367. } else { 379. },
+        view().w(px(0.)).h(px(0.)),
         view()
             .p(px(18.))
             .gap(px(10.))
@@ -279,6 +283,28 @@ pub(crate) fn new_conversation(
         marker,
         action,
         131.,
+        when(
+            move || data().settings,
+            move || {
+                let setup = setup.clone();
+                button()
+                    .accessibility_label("连接设置")
+                    .on_press(move || setup(Action::ConnectionSettings))
+                    .min_w(px(44.))
+                    .h(px(44.))
+                    .px(px(8.))
+                    .rounded(px(9.))
+                    .bg(rgb(SECONDARY))
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(rgb(SURFACE)))
+                    .child(
+                        text("连接设置 / 收到的邀请")
+                            .text_size(px(13.))
+                            .line_height(px(20.)),
+                    )
+            },
+        ),
         view()
             .gap(px(14.))
             .child(
@@ -400,19 +426,6 @@ pub(crate) fn new_conversation(
                             || false,
                             move || relay(Action::Relay),
                         ))
-                },
-            ))
-            .child(when(
-                move || data().settings,
-                move || {
-                    let setup = setup.clone();
-                    action_button(
-                        "连接设置 / 收到的邀请",
-                        "连接设置",
-                        false,
-                        || false,
-                        move || setup(Action::ConnectionSettings),
-                    )
                 },
             ))
             .child(when(

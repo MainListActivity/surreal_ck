@@ -710,6 +710,10 @@ fn formal_panel_impl(
                         Action::ConnectionSettings if current_view.settings => {
                             new_dialog.set(None);
                             setup_open.set(true);
+                            #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+                            if member_marker {
+                                eprintln!("member-dialog-fixture:route=connection-settings");
+                            }
                         }
                         Action::RetryDirectory if current_view.can_retry_directory => {
                             new_dialog.set(None);
@@ -2266,6 +2270,14 @@ mod tests {
             nsh_testing::Headless::start(EngineConfig::new(Root::of::<NewMemberDialogFixture>()))
                 .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
+        app.wait_for("新建会话")?;
+        app.press("新建会话")?;
+        app.wait_for("id:member-dialog-search")?;
+        app.wait_for("text:连接设置 / 收到的邀请")?;
+        app.press("连接设置")?;
+        app.wait_for("关闭连接设置")?;
+        assert!(!app.shows("id:member-dialog-search"));
+        app.press("关闭连接设置")?;
         app.wait_for("新建会话")?;
         app.press("新建会话")?;
         app.wait_for("id:member-dialog-search")?;
