@@ -1348,14 +1348,10 @@ pub(crate) fn enterprise_identity(
         }
     };
     #[cfg(not(feature = "experimental-enterprise-files"))]
-    let channel = |_: &IdentityViewState| crate::collaboration_files::model::TransferState::Unavailable;
-    let file_directory = file_screen::formal_panel(
-        state,
-        account_open,
-        files_visible,
-        navigate,
-        channel,
-    );
+    let channel =
+        |_: &IdentityViewState| crate::collaboration_files::model::TransferState::Unavailable;
+    let file_directory =
+        file_screen::formal_panel(state, account_open, files_visible, navigate, channel);
     let diagnostics = view().gap_2();
     #[cfg(feature = "experimental-enterprise-media")]
     let diagnostics = diagnostics.child(media.view());

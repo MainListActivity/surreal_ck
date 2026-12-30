@@ -202,9 +202,7 @@ pub(super) fn formal_fixture() -> impl IntoElement {
         )
         .child(when(
             move || navigated.get(),
-            || {
-                ui::card().child(text("示例 · 已打开消息导航，未开始任何文件传输。"))
-            },
+            || ui::card().child(text("示例 · 已打开消息导航，未开始任何文件传输。")),
         ))
         .child(formal_panel(
             state,
@@ -264,7 +262,9 @@ mod tests {
         assert!(mount.accepts(&source, &intent));
         source.epoch += 1;
         assert!(!mount.accepts(&source, &intent));
-        let data = project(&source, &mount, |_| panic!("stale channel must not be read"));
+        let data = project(&source, &mount, |_| {
+            panic!("stale channel must not be read")
+        });
         assert_eq!(data.current_transfer, Some(vm::TransferState::Unavailable));
         source.epoch -= 1;
         source.directory.selected_slug = Some("another-workspace".into());
@@ -290,14 +290,17 @@ mod tests {
                 },
                 |_| vm::TransferState::NoChannel,
             ))
-            .child(text(move || format!("已导航到消息:{}，未发出文件操作", count.get())))
+            .child(text(move || {
+                format!("已导航到消息:{}，未发出文件操作", count.get())
+            }))
     }
 
     #[test]
     fn current_transfer_entry_only_uses_normal_message_navigation() -> Result<(), String> {
         use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<NavigationFixture>()))
-            .map_err(|e| e.to_string())?;
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<NavigationFixture>()))
+                .map_err(|e| e.to_string())?;
         app.wait_for("前往消息收发文件")?;
         app.press("前往消息收发文件")?;
         app.wait_for("text:已导航到消息:1，未发出文件操作")?;

@@ -156,7 +156,7 @@ pub fn file_list(ui: Presentation) -> impl IntoElement {
                                     .text_color(rgb(MUTED)),
                                 )
                                 .child(
-                                    text("在消息中连接成员，在会话下方选择文件或确认接收。桌面单文件上限 1 GiB，Android 上限 256 MiB。")
+                                    text("连接成员后，在消息页选择文件或确认接收。单文件上限：桌面 1 GiB，Android 256 MiB。")
                                         .text_size(px(13.))
                                         .text_color(rgb(MUTED)),
                                 )

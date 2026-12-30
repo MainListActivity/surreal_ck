@@ -1289,7 +1289,6 @@ pub fn CollaborationContactsFixture() -> impl IntoElement {
     identity_ui::contacts_formal_fixture()
 }
 
-
 // Standalone Linux file-page fixture for the formal presentation adapter.
 // Never registered by App or compiled into a release bundle.
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
