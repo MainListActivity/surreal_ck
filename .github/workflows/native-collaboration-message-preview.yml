@@ -6,18 +6,20 @@ on:
     paths:
       - '.github/workflows/native-collaboration-message-preview.yml'
       - 'native-client/src/collaboration_message/**'
+      - 'native-client/src/identity_ui/enterprise_chat/message_screen.rs'
       - 'native-client/examples/collaboration_message_preview.rs'
       - 'native-client/examples/collaboration_message_preview/**'
       - 'native-client/src/collaboration_contacts/**'
+      - 'native-client/src/identity_ui/directory_screen.rs'
       - 'native-client/examples/collaboration_contacts_preview.rs'
       - 'native-client/examples/collaboration_contacts_preview/**'
       - 'native-client/src/collaboration_files/**'
+      - 'native-client/src/identity_ui/file_screen.rs'
+      - 'native-client/src/enterprise_file_tools.rs'
       - 'native-client/examples/collaboration_files_preview.rs'
       - 'native-client/examples/collaboration_files_preview/**'
-      - 'native-client/src/collaboration_meeting/**'
-      - 'native-client/examples/collaboration_meeting_preview.rs'
-      - 'native-client/examples/collaboration_meeting_preview/**'
       - 'native-client/src/collaboration_panels/**'
+      - 'native-client/src/identity_ui/enterprise_chat/message_screen/**'
       - 'native-client/examples/collaboration_panels_preview.rs'
       - 'native-client/examples/collaboration_panels_preview/**'
       - 'web/src/collaboration/**'
@@ -68,9 +70,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_message_preview
-          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_message_preview
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_message_preview
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_message_preview
           test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_message_preview"
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib message_screen::tests
       - name: Capture actual native X11 windows (DPR 1)
         id: screenshots
         shell: bash
@@ -121,6 +124,8 @@ jobs:
           # settle. The captured PNG is the app's X11 window, not a web page.
           sleep 2
           kill -0 "$pid"
+          capture() {
+          local scene="$1"
           png="$output/$scene.png"
           import -silent -window "$window" "$png"
           dimensions=$(identify -format '%w %h' "$png")
@@ -150,6 +155,27 @@ jobs:
                   "sha256": hashlib.sha256(image.read_bytes()).hexdigest(), "bytes": image.stat().st_size,
               }, ensure_ascii=False) + "\n")
           PY
+          }
+          capture "$scene"
+          if [[ "$scene" == formal-history-* ]]; then
+            # Actual native wheel events and fixture-only incoming snapshots; no
+            # live services, identity, authentication, or transfer commands.
+            xdotool windowfocus "$window"
+            xdotool mousemove --window "$window" "$((width*3/4))" "$((height/2))" click --repeat 15 4
+            sleep 1
+            capture "$scene-older"
+            xdotool key F8
+            sleep 1
+            grep -Fx 'FORMAL_FIXTURE_APPEND rows=49' "$app_home/app.log"
+            capture "$scene-older-after"
+            xdotool click --repeat 40 5
+            sleep 1
+            capture "$scene-end"
+            xdotool key F8
+            sleep 1
+            grep -Fx 'FORMAL_FIXTURE_APPEND rows=50' "$app_home/app.log"
+            capture "$scene-end-after"
+          fi
           CAPTURE
           chmod +x "$RUNNER_TEMP/capture-native-message-window.sh"
           for spec in 'desktop-1440x900 1440 900' 'compact-1024x768 1024 768' 'mobile-360x800 360 800' 'mobile-list-360x800 360 800'; do
@@ -158,19 +184,33 @@ jobs:
             if [[ "$scene" == mobile-list-* ]]; then args+=(--list); fi
             timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96'               "$RUNNER_TEMP/capture-native-message-window.sh" "$binary" "$root" "$scene" "$width" "$height" "${args[@]}"
           done
+          for spec in 'formal-desktop-1440x900 1440 900' 'formal-compact-1024x768 1024 768' 'formal-mobile-360x800 360 800'; do
+            read -r scene width height <<< "$spec"
+            timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-message-window.sh" "$binary" "$root" "$scene" "$width" "$height" --formal-fixture
+          done
+          for spec in 'formal-history-desktop 1440 900' 'formal-history-compact 1024 768' 'formal-history-mobile 360 800'; do
+            read -r scene width height <<< "$spec"
+            timeout --kill-after=5s 60s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-message-window.sh" "$binary" "$root" "$scene" "$width" "$height" --formal-fixture --formal-history
+          done
           python3 - "$root/manifest.jsonl" <<'PY'
           import json, pathlib, sys
           manifest = pathlib.Path(sys.argv[1])
           rows = [json.loads(line) for line in manifest.read_text().splitlines()]
-          assert len(rows) == 4
-          assert {(row["scene"], row["width"], row["height"]) for row in rows} == {
+          assert len(rows) == 22
+          expected = {
               ("desktop-1440x900", 1440, 922), ("compact-1024x768", 1024, 790),
               ("mobile-360x800", 360, 822), ("mobile-list-360x800", 360, 822),
+              ("formal-desktop-1440x900", 1440, 922), ("formal-compact-1024x768", 1024, 790),
+              ("formal-mobile-360x800", 360, 822),
           }
+          expected.update((f"formal-history-{name}{suffix}", width, height)
+              for name,width,height in [("desktop",1440,922),("compact",1024,790),("mobile",360,822)]
+              for suffix in ("","-older","-older-after","-end","-end-after"))
+          assert {(row["scene"], row["width"], row["height"]) for row in rows} == expected
           for row in rows:
               assert row["contentRect"] == {"x": 0, "y": 22, "width": row["width"], "height": row["height"] - 22}
               assert row["syntheticMarkerHeight"] == 22 and row["markerColorVerified"]
-          print("Verified four original native-window PNGs with independent 22px sample bar and full content geometry.")
+          print("Verified 22 original native-window PNGs with independent 22px sample bar and full content geometry.")
           PY
       - name: Preserve only original synthetic images and manifest
         if: always() && steps.screenshots.outcome != 'skipped'
@@ -225,9 +265,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_contacts_preview
-          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_contacts_preview
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_contacts_preview
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_contacts_preview
           test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_contacts_preview"
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib directory_screen::tests
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_message_preview
+          test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_message_preview"
       - name: Capture actual native X11 windows (DPR 1)
         id: screenshots
         shell: bash
@@ -238,6 +281,7 @@ jobs:
           root="$RUNNER_TEMP/native-contacts-preview"
           mkdir -p "$root"
           binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_contacts_preview"
+          message_binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_message_preview"
           export SCREENSHOT_REVISION="$EXPECTED_HEAD"
           export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
           cat > "$RUNNER_TEMP/capture-native-contacts-window.sh" <<'CAPTURE'
@@ -254,11 +298,15 @@ jobs:
           pid=$!
           cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
           trap cleanup EXIT
+          title='^吉吉通讯录'
+          if [[ "$(basename "$binary")" == collaboration_message_preview ]]; then
+            title='^吉吉消息'
+          fi
           window=''
           for i in $(seq 1 100); do
             kill -0 "$pid" 2>/dev/null || { echo "Native preview exited before window ($scene)" >&2; cat "$app_home/app.log" >&2; exit 1; }
             # Match the actual native process AND its title, not the root display.
-            window=$(xdotool search --onlyvisible --all --pid "$pid" --name '^吉吉通讯录' 2>/dev/null | head -n 1 || true)
+            window=$(xdotool search --onlyvisible --all --pid "$pid" --name "$title" 2>/dev/null | head -n 1 || true)
             if [[ -n "$window" ]]; then break; fi
             sleep 0.2
           done
@@ -278,7 +326,9 @@ jobs:
           # settle. The captured PNG is the app's X11 window, not a web page.
           sleep 2
           kill -0 "$pid"
-          png="$output/$scene.png"
+          capture() {
+          local scene="$1"
+          local png="$output/$scene.png"
           import -silent -window "$window" "$png"
           dimensions=$(identify -format '%w %h' "$png")
           test "$dimensions" = "$width $height" || { echo "PNG dimensions differ from native geometry: $scene $dimensions" >&2; exit 1; }
@@ -307,6 +357,29 @@ jobs:
                   "sha256": hashlib.sha256(image.read_bytes()).hexdigest(), "bytes": image.stat().st_size,
               }, ensure_ascii=False) + "\n")
           PY
+          }
+          capture "$scene"
+          if [[ "$scene" == formal-mobile-failed ]]; then
+            # Read failure remains visible. The real button opens only the
+            # current workspace choice; the isolated host cannot switch it.
+            xdotool mousemove --window "$window" 180 218 click 1
+            sleep 1
+            capture formal-mobile-failed-chooser
+            ! cmp -s "$output/$scene.png" "$output/formal-mobile-failed-chooser.png"
+          fi
+          if [[ "$scene" == formal-mobile-message-thread ]]; then
+            # Actual mobile formal adapter: press the existing Back button,
+            # then the one current conversation row, with no state injection.
+            xdotool mousemove --window "$window" 30 54 click 1
+            sleep 1
+            capture formal-mobile-message-list
+            ! cmp -s "$output/$scene.png" "$output/formal-mobile-message-list.png"
+            xdotool mousemove --window "$window" 160 228 click 1
+            sleep 1
+            capture formal-mobile-message-reopened
+            ! cmp -s "$output/formal-mobile-message-list.png" "$output/formal-mobile-message-reopened.png"
+            printf 'Actual mobile formal Back and return-to-conversation clicks completed.\n'
+          fi
           CAPTURE
           chmod +x "$RUNNER_TEMP/capture-native-contacts-window.sh"
           for spec in 'desktop-1440x900 1440 900' 'compact-1024x768 1024 768' 'mobile-360x800 360 800'; do
@@ -314,19 +387,37 @@ jobs:
             args=()
             timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96'               "$RUNNER_TEMP/capture-native-contacts-window.sh" "$binary" "$root" "$scene" "$width" "$height" "${args[@]}"
           done
+          for spec in 'formal-desktop-1440x900 1440 900' 'formal-compact-1024x768 1024 768' 'formal-mobile-360x800 360 800'; do
+            read -r scene width height <<< "$spec"
+            timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-contacts-window.sh" "$binary" "$root" "$scene" "$width" "$height" --formal-fixture
+          done
+          for spec in 'formal-mobile-empty --formal-empty' 'formal-mobile-failed --formal-failed'; do
+            read -r scene mode <<< "$spec"
+            timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-contacts-window.sh" "$binary" "$root" "$scene" 360 800 --formal-fixture "$mode"
+          done
+          timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-contacts-window.sh" "$message_binary" "$root" formal-mobile-message-thread 360 800 --formal-fixture
           python3 - "$root/manifest.jsonl" <<'PY'
           import json, pathlib, sys
           manifest = pathlib.Path(sys.argv[1])
           rows = [json.loads(line) for line in manifest.read_text().splitlines()]
-          assert len(rows) == 3
+          assert len(rows) == 12
           assert {(row["scene"], row["width"], row["height"]) for row in rows} == {
               ("desktop-1440x900", 1440, 922), ("compact-1024x768", 1024, 790),
               ("mobile-360x800", 360, 822),
+              ("formal-desktop-1440x900", 1440, 922),
+              ("formal-compact-1024x768", 1024, 790),
+              ("formal-mobile-360x800", 360, 822),
+              ("formal-mobile-empty", 360, 822),
+              ("formal-mobile-failed", 360, 822),
+              ("formal-mobile-failed-chooser", 360, 822),
+              ("formal-mobile-message-thread", 360, 822),
+              ("formal-mobile-message-list", 360, 822),
+              ("formal-mobile-message-reopened", 360, 822),
           }
           for row in rows:
               assert row["contentRect"] == {"x": 0, "y": 22, "width": row["width"], "height": row["height"] - 22}
               assert row["syntheticMarkerHeight"] == 22 and row["markerColorVerified"]
-          print("Verified three original native-window PNGs with independent 22px sample bar and full content geometry.")
+          print("Verified twelve original native-window PNGs with independent 22px sample bar and full content geometry.")
           PY
       - name: Preserve only original synthetic images and manifest
         if: always() && steps.screenshots.outcome != 'skipped'
@@ -381,9 +472,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_files_preview
-          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_files_preview
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files --example collaboration_files_preview
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files --example collaboration_files_preview
           test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_files_preview"
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files --lib file_screen::tests
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files --lib file_ui::tests
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files --lib enterprise_file_tools::tests
       - name: Capture actual native X11 windows (DPR 1)
         id: screenshots
         shell: bash
@@ -434,7 +528,9 @@ jobs:
           # settle. The captured PNG is the app's X11 window, not a web page.
           sleep 2
           kill -0 "$pid"
-          png="$output/$scene.png"
+          capture() {
+          local scene="$1"
+          local png="$output/$scene.png"
           import -silent -window "$window" "$png"
           dimensions=$(identify -format '%w %h' "$png")
           test "$dimensions" = "$width $height" || { echo "PNG dimensions differ from native geometry: $scene $dimensions" >&2; exit 1; }
@@ -463,6 +559,29 @@ jobs:
                   "sha256": hashlib.sha256(image.read_bytes()).hexdigest(), "bytes": image.stat().st_size,
               }, ensure_ascii=False) + "\n")
           PY
+          }
+          capture "$scene"
+          if [[ "$scene" == formal-mobile-360x800 ]]; then
+            # Locate the actual gold transfer-navigation button in the
+            # content viewport (not the nav bar). Read RGB pixels only.
+            read -r click_x click_y <<< "$(python3 - "$output/$scene.png" "$width" "$height" <<'PY'
+          import subprocess, sys
+          path, w, h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          pixels = subprocess.check_output(["convert", path, "-alpha", "off", "-depth", "8", "rgb:-"])
+          assert len(pixels) == w*h*3
+          points = [(x,y) for y in range(22,h-95) for x in range(w) if pixels[3*(y*w+x):3*(y*w+x)+3] == bytes([255,218,70])]
+          assert points
+          xs, ys = zip(*points)
+          assert max(xs)-min(xs)>80 and max(ys)-min(ys)>30
+          print((min(xs)+max(xs))//2, (min(ys)+max(ys))//2)
+          PY
+          )"
+            xdotool mousemove --window "$window" "$click_x" "$click_y" click 1
+            sleep 1
+            capture formal-mobile-transfer-entry
+            ! cmp -s "$output/$scene.png" "$output/formal-mobile-transfer-entry.png"
+            printf 'Actual file-to-message navigation clicked; isolated receipt, no transfer.\n'
+          fi
           CAPTURE
           chmod +x "$RUNNER_TEMP/capture-native-files-window.sh"
           for spec in 'desktop-1440x900 1440 900' 'compact-1024x768 1024 768' 'mobile-360x800 360 800'; do
@@ -470,19 +589,29 @@ jobs:
             args=()
             timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96'               "$RUNNER_TEMP/capture-native-files-window.sh" "$binary" "$root" "$scene" "$width" "$height" "${args[@]}"
           done
+          for spec in 'formal-desktop-1440x900 1440 900' 'formal-compact-1024x768 1024 768' 'formal-mobile-360x800 360 800'; do
+            read -r scene width height <<< "$spec"
+            timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-files-window.sh" "$binary" "$root" "$scene" "$width" "$height" --formal-fixture
+          done
+          timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-files-window.sh" "$binary" "$root" formal-mobile-unknown 360 800 --formal-fixture --formal-unknown
           python3 - "$root/manifest.jsonl" <<'PY'
           import json, pathlib, sys
           manifest = pathlib.Path(sys.argv[1])
           rows = [json.loads(line) for line in manifest.read_text().splitlines()]
-          assert len(rows) == 3
+          assert len(rows) == 8
           assert {(row["scene"], row["width"], row["height"]) for row in rows} == {
               ("desktop-1440x900", 1440, 922), ("compact-1024x768", 1024, 790),
               ("mobile-360x800", 360, 822),
+              ("formal-desktop-1440x900", 1440, 922),
+              ("formal-compact-1024x768", 1024, 790),
+              ("formal-mobile-360x800", 360, 822),
+              ("formal-mobile-transfer-entry", 360, 822),
+              ("formal-mobile-unknown", 360, 822),
           }
           for row in rows:
               assert row["contentRect"] == {"x": 0, "y": 22, "width": row["width"], "height": row["height"] - 22}
               assert row["syntheticMarkerHeight"] == 22 and row["markerColorVerified"]
-          print("Verified three original native-window PNGs with independent 22px sample bar and full content geometry.")
+          print("Verified eight original native-window PNGs with independent 22px sample bar and full content geometry.")
           PY
       - name: Preserve only original synthetic images and manifest
         if: always() && steps.screenshots.outcome != 'skipped'
@@ -492,178 +621,6 @@ jobs:
           path: |
             ${{ runner.temp }}/native-files-preview/*.png
             ${{ runner.temp }}/native-files-preview/manifest.jsonl
-          if-no-files-found: warn
-          retention-days: 7
-
-  linux-meeting-preview:
-    name: Linux NSH meeting preview (synthetic only)
-    if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: '1.99.1'
-      - name: Verify native host and checked-out revision
-        env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
-          rustc --version
-          cargo --version
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-meeting-preview-target" >> "$GITHUB_ENV"
-      - name: Install bounded Linux native and virtual display dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
-          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends             clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev             xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
-      - name: Fetch locked Rust dependencies (bounded)
-        shell: bash
-        run: |
-          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 --             cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
-      - name: Build and test the development-only native example
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_meeting_preview
-          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_meeting_preview
-          test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_meeting_preview"
-      - name: Capture actual native X11 windows (DPR 1)
-        id: screenshots
-        shell: bash
-        env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          root="$RUNNER_TEMP/native-meeting-preview"
-          mkdir -p "$root"
-          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_meeting_preview"
-          export SCREENSHOT_REVISION="$EXPECTED_HEAD"
-          export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
-          cat > "$RUNNER_TEMP/capture-native-meeting-window.sh" <<'CAPTURE'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          binary=$1; output=$2; scene=$3; width=$4; content_height=$5; shift 5
-          offset=22
-          height=$((content_height + offset))
-          # Synthetic fixture uses embedded design images only; app gets no
-          # inherited environment, auth session, user home or real data.
-          app_home="$(mktemp -d "$RUNNER_TEMP/preview-home.XXXXXX")"
-          mkdir -m 700 "$app_home/runtime"
-          env -i HOME="$app_home" PATH="$PATH" DISPLAY="$DISPLAY"             XAUTHORITY="$XAUTHORITY" XDG_RUNTIME_DIR="$app_home/runtime"             LANG=C.UTF-8 GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1             GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1             "$binary" --size "${width}x${content_height}" "$@"             > "$app_home/app.log" 2>&1 &
-          pid=$!
-          cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
-          trap cleanup EXIT
-          window=''
-          for i in $(seq 1 100); do
-            kill -0 "$pid" 2>/dev/null || { echo "Native preview exited before window ($scene)" >&2; cat "$app_home/app.log" >&2; exit 1; }
-            # Match the actual native process AND its title, not the root display.
-            window=$(xdotool search --onlyvisible --all --pid "$pid" --name '^吉吉会议' 2>/dev/null | head -n 1 || true)
-            if [[ -n "$window" ]]; then break; fi
-            sleep 0.2
-          done
-          test -n "$window" || { echo "Native window not found ($scene)" >&2; exit 1; }
-          test "$(xdotool getwindowpid "$window")" = "$pid"
-          # Resize the actual X11 window if necessary; no image-space resize,
-          # crop, padding, stitching or re-render of any screenshot.
-          xdotool windowsize "$window" "$width" "$height"
-          sleep 1
-          for i in $(seq 1 40); do
-            observed=$(xwininfo -id "$window" | awk '/Width:/{w=$2}/Height:/{h=$2} END{print w, h}')
-            [[ "$observed" == "$width $height" ]] && break
-            sleep 0.2
-          done
-          test "$observed" = "$width $height" || { echo "Native window refused requested size: $scene $observed" >&2; exit 1; }
-          # Exercise the real native text field in the synthetic invalid-code
-          # scene. No room, media, or external request can be reached by this
-          # debug-only example. Do not click either meeting action.
-          if [[ "$scene" == *invalid-code* ]]; then
-            case "$width" in
-              1440) input_x=728; input_y=427 ;;
-              1024) input_x=514; input_y=406 ;;
-              360) input_x=146; input_y=373 ;;
-              *) exit 1 ;;
-            esac
-            xdotool windowfocus --sync "$window"
-            xdotool mousemove --window "$window" "$input_x" "$input_y" click 1
-            xdotool type --clearmodifiers --delay 50 123
-          fi
-          # Give the native renderer and embedded local image decoder time to
-          # settle. The captured PNG is the app's X11 window, not a web page.
-          sleep 2
-          kill -0 "$pid"
-          png="$output/$scene.png"
-          import -silent -window "$window" "$png"
-          dimensions=$(identify -format '%w %h' "$png")
-          test "$dimensions" = "$width $height" || { echo "PNG dimensions differ from native geometry: $scene $dimensions" >&2; exit 1; }
-          # Verify that the 22px unconditional sample marker occupies a
-          # separate strip, and that row 22 starts actual design content.
-          read -r top left_edge right_edge content_left content_right <<< "$(identify -format "%[hex:p{0,0}] %[hex:p{0,21}] %[hex:p{$((width-1)),21}] %[hex:p{0,22}] %[hex:p{$((width-1)),22}]" "$png")"
-          for edge in "$top" "$left_edge" "$right_edge"; do
-            [[ "$edge" == FFE7A2* ]] || { echo "22px synthetic marker not verified: $scene" >&2; exit 1; }
-          done
-          [[ "$content_left" != FFE7A2* && "$content_right" != FFE7A2* ]] || { echo "Content region starts at wrong offset: $scene" >&2; exit 1; }
-          # A blank/uniform surface is not a useful rendering receipt.
-          deviation=$(identify -format '%[fx:standard_deviation]' "$png")
-          awk -v value="$deviation" 'BEGIN { exit !(value > 0.02) }'
-          python3 - "$output/manifest.jsonl" "$scene" "$png" "$window" "$pid" "$width" "$height" "$content_height" "$offset" <<'PY'
-          import hashlib, json, os, pathlib, sys
-          manifest, scene, filename, window, pid, width, height, content_height, offset = sys.argv[1:]
-          image = pathlib.Path(filename)
-          with open(manifest, "a", encoding="utf-8") as stream:
-              stream.write(json.dumps({
-                  "scene": scene, "file": image.name, "sourceCommit": os.environ["SCREENSHOT_REVISION"],
-                  "toolchain": os.environ["SCREENSHOT_TOOLCHAIN"], "platform": "Linux NSH native X11 window",
-                  "windowId": window, "pid": int(pid), "width": int(width), "height": int(height),
-                  "contentRect": {"x": 0, "y": int(offset), "width": int(width), "height": int(content_height)},
-                  "syntheticMarkerHeight": int(offset), "markerColorVerified": True,
-                  "deviceScaleFactor": 1, "synthetic": True, "production": False,
-                  "sha256": hashlib.sha256(image.read_bytes()).hexdigest(), "bytes": image.stat().st_size,
-              }, ensure_ascii=False) + "\n")
-          PY
-          CAPTURE
-          chmod +x "$RUNNER_TEMP/capture-native-meeting-window.sh"
-          for spec in 'desktop-1440x900 1440 900' 'compact-1024x768 1024 768' 'mobile-360x800 360 800' 'desktop-invalid-code-1440x900 1440 900' 'compact-invalid-code-1024x768 1024 768' 'mobile-invalid-code-360x800 360 800'; do
-            read -r scene width height <<< "$spec"
-            args=()
-            timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96'               "$RUNNER_TEMP/capture-native-meeting-window.sh" "$binary" "$root" "$scene" "$width" "$height" "${args[@]}"
-          done
-          python3 - "$root/manifest.jsonl" <<'PY'
-          import json, pathlib, sys
-          manifest = pathlib.Path(sys.argv[1])
-          rows = [json.loads(line) for line in manifest.read_text().splitlines()]
-          assert len(rows) == 6
-          assert {(row["scene"], row["width"], row["height"]) for row in rows} == {
-              ("desktop-1440x900", 1440, 922), ("compact-1024x768", 1024, 790),
-              ("mobile-360x800", 360, 822),
-              ("desktop-invalid-code-1440x900", 1440, 922), ("compact-invalid-code-1024x768", 1024, 790),
-              ("mobile-invalid-code-360x800", 360, 822),
-          }
-          for row in rows:
-              assert row["contentRect"] == {"x": 0, "y": 22, "width": row["width"], "height": row["height"] - 22}
-              assert row["syntheticMarkerHeight"] == 22 and row["markerColorVerified"]
-          print("Verified six original native-window PNGs with independent 22px sample bar and full content geometry.")
-          PY
-      - name: Preserve only original synthetic images and manifest
-        if: always() && steps.screenshots.outcome != 'skipped'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: native-collaboration-meeting-preview
-          path: |
-            ${{ runner.temp }}/native-meeting-preview/*.png
-            ${{ runner.temp }}/native-meeting-preview/manifest.jsonl
           if-no-files-found: warn
           retention-days: 7
 
@@ -709,9 +666,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_panels_preview
-          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop --example collaboration_panels_preview
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_panels_preview
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml             --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --example collaboration_panels_preview
           test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_panels_preview"
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib side_panels::tests
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib message_screen::tests
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-signaling --lib search_beyond_window_and_page_ties_without_reading
       - name: Capture actual native X11 windows (DPR 1)
         id: screenshots
         shell: bash
@@ -758,23 +718,58 @@ jobs:
             sleep 0.2
           done
           test "$observed" = "$width $height" || { echo "Native window refused requested size: $scene $observed" >&2; exit 1; }
-          # Exercise one real synthetic preference toggle and reproduce the
-          # pointer position of the reference's visible hover controls.
-          # Only this in-memory example is active; no files, accounts or
-          # conversation writes can reach a service.
+          # Reference hover positions for the implemented side panels remain.
+          # Capture only currently implemented, independent panel states.
           case "$width" in
-            1440) more_x=1392; search_x=1253; header_y=60; mute_y=231 ;;
-            1024) more_x=994; search_x=878; header_y=54; mute_y=218 ;;
-            360) more_x=335; search_x=267; header_y=53; mute_y=215 ;;
+            1440) more_x=1392; search_x=1253; header_y=60 ;;
+            1024) more_x=994; search_x=878; header_y=54 ;;
+            360) more_x=335; search_x=267; header_y=53 ;;
             *) exit 1 ;;
           esac
+          case "$width" in
+            1440) files_y=183; input_y=182; close_y=139 ;;
+            1024) files_y=170; input_y=169; close_y=126 ;;
+            360) files_y=167; input_y=166; close_y=123 ;;
+          esac
+          # Formal fixture uses the actual authenticated-workspace presentation
+          # adapter and makes real X11 clicks/typing. Its actor replies are
+          # explicitly synthetic and never access a real login or archive.
+          if [[ "$scene" == formal-* ]]; then
+            xdotool windowfocus --sync "$window"
+            import -silent -window "$window" "$app_home/before.png"
+            case "$scene" in
+              *-details-*|*-files-*|*-closed-*)
+                xdotool mousemove --window "$window" "$more_x" "$header_y" click 1
+                sleep 0.6
+                if [[ "$scene" == *-files-* ]]; then
+                  xdotool mousemove --window "$window" "$((width-220))" "$files_y" click 1
+                  sleep 0.4
+                elif [[ "$scene" == *-closed-* ]]; then
+                  xdotool mousemove --window "$window" "$((width-38))" "$close_y" click 1
+                  sleep 0.4
+                fi
+                ;;
+              *-history-*|*-empty-*|*-denied-*|*-failed-*)
+                xdotool mousemove --window "$window" "$search_x" "$header_y" click 1
+                sleep 0.6
+                xdotool mousemove --window "$window" "$((width-150))" "$input_y" click 1
+                keyword=needle
+                case "$scene" in
+                  *-empty-*) keyword=nomatch ;;
+                  *-denied-*) keyword=denied ;;
+                  *-failed-*) keyword=readfail ;;
+                esac
+                xdotool type --clearmodifiers "$keyword"
+                sleep 1
+                ;;
+              *-default-*) ;;
+              *) exit 1 ;;
+            esac
+          fi
           case "$scene" in
-            *P01-muted-pinned*)
-              xdotool windowfocus --sync "$window"
-              xdotool mousemove --window "$window" "$((width-50))" "$mute_y" click 1
-              ;;
             *P01-details*) xdotool mousemove --window "$window" "$more_x" "$header_y" ;;
             *P03-*) xdotool mousemove --window "$window" "$search_x" "$header_y" ;;
+            formal-*) xdotool mousemove --window "$window" 2 2 ;;
             *) xdotool mousemove --window "$window" 2 2 ;;
           esac
           # Give the native renderer and embedded local image decoder time to
@@ -792,12 +787,11 @@ jobs:
             [[ "$edge" == FFE7A2* ]] || { echo "22px synthetic marker not verified: $scene" >&2; cat "$app_home/app.log" >&2; exit 1; }
           done
           [[ "$content_left" != FFE7A2* && "$content_right" != FFE7A2* ]] || { echo "Content region starts at wrong offset: $scene" >&2; exit 1; }
-          # The muted capture must show both the real clicked preference and
-          # the intact sample marker. A screenshot of only the initial state
-          # is not proof of a successful interaction.
-          if [[ "$scene" == *P01-muted-pinned* ]]; then
-            mute_fill=$(identify -format "%[hex:p{$((width-63)),$mute_y}]" "$png")
-            [[ "$mute_fill" == FFDA46* ]] || { echo "Native synthetic mute state not verified: $scene" >&2; cat "$app_home/app.log" >&2; exit 1; }
+          if [[ "$scene" == formal-* && "$scene" != *-default-* && "$scene" != *-closed-* ]]; then
+            ! cmp -s "$app_home/before.png" "$png" || {
+              echo "Formal sidebar click did not change the native window: $scene" >&2
+              exit 1
+            }
           fi
           # A blank/uniform surface is not a useful rendering receipt.
           deviation=$(identify -format '%[fx:standard_deviation]' "$png")
@@ -821,26 +815,33 @@ jobs:
           chmod +x "$RUNNER_TEMP/capture-native-panels-window.sh"
           for viewport in 'desktop 1440 900' 'compact 1024 768' 'mobile 360 800'; do
             read -r group width height <<< "$viewport"
-            for state in 'P01-details details' 'P01-muted-pinned muted-pinned' 'P02-conversation-files files' 'P02-empty-files empty-files' 'P03-history-search history' 'P03-search-empty search-empty'; do
+            for state in 'P01-details details' 'P02-conversation-files files' 'P02-empty-files empty-files' 'P03-history-search history' 'P03-search-empty search-empty'; do
               read -r label mode <<< "$state"
               scene="$group-$label-${width}x${height}"
               timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-panels-window.sh" "$binary" "$root" "$scene" "$width" "$height" --scene "$mode"
+            done
+            for state in default details files history empty denied failed closed; do
+              scene="formal-$group-$state-${width}x${height}"
+              timeout --kill-after=5s 50s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-panels-window.sh" "$binary" "$root" "$scene" "$width" "$height" --formal-fixture
             done
           done
           python3 - "$root/manifest.jsonl" <<'PY'
           import json, pathlib, sys
           manifest = pathlib.Path(sys.argv[1])
           rows = [json.loads(line) for line in manifest.read_text().splitlines()]
-          assert len(rows) == 18
-          states = ["P01-details", "P01-muted-pinned", "P02-conversation-files", "P02-empty-files", "P03-history-search", "P03-search-empty"]
+          assert len(rows) == 39
+          states = ["P01-details", "P02-conversation-files", "P02-empty-files", "P03-history-search", "P03-search-empty"]
           expected = {(f"{group}-{state}-{w}x{h}", w, h+22)
                       for group,w,h in [("desktop",1440,900),("compact",1024,768),("mobile",360,800)]
                       for state in states}
+          expected |= {(f"formal-{group}-{state}-{w}x{h}", w, h+22)
+                       for group,w,h in [("desktop",1440,900),("compact",1024,768),("mobile",360,800)]
+                       for state in ["default", "details", "files", "history", "empty", "denied", "failed", "closed"]}
           assert {(row["scene"], row["width"], row["height"]) for row in rows} == expected
           for row in rows:
               assert row["contentRect"] == {"x": 0, "y": 22, "width": row["width"], "height": row["height"] - 22}
               assert row["syntheticMarkerHeight"] == 22 and row["markerColorVerified"]
-          print("Verified eighteen original native-window PNGs with independent 22px sample bar and full content geometry.")
+          print("Verified thirty-nine original design and formal native-window PNGs with independent 22px sample bar and full content geometry.")
           PY
       - name: Preserve only original synthetic images and manifest
         if: always() && steps.screenshots.outcome != 'skipped'

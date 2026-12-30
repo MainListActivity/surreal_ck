@@ -1,6 +1,6 @@
 //! Side-panel presentation only. All data and actions belong to a scoped host.
 use crate::collaboration_message::model::{
-    AttachmentKind, MessageId, Person, ReadPhase, ScreenScope,
+    AttachmentKind, MessageId, Person, Provenance, ReadPhase, ScreenScope,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,13 +92,16 @@ pub struct PanelData {
     pub details: Snapshot,
     pub files: Snapshot,
     pub history: Snapshot,
-    pub pinned: Option<bool>,
-    pub muted: Option<bool>,
-    pub can_change_preferences: bool,
+    pub can_open_member: bool,
+    pub can_open_connection_settings: bool,
     pub member_count: Option<usize>,
     pub members: Vec<Member>,
     pub file_rows: Vec<FileRow>,
     pub history_rows: Vec<HistoryRow>,
+    /// Live rows are only authoritative results for the submitted keyword.
+    pub history_search_available: bool,
+    pub history_searched: bool,
+    pub history_has_next: bool,
     pub query: String,
     pub notice: Option<String>,
 }
@@ -114,6 +117,23 @@ impl PanelData {
                 has_snapshot: false,
             },
         }
+    }
+
+    pub fn status_text(&self) -> Option<&'static str> {
+        if self.scope.provenance == Provenance::Live {
+            if self.kind == Some(PanelKind::Files) && self.files.phase == ReadPhase::Unavailable {
+                return Some("会话文件汇总暂未开通。");
+            }
+            if self.kind == Some(PanelKind::History) {
+                if !self.history_search_available {
+                    return Some("本机历史搜索暂未开通。");
+                }
+                if self.history.phase == ReadPhase::Loading && self.history.has_snapshot {
+                    return Some("正在读取更多，已保留当前搜索结果。");
+                }
+            }
+        }
+        self.snapshot().status_text()
     }
 
     pub fn valid_for(&self, scope: &ScreenScope, conversation_id: &str) -> bool {
@@ -140,6 +160,15 @@ impl PanelData {
         if !self.history.readable() {
             return Vec::new();
         }
+        // Do not apply the preview's local filename/text filter to live
+        // results. The archive already searched the authorized conversation.
+        if self.scope.provenance == Provenance::Live {
+            return if self.history_searched && !self.query.trim().is_empty() {
+                self.history_rows.clone()
+            } else {
+                Vec::new()
+            };
+        }
         let query = self.query.trim().to_lowercase();
         self.history_rows
             .iter()
@@ -153,21 +182,18 @@ impl PanelData {
             .collect()
     }
 
-    pub fn preferences_editable(&self) -> bool {
-        self.details.phase == ReadPhase::Ready && self.can_change_preferences
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     Close,
     Open(PanelKind),
-    SetPinned(bool),
-    SetMuted(bool),
     OpenMember(String),
+    OpenConnectionSettings,
     PreviewFile(AttachmentRef),
     DownloadFile(AttachmentRef),
     SearchHistory(String),
+    LoadMoreHistory,
     LocateMessage(MessageId),
     ReadAgain(PanelKind),
     DismissNotice,

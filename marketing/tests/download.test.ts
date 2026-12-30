@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assetUrl, detectDownload, downloads, isAppleMobile } from "../src/data/desktop";
+import { assetUrl, detectDownload, desktopRelease, downloads, isAppleMobile } from "../src/data/desktop";
 
 describe("客户端下载", () => {
   test("苹果移动设备只展示网页版，普通 Mac 保留下载", () => {
@@ -32,8 +32,10 @@ describe("客户端下载", () => {
   }
   test("四个平台直链均指向已验收的工作区版本", () => {
     expect(new Set(downloads.map((item) => item.id)).size).toBe(4);
+    expect(desktopRelease.releaseUrl).toEndWith("/tag/v0.1.4");
+    expect(desktopRelease.checksumUrl).toEndWith("/download/v0.1.4/SHA256SUMS.txt");
     for (const item of downloads) {
-      expect(assetUrl(item)).toBe(`https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.3/${item.asset}`);
+      expect(assetUrl(item)).toBe(`https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/${item.asset}`);
     }
   });
 });

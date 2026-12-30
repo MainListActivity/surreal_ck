@@ -23,7 +23,8 @@ pub fn file_list(ui: Presentation) -> impl IntoElement {
     let download = ui.intent_dispatch();
     let retry = ui.intent_dispatch();
     let retry_old = ui.intent_dispatch();
-    scroll().flex_1().child(
+    let transfers = ui.intent_dispatch();
+    scroll().keyboard_taps(KeyboardTaps::Handled).flex_1().child(
         view()
             .w_full()
             .items_center()
@@ -56,16 +57,25 @@ pub fn file_list(ui: Presentation) -> impl IntoElement {
                             .rounded(px(11.))
                             .bg(rgb(SURFACE))
                             .child(glyph(Icon::Search, 17., "#838891"))
-                            .child(
-                                input()
-                                    .value(move || data.get().query)
-                                    .on_change(move |value: &str| {
-                                        query(Intent::Search(value.to_owned()))
-                                    })
-                                    .placeholder("搜索文件")
+                            .child(when(
+                                move || data.get().can_search(),
+                                move || {
+                                    let query = query.clone();
+                                    input()
+                                        .value(move || data.get().query)
+                                        .on_change(move |value: &str| {
+                                            query(Intent::Search(value.to_owned()))
+                                        })
+                                        .placeholder("搜索文件")
+                                        .flex_1()
+                                        .text_size(px(14.))
+                                },
+                            ).otherwise(|| {
+                                text("文件汇总搜索暂未开通")
                                     .flex_1()
-                                    .text_size(px(14.)),
-                            ),
+                                    .text_size(px(14.))
+                                    .text_color(rgb(MUTED))
+                            })),
                     )
                     .child(when(
                         move || data.get().has_old_data(),
@@ -123,6 +133,45 @@ pub fn file_list(ui: Presentation) -> impl IntoElement {
                                             .child(text("重试").text_size(px(13.)))
                                     },
                                 ))
+                        },
+                    ))
+                    .child(when(
+                        move || data.get().current_transfer.is_some(),
+                        move || {
+                            let send = transfers.clone();
+                            view()
+                                .w_full()
+                                .gap_3()
+                                .p_4()
+                                .rounded(px(12.))
+                                .border_1()
+                                .border_color(rgb(0xe5e6ea))
+                                .child(text("当前会话文件传输").font_weight(FontWeight::MEDIUM))
+                                .child(
+                                    text(move || {
+                                        data.get().current_transfer
+                                            .map_or("当前文件通道状态未确认。", |state| state.label())
+                                    })
+                                    .text_size(px(14.))
+                                    .text_color(rgb(MUTED)),
+                                )
+                                .child(
+                                    text("连接成员后，在消息页选择文件或确认接收。单文件上限：桌面 1 GiB，Android 256 MiB。")
+                                        .text_size(px(13.))
+                                        .text_color(rgb(MUTED)),
+                                )
+                                .child(
+                                    button()
+                                        .accessibility_label("前往消息收发文件")
+                                        .on_press(move || send(Intent::Navigate(super::model::Destination::Messages)))
+                                        .min_h(px(44.))
+                                        .px_3()
+                                        .rounded(px(9.))
+                                        .bg(rgb(GOLD))
+                                        .items_center()
+                                        .justify_center()
+                                        .child(text("前往消息收发文件").text_size(px(14.))),
+                                )
                         },
                     ))
                     .child(view().gap(px(22.)).child(each(

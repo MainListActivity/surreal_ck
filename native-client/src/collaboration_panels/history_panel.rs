@@ -2,12 +2,13 @@ use nsh_base::{button, input};
 use nsh_core::prelude::*;
 
 use super::{Presentation, model::Intent, parts::*};
-use crate::collaboration_message::model::ReadPhase;
+use crate::collaboration_message::model::{Provenance, ReadPhase};
 
 pub fn history(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
     let search = ui.intent_dispatch();
     let locate = ui.intent_dispatch();
+    let more = ui.intent_dispatch();
     view()
         .gap(px(6.))
         .child(
@@ -34,18 +35,58 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                 )
                 .child(glyph(Icon::Search, 17., "#838891"))
                 .child(
-                    input()
-                        .value(move || data.get().query)
-                        .on_change(move |value: &str| {
-                            search(Intent::SearchHistory(value.to_owned()))
-                        })
-                        .placeholder("输入关键词")
-                        .flex_1()
-                        .text_size(px(14.)),
+                    when(
+                        move || data.get().history_search_available,
+                        move || {
+                            let search = search.clone();
+                            input()
+                                .value(move || data.get().query)
+                                .on_change(move |value: &str| {
+                                    search(Intent::SearchHistory(value.to_owned()))
+                                })
+                                .placeholder("输入关键词")
+                                .flex_1()
+                                .text_size(px(14.))
+                        },
+                    )
+                    .otherwise(|| {
+                        text("本机历史搜索暂未开通")
+                            .text_size(px(13.))
+                            .text_color(rgb(MUTED))
+                    }),
                 ),
         )
-        // A successful zero-result search is intentionally blank, matching P03.
-        // Non-ready results have explicit status/retry in the common panel.
+        // The design example retains its genuinely empty reference. In
+        // live mode, only a successful archive query is a confirmed no-match.
+        .child(when(
+            move || {
+                let state = data.get();
+                state.scope.provenance == Provenance::Live
+                    && state.history_search_available
+                    && state.query.trim().is_empty()
+            },
+            || {
+                text("输入关键词，查找本机已保存的聊天记录。")
+                    .text_color(rgb(MUTED))
+                    .text_size(px(13.))
+            },
+        ))
+        .child(when(
+            move || {
+                let state = data.get();
+                state.scope.provenance == Provenance::Live
+                    && state.history_search_available
+                    && state.history_searched
+                    && state.history.phase == ReadPhase::Ready
+                    && !state.query.trim().is_empty()
+                    && state.history_rows.is_empty()
+            },
+            || {
+                text("未找到匹配的本机聊天记录。")
+                    .text_color(rgb(MUTED))
+                    .text_size(px(13.))
+            },
+        ))
         .child(each(
             move || data.get().display_history(),
             |item| item.message_id.clone(),
@@ -90,6 +131,37 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                         .line_height(px(22.))
                         .w_full(),
                     )
+                    .child(when(
+                        move || {
+                            data.get().scope.provenance == Provenance::Live
+                                && !item.get().can_locate
+                        },
+                        || {
+                            text("不在当前显示范围内，暂不能定位。")
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                        },
+                    ))
+            },
+        ))
+        .child(when(
+            move || {
+                let state = data.get();
+                state.scope.provenance == Provenance::Live
+                    && state.history.phase == ReadPhase::Ready
+                    && state.history_has_next
+            },
+            move || {
+                let more = more.clone();
+                button()
+                    .on_press(move || more(Intent::LoadMoreHistory))
+                    .w_full()
+                    .h(px(44.))
+                    .rounded(px(9.))
+                    .bg(rgb(SURFACE))
+                    .items_center()
+                    .justify_center()
+                    .child(text("加载更多"))
             },
         ))
 }

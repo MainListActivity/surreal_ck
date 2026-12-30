@@ -76,13 +76,15 @@ fn from_selected(messages: &message::ScreenData, kind: Option<pane::PanelKind>) 
         details: snapshot,
         files: snapshot,
         history: snapshot,
-        pinned: selected.and_then(|c| c.pinned),
-        muted: selected.and_then(|c| c.muted),
-        can_change_preferences: selected.is_some(),
+        can_open_member: true,
+        can_open_connection_settings: false,
         member_count: selected.and_then(|c| c.member_count),
         members,
         file_rows,
         history_rows,
+        history_search_available: true,
+        history_searched: true,
+        history_has_next: false,
         query: String::new(),
         notice: None,
     }
@@ -117,8 +119,8 @@ pub fn initial(scene: &str) -> (message::ScreenData, pane::PanelData) {
                 summary: String::new(),
                 time_label: String::new(),
                 unread: Some(0),
-                pinned: Some(false),
-                muted: Some(false),
+                pinned: None,
+                muted: None,
                 announcement: None,
                 messages: Vec::new(),
                 thread_phase: message::ReadPhase::Ready,
@@ -173,39 +175,6 @@ pub fn handle(
             panel.query.clear();
             panel.notice = None;
         }
-        pane::Intent::SetPinned(value) => {
-            if panel.kind == Some(pane::PanelKind::Details)
-                && panel.preferences_editable()
-                && panel.pinned.is_some()
-            {
-                if let Some(c) = messages
-                    .conversations
-                    .iter_mut()
-                    .find(|c| c.id == panel.conversation_id)
-                {
-                    c.pinned = Some(value);
-                    panel.pinned = Some(value);
-                    messages
-                        .conversations
-                        .sort_by_key(|c| !c.pinned.unwrap_or(false));
-                }
-            }
-        }
-        pane::Intent::SetMuted(value) => {
-            if panel.kind == Some(pane::PanelKind::Details)
-                && panel.preferences_editable()
-                && panel.muted.is_some()
-            {
-                if let Some(c) = messages
-                    .conversations
-                    .iter_mut()
-                    .find(|c| c.id == panel.conversation_id)
-                {
-                    c.muted = Some(value);
-                    panel.muted = Some(value);
-                }
-            }
-        }
         pane::Intent::OpenMember(id) => {
             if panel.details.phase == message::ReadPhase::Ready
                 && panel.members.iter().any(|m| m.person.id == id)
@@ -254,6 +223,7 @@ pub fn handle(
             }
         }
         pane::Intent::ReadAgain(_kind) => panel.notice = Some("仅为示例 · 未发起真实读取。".into()),
+        pane::Intent::OpenConnectionSettings | pane::Intent::LoadMoreHistory => {}
         pane::Intent::DismissNotice => panel.notice = None,
     }
 }
@@ -301,26 +271,19 @@ mod tests {
     fn actual_sample_transitions_and_scope_are_isolated() {
         let (mut messages, mut panel) = initial("details");
         assert_eq!(panel.member_count, Some(8));
-        assert_eq!(panel.pinned, Some(true));
-        assert_eq!(panel.muted, Some(false));
-        let intent = action(&panel, pane::Intent::SetMuted(true));
-        handle(&mut messages, &mut panel, intent);
-        assert_eq!(messages.selected().unwrap().muted, Some(true));
-        assert_eq!(panel.muted, Some(true));
-        assert_eq!(panel.pinned, Some(true));
-        let intent = action(&panel, pane::Intent::SetPinned(false));
-        handle(&mut messages, &mut panel, intent);
-        assert_eq!(messages.selected().unwrap().pinned, Some(false));
-        assert_eq!(panel.pinned, Some(false));
         let before = (messages.clone(), panel.clone());
-        let mut wrong = action(&panel, pane::Intent::SetMuted(false));
+        let mut wrong = action(&panel, pane::Intent::Open(pane::PanelKind::Files));
         wrong.scope.generation += 1;
         handle(&mut messages, &mut panel, wrong);
         assert_eq!((messages.clone(), panel.clone()), before);
-        let mut wrong = action(&panel, pane::Intent::SetMuted(false));
+        let mut wrong = action(&panel, pane::Intent::Open(pane::PanelKind::Files));
         wrong.conversation_id = "example-other-conversation".into();
         handle(&mut messages, &mut panel, wrong);
-        assert_eq!((messages, panel), before);
+        assert_eq!((messages.clone(), panel.clone()), before);
+        let wanted = action(&panel, pane::Intent::Open(pane::PanelKind::Files));
+        handle(&mut messages, &mut panel, wanted);
+        assert_eq!(panel.kind, Some(pane::PanelKind::Files));
+        assert_eq!(messages, before.0);
     }
 
     #[test]

@@ -718,3 +718,147 @@ test("纸质代录逐件确认，失败只重试所选文件", async ({ page }) 
   await expect(finish).toBeEnabled();
   expect(calls).toEqual(["a.txt", "b.txt", "c.txt", "b.txt"]);
 });
+
+for (const locale of ["zh", "en"]) {
+  test("paper supplement " + locale, async ({page}) => {
+    await page.setViewportSize({width:360,height:800});
+    const history = { submission:"claim_submission:fixture", at:"2026-12-20T00:12:00Z", received:"2026-12-19",
+      staged:[] as {id:string;name:string}[], items:[] as Record<string,unknown>[], decision:1, stage:"decision_published" };
+    const snapshot = {zone:"Asia/Shanghai",today:"2026-12-29",fixed:true,history,submittedId:history.submission};
+    await page.route("**/api/fixture/paper", route => route.fulfill({json:snapshot}));
+    await page.route("**/api/workspaces/example/claims-portal/paper**", async route => {
+      if(route.request().url().includes("/attachments?addition=1")){
+        const attachment = {id:"claim_attachment:fixture",name:"received.txt"};
+        history.staged.push(attachment);
+        return route.fulfill({json:{attachment}});
+      }
+      const body = route.request().postDataJSON();
+      if(body.action==="history") return route.fulfill({json:snapshot});
+      if(body.action==="add"){
+        history.items.unshift({...body, id:"claim_paper_addition:"+body.version,at:history.at,by:"Manager",
+          files:history.staged.map(file=>file.name)});
+        history.staged=[];
+      }
+      if(body.action==="dispose") history.items[0]!.review={...body,at:history.at,by:"Reviewer"};
+      return route.fulfill({json:{}});
+    });
+    await page.goto("/e2e/private-meeting-harness.html?mode=paper-intake&locale="+locale);
+    const panel=page.getByRole("region",{name:/纸质补件与更正|Paper supplements and corrections/});
+    const save=panel.getByRole("button",{name:/保存补件|Save supplement/});
+    await panel.locator("input[type=date]").fill("2026-12-22");
+    await expect(save).toBeDisabled();
+    await panel.locator("textarea").first().fill("Explanation only");
+    await save.click();
+    await expect(panel.getByText("Explanation only")).toBeVisible();
+    await page.setViewportSize({width:390,height:800});
+    await panel.locator("input[type=file]").setInputFiles({name:"received.txt",mimeType:"text/plain",buffer:Buffer.from("test")});
+    await expect(panel.getByRole("checkbox")).toBeChecked();
+    await panel.locator("input[type=date]").fill("2026-12-23");
+    await save.click();
+    await expect(panel.locator("article")).toHaveCount(2);
+    await panel.locator("article").first().getByRole("button").click();
+    await panel.locator("article textarea").fill("Checked independently");
+    await panel.getByRole("button",{name:/确认复核处理|Confirm review/}).click();
+    await expect(panel.getByText(/Checked independently/)).toBeVisible();
+    expect(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  });
+}
+
+for (const locale of ["zh", "en"] as const) {
+  for (const solo of [true, false]) {
+    test("paper verification " + locale + (solo ? " exception" : " independent"), async ({ page }) => {
+      await page.setViewportSize({ width: solo ? 360 : 390, height: 800 });
+      const outcome = solo ? "exception" : "verified";
+      const reason = solo ? "Only administrator" : "";
+      let removed = false;
+      let saved = false;
+      await page.route("**/api/workspaces/example/claims-portal/paper", async route => {
+        const body = route.request().postDataJSON() as { action: string };
+        if (body.action === "verify") {
+          expect(body).toMatchObject({ outcome, confirm: true, reason, id: "claim_submission:example" });
+          saved = true;
+          return route.fulfill({ json: { saved } });
+        }
+        const check = saved ? { outcome, reason, reviewer: solo ? "operator-id" : "reviewer-id", at: "2026-12-25T12:00:00Z" }
+          : { outcome: "pending", canVerify: !solo, canExcept: solo };
+        return route.fulfill({ json: { today: "2026-12-26", zone: "Asia/Shanghai", history: {
+          enteredBy: "operator-id", members: removed ? [] : [
+            { subject: "operator-id", label: "林录入" }, { subject: "reviewer-id", label: "review@example.test" },
+          ],
+          check, submission: "claim_submission:example", received: "2026-12-23", at: "2026-12-24T12:00:00Z",
+          stage: "submitted", items: [], staged: [], decision: 0,
+        } } });
+      });
+      await page.goto("/e2e/private-meeting-harness.html?mode=paper-verification&locale=" + locale);
+      const group = page.getByRole("group", { name: /代录内容独立复核|Independent review of paper filing/ });
+      const submit = group.getByRole("button");
+      await expect(submit).toBeDisabled();
+      await group.getByRole("checkbox").check();
+      if (solo) {
+        await expect(submit).toBeDisabled();
+        await group.getByRole("textbox").fill(reason);
+      }
+      await submit.click();
+      const status = solo ? /未经第二人复核|Not reviewed by a second person/ : /已由第二人复核|Reviewed by a second person/;
+      await expect(group.locator("strong")).toHaveText(status);
+      await page.reload();
+      await expect(group.locator("strong")).toHaveText(status);
+      await expect(submit).toHaveCount(0);
+      if (solo) await expect(group).toContainText(reason);
+      await expect(page.getByText(/录入人 · 林录入|Entered by · 林录入/)).toBeVisible();
+      await expect(group).toContainText(solo ? /例外确认人 · 林录入|Exception confirmed by · 林录入/
+        : /复核人 · review@example.test|Reviewed by · review@example.test/);
+      removed = true;
+      await page.reload();
+      await expect(group).toContainText(locale === "zh" ? "已移出的成员" : "Removed member");
+      await expect(group).toContainText(solo ? "operator-id" : "reviewer-id");
+      await expect(group).not.toContainText(/林录入|review@example/);
+      expect(await group.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    });
+  }
+}
+
+for (const locale of ["zh","en"]) {
+  test("paper assignments " + locale, async ({page})=>{
+    await page.setViewportSize({width:locale==="zh"?360:390,height:800});
+    let active=false;
+    const person={id:"user:member",name:"Member",email:"member@example.test"};
+    const task={id:"claim_paper_task:one",member:person.id,roster:"creditor_roster:one",
+      name:"Synthetic creditor",identity_code:"ONE",assigned:"2026-01-01T04:00:00Z"};
+    const url="/e2e/private-meeting-harness.html?mode=paper-tasks&locale="+locale;
+    await page.route("**/api/workspaces/example/claims-portal/paper",async route=>{
+      const body=route.request().postDataJSON() as {action:string};
+      if(body.action==="tasks") return route.fulfill({json:{people:[person],tasks:active?[task]:[]}});
+      if(body.action==="assign") {
+        expect(body).toMatchObject({member:person.id,rosters:[task.roster,"creditor_roster:two"]});
+        active=true;
+      } else if(body.action==="withdraw") {
+        expect(body).toMatchObject({task:task.id});
+        active=false;
+      } else {
+        expect(body).toMatchObject({action:"read",task:task.id,rosterId:task.roster});
+        return route.fulfill({json:{zone:"Asia/Shanghai",fixed:true}});
+      }
+      return route.fulfill({json:{ok:true}});
+    });
+    await page.goto(url+"&manage");
+    const submit=page.getByRole("button",{name:/委托所选|Assign selected/});
+    await page.getByRole("combobox").selectOption(person.id);
+    await expect(submit).toBeDisabled();
+    await page.getByRole("checkbox").check();
+    await submit.click();
+    const withdraw=page.getByRole("button",{name:/收回委托|Withdraw assignment/});
+    await expect(withdraw).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await page.goto(url);
+    await expect(withdraw).toHaveCount(0);
+    await page.getByRole("button",{name:/代录纸质申报|Record paper filing/}).click();
+    await expect(page.locator('input[type="date"]').first()).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await page.goto(url+"&manage");
+    await withdraw.click();
+    await expect(withdraw).toHaveCount(0);
+    await page.goto(url);
+    await expect(page.getByText(/暂无待办委托|No open assignments/)).toBeVisible();
+  });
+}

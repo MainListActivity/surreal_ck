@@ -60,6 +60,7 @@
   let query = $state("");
   let candidates = $state<ReferenceTargetPreview[]>([]);
   let loading = $state(false);
+  let searchError = $state(false);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
   // 让 cache 知道当前 selected ids 需要 resolve（用于显示徽章 label）
@@ -76,6 +77,7 @@
   async function runSearch(q: string) {
     const version = ++searchVersion;
     loading = true;
+    searchError = false;
     try {
       const results = await searchReferenceCandidates(getSurreal(), table, {
         query: q,
@@ -84,10 +86,18 @@
       });
       if (version === searchVersion) candidates = results;
     } catch {
-      if (version === searchVersion) candidates = [];
+      if (version === searchVersion) {
+        candidates = [];
+        searchError = true;
+      }
     } finally {
       if (version === searchVersion) loading = false;
     }
+  }
+
+  // 内联弹层挂在表格外。不要让重试的释放事件冒泡到网格的外点关闭逻辑。
+  function keepEditorOpen(event: Event) {
+    if (openOnMount) event.stopPropagation();
   }
 
   function scheduleSearch() {
@@ -203,6 +213,14 @@
         <Command.List class="candidates">
           {#if loading}
             <div class="state">{$editorCatalog.messages.loadingRecords}</div>
+          {:else if searchError}
+            <div class="state" role="alert">
+              {$editorCatalog.messages.recordSearchFailed}
+              <button type="button" class="clear-btn"
+                onmouseupcapture={keepEditorOpen}
+                ontouchendcapture={keepEditorOpen}
+                onclick={() => void runSearch(query.trim())}>{$editorCatalog.messages.retryRecordSearch}</button>
+            </div>
           {:else}
             <Command.Empty class="state">{$editorCatalog.messages.noMatchingRecords}</Command.Empty>
             {#each candidates as item (item.id)}

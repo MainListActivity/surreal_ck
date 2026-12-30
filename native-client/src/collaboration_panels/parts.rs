@@ -16,8 +16,6 @@ pub fn narrow() -> bool {
 pub enum Icon {
     Search,
     Close,
-    Pin,
-    Mute,
     Folder,
     Chevron,
     Image,
@@ -30,8 +28,6 @@ pub fn glyph(icon: Icon, size: f32, color: &str) -> impl IntoElement + use<> {
         Icon::Search => return image(ImageSrc::svg_markup(&include_str!("../../assets/icons/search.svg").replace("#484c55", color))).w(px(size)).h(px(size)),
         Icon::Folder => return image(ImageSrc::svg_markup(&include_str!("../../assets/icons/folder-closed.svg").replace("#484c55", color))).w(px(size)).h(px(size)),
         Icon::Close => r#"<path d="M18 6 6 18M6 6l12 12"/>"#.into(),
-        Icon::Pin => r#"<path d="M16 3a2 2 0 0 1 2 2v2l-2 2v4l4 2v2H4v-2l4-2V9L6 7V5a2 2 0 0 1 2-2Zm-4 14v5"/>"#.into(),
-        Icon::Mute => r#"<path d="M18 11V8a6 6 0 0 0-6-6M6 8v5l-2 3h12M10 20h4M3 3l18 18"/>"#.into(),
         Icon::Chevron => r#"<path d="m9 6 6 6-6 6"/>"#.into(),
         Icon::Image => r#"<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m4 18 6-6 4 4 3-3 4 4"/>"#.into(),
         Icon::Paper => r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6M8 9h2m-2 4h8m-8 4h8"/>"#.into(),
@@ -73,30 +69,4 @@ pub fn avatar(
                     .text_size(px(18.))
             },
         ))
-}
-
-pub fn switch(value: impl Fn() -> Option<bool> + Copy + 'static) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .w(px(36.))
-        .h(px(22.))
-        .p(px(3.))
-        .rounded_full()
-        .bg(move || {
-            rgb(if value() == Some(true) {
-                GOLD
-            } else {
-                0xdddddd
-            })
-        })
-        .child(when(move || value() == Some(true), || view().flex_1()))
-        .child(
-            view()
-                .w(px(16.))
-                .h(px(16.))
-                .rounded_full()
-                .bg(rgb(0xffffff)),
-        )
-        .child(when(move || value() != Some(true), || view().flex_1()))
 }

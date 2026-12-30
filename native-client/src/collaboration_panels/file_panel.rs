@@ -22,6 +22,19 @@ pub fn files(ui: Presentation) -> impl IntoElement {
                     .child(text("暂无文件").text_size(px(14.)).text_color(rgb(MUTED)))
             },
         ))
+        .child(when(
+            move || {
+                let state = data.get();
+                state.scope.provenance == Provenance::Live
+                    && state.files.phase == ReadPhase::Unavailable
+            },
+            || {
+                view()
+                    .gap_2()
+                    .px_2()
+                    .child(text("请关闭侧栏，使用消息中的文件收发入口。").text_size(px(13.)).text_color(rgb(MUTED)))
+            },
+        ))
         .child(each(
             move || data.get().display_files(),
             |row| row.reference.clone(),

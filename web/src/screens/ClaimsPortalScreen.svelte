@@ -1,6 +1,6 @@
 <script lang="ts">
   import { WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
-  import { withBeijingZone } from "../lib/beijing-time-display";
+  import { paperTime } from "../lib/paper-time";
   import { getWebRuntimeConfig } from "../runtime-config";
   import { checkQuotaResponse } from "../lib/quota/rejection";
   import WorkspaceLanguagePicker from "../components/WorkspaceLanguagePicker.svelte";
@@ -1074,7 +1074,7 @@
     {#if !sessionExpired}
       <div class="verified-bar">
         <p class="ok" role="status">
-          {portalCopy.verified}{#if sessionExpiresAt}{portalCopy.validUntil} <time datetime={sessionExpiresAt}>{formatClaimPortalTime(sessionExpiresAt)}</time>{portalCopy.beijingTime}{/if}{portalCopy.period}
+          {portalCopy.verified}{#if sessionExpiresAt}{portalCopy.validUntil} <time datetime={sessionExpiresAt}>{paperTime(sessionExpiresAt,language)}</time>{/if}{portalCopy.period}
         </p>
         <button type="button" class="secondary leave-btn" disabled={refreshBusy} onclick={leavePortal}>{portalCopy.leavePortal}</button>
       </div>
@@ -1085,6 +1085,11 @@
         <p>{portalCopy.paperReceived} <time datetime={submission.paper.received}>{submission.paper.received}</time> ({submission.paper.zone})
           {#if submission.paper.review} · {portalCopy.paperReview}{/if}</p>
         {#if paperDraft}<p>{portalCopy.paperPending}</p>{/if}
+        {#each submission.paper.additions ?? [] as item}
+          <p>{portalCopy.additionVersion} {item.version} · {portalCopy[item.status]} · {portalCopy.paperReceived} {item.received}
+            · {portalCopy.recorded} <time datetime={item.at}>{paperTime(item.at,language)}</time></p>
+          {#if item.request}<p>{item.request}</p>{/if}
+        {/each}
         <p>{portalCopy.paperDispute}</p>
       </section>
     {/if}
@@ -1097,17 +1102,17 @@
         {#if submission?.submittedAt || submission?.updatedAt}
           <dl class="progress-times">
             {#if submission.submittedAt}
-              <div><dt>{portalCopy.firstSubmitted}</dt><dd><time datetime={submission.submittedAt}>{withBeijingZone(formatClaimPortalTime(submission.submittedAt))}</time></dd></div>
+              <div><dt>{portalCopy.firstSubmitted}</dt><dd><time datetime={submission.submittedAt}>{paperTime(submission.submittedAt, language)}</time></dd></div>
             {/if}
             {#if submission.updatedAt}
-              <div><dt>{portalCopy.lastUpdated}</dt><dd><time datetime={submission.updatedAt}>{withBeijingZone(formatClaimPortalTime(submission.updatedAt))}</time></dd></div>
+              <div><dt>{portalCopy.lastUpdated}</dt><dd><time datetime={submission.updatedAt}>{paperTime(submission.updatedAt, language)}</time></dd></div>
             {/if}
           </dl>
         {/if}
         {#if progress.events.length > 0}
           <ol class="thread">
             {#each progress.events as event}
-              <li>{labels.event[event.stage]} · {labels.roles[claimProgressActorKey(event.actor)]} · <time datetime={event.createdAt}>{withBeijingZone(formatClaimPortalTime(event.createdAt))}</time></li>
+              <li>{labels.event[event.stage]} · {labels.roles[claimProgressActorKey(event.actor)]} · <time datetime={event.createdAt}>{paperTime(event.createdAt, language)}</time></li>
             {/each}
           </ol>
         {/if}
@@ -1118,7 +1123,7 @@
         <h2>{portalCopy.decision}</h2>
         {#each decisions as decision, index (decision.version)}
           <details open={index === 0}>
-            <summary>{portalCopy.decisionVersion(decision.version, index === 0)} · {withBeijingZone(formatClaimPortalTime(decision.publishedAt))}</summary>
+            <summary>{portalCopy.decisionVersion(decision.version, index === 0)} · {paperTime(decision.publishedAt, language)}</summary>
             <dl>
               <dt>{portalCopy.confirmedPrincipal}</dt><dd>{money.format(decision.confirmedPrincipal)}</dd>
               <dt>{portalCopy.confirmedInterest}</dt><dd>{money.format(decision.confirmedInterest)}</dd>
@@ -1340,7 +1345,7 @@
           </button>
         </div>
       {/if}
-      {#if feedback}<p class="ok" role="status">{portalCopy[feedback.kind]}{feedback.kind === "filingUpdated" || feedback.kind === "filingSubmitted" ? " · " : ""}{withBeijingZone(formatClaimPortalTime(feedback.at))}</p>{/if}
+      {#if feedback}<p class="ok" role="status">{portalCopy[feedback.kind]}{feedback.kind === "filingUpdated" || feedback.kind === "filingSubmitted" ? " · " : ""}{paperTime(feedback.at, language)}</p>{/if}
 
       {#if supplements.length > 0 || submitted}
         <div class="supplements">
@@ -1353,11 +1358,11 @@
                 <li class={msg.direction === "manager_request" ? "from-manager" : "from-creditor"}>
                   <div class="meta">
                     {msg.direction === "manager_request" ? portalCopy.administratorRequest : portalCopy.myReply}
-                    · {withBeijingZone(formatClaimPortalTime(msg.createdAt))}
+                    · {paperTime(msg.createdAt, language)}
                   </div>
                   <div class="msg">{msg.body}</div>
                   {#if msg.dueAt}
-                    <p class="hint">{portalCopy.supplementDue}<time datetime={msg.dueAt}>{withBeijingZone(formatClaimPortalTime(msg.dueAt))}</time></p>
+                    <p class="hint">{portalCopy.supplementDue}<time datetime={msg.dueAt}>{paperTime(msg.dueAt, language)}</time></p>
                   {/if}
                   {#if msg.attachmentIds?.length}
                     <p class="hint">{portalCopy.linkedAttachments}{msg.attachmentIds.map((id) => attachmentNames.get(id) ?? id).join(language === "en" ? ", " : "、")}</p>
@@ -1371,7 +1376,7 @@
               {portalCopy.chooseRequest}
               <select bind:value={requestId} disabled={busy || supplementBusy}>
                 {#each managerRequests as request}
-                  <option value={request.id}>{withBeijingZone(formatClaimPortalTime(request.createdAt))} · {request.body?.slice(0, 40)}</option>
+                  <option value={request.id}>{paperTime(request.createdAt, language)} · {request.body?.slice(0, 40)}</option>
                 {/each}
               </select>
             </label>

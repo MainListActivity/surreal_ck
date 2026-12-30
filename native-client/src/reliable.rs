@@ -190,11 +190,17 @@ impl Link {
         self.received = id;
         packet(b'A', &id.to_be_bytes())
     }
+    pub fn next_sequence(&self) -> Option<u64> {
+        self.sent.checked_add(1)
+    }
     pub fn queue(&mut self, op: u64, text: String) -> bool {
         if self.pending.is_some() {
             return false;
         }
-        self.sent += 1;
+        let Some(next) = self.next_sequence() else {
+            return false;
+        };
+        self.sent = next;
         self.pending = Some((op, text));
         self.last_tx = None;
         true

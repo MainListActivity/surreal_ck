@@ -3,7 +3,7 @@ import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { claimObjectionReceiptNo, formatClaimPortalTime, type ClaimPortalAttachment, type ClaimPortalSubmission, type ClaimPortalSupplement } from "@surreal-ck/shared/claims-portal";
 import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from "jose";
-import { StringRecordId, Surreal } from "surrealdb";
+import { RecordId, StringRecordId, Surreal } from "surrealdb";
 import { Hono } from "hono";
 import PDFDocument from "pdfkit";
 import {
@@ -12,6 +12,8 @@ import {
   type CreditorAnnouncementInput,
   type ManagedCreditorAnnouncement,
 } from "@surreal-ck/shared/creditor-announcements";
+import { materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
+import { managePaperTasks, paperTasks, requirePaperTask } from "./paper-assignments";
 import { paperToday } from "./paper";
 import { ClaimsPortalService } from "./service";
 import { createClaimsPortalRoutes } from "../routes/claims-portal";
@@ -25,6 +27,8 @@ import type { AppBindings } from "../hono-types";
 import type { GetObjectResult } from "./storage";
 import {
   loadReconciliation,
+  advanceClaimProgress,
+  publishClaimDecision,
   reviewClaimDecisionDraft,
   sameRecordActor,
   submitClaimDecisionDraft,
@@ -41,7 +45,7 @@ afterEach(async () => {
   for (const stop of cleanup.splice(0)) stop();
 });
 
-async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
+async function fixture(maxVersion = Number.POSITIVE_INFINITY, runtimeMigrations = false) {
   const { publicKey, privateKey } = await generateKeyPair("ES256");
   const key = await exportJWK(publicKey);
   const jwks = Bun.serve({
@@ -80,9 +84,14 @@ async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
   openClients.push(root);
   await root.connect(url, { authentication: { username: "fixture", password }, namespace, database });
   const scripts = await loadTemplateScripts({ oidcJwksUrl: `${issuer}/jwks` });
-  for (const script of scripts.filter((entry) => entry.version <= maxVersion)) {
-    await root.query(script.sql).collect();
-  }
+  const query = (sql: string, vars?: Record<string, unknown>) => root.query(sql, vars).collect();
+  const apply = async (script: (typeof scripts)[number]) => {
+    await query(runtimeMigrations ? await materializeWorkspaceMigrationSql({query}, script) : script.sql);
+    if (runtimeMigrations && script.version >= 2) {
+      await query("UPSERT schema_version:current CONTENT {version:$version, applied_at:time::now()}", {version:script.version});
+    }
+  };
+  for (const script of scripts.filter((entry) => entry.version <= maxVersion)) await apply(script);
   function sign(access: "admin" | "participant", subject: string = access) {
     return new SignJWT({
       ns: namespace,
@@ -119,7 +128,7 @@ async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
     checkDiskSpace: async () => Number.MAX_SAFE_INTEGER,
   });
   const verify = (token: string) => jwtVerify(token, publicKey, { issuer });
-  return { root, database, login, service, scripts, objects, sign, verify, url, namespace };
+  return { root, database, login, service, scripts, objects, sign, verify, url, namespace, apply };
 }
 
 forkTest("076：公告发布及更正隔离私有数据，申报门户返回置顶公告摘要", async () => {
@@ -1514,17 +1523,19 @@ forkTest("108 paper intake: upgrade with rows, direct participant denial, append
 }, 30000);
 
 forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribution and review", async () => {
-  const { root, service, database, objects } = await fixture();
+  const { root, service, database, objects, login } = await fixture();
   await root.query(`
     CREATE bankruptcy_case:current SET case_name="Example", filing_deadline="2024-01-01";
     CREATE creditor_roster:own SET name="Paper", identity_code="DOC", subject_type="enterprise";
   `).collect();
   let role = "participant";
+  let actor = "operator";
   let writable = true;
   const app = createClaimsPortalRoutes({ service,
+    openCallerSession: async () => login("admin", actor),
     workspaceScope: { hasCurrentAdminScope: async () => role === "admin" },
     requireUser: () => async (c, next) => {
-      c.set("user", { subject: "operator", raw: { db: database, ac: role, name: "Manager" }, rawToken: "" });
+      c.set("user", { subject: actor, raw: { db: database, ac: role, name: "Manager" }, rawToken: "" });
       await next();
     },
     assertWorkspaceWritable: async () => { if (!writable) throw new HttpError(409,"read-only","只读"); },
@@ -1548,11 +1559,11 @@ forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribu
   const { draft } = await read();
   const account = { workspaceDb: database, rosterId };
   await expect(service.saveDraft({ ...account, draft:{ principal: 44 } })).rejects.toMatchObject({status:409});
-  const upload = () => {
+  const upload = (supplement = false) => {
     const form = new FormData();
     form.set("file", new File(["receipt"], "收件.txt", { type: "text/plain" }));
     form.set("attachmentType", "other");
-    return app.request(path + "/" + rosterId + "/" + draft.id + "/attachments", { method: "POST", body: form });
+    return app.request(path + "/" + rosterId + "/" + draft.id + "/attachments" + (supplement ? "?addition=1" : ""), { method: "POST", body: form });
   };
   role = "participant";
   expect((await upload()).status).toBe(403);
@@ -1576,6 +1587,109 @@ forkTest("108 paper API: first filing, retry, admin-only uploads, portal attribu
   expect(JSON.stringify(result.submission)).not.toContain("operator");
   expect((await root.query("SELECT actor,action FROM claim_paper_audit ORDER BY action").collect())[0])
     .toEqual(["received","submitted","uploaded"].map(action => ({ actor:"operator",action })));
+  const history = async () => {
+    const response = await post({ action: "history" });
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { history: import("@surreal-ck/shared/claims-portal").PaperHistory }).history;
+  };
+  expect((await post({action:"read"})).status).toBe(409);
+  expect(await (await post({action:"read",includeHistory:true})).json()).toMatchObject({submittedId:draft.id});
+  const addition = { action:"add", id:draft.id, received:"2024-02-02", note:"补充证明", version:1, decision:0, files:[] };
+  role = "participant";
+  expect((await post(addition)).status).toBe(403);
+  role = "admin";
+  expect((await post({...addition,note:"  "})).status).toBe(400);
+  expect((await post({...addition,files})).status).toBe(409);
+  expect((await post(addition)).status).toBe(200);
+  expect((await post(addition)).status).toBe(409);
+  const first = (await history()).items[0]!;
+  expect(first).toMatchObject({note:"补充证明",version:1,by:"Manager"});
+  const correction = {...addition,version:2,corrects:first.id,note:"更正说明",reason:"更正页数"};
+  expect((await post(correction)).status).toBe(200);
+  expect((await history()).items.map(x=>[x.note,x.previous])).toEqual([["更正说明",1],["补充证明",undefined]]);
+  writable=false;
+  expect((await history()).items).toHaveLength(2);
+  expect((await post(addition)).status).toBe(409);
+  writable=true;
+  await root.query(`
+    CREATE user:fixture_admin SET subject="admin",email="admin@example.test",kind="human",is_admin=true;
+    UPDATE $s SET portal_stage="accepted",portal_stage_by="admin";
+  `,{s:new StringRecordId(draft.id)}).collect();
+  const admin = await login("admin");
+  const verify = { action: "verify", id: draft.id, outcome: "verified", confirm: true };
+  expect((await history()).check).toMatchObject({ outcome: "pending", canExcept: false });
+  expect((await post(verify)).status).toBe(403);
+  expect((await post({ ...verify, outcome: "exception", reason: "No" })).status).toBe(403);
+  actor = "admin";
+  expect((await history()).check?.canVerify).toBe(true);
+  expect((await post({ ...verify, confirm: false })).status).toBe(400);
+  writable = false;
+  expect((await post(verify)).status).toBe(409);
+  writable = true;
+  expect((await post(verify)).status).toBe(200);
+  expect((await post(verify)).status).toBe(409);
+  actor = "operator";
+  expect((await history()).check).toMatchObject({ outcome: "verified", reviewer: "admin" });
+  await root.query('UPDATE user SET display_name="林录入" WHERE subject="operator"').collect();
+  const named = await history();
+  expect(named.enteredBy).toBe("operator");
+  expect(named.members).toContainEqual({ subject: "operator", label: "林录入" });
+  expect(named.members).toContainEqual({ subject: "admin", label: "admin@example.test" });
+  expect(named.items[0]?.actor).toBe("operator");
+  expect(JSON.stringify(await service.getSubmission(account))).not.toMatch(/林录入|admin@example\.test|operator@example\.test/);
+  await root.query('UPDATE $s SET portal_stage="under_review",portal_stage_by="admin"', {s:new StringRecordId(draft.id)}).collect();
+  const decide = (version:number) => admin.query(`CREATE claim_decision SET submission_id=$s, version=$version,
+    confirmed_principal=33,confirmed_interest=0,confirmed_penalty=0,unconfirmed_amount=0,reason="决定";`,
+    {s:new StringRecordId(draft.id),version}).collect();
+  await decide(1);
+  expect((await upload(true)).status).toBe(200);
+  expect((await service.getSubmission(account)).attachments).toHaveLength(1);
+  expect((await root.query("SELECT id FROM claim_attachment").collect())[0]).toHaveLength(1);
+  const staged = (await history()).staged;
+  expect(staged).toHaveLength(1);
+  expect((await post({...addition,decision:1,version:3,note:"",files:staged.map(f=>f.id)})).status).toBe(200);
+  const next = (await history()).items[0]!;
+  expect(next).toMatchObject({decision:1,files:["收件.txt"]});
+  const pending = await service.getSubmission(account);
+  expect(pending.attachments).toHaveLength(2);
+  expect(pending.decisions).toHaveLength(1);
+  expect(pending.submission?.paper?.additions?.at(-1)?.status).toBe("checking");
+  const review = {action:"dispose",id:draft.id,addition:next.id,decision:1,outcome:"reconsider",reason:"内部意见"};
+  expect((await post(review)).status).toBe(200);
+  expect((await post(review)).status).toBe(409);
+  expect((await history()).items[0]?.review?.outcome).toBe("reconsider");
+  await decide(2);
+  const reviewed = await service.getSubmission(account);
+  expect(reviewed.decisions).toHaveLength(2);
+  expect(reviewed.submission?.paper?.additions?.at(-1)?.status).toBe("checked");
+  expect(JSON.stringify(reviewed.submission)).not.toMatch(/Manager|operator|内部意见|补充证明/);
+  const later = {...addition,decision:2,version:4};
+  expect((await post(later)).status).toBe(200);
+  const returned = {...review,addition:(await history()).items[0]!.id,outcome:"return",decision:2};
+  expect((await post(returned)).status).toBe(400);
+  expect((await post({...returned,request:"请补交收据"})).status).toBe(200);
+  const publicCopy = (await service.getSubmission(account)).submission;
+  expect(publicCopy?.paper?.additions?.at(-1)).toMatchObject({status:"requested",request:"请补交收据"});
+  expect(JSON.stringify(publicCopy)).not.toMatch(/Manager|operator|内部意见|补充证明/);
+  expect((await post({...later,version:5,corrects:returned.addition,reason:"补交",note:"说明修订"})).status).toBe(200);
+  const afterCorrection = (await service.getSubmission(account)).submission?.paper?.additions;
+  expect(afterCorrection?.at(-1)?.status).toBe("checking");
+  expect(afterCorrection?.some(r=>r.request)).toBe(false);
+  expect((await history()).items).toHaveLength(5);
+  expect((await post({...later,version:6,corrects:returned.addition,reason:"重复更正"})).status).toBe(409);
+  const attempts = await Promise.all([post({...later,version:6}),post({...later,version:6})]);
+  expect(attempts.map(r=>r.status).sort()).toEqual([200,409]);
+  const participant = await login("participant");
+  expect((await participant.query("SELECT * FROM claim_paper_addition").collect())[0]).toEqual([]);
+  expect((await participant.query("SELECT * FROM claim_paper_disposition").collect())[0]).toEqual([]);
+  await participant.query("DELETE claim_paper_addition").collect().catch(()=>{});
+  expect((await history()).items).toHaveLength(6);
+  await root.query('UPDATE user:fixture_admin SET disabled_at=time::now()').collect();
+  const removed = await history();
+  expect(removed.check?.reviewer).toBe("admin");
+  expect(removed.members?.some(member => member.subject === "admin")).toBe(false);
+  await expect(root.query("DELETE claim_paper_addition").collect()).rejects.toThrow();
+  await expect(root.query("UPDATE claim_paper_disposition SET reason='edited'").collect()).rejects.toThrow();
 },30000);
 
 
@@ -1585,3 +1699,175 @@ test("paper receipt day uses the case timezone even across a UTC day boundary", 
   expect(paperToday("America/Phoenix", now)).toBe("2026-12-21");
   expect(() => paperToday("Invalid/Zone", now)).toThrow();
 });
+
+for (const initial of [119, 120]) {
+  forkTest(`120 paper compatibility: ${initial === 119 ? "upgrade with open draft" : "fresh database"} and legacy review`, async () => {
+    const { root, service, scripts, database, login, apply } = await fixture(initial, true);
+    expect(scripts.slice(0,120).map(s=>s.version)).toEqual(Array.from({length:120},(_,i)=>i+1));
+    const version = async () => (await root.query("SELECT VALUE version FROM ONLY schema_version:current").collect())[0];
+    expect(await version()).toBe(initial);
+    await root.query(`
+      CREATE bankruptcy_case:current SET case_name="Compatibility";
+      CREATE creditor_roster:compat SET name="Fixture", identity_code="LEGACY", subject_type="enterprise";
+    `).collect();
+    const rosterId = "creditor_roster:compat";
+    const paper = (body: Record<string,unknown>) => service.paper(database, "admin", "Fixture", {rosterId, ...body});
+    const admin = await login("admin");
+    const conn = {
+      query: async <T>(sql:string, vars?:Record<string,unknown>) => (await admin.query<[T[]]>(sql,vars).collect())[0],
+    } as SurrealConn;
+    await paper({action:"begin", zone:"Asia/Shanghai", received:"2024-02-01", source:"mail",
+      identity:"LEGACY",creditor:"Fixture",items:[{title:"Invoice",nature:"ordinary",principal:33}]});
+    const before = await paper({action:"read"});
+    if (!("draft" in before) || !before.draft) throw new Error("Missing legacy draft");
+    const id = before.draft.id;
+    if (initial === 119) await apply(scripts[119]!);
+    expect(await version()).toBe(120);
+    const file = await service.uploadBytes({workspaceDb:database,rosterId,paper:{actor:"admin",submission:id},
+      attachmentType:"other",fileName:"original.txt",contentType:"text/plain",bytes:new TextEncoder().encode("scan"),byteSize:4});
+    expect(await paper({action:"submit",id,files:[file.id]})).toMatchObject({receipt:expect.any(String)});
+    for (const stage of ["accepted","under_review"] as const) {
+      await advanceClaimProgress(conn,{submissionId:id,stage,actor:"admin"});
+    }
+    await publishClaimDecision(conn,id,{confirmedPrincipal:33,confirmedInterest:0,confirmedPenalty:0,unconfirmedAmount:0,reason:"Confirmed"});
+    const result = await service.getSubmission({workspaceDb:database,rosterId});
+    expect(result.progress.stage).toBe("decision_published");
+    expect(result.decisions).toMatchObject([{version:1,confirmedPrincipal:33}]);
+    expect(result.attachments[0]?.id).toBe(file.id);
+  },30000);
+}
+
+forkTest("121 paper check: legacy continuity, separate reviewer and single-admin exception", async () => {
+  const { root, scripts, apply, login } = await fixture(120);
+  const seed = async (key: string) => {
+    const id = new RecordId("claim_submission", key);
+    await root.query(`
+      CREATE $roster SET name="Fixture", identity_code=$key, subject_type="enterprise";
+      CREATE $id SET roster_id=$roster, identity_code=$key, status="draft", paper_actor="admin",
+        paper_name="Operator", paper_received="2024-02-01", paper_source="mail", paper_zone="Asia/Shanghai", paper_review=false;
+      UPDATE $id SET status="submitted", portal_stage="submitted", portal_stage_by="paper-manager", submitted_at=time::now();
+      UPDATE $id SET portal_stage="accepted", portal_stage_by="admin";
+    `, { roster: new RecordId("creditor_roster", key), key, id }).collect();
+    return id;
+  };
+  await root.query('CREATE user:operator SET subject="admin", kind="human", email="admin@example.test", is_admin=true').collect();
+  const legacy = await seed("legacy");
+  await apply(scripts[120]!);
+  const admin = await login("admin");
+  const advance = (id: typeof legacy) => admin.query('UPDATE $id SET portal_stage="under_review", portal_stage_by="admin"', { id }).collect();
+  await advance(legacy);
+  const one = await seed("single");
+  const participant = await login("participant");
+  expect((await participant.query("SELECT * FROM claim_paper_check").collect())[0]).toEqual([]);
+  await participant.query('UPDATE claim_paper_check SET outcome="verified", reviewer="participant", reviewed_at=time::now()').collect().catch(() => {});
+  expect((await root.query('SELECT VALUE outcome FROM claim_paper_check').collect())[0]).toEqual(["pending"]);
+  const two = await seed("pair");
+  const check = (db: Surreal, id: typeof one, reviewer: string, reason?: string) => db.query(
+    'UPDATE claim_paper_check SET reviewer=$reviewer, reviewed_at=time::now(), outcome=$outcome, reason=$reason WHERE submission_id=$id',
+    { id, reviewer, outcome: reason === undefined ? "verified" : "exception", reason }).collect();
+  await expect(advance(one)).rejects.toThrow("paper-check-required");
+  await expect(check(admin, one, "admin")).rejects.toThrow("paper-check-denied");
+  await expect(check(admin, one, "admin", "  ")).rejects.toThrow("paper-check-denied");
+  await check(admin, one, "admin", "Sole administrator");
+  await advance(one);
+  await root.query('CREATE user:second SET subject="second", kind="human", email="second@example.test", is_admin=true').collect();
+  await expect(check(admin, two, "admin", "invalid")).rejects.toThrow("paper-check-denied");
+  await expect(check(admin, two, "second")).rejects.toThrow("paper-check-denied");
+  const second = await login("admin", "second");
+  await expect(check(second, one, "second")).rejects.toThrow("paper-check-denied");
+  await expect(advance(two)).rejects.toThrow("paper-check-required");
+  await check(second, two, "second");
+  await advance(two);
+  expect((await admin.query('SELECT VALUE outcome FROM claim_paper_check ORDER BY outcome').collect())[0])
+    .toEqual(["exception", "verified"]);
+  await expect(admin.query("DELETE claim_paper_check").collect()).rejects.toThrow();
+}, 30000);
+
+forkTest("122 paper assignments: member scope and intake lifecycle", async () => {
+  const { root, login, scripts, apply, service, database } = await fixture(121, true);
+  await root.query(`
+    CREATE bankruptcy_case:current SET case_name="Example";
+    CREATE creditor_roster:one SET name="One", identity_code="ONE", subject_type="enterprise";
+    CREATE creditor_roster:two SET name="Two", identity_code="TWO", subject_type="enterprise";
+  `).collect();
+  const admin = await login("admin");
+  const member = await login("participant");
+  await apply(scripts[121]!);
+  const [rows] = await admin.query("SELECT id FROM creditor_roster").collect();
+  expect(rows).toHaveLength(2);
+  expect((await member.query("SELECT id FROM claim_paper_task").collect())[0]).toEqual([]);
+  const caller = (client: Surreal) => ({query: (sql: string, vars?: Record<string,unknown>) => client.query(sql, vars).collect()});
+  const manager = caller(admin);
+  const clerk = caller(member);
+  const roster = "creditor_roster:one";
+  const { people } = await paperTasks(manager, true);
+  expect(people).toHaveLength(1);
+  const batch = {member:people[0]!.id, rosters:[roster, "creditor_roster:two"]};
+  await managePaperTasks(manager, "admin", batch);
+  const { tasks } = await paperTasks(clerk, false);
+  expect(tasks).toHaveLength(2);
+  const task = tasks.find(t=>t.roster===roster)!.id;
+  expect(await requirePaperTask(clerk, "participant", roster, task)).toBe(task);
+  expect((await member.query("SELECT id FROM creditor_roster").collect())[0]).toEqual([]);
+  await expect(managePaperTasks(manager,"admin",batch)).rejects.toMatchObject({status:409});
+  await managePaperTasks(manager,"admin",{action:"withdraw",task});
+  expect((await paperTasks(clerk,false)).tasks).toHaveLength(1);
+  await expect(requirePaperTask(clerk,"participant",roster,task)).rejects.toMatchObject({status:403});
+  const app = createClaimsPortalRoutes({ service, openCallerSession: () => login("participant"),
+    workspaceScope:{ hasCurrentAdminScope:async()=>false,
+      resolveCollaborationScope:async()=>({kind:"participant",scope:{db:database,ac:"participant"}}) },
+    requireUser:()=>async (c,next)=>{
+      c.set("user",{subject:"participant",rawToken:"",raw:{db:database,ac:"participant"}});
+      await next();
+    },
+  }).onError(handleError);
+  const path = "/api/workspaces/example/claims-portal/paper";
+  const rosterId="creditor_roster:two";
+  let second=tasks.find(t=>t.roster===rosterId)!.id;
+  const post=(action:string,extra:Record<string,unknown>={})=>app.request(path,{method:"POST",
+    headers:{"content-type":"application/json"},body:JSON.stringify({action,task:second,rosterId,...extra})});
+  expect((await post("read",{rosterId:roster})).status).toBe(403);
+  for (const action of ["add","dispose","history","verify","assign","withdraw"]) {
+    expect((await post(action)).status).toBe(403);
+  }
+  const begin={received:"2024-02-01",zone:"Asia/Shanghai",source:"mail",identity:"TWO",creditor:"Two",
+    items:[{title:"Invoice",nature:"ordinary",principal:33}]};
+  expect((await post("begin",begin)).status).toBe(200);
+  const draft = async () => (await (await post("read")).json() as {draft:{id:string;files:{id:string}[]}}).draft;
+  const {id}=await draft();
+  const upload=async (extra="")=>{
+    const form=new FormData();
+    form.set("file",new File(["receipt"],"receipt.txt",{type:"text/plain"}));
+    form.set("attachmentType","other");
+    return app.request(path+"/"+rosterId+"/"+id+"/attachments?task="+encodeURIComponent(second)+extra,{method:"POST",body:form});
+  };
+  expect((await upload("&addition=1")).status).toBe(403);
+  expect((await upload()).status).toBe(200);
+  const files=(await draft()).files.map(f=>f.id);
+  expect(files).toHaveLength(1);
+  await managePaperTasks(manager,"admin",{action:"withdraw",task:second});
+  expect((await post("submit",{id,files})).status).toBe(403);
+  expect((await upload()).status).toBe(403);
+  expect((await member.query("SELECT id FROM creditor_roster").collect())[0]).toEqual([]);
+  await managePaperTasks(manager,"admin",{...batch,rosters:[rosterId]});
+  const old=second;
+  second=(await paperTasks(clerk,false)).tasks[0]!.id;
+  expect(second).not.toBe(old);
+  expect((await post("read",{task:old})).status).toBe(403);
+  expect((await draft()).id).toBe(id);
+  expect((await post("submit",{id,files})).status).toBe(200);
+  expect((await post("read")).status).toBe(403);
+  expect((await upload()).status).toBe(403);
+  expect((await paperTasks(clerk,false)).tasks).toHaveLength(0);
+  expect((await member.query("SELECT id FROM claim_submission; SELECT id FROM claim_attachment").collect())).toEqual([[],[]]);
+  expect((await admin.query("SELECT outcome FROM claim_paper_check").collect())[0]).toEqual([{outcome:"pending"}]);
+  expect((await service.getSubmission({workspaceDb:database,rosterId})).submission?.principal).toBe(33);
+  await expect(managePaperTasks(manager,"admin",batch)).rejects.toMatchObject({status:409});
+  expect((await paperTasks(manager,true)).tasks).toHaveLength(0);
+  await managePaperTasks(manager,"admin",{...batch,rosters:[roster]});
+  await service.paper(database,"admin","Admin",{action:"begin",...begin,rosterId:roster,identity:"ONE",creditor:"One"});
+  expect((await paperTasks(clerk,false)).tasks).toHaveLength(0);
+  const other=await login("participant","other");
+  expect((await other.query("SELECT id FROM claim_submission").collect())[0]).toHaveLength(2);
+  expect((await other.query("SELECT id FROM claim_paper_task").collect())[0]).toEqual([]);
+}, 30000);

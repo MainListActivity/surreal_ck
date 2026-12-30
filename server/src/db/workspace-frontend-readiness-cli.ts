@@ -49,7 +49,7 @@ try {
   } else {
     console.log(JSON.stringify(createFrontendReadinessReceipt(readiness, { sha: args.sha, deploymentId: args.deploymentId })));
   }
-  process.exitCode = readiness.pass ? 0 : 1;
+  process.exitCode = readiness.pass ? 0 : readiness.reserveWaitExpired ? 3 : 1;
 } catch {
   // Never include raw SDK error, SQL result, connection URI or catalog names.
   console.error("frontend schema readback could not be verified");

@@ -102,7 +102,7 @@ describe("Markdown 卷宗与组件", () => {
     const privateText = "身份证号码 32010219880512001X，信用代码 91320100MA01HC001X，银行账号 62220 20212 345678901，原单 12345678";
     const submissions = [{
       id: new RecordId("claim_submission", "synthetic9001"), creditor_name: "当前受让人", portal_stage: "decision_published", status: "submitted",
-      is_late_supplement: true, supplement_fee_status: "waived",
+      is_late_supplement: true, supplement_fee_status: "waived", paper_received: "2026-11-30", paper_check: "exception",
       transfers: [{ original_creditor_name: "原债权人", transferee_name: "当前受让人", notice_date: "2026-11-30" }],
       decision: { ...balanced.claims[0]!.decision, version: 2, confirmed_principal: 10, confirmed_interest: 0.1, confirmed_penalty: 0.2, unconfirmed_amount: 1.1 },
     }];
@@ -126,7 +126,7 @@ describe("Markdown 卷宗与组件", () => {
     for (const raw of ["20261203-01", "32010219880512001X", "91320100MA01HC001X", "62220 20212 345678901", "12345678", "synthetic9001"]) {
       expect(content).not.toContain(raw);
     }
-    expect(content).toContain("| CLM-〔尾号 9001〕 | 当前受让人 | 原债权人 → 当前受让人（通知 2026-11-30） | 2 | 已四眼复核 | ¥10.30 | ¥1.10 | 免收 |");
+    expect(content).toContain("| CLM-〔尾号 9001〕 | 当前受让人 | 原债权人 → 当前受让人（通知 2026-11-30） | 2 | 已四眼复核 | ¥10.30 | ¥1.10 | 免收 | 未经第二人复核 |");
     expect(content).toContain("判后解付（已确认份额）");
     expect(content).toContain("第119条争议预留冲回追加池");
     const appended = content.split("\n").find((line) => line.startsWith("| 二次追加 |"));

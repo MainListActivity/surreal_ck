@@ -2,7 +2,7 @@
 use std::rc::Rc;
 
 use nsh_base::button;
-use nsh_core::prelude::*;
+use nsh_core::{element::ImageSrc, prelude::*};
 
 mod directory;
 pub mod model;
@@ -18,6 +18,7 @@ pub struct Presentation {
     pub data: Signal<ScreenData>,
     dispatch: Rc<dyn Fn(ScopedIntent)>,
     pub resolve_asset: AssetResolver,
+    empty_icon: Option<fn() -> ImageSrc>,
     scope: Scope,
 }
 
@@ -32,8 +33,16 @@ impl Presentation {
             data,
             dispatch,
             resolve_asset,
+            empty_icon: None,
             scope,
         }
+    }
+
+    /// Retain a host's existing empty-state illustration without adding
+    /// examples or showing it on an unconfirmed read.
+    pub fn with_empty_icon(mut self, icon: fn() -> ImageSrc) -> Self {
+        self.empty_icon = Some(icon);
+        self
     }
 
     pub fn intent_dispatch(&self) -> Rc<dyn Fn(Intent)> {
@@ -142,8 +151,21 @@ fn rail(ui: Presentation) -> impl IntoElement {
             move || {
                 let send = account.clone();
                 button()
-                    .accessibility_label("个人资料")
-                    .on_press(move || send(Intent::OpenProfile(data.get_untracked().account.id)))
+                    .accessibility_label(
+                        if data.get_untracked().scope.provenance == Provenance::Live {
+                            "账号和工作区"
+                        } else {
+                            "个人资料"
+                        },
+                    )
+                    .on_press(move || {
+                        let current = data.get_untracked();
+                        send(if current.scope.provenance == Provenance::Live {
+                            Intent::OpenAccount
+                        } else {
+                            Intent::OpenProfile(current.account.id)
+                        });
+                    })
                     .child(
                         view()
                             .child(avatar(
@@ -220,7 +242,10 @@ fn screen_inner(ui: Presentation) -> impl IntoElement {
                 .child(when(|| !narrow(), move || rail(desktop.clone())))
                 .child(directory::directory(ui)),
         )
-        .child(when(narrow, move || rail(mobile.clone())))
+        .child(when(
+            || narrow() && keyboard_height().0 == 0.,
+            move || rail(mobile.clone()),
+        ))
         .child(when(
             move || data.get().notice.is_some(),
             move || {

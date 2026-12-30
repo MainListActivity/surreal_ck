@@ -1,5 +1,7 @@
 //! 只使用构建时固定的企业端点。令牌留在后台内存，不交给 UI、不写日志或磁盘。
 use crate::ui;
+mod directory_screen;
+mod file_screen;
 use nsh_core::element::AnyElement;
 use nsh_core::prelude::*;
 use std::sync::Arc;
@@ -106,6 +108,8 @@ pub(crate) struct DirectoryView {
     workspaces: Vec<WorkspaceChoice>,
     selected_slug: Option<String>,
     members: Vec<DirectoryMember>,
+    /// Presentation-only read status; never used to authorize a request.
+    member_read_failed: bool,
     #[cfg(feature = "experimental-enterprise-signaling")]
     chat_members: Vec<enterprise_chat::MemberChoice>,
     #[cfg(feature = "experimental-enterprise-signaling")]
@@ -134,6 +138,7 @@ impl DirectoryView {
     /// （普通成员原 token，或管理员经 collaboration-scope 降级所得）。
     fn select(&mut self, workspace: &Workspace, members: Vec<Member>, record_identity: bool) {
         self.selected_slug = Some(workspace.slug.clone());
+        self.member_read_failed = false;
         #[cfg(not(feature = "experimental-enterprise-signaling"))]
         let _ = record_identity;
         #[cfg(feature = "experimental-enterprise-signaling")]
@@ -193,6 +198,8 @@ struct IdentityViewState {
     signed_in: bool,
     status: String,
     directory: DirectoryView,
+    /// UI status only; a failed switch keeps the existing DirectoryView unchanged.
+    directory_switch_failed: bool,
     #[cfg(feature = "experimental-enterprise-signaling")]
     chat: enterprise_chat::ViewState,
 }
@@ -209,6 +216,7 @@ impl IdentityViewState {
             }
             .into(),
             directory: DirectoryView::default(),
+            directory_switch_failed: false,
             #[cfg(feature = "experimental-enterprise-signaling")]
             chat: enterprise_chat::ViewState::default(),
         }
@@ -226,6 +234,7 @@ impl IdentityViewState {
         self.phase = Phase::Idle;
         self.signed_in = false;
         self.directory = DirectoryView::default();
+        self.directory_switch_failed = false;
         self.status = message;
     }
     fn begin_login(&mut self) -> u64 {
@@ -252,6 +261,7 @@ impl IdentityViewState {
         self.chat.invalidate();
         self.epoch = self.next_epoch();
         self.phase = Phase::Switch;
+        self.directory_switch_failed = false;
         Some(self.epoch)
     }
     /// 返回的 URL 只交给系统浏览器；其余事件不能触发任何外部动作。
@@ -266,11 +276,13 @@ impl IdentityViewState {
             }
             Event::Ready(view, message) if self.busy() => {
                 self.directory = view;
+                self.directory_switch_failed = false;
                 self.status = message;
                 self.phase = Phase::Ready;
                 self.signed_in = true;
             }
             Event::Failed(message) if self.busy() => {
+                self.directory_switch_failed = self.signed_in;
                 self.status = message;
                 self.phase = if self.signed_in {
                     Phase::Ready
@@ -381,6 +393,7 @@ async fn login_directory(
             }
             Err(IdentityError::WorkspaceNotSelected) => {}
             Err(error) => {
+                view.member_read_failed = true;
                 message = format!(
                     "身份已验证，当前工作区成员读取失败：{error}。可明确选择工作区后重试。"
                 );
@@ -770,14 +783,27 @@ fn summary_of(state: &IdentityViewState, available: bool) -> crate::first_screen
 pub(crate) struct IdentityPanels {
     pub account: AnyElement,
     pub directory: AnyElement,
+    pub file_directory: AnyElement,
     pub chat: AnyElement,
     pub diagnostics: AnyElement,
+}
+
+/// Presentation-only navigation callbacks; no identity or business authority.
+pub(crate) struct MessageNavigation<Visible, Navigate> {
+    pub account_open: Signal<bool>,
+    pub visible: Visible,
+    pub navigate: Navigate,
 }
 
 pub(crate) fn enterprise_identity(
     summary: Signal<crate::first_screen::IdentitySummary>,
     page: Signal<crate::first_screen::Page>,
     directory_search: Signal<String>,
+    message_navigation: MessageNavigation<
+        impl Fn() -> bool + Copy + 'static,
+        impl Fn(crate::first_screen::Page) + Copy + 'static,
+    >,
+    files_visible: impl Fn() -> bool + Copy + 'static,
     #[cfg(feature = "experimental-enterprise-meeting")] meeting: &crate::meeting_actor::Bridge,
     #[cfg(feature = "experimental-enterprise-meeting")] prejoin: Signal<
         Option<crate::ui::meeting::MeetingCommand>,
@@ -788,6 +814,11 @@ pub(crate) fn enterprise_identity(
     ))]
     roster: tokio::sync::watch::Sender<Option<crate::roster_actor::HostScope>>,
 ) -> IdentityPanels {
+    let MessageNavigation {
+        account_open,
+        visible: message_visible,
+        navigate,
+    } = message_navigation;
     let available = identity_available();
     let state = signal(IdentityViewState::new(available));
     #[cfg(not(all(target_os = "android", feature = "android-native-oauth")))]
@@ -861,9 +892,12 @@ pub(crate) fn enterprise_identity(
                         Event::Cleared(_) if state.get_untracked().epoch == id => {
                             files.invalidate()
                         }
-                        Event::Chat(generation, enterprise_chat::Update::Stopped(_, _))
-                            if state.get_untracked().epoch == id
-                                && state.get_untracked().chat.generation == *generation =>
+                        Event::Chat(
+                            generation,
+                            enterprise_chat::Update::Stopped(_, _)
+                            | enterprise_chat::Update::Cleared,
+                        ) if state.get_untracked().epoch == id
+                            && state.get_untracked().chat.generation == *generation =>
                         {
                             files.invalidate();
                             let current = state.get_untracked();
@@ -909,9 +943,12 @@ pub(crate) fn enterprise_identity(
                         Event::Cleared(_) if state.get_untracked().epoch == id => {
                             media.invalidate()
                         }
-                        Event::Chat(generation, enterprise_chat::Update::Stopped(_, _))
-                            if state.get_untracked().epoch == id
-                                && state.get_untracked().chat.generation == *generation =>
+                        Event::Chat(
+                            generation,
+                            enterprise_chat::Update::Stopped(_, _)
+                            | enterprise_chat::Update::Cleared,
+                        ) if state.get_untracked().epoch == id
+                            && state.get_untracked().chat.generation == *generation =>
                         {
                             media.invalidate()
                         }
@@ -938,25 +975,41 @@ pub(crate) fn enterprise_identity(
     let login = commands.clone();
     let logout = commands.clone();
     let choose = commands.clone();
-    let member_dialog = signal(None::<(u64, DirectoryMember)>);
-    let _ = page;
+    let member_dialog = signal(None::<directory_screen::Selection>);
+    effect(move || {
+        let current = state.get();
+        if member_dialog.get().is_some()
+            && (page.get() != crate::first_screen::Page::Members
+                || directory_screen::selected_member(&current, member_dialog.get()).is_none())
+        {
+            member_dialog.set(None);
+        }
+    });
     #[cfg(feature = "experimental-enterprise-signaling")]
     let contact_commands = commands.clone();
     #[cfg(feature = "experimental-enterprise-signaling")]
-    let contact_chat = signal(None::<(u64, String)>);
+    let contact_chat = signal(None::<directory_screen::Selection>);
     #[cfg(feature = "experimental-enterprise-signaling")]
     effect(move || {
-        if let Some((epoch, id)) = contact_chat.get() {
+        if let Some(target) = contact_chat.get() {
             let current = state.get();
-            if current.epoch != epoch || current.chat.contact_request_failed() {
+            let member = target
+                .member(&current)
+                .filter(|member| !member.pending && !current.chat.is_local(&member.id));
+            if member.is_none()
+                || !current.directory.can_chat
+                || current.chat.contact_request_failed()
+            {
                 contact_chat.set(None);
             } else if current.chat.can_choose() {
                 contact_chat.set(None);
-                enterprise_chat::send_action(
-                    state,
-                    &contact_commands,
-                    enterprise_chat::Action::Invite(id),
-                );
+                if let Some(member) = member {
+                    enterprise_chat::send_action(
+                        state,
+                        &contact_commands,
+                        enterprise_chat::Action::Invite(member.id),
+                    );
+                }
             }
         }
     });
@@ -964,13 +1017,22 @@ pub(crate) fn enterprise_identity(
     let contact_start = commands.clone();
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_state = meeting.state();
+    #[cfg(not(feature = "experimental-enterprise-signaling"))]
+    let _ = (account_open, message_visible, navigate);
     #[cfg(feature = "experimental-enterprise-signaling")]
-    let chat_panel = enterprise_chat::panel(state, commands, move || {
-        #[cfg(feature = "experimental-enterprise-files")]
-        files.invalidate();
-        #[cfg(feature = "experimental-enterprise-media")]
-        media.invalidate();
-    });
+    let chat_panel = enterprise_chat::formal_panel(
+        state,
+        commands,
+        account_open,
+        message_visible,
+        navigate,
+        move || {
+            #[cfg(feature = "experimental-enterprise-files")]
+            files.invalidate();
+            #[cfg(feature = "experimental-enterprise-media")]
+            media.invalidate();
+        },
+    );
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
     let chat_panel = view();
     let account = ui::card()
@@ -1178,183 +1240,171 @@ pub(crate) fn enterprise_identity(
                 )
         },
     ));
-    let directory = view().child(when(
-        move || state.get().directory.selected_slug.is_some(),
-        move || {
-            #[cfg(feature = "experimental-enterprise-signaling")]
-            let contact_start = contact_start.clone();
-            let visible = move || {
-                let query = directory_search.get().trim().to_lowercase();
-                state
-                    .get()
-                    .directory
-                    .members
-                    .into_iter()
-                    .filter(|member| {
-                        member.name.to_lowercase().contains(&query)
-                            || member.email.to_lowercase().contains(&query)
-                    })
-                    .collect::<Vec<_>>()
-            };
-            view()
-                .gap_2()
-                .child(ui::search_field(directory_search, "搜索通讯录"))
-                .child(when(
-                    move || visible().is_empty(),
-                    || text("没有匹配的成员。"),
-                ))
-                .child(each(
-                    visible,
-                    |member| member.id.clone(),
-                    move |member, _| {
-                        nsh_base::button()
-                            .on_press(move || {
-                                member_dialog.set(Some((
-                                    state.get_untracked().epoch,
-                                    member.get_untracked(),
-                                )));
-                            })
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .p_2()
-                            .rounded(px(9.))
-                            .bg(move || nsh_base::theme().card)
-                            .hover(|s| s.bg(nsh_base::theme().muted))
-                            .transition_colors()
-                            .duration(|| crate::motion::duration(150.))
-                            .child(ui::avatar(
-                                move || member.get().name.chars().take(1).collect(),
-                                40.,
-                            ))
-                            .child(text(move || {
-                                let member = member.get();
-                                if member.pending {
-                                    format!("{} · 待加入", member.name)
-                                } else {
-                                    member.name
-                                }
-                            }))
-                    },
-                ))
-                .child(when(
+    let directory = view()
+        .flex_1()
+        .min_h(px(0.))
+        .child(directory_screen::formal_panel(
+            state,
+            directory_search,
+            account_open,
+            move || page.get() == crate::first_screen::Page::Members,
+            navigate,
+            move |target| member_dialog.set(Some(target)),
+        ))
+        .child(when(
+            move || {
+                page.get() == crate::first_screen::Page::Members
+                    && directory_screen::selected_member(&state.get(), member_dialog.get())
+                        .is_some()
+            },
+            move || {
+                #[cfg(feature = "experimental-enterprise-signaling")]
+                let contact_start = contact_start.clone();
+                let card = directory_screen::profile_fields(state, member_dialog);
+                #[cfg(feature = "experimental-enterprise-signaling")]
+                let card = card.child(ui::action(
+                    "发消息",
                     move || {
-                        member_dialog
-                            .get()
-                            .is_some_and(|(epoch, _)| epoch == state.get().epoch)
-                    },
-                    move || {
-                        #[cfg(feature = "experimental-enterprise-signaling")]
-                        let contact_start = contact_start.clone();
-                        let card = ui::card()
-                            .child(
-                                text(move || {
-                                    member_dialog
-                                        .get()
-                                        .map(|(_, member)| member.name)
-                                        .unwrap_or_default()
+                        let current = state.get();
+                        !current.directory.can_chat
+                            || !current.chat.can_contact()
+                            || directory_screen::selected_member(&current, member_dialog.get())
+                                .is_none_or(|member| {
+                                    member.pending || current.chat.is_local(&member.id)
                                 })
-                                .font_weight(FontWeight::BOLD),
-                            )
-                            .child(text(move || {
-                                member_dialog
-                                    .get()
-                                    .map(|(_, member)| member.email)
-                                    .unwrap_or_default()
-                            }))
-                            .child(ui::note(move || {
-                                member_dialog
-                                    .get()
-                                    .map(|(_, member)| {
-                                        if member.admin {
-                                            "管理员".into()
-                                        } else {
-                                            "成员".into()
-                                        }
-                                    })
-                                    .unwrap_or_default()
-                            }));
-                        #[cfg(feature = "experimental-enterprise-signaling")]
-                        let card = {
-                            card.child(ui::action(
-                                "发消息",
-                                move || {
-                                    let current = state.get();
-                                    !current.directory.can_chat
-                                        || !current.chat.can_contact()
-                                        || member_dialog.get().is_none_or(|(_, member)| {
-                                            member.pending || current.chat.is_local(&member.id)
-                                        })
-                                },
-                                move || {
-                                    if let Some((epoch, member)) = member_dialog.get_untracked() {
-                                        member_dialog.set(None);
-                                        page.set(crate::first_screen::Page::Messages);
-                                        if state.get_untracked().chat.can_choose() {
-                                            enterprise_chat::send_action(
-                                                state,
-                                                &contact_start,
-                                                enterprise_chat::Action::Invite(member.id),
-                                            );
-                                        } else {
-                                            enterprise_chat::send_action(
-                                                state,
-                                                &contact_start,
-                                                enterprise_chat::Action::Enable,
-                                            );
-                                            contact_chat.set(Some((epoch, member.id)));
-                                        }
-                                    }
-                                },
-                            ))
-                        };
-                        #[cfg(feature = "experimental-enterprise-meeting")]
-                        let card = {
-                            card.child(ui::secondary(
-                                "发起会议",
-                                move || {
-                                    let meeting = meeting_state.get();
-                                    !meeting.can_enter()
-                                        || member_dialog.get().is_none_or(|(_, member)| {
-                                            member.pending
-                                                || meeting.local_member.as_ref() == Some(&member.id)
-                                        })
-                                },
-                                move || {
-                                    if let Some((_, member)) = member_dialog.get_untracked() {
-                                        member_dialog.set(None);
-                                        page.set(crate::first_screen::Page::Meeting);
-                                        prejoin.set(Some(
-                                            crate::ui::meeting::MeetingCommand::CreateFor {
-                                                member_id: member.id,
-                                            },
-                                        ));
-                                    }
-                                },
-                            ))
-                        };
-                        nsh_base::dialog()
-                            .on_cancel(move || member_dialog.set(None))
-                            .child(card.child(ui::secondary(
-                                "关闭资料卡",
-                                || false,
-                                move || member_dialog.set(None),
-                            )))
                     },
-                ))
-        },
-    ));
+                    move || {
+                        let current = state.get_untracked();
+                        if let Some(target) = member_dialog.get_untracked()
+                            && let Some(member) = target.member(&current)
+                            && current.directory.can_chat
+                            && current.chat.can_contact()
+                            && !member.pending
+                            && !current.chat.is_local(&member.id)
+                        {
+                            member_dialog.set(None);
+                            page.set(crate::first_screen::Page::Messages);
+                            if current.chat.can_choose() {
+                                enterprise_chat::send_action(
+                                    state,
+                                    &contact_start,
+                                    enterprise_chat::Action::Invite(member.id),
+                                );
+                            } else {
+                                enterprise_chat::send_action(
+                                    state,
+                                    &contact_start,
+                                    enterprise_chat::Action::Enable,
+                                );
+                                contact_chat.set(Some(target));
+                            }
+                        }
+                    },
+                ));
+                #[cfg(feature = "experimental-enterprise-meeting")]
+                let card = card.child(ui::secondary(
+                    "发起会议",
+                    move || {
+                        let meeting = meeting_state.get();
+                        !meeting.can_enter()
+                            || directory_screen::selected_member(&state.get(), member_dialog.get())
+                                .is_none_or(|member| {
+                                    member.pending
+                                        || meeting.local_member.as_ref() == Some(&member.id)
+                                })
+                    },
+                    move || {
+                        let meeting = meeting_state.get();
+                        if let Some(member) = directory_screen::selected_member(
+                            &state.get_untracked(),
+                            member_dialog.get_untracked(),
+                        ) && meeting.can_enter()
+                            && !member.pending
+                            && meeting.local_member.as_ref() != Some(&member.id)
+                        {
+                            member_dialog.set(None);
+                            page.set(crate::first_screen::Page::Meeting);
+                            prejoin.set(Some(crate::ui::meeting::MeetingCommand::CreateFor {
+                                member_id: member.id,
+                            }));
+                        }
+                    },
+                ));
+                nsh_base::dialog()
+                    .on_cancel(move || member_dialog.set(None))
+                    .child(card.child(ui::secondary(
+                        "关闭资料卡",
+                        || false,
+                        move || member_dialog.set(None),
+                    )))
+            },
+        ));
+    #[cfg(feature = "experimental-enterprise-files")]
+    let channel = move |current: &IdentityViewState| {
+        if current.directory.can_chat {
+            files.presentation_channel(current.epoch, current.chat.generation)
+        } else {
+            crate::collaboration_files::model::TransferState::Unavailable
+        }
+    };
+    #[cfg(not(feature = "experimental-enterprise-files"))]
+    let channel =
+        |_: &IdentityViewState| crate::collaboration_files::model::TransferState::Unavailable;
+    let file_directory =
+        file_screen::formal_panel(state, account_open, files_visible, navigate, channel);
     let diagnostics = view().gap_2();
     #[cfg(feature = "experimental-enterprise-media")]
     let diagnostics = diagnostics.child(media.view());
     #[cfg(feature = "experimental-enterprise-files")]
-    let chat_panel = view().gap_2().child(chat_panel).child(files.view());
+    // Keep the existing file surface mounted. Hiding it while the keyboard is
+    // shown does not dispose the active file binding or change file actions.
+    let chat_panel = view().flex_1().min_h(px(0.)).child(chat_panel).child(
+        scroll()
+            .keyboard_taps(KeyboardTaps::Handled)
+            .max_h(px(220.))
+            .style_when(
+                || crate::shell::narrow() && keyboard_height().0 > 0.,
+                |s| s.hidden(),
+            )
+            .child(files.view()),
+    );
     IdentityPanels {
         account: account.into_element(),
         directory: directory.into_element(),
+        file_directory: file_directory.into_element(),
         chat: chat_panel.into_element(),
         diagnostics: diagnostics.into_element(),
     }
+}
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub(crate) fn files_formal_fixture() -> impl IntoElement {
+    file_screen::formal_fixture()
+}
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub(crate) fn contacts_formal_fixture() -> impl IntoElement {
+    directory_screen::formal_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+pub(crate) fn message_formal_fixture() -> impl IntoElement {
+    enterprise_chat::formal_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+pub(crate) fn panels_formal_fixture() -> impl IntoElement {
+    enterprise_chat::panels_formal_fixture()
 }
 
 #[cfg(test)]
@@ -1377,6 +1427,7 @@ mod tests {
                 },
             ],
             selected_slug: Some(slug.into()),
+            member_read_failed: false,
             members: vec![DirectoryMember {
                 id: slug.into(),
                 name: format!("{slug}-已验证成员"),
@@ -1482,10 +1533,24 @@ mod tests {
 /// 实验功能全部在同一文件内隔离；默认构建不创建信令网络或聊天控件。
 #[cfg(feature = "experimental-enterprise-signaling")]
 mod enterprise_chat {
+    #[allow(dead_code)] // Commands are exposed to the collaboration UI in a separate PR.
+    pub(super) mod parallel;
+    #[allow(dead_code)] // Separate UI integration.
+    pub(super) mod search;
     use super::*;
+    mod message_screen;
+    use crate::collaboration::{
+        Activity, Change, ConversationId, Direct,
+        history::{self, Archive},
+    };
     use crate::enterprise_peer::{EnterprisePeer, LeaseObserver};
     use crate::first_screen::{self, Delivery, Message};
     use crate::reliable::{Effect, Link, MAGIC};
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::formal_fixture;
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::panels_formal_fixture;
+    pub(super) use message_screen::formal_panel;
     use std::collections::BTreeMap;
     use surreal_ck_native_identity::SignalConnection;
     use surreal_ck_native_signaling::Signaling;
@@ -1504,24 +1569,37 @@ mod enterprise_chat {
         sender: String,
         name: String,
     }
+    // Constructed by the account settings UI once its confirmation dialog is wired.
     pub(super) enum Action {
+        #[allow(dead_code)]
+        ClearLocal(history::ClearTarget),
+        #[allow(dead_code)]
+        Search(search::Query, search::Reply),
+        Parallel(parallel::Port),
+        Change(ConversationId, Change),
+        GroupFrame(Vec<u8>),
         Enable,
         EnableRelay,
         Invite(String),
         Accept(String),
         Reject(String),
-        Send(u64, String),
+        Send(u64, Message),
         Stop,
     }
     pub(crate) enum Update {
+        Cleared,
+        SupportsGroup,
+        GroupFrame(Vec<u8>),
         Listening(String),
         Inbox(Vec<Invitation>),
         Negotiating(String),
         Recovering,
         Open(LeaseObserver),
         Text(String, LeaseObserver),
-        Incoming(String, LeaseObserver, oneshot::Sender<()>),
-        Queued(u64, String, LeaseObserver),
+        Bound(Direct, Vec<Message>, LeaseObserver),
+        Activity(ConversationId, Activity, LeaseObserver),
+        Incoming(Message, Activity, LeaseObserver, oneshot::Sender<()>),
+        Queued(u64, Message, LeaseObserver),
         Rejected,
         Stopped(String, bool),
     }
@@ -1551,6 +1629,9 @@ mod enterprise_chat {
         peer: Option<MemberChoice>,
         drafts: BTreeMap<String, String>,
         history: BTreeMap<String, Vec<Message>>,
+        direct: Option<Direct>,
+        activity: Option<Activity>,
+        sequence: u64,
     }
     impl ViewState {
         pub(super) fn invalidate(&mut self) {
@@ -1596,7 +1677,59 @@ mod enterprise_chat {
                 ChatPhase::Off | ChatPhase::Stopping | ChatPhase::CloseFailed
             )
         }
+        #[allow(dead_code)]
+        pub(super) fn clear_conversation_target(&self) -> Option<history::ClearTarget> {
+            self.direct.as_ref().map(|d| {
+                history::ClearTarget::Conversation(d.conversation.clone(), d.local.clone())
+            })
+        }
+        pub(super) fn activity(&self) -> Option<&Activity> {
+            if self.phase != ChatPhase::Connected || self.direct.is_none() {
+                return None;
+            }
+            self.activity.as_ref()
+        }
+        pub(super) fn conversation_id(&self) -> Option<&ConversationId> {
+            self.direct.as_ref().map(|d| &d.conversation)
+        }
+        fn prepare_send(&mut self, retry: Option<usize>) -> Option<Action> {
+            if self.phase != ChatPhase::Connected || self.busy {
+                return None;
+            }
+            let direct = self.direct.as_ref()?;
+            let sequence = self.sequence.checked_add(1)?;
+            let operation = self.operation.checked_add(1)?;
+            let text = match retry {
+                Some(index) => self
+                    .messages
+                    .get(index)
+                    .filter(|m| m.mine && m.delivery == Delivery::Failed)?
+                    .text
+                    .clone(),
+                None if !self.draft.trim().is_empty() && self.draft.len() <= MAX_TEXT_BYTES => {
+                    std::mem::take(&mut self.draft)
+                }
+                None => return None,
+            };
+            let row = Message {
+                id: direct.message_id(true, sequence),
+                mine: true,
+                text,
+                delivery: Delivery::Sending,
+                at: std::time::SystemTime::now(),
+            };
+            self.sequence = sequence;
+            self.operation = operation;
+            if let Some(index) = retry {
+                self.messages[index] = row.clone();
+            } else {
+                first_screen::record(&mut self.messages, row.clone());
+            }
+            Some(Action::Send(operation, row))
+        }
         fn archive_conversation(&mut self) {
+            self.activity = None;
+            self.direct = None;
             let draft = std::mem::take(&mut self.draft);
             let messages = std::mem::take(&mut self.messages);
             if let Some(peer) = self.peer.take() {
@@ -1621,7 +1754,12 @@ mod enterprise_chat {
                 return;
             }
             match update {
-                Update::Open(lease) | Update::Text(_, lease) | Update::Queued(_, _, lease)
+                Update::Open(lease)
+                | Update::Text(_, lease)
+                | Update::Queued(_, _, lease)
+                | Update::Bound(_, _, lease)
+                | Update::Activity(_, _, lease)
+                | Update::Incoming(_, _, lease, _)
                     if matches!(self.phase, ChatPhase::Negotiating | ChatPhase::Connected)
                         && !lease.is_active() =>
                 {
@@ -1631,8 +1769,13 @@ mod enterprise_chat {
                     self.draft.clear();
                     self.drafts.clear();
                     self.history.clear();
+                    self.direct = None;
                     self.peer = None;
                     self.status = "成员有效性已失效，正在等待聊天关闭确认…".into();
+                }
+                Update::Cleared => {
+                    self.invalidate();
+                    self.status = "所选本机聊天记录已清除。".into();
                 }
                 Update::Listening(id) if self.phase == ChatPhase::Starting => {
                     self.member_id = id;
@@ -1662,16 +1805,43 @@ mod enterprise_chat {
                     self.status =
                         "网络中断，正在自动重连。未确认消息将在重连后重发，请勿关闭会话。".into();
                 }
+                Update::Bound(direct, rows, _)
+                    if self.phase == ChatPhase::Negotiating
+                        && self.member_id == direct.local
+                        && self
+                            .peer
+                            .as_ref()
+                            .is_some_and(|peer| peer.id == direct.peer) =>
+                {
+                    if self
+                        .conversation_id()
+                        .is_some_and(|id| id != &direct.conversation)
+                    {
+                        self.messages.clear();
+                    }
+                    self.activity = None;
+                    self.direct = Some(direct);
+                    self.sequence = 0;
+                    history::merge(&mut self.messages, rows);
+                }
                 Update::Open(_)
                     if matches!(self.phase, ChatPhase::Negotiating | ChatPhase::Connected) =>
                 {
                     self.phase = ChatPhase::Connected;
                     self.status.clear();
                 }
-                Update::Incoming(message, lease, accepted)
+                Update::Activity(id, state, lease)
+                    if self.conversation_id() == Some(&id)
+                        && lease.is_active()
+                        && matches!(self.phase, ChatPhase::Connected | ChatPhase::Negotiating) =>
+                {
+                    self.activity = Some(state);
+                }
+                Update::Incoming(message, activity, lease, accepted)
                     if self.phase == ChatPhase::Connected && lease.is_active() =>
                 {
-                    first_screen::received(&mut self.messages, message);
+                    self.activity = Some(activity);
+                    first_screen::record(&mut self.messages, message);
                     let _ = accepted.send(());
                 }
                 Update::Text(message, _) if self.phase == ChatPhase::Connected => {
@@ -1681,7 +1851,7 @@ mod enterprise_chat {
                     if self.phase == ChatPhase::Connected && self.operation == operation =>
                 {
                     self.busy = false;
-                    first_screen::queued(&mut self.messages, &message);
+                    first_screen::record(&mut self.messages, message);
                 }
                 Update::Rejected if self.phase == ChatPhase::Listening => {
                     self.busy = false;
@@ -1715,11 +1885,13 @@ mod enterprise_chat {
     }
     #[derive(Default)]
     pub(super) struct Slot {
+        lookup: Option<JoinHandle<()>>,
         worker: Option<Worker>,
         // 只有本地关闭未确认会锁住新连接；远端 end 失败只提示，不阻止切换。
         close_error: Option<String>,
     }
     pub(super) async fn shutdown(slot: &mut Slot) -> Result<Option<String>, String> {
+        abort(&mut slot.lookup);
         let mut remote_warning = None;
         if let Some(worker) = slot.worker.take() {
             let _ = worker.stop.send(());
@@ -1770,6 +1942,44 @@ mod enterprise_chat {
         slot: &mut Slot,
         out: &async_channel::Sender<(u64, Event)>,
     ) {
+        if let Action::Search(query, reply) = action {
+            abort(&mut slot.lookup);
+            slot.lookup = search::start(directory, query, reply);
+            return;
+        }
+        if let Action::ClearLocal(target) = action {
+            let Some(directory) = directory.filter(|d| d.session.ensure_current().is_ok()) else {
+                let _ = out
+                    .send((
+                        epoch,
+                        Event::Chat(
+                            generation,
+                            Update::Stopped("登录已过期，未清除。".into(), false),
+                        ),
+                    ))
+                    .await;
+                return;
+            };
+            let owner = directory.session.subject().to_owned();
+            let update = match shutdown(slot).await {
+                Err(_) => Update::Stopped("聊天关闭未确认，未清除。".into(), false),
+                Ok(_) => {
+                    let result = tokio::task::spawn_blocking(move || {
+                        let root = crate::startup::private_data_dir()
+                            .ok_or(std::io::ErrorKind::NotFound)?;
+                        history::clear(&root, &owner, target)
+                    })
+                    .await;
+                    if matches!(result, Ok(Ok(()))) {
+                        Update::Cleared
+                    } else {
+                        Update::Stopped("本机记录清除未完成，请重试。".into(), true)
+                    }
+                }
+            };
+            let _ = out.send((epoch, Event::Chat(generation, update))).await;
+            return;
+        }
         if matches!(action, Action::Stop) {
             let result = shutdown(slot).await;
             let confirmed = result.is_ok();
@@ -1808,7 +2018,10 @@ mod enterprise_chat {
                 .await;
             return;
         };
-        if matches!(action, Action::Enable | Action::EnableRelay) {
+        if matches!(
+            action,
+            Action::Enable | Action::EnableRelay | Action::Parallel(_)
+        ) {
             if let Err(error) = shutdown(slot).await {
                 let _ = out
                     .send((
@@ -1834,6 +2047,31 @@ mod enterprise_chat {
             let (commands, requests) = async_channel::bounded(8);
             let (stop, stopped) = oneshot::channel();
             let output = out.clone();
+            if let Action::Parallel(port) = action {
+                let task = tokio::spawn(async move {
+                    let result = parallel::serve(port, session, slug, members, stopped).await;
+                    emit(
+                        &output,
+                        epoch,
+                        generation,
+                        Update::Stopped(
+                            result
+                                .clone()
+                                .err()
+                                .unwrap_or_else(|| "并行会话已关闭".into()),
+                            result.is_ok(),
+                        ),
+                    );
+                    result
+                });
+                slot.worker = Some(Worker {
+                    generation,
+                    commands,
+                    stop,
+                    task,
+                });
+                return;
+            }
             let task = tokio::spawn(run(
                 epoch,
                 generation,
@@ -1844,6 +2082,7 @@ mod enterprise_chat {
                 requests,
                 stopped,
                 matches!(action, Action::EnableRelay),
+                false,
             ));
             slot.worker = Some(Worker {
                 generation,
@@ -1978,6 +2217,7 @@ mod enterprise_chat {
         commands: async_channel::Receiver<Action>,
         mut stop: oneshot::Receiver<()>,
         relay: bool,
+        parallel: bool,
     ) -> Result<Option<String>, String> {
         let connected = tokio::select! {
             biased;
@@ -2014,6 +2254,9 @@ mod enterprise_chat {
         let mut files_attached = false;
         let mut invitations = Vec::<Invitation>::new();
         let mut link = Link::default();
+        let mut group_capable = false;
+        let mut archive: Option<Archive> = None;
+        let mut outgoing: Option<Message> = None;
         let mut retry = false;
         let mut resuming = false;
         let mut retry_at = tokio::time::Instant::now();
@@ -2209,21 +2452,57 @@ mod enterprise_chat {
                         }
                         Some(PeerEvent::Binary(bytes)) if opened && bytes.starts_with(MAGIC)=>{
                             let Some(active)=peer.as_ref().filter(|p|p.lease_active()) else {retry=true;continue};
+                            if parallel && link.ready && bytes==parallel::PROBE {
+                                group_capable=true;
+                                if !emit(&out,epoch,generation,Update::SupportsGroup){break "会话已关闭".into()}
+                            }
+                            if parallel && group_capable && link.ready && bytes.starts_with(parallel::PREFIX){
+                                if bytes.len()>MAX_TEXT_BYTES || !emit(&out,epoch,generation,Update::GroupFrame(bytes)){break "群聊数据不可用".into()}
+                                continue;
+                            }
                             let frame=match link.input(&bytes){
                                 Some(Effect::Ready)=>{
+                                    if archive.is_none() {
+                                        let Some(invitation) = active.invitation_id().await else { break "无法核对会话邀请".into() };
+                                        let Some(direct) = Direct::new(inbox.database(), &member_id, &link.target, &invitation) else { break "无法核对会话成员".into() };
+                                        let Some(root) = crate::startup::private_data_dir() else { break "本机聊天记录目录不可用".into() };
+                                        let store = Archive::new(&root, session.subject(), direct.clone());
+                                        let rows=match store.restore().await{
+                                            Ok(rows)=>rows,
+                                            Err(e) if e.kind()==std::io::ErrorKind::PermissionDenied=>break "系统密钥库不可用、密钥丢失或记录验证失败。请解锁密钥库或恢复密钥，原文件已保留。无法恢复时可清除本机记录。".into(),
+                                            Err(_)=>break "本机聊天记录无法读取，原文件已保留".into()
+                                        };
+                                        if !active.lease_active() || session.ensure_current().is_err() { break "成员会话已失效".into() }
+                                        if !emit(&out,epoch,generation,Update::Bound(direct,rows,active.lease_observer())){break "聊天界面已关闭".into()}
+                                        let Ok(activity)=store.activity().await else {break "会话状态无法读取，原文件已保留".into()};
+                                        if !emit(&out,epoch,generation,Update::Activity(store.direct.conversation.clone(),activity,active.lease_observer())){break "聊天界面已关闭".into()}
+                                        archive=Some(store);
+                                    }
+                                    if parallel && active.send_frame(parallel::PROBE).await.is_err(){retry=true;continue}
                                     resuming=false;
                                     timeout_at=None;
                                     if !emit(&out,epoch,generation,Update::Open(active.lease_observer())){break "聊天界面已关闭".into()}
                                     link.tick()
                                 }
                                 Some(Effect::Incoming(id,text))=>{
+                                    let Some(store)=&archive else {break "聊天记录尚未就绪".into()};
+                                    let row=Message {id:store.direct.message_id(false,id),mine:false,text,delivery:Delivery::Sent,at:std::time::SystemTime::now()};
+                                    let Ok((message,activity))=store.record(row).await else {break "聊天记录保存失败，未发送回执".into()};
                                     let (accepted,receipt)=oneshot::channel();
-                                    if !emit(&out,epoch,generation,Update::Incoming(text,active.lease_observer(),accepted)){break "聊天缓冲已满".into()}
-                                    if receipt.await.is_err(){retry=true;continue;}
+                                    if !emit(&out,epoch,generation,Update::Incoming(message,activity,active.lease_observer(),accepted)){break "聊天缓冲已满".into()}
+                                    tokio::select! {
+                                        _=&mut stop=>break "聊天停止请求已处理。".into(),
+                                        accepted=receipt=>if accepted.is_err(){retry=true;continue;}
+                                    }
                                     Some(link.accepted(id))
                                 }
-                                Some(Effect::Delivered(op,text))=>{
-                                    if !emit(&out,epoch,generation,Update::Queued(op,text,active.lease_observer())){break "聊天界面已关闭".into()}
+                                Some(Effect::Delivered(op,body))=>{
+                                    let (Some(store),Some(mut row))=(&archive,outgoing.take()) else {break "消息回执与当前会话不符".into()};
+                                    if row.text!=body {break "发送内容与原操作不符".into()}
+                                    row.delivery=Delivery::Sent;
+                                    let saved=store.save(row.clone()).await;
+                                    if !emit(&out,epoch,generation,Update::Queued(op,row,active.lease_observer())){break "聊天界面已关闭".into()}
+                                    if saved.is_err(){break "对方已接收，本机记录保存失败".into()}
                                     None
                                 }
                                 Some(Effect::Reply(bytes))=>Some(bytes),
@@ -2285,8 +2564,22 @@ mod enterprise_chat {
                                 Err(error) => break format!("拒绝未确认：{error}。不会自动重复提交。"),
                             }
                         }
-                        Action::Send(operation,text) if link.established=>{
+                        Action::GroupFrame(frame) if parallel && group_capable && link.ready=>{
+                            let Some(active)=peer.as_ref() else {break "群聊通道已断开".into()};
+                            if active.send_frame(&frame).await.is_err(){retry=true;continue}
+                        }
+                        Action::Change(id,change)=>{
+                            let Some(store)=archive.as_ref().filter(|s|s.direct.conversation==id) else{continue};
+                            let Some(active)=peer.as_ref().filter(|p|p.lease_active())else{continue};
+                            let Ok(state)=store.change(change).await else{break "会话状态保存失败，请重新连接".into()};
+                            if !emit(&out,epoch,generation,Update::Activity(id,state,active.lease_observer())){break "聊天界面已关闭".into()}
+                        }
+                        Action::Send(operation,row) if link.established=>{
+                            let (Some(store),Some(seq))=(&archive,link.next_sequence()) else {break "聊天记录尚未就绪".into()};
+                            if row.id!=store.direct.message_id(true,seq) {break "发送操作与当前会话不符".into()}
+                            let text=row.text.clone();
                             if text.trim().is_empty() || text.len()>MAX_TEXT_BYTES || !link.queue(operation,text){break "无法加入待发送队列".into()}
+                            outgoing=Some(row);
                             if let (Some(active),Some(frame))=(peer.as_ref(),link.tick()) && active.send_frame(&frame).await.is_err() {retry=true;}
                         }
                         _ => break "聊天操作已过期或与当前状态不符。".into(),
@@ -2377,11 +2670,20 @@ mod enterprise_chat {
             return;
         }
         let generation = match &action {
-            Action::Enable | Action::EnableRelay => match next.chat.enable() {
-                Some(value) => value,
-                None => return,
-            },
-            Action::Stop => next.chat.stop(),
+            Action::Enable | Action::EnableRelay | Action::Parallel(_) => {
+                match next.chat.enable() {
+                    Some(value) => value,
+                    None => return,
+                }
+            }
+            Action::Stop | Action::ClearLocal(_) => next.chat.stop(),
+            Action::Search(..) => next.chat.generation,
+            Action::Change(id, _) => {
+                if next.chat.conversation_id() != Some(id) || next.chat.activity().is_none() {
+                    return;
+                }
+                next.chat.generation
+            }
             Action::Send(_, _) => {
                 if next.chat.phase != ChatPhase::Connected || next.chat.busy {
                     return;
@@ -2451,33 +2753,11 @@ mod enterprise_chat {
         {
             return;
         }
-        let text = match retry {
-            Some(index) => {
-                let Some(message) = next
-                    .chat
-                    .messages
-                    .get_mut(index)
-                    .filter(|message| message.mine && message.delivery == Delivery::Failed)
-                else {
-                    return;
-                };
-                message.delivery = Delivery::Sending;
-                message.text.clone()
-            }
-            None => {
-                let text = next.chat.draft.clone();
-                if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES {
-                    return;
-                }
-                first_screen::pending(&mut next.chat.messages, text.clone());
-                next.chat.draft.clear();
-                text
-            }
+        let Some(action) = next.chat.prepare_send(retry) else {
+            return;
         };
-        next.chat.operation = next.chat.operation.wrapping_add(1);
-        let operation = next.chat.operation;
         state.set(next);
-        send_action(state, sender, Action::Send(operation, text));
+        send_action(state, sender, action);
     }
 
     pub(super) fn panel(
@@ -2712,185 +2992,6 @@ mod enterprise_chat {
                         ))
                 },
             ))
-            .child(when(
-                move || state.get().chat.peer.is_some(),
-                move || {
-                    let submit = commands.clone();
-                    let retry = commands.clone();
-                    view()
-                        .gap_2()
-                        .child(
-                            text(move || {
-                                state
-                                    .get()
-                                    .chat
-                                    .peer
-                                    .map(|peer| peer.name)
-                                    .unwrap_or_default()
-                            })
-                            .font_weight(FontWeight::BOLD),
-                        )
-                        .child(
-                            virtual_list(
-                                move || state.get().chat.messages.len(),
-                                move |at| {
-                                    let index = at.index();
-                                    let retry = retry.clone();
-                                    let mine = move || {
-                                        state.get().chat.messages.get(index).is_some_and(|m| m.mine)
-                                    };
-                                    let failed = move || {
-                                        state
-                                            .get()
-                                            .chat
-                                            .messages
-                                            .get(index)
-                                            .is_some_and(|m| m.delivery == Delivery::Failed)
-                                    };
-                                    let starts = move || {
-                                        let c = state.get().chat;
-                                        index == 0
-                                            || c.messages
-                                                .get(index)
-                                                .zip(c.messages.get(index - 1))
-                                                .is_some_and(|(message, previous)| {
-                                                    !message.continues(previous)
-                                                })
-                                    };
-                                    let sender = move || {
-                                        if mine() {
-                                            "我".into()
-                                        } else {
-                                            state
-                                                .get()
-                                                .chat
-                                                .peer
-                                                .map(|peer| peer.name)
-                                                .unwrap_or_default()
-                                        }
-                                    };
-                                    crate::motion::appear(220.)
-                                        .gap_1()
-                                        .style_when(mine, |style| style.items_end())
-                                        .child(when(starts, move || {
-                                            view()
-                                                .flex_row()
-                                                .gap_2()
-                                                .items_center()
-                                                .child(ui::avatar(
-                                                    move || {
-                                                        sender()
-                                                            .chars()
-                                                            .next()
-                                                            .map(String::from)
-                                                            .unwrap_or_default()
-                                                    },
-                                                    24.0,
-                                                ))
-                                                .child(ui::note(move || {
-                                                    let time = state
-                                                        .get()
-                                                        .chat
-                                                        .messages
-                                                        .get(index)
-                                                        .map(Message::time_label)
-                                                        .unwrap_or_default();
-                                                    format!("{}  {time}", sender())
-                                                }))
-                                        }))
-                                        .child(
-                                            view()
-                                                .px_4()
-                                                .py(px(11.))
-                                                .rounded(px(14.))
-                                                .style_when(mine, |s| s.rounded_tr(px(4.)))
-                                                .style_when(
-                                                    move || !mine(),
-                                                    |s| s.rounded_tl(px(4.)),
-                                                )
-                                                .border_1()
-                                                .border_color(move || {
-                                                    if failed() {
-                                                        nsh_base::theme().destructive
-                                                    } else {
-                                                        AdaptiveColor::TRANSPARENT
-                                                    }
-                                                })
-                                                .style_when(failed, |style| style.border_dashed())
-                                                .bg(move || crate::bubble_fill(mine()))
-                                                .child(
-                                                    text(move || {
-                                                        state
-                                                            .get()
-                                                            .chat
-                                                            .messages
-                                                            .get(index)
-                                                            .map(|m| m.text.clone())
-                                                            .unwrap_or_default()
-                                                    })
-                                                    .text_size(px(15.)),
-                                                ),
-                                        )
-                                        .child(ui::note(move || {
-                                            let c = state.get().chat;
-                                            c.messages
-                                                .get(index)
-                                                .filter(|message| {
-                                                    message.delivery != Delivery::Sent
-                                                        || c.messages.get(index + 1).is_none_or(
-                                                            |next| !next.continues(message),
-                                                        )
-                                                })
-                                                .and_then(|m| match m.delivery {
-                                                    Delivery::Sending => {
-                                                        Some("等待对方确认 · 断线后自动重试")
-                                                    }
-                                                    Delivery::Failed => {
-                                                        Some("送达未确认 · 重发前请核对")
-                                                    }
-                                                    Delivery::Sent if m.mine => Some("已送达"),
-                                                    _ => None,
-                                                })
-                                                .unwrap_or_default()
-                                                .into()
-                                        }))
-                                        .child(when(failed, move || {
-                                            let retry = retry.clone();
-                                            ui::secondary(
-                                                "重试",
-                                                move || {
-                                                    let c = state.get().chat;
-                                                    c.phase != ChatPhase::Connected || c.busy
-                                                },
-                                                move || submit_message(state, &retry, Some(index)),
-                                            )
-                                        }))
-                                },
-                            )
-                            .estimated_item_size(px(67.0))
-                            .follow_end(px(80.0))
-                            .h(|| {
-                                let safe = safe_area();
-                                let available = window().height.0
-                                    - safe.top.0
-                                    - safe.bottom.0.max(keyboard_height().0);
-                                px(ui::message_list_height(crate::shell::narrow(), available))
-                            }),
-                        )
-                        .child(ui::composer(
-                            move || state.get().chat.draft,
-                            move |value| state.update(|s| s.chat.draft = value.to_owned()),
-                            move || {
-                                let s = state.get();
-                                s.chat.phase != ChatPhase::Connected
-                                    || s.chat.busy
-                                    || s.chat.draft.trim().is_empty()
-                                    || s.chat.draft.len() > MAX_TEXT_BYTES
-                            },
-                            move || submit_message(state, &submit, None),
-                        ))
-                },
-            ))
     }
 
     #[cfg(test)]
@@ -2933,6 +3034,57 @@ mod enterprise_chat {
             Ok(())
         }
 
+        #[test]
+        fn same_body_is_not_an_ack_key() {
+            let mut state = listening();
+            let peer = MemberChoice {
+                id: "user:peer".into(),
+                name: "Peer".into(),
+                pending: false,
+            };
+            state.select_peer(peer);
+            state.apply(state.generation, Update::Negotiating(String::new()));
+            let direct = Direct::new("db", "user:fixture", "user:peer", "one").unwrap();
+            state.apply(
+                state.generation,
+                Update::Bound(direct.clone(), vec![], LeaseObserver::test_only(true)),
+            );
+            state.apply(
+                state.generation,
+                Update::Open(LeaseObserver::test_only(true)),
+            );
+            for seq in 1..=2 {
+                state.draft = "same".into();
+                let Some(Action::Send(op, mut row)) = state.prepare_send(None) else {
+                    panic!()
+                };
+                assert_eq!(row.id, direct.message_id(true, seq));
+                row.delivery = Delivery::Sent;
+                state.apply(
+                    state.generation,
+                    Update::Queued(op, row, LeaseObserver::test_only(true)),
+                );
+            }
+            assert_eq!(state.messages.len(), 2);
+            assert_ne!(state.messages[0].id, state.messages[1].id);
+            assert!(
+                state
+                    .messages
+                    .iter()
+                    .all(|row| row.delivery == Delivery::Sent)
+            );
+            state.invalidate();
+            assert!(state.conversation_id().is_none() && state.messages.is_empty());
+        }
+        fn sent(text: &str) -> Message {
+            Message {
+                id: crate::collaboration::MessageId::local(),
+                mine: true,
+                text: text.into(),
+                delivery: Delivery::Sent,
+                at: std::time::SystemTime::now(),
+            }
+        }
         fn listening() -> ViewState {
             let mut state = ViewState::default();
             let generation = state.enable().unwrap();
@@ -3031,13 +3183,13 @@ mod enterprise_chat {
             state.draft = "新草稿".into();
             state.apply(
                 state.generation,
-                Update::Queued(1, "旧消息".into(), LeaseObserver::test_only(true)),
+                Update::Queued(1, sent("旧消息"), LeaseObserver::test_only(true)),
             );
             assert!(state.busy);
             assert!(state.messages.is_empty());
             state.apply(
                 state.generation,
-                Update::Queued(2, "已发送".into(), LeaseObserver::test_only(true)),
+                Update::Queued(2, sent("已发送"), LeaseObserver::test_only(true)),
             );
             assert!(!state.busy);
             assert_eq!(state.draft, "新草稿");
@@ -3069,7 +3221,7 @@ mod enterprise_chat {
             for event in [
                 Update::Open(LeaseObserver::test_only(false)),
                 Update::Text("不应显示".into(), LeaseObserver::test_only(false)),
-                Update::Queued(1, "不应显示".into(), LeaseObserver::test_only(false)),
+                Update::Queued(1, sent("不应显示"), LeaseObserver::test_only(false)),
             ] {
                 let mut state = listening();
                 state.apply(state.generation, Update::Negotiating("协商".into()));
@@ -3101,7 +3253,7 @@ mod enterprise_chat {
                     stop,
                     task,
                 }),
-                close_error: None,
+                ..Slot::default()
             };
             let result = shutdown(&mut slot).await;
             assert_eq!(result, Ok(Some("远端邀请已过期".into())));
@@ -3158,7 +3310,7 @@ mod enterprise_chat {
                     stop,
                     task,
                 }),
-                close_error: None,
+                ..Slot::default()
             };
             assert!(shutdown(&mut slot).await.is_err());
             assert!(cleaned.load(Ordering::SeqCst));

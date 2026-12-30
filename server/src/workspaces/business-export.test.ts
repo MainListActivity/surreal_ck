@@ -226,8 +226,15 @@ test("paper receipt provenance and audit link to the exported submission without
     submission_id: paper.id, attachment_id: record.id };
   data.claim_submission = [{ ...paper, paper_upload: "internal" }];
   data.claim_paper_audit = [audit];
+  const addition = {id:"claim_paper_addition:test",submission_id:paper.id,files:[record.id],sequence_no:2,
+    corrects:"claim_paper_addition:first",reason:"重新核对",note:"收据",actor:"manager",decision_version:1};
+  const disposition = {id:"claim_paper_disposition:test",addition:addition.id,decision_version:1,
+    outcome:"return",actor:"reviewer",reason:"内部说明",request_text:"请补充"};
+  data.claim_paper_addition = [addition];
+  data.claim_paper_disposition = [disposition];
   const stdin = await collect(source);
-  for (const [name, row] of [["claim_submission", paper], ["claim_paper_audit", audit]] as const) {
+  for (const [name, row] of [["claim_submission", paper], ["claim_paper_audit", audit],
+    ["claim_paper_addition", addition], ["claim_paper_disposition", disposition]] as const) {
     const file = Bun.spawnSync(["tar", "-xOf", "-", "tables/" + name + "/0.json"], { stdin });
     expect(file.exitCode).toBe(0);
     expect(JSON.parse(file.stdout.toString())).toEqual([row]);

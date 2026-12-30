@@ -278,6 +278,7 @@ pub fn handle(data: &mut ScreenData, intent: ScopedIntent) {
         Intent::OpenAttachment { .. } => {
             data.notice = Some("示例附件卡，未下载、读取用户文件或传输文件。".into());
         }
+        Intent::RetryMessage { .. } => data.notice = Some("示例不重发真实消息。".into()),
         Intent::RetryRead(_) => data.notice = Some("示例只在本地运行，未发起读取请求。".into()),
         Intent::DismissNotice => data.notice = None,
     }

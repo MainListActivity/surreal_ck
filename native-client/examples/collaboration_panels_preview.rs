@@ -104,6 +104,20 @@ fn main() -> impl std::process::Termination {
         Some(pair) if pair[1] == "360x800" => (360, 822),
         _ => (1440, 922),
     };
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    if args.iter().any(|arg| arg == "--formal-fixture") {
+        return nsh_platform_linux::run_app(
+            nsh_platform_linux::AppSource::Rust(
+                nsh_platform_linux::Root::of::<nsh_app_native_client::CollaborationPanelsFixture>(),
+            ),
+            nsh_platform_linux::AppOptions {
+                title: "吉吉会话侧栏 · 正式夹具（非生产）".into(),
+                app_id: "local.jiji.panels-formal-fixture".into(),
+                size,
+                ..Default::default()
+            },
+        );
+    }
     nsh_platform_linux::run_app(
         nsh_platform_linux::AppSource::Rust(nsh_platform_linux::Root::of::<preview::Preview>()),
         nsh_platform_linux::AppOptions {

@@ -115,14 +115,14 @@ fn panel(ui: Presentation) -> impl IntoElement {
                     ),
             )
             .child(when(
-                move || data.get().snapshot().status_text().is_some(),
+                move || data.get().status_text().is_some(),
                 move || {
                     let read = read.clone();
                     view()
                         .gap_2()
                         .py_2()
                         .child(
-                            text(move || data.get().snapshot().status_text().unwrap_or_default())
+                            text(move || data.get().status_text().unwrap_or_default())
                                 .text_size(px(13.))
                                 .text_color(rgb(MUTED)),
                         )

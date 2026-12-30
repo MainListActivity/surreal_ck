@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { participantId, presentParticipants } from "../../lib/meeting/participant-id";
   import { startIdleRefresh } from "../../lib/idle-refresh";
   import { meetingCatalog, meetingFeedback } from "../../lib/i18n/meeting";
   import { currentDraftNamespace, loadDrafts } from "../../lib/session-draft";
@@ -119,10 +120,11 @@
     void controller?.setLocalTrack(source, track);
   });
 
-  const memberNames = $derived(new Map(members.map((m) => [m.id, m.displayName || m.email])));
+  const memberNames = $derived(new Map(members.map((m) => [participantId(m.id), m.displayName || m.email])));
   const peers = $derived(view?.peers ?? []);
+  const present = $derived(presentParticipants(view?.localMember, peers));
   const inviteCandidates = $derived(
-    members.filter((m) => !m.pending && m.id !== view?.localMember && !peers.some((p) => p.member === m.id)),
+    members.filter((m) => !m.pending && !present.has(participantId(m.id))),
   );
   const chatPeers = $derived(peers.filter((p) => p.chat).length);
 
@@ -130,7 +132,7 @@
     if (!member) return copy.member;
     if (member.startsWith("guest:")) return copy.guest;
     if (member.startsWith("member:")) return copy.workspaceMember;
-    return memberNames.get(member) ?? member.replace(/^user:/, "");
+    return memberNames.get(participantId(member)) ?? member.replace(/^user:/, "");
   }
 
   function memberKey(id: string): string {
@@ -204,6 +206,10 @@
     }
   }
 
+  function wakeMeeting(): void {
+    if (document.visibilityState === "visible") controller?.wake();
+  }
+
   onMount(() => {
     if (support.kind !== "supported") return;
     const params = new URLSearchParams(window.location.search);
@@ -215,6 +221,12 @@
     refreshMembers();
     stopInvitations = startIdleRefresh("invitations", refreshInvitations);
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("online", wakeMeeting);
+    document.addEventListener("visibilitychange", wakeMeeting);
+    return () => {
+      window.removeEventListener("online", wakeMeeting);
+      document.removeEventListener("visibilitychange", wakeMeeting);
+    };
   });
 
   onDestroy(() => {
@@ -361,6 +373,7 @@
     lobbyError = null;
     const v2 = pending.kind === "create" ? pending.external : isV2MeetingCode(pending.code.trim().toUpperCase());
     const next = new MeetingController({
+      recoverV1Seat: !v2,
       rpc: v2 ? createMeetingV2Rpc("member", undefined, () => controller?.view.media?.generation ?? 0) : rpc,
       fetchIce: fetchMeetingIce,
       ...(v2 ? { releaseForHandoff: () => media.releaseForHandoff(), acknowledgeHandoff: (room: string, join: string, gen: number) => dailyMediaApi("member", room, join).ack(gen) } : {}),

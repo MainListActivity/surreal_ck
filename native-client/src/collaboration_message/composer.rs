@@ -66,10 +66,15 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                 .flex_row()
                 .h(move || {
                     let state = data.get();
-                    px(if state.expanded_composer {
-                        (content_height(data) * 0.35).max(62.)
+                    let h = if state.scope.provenance == Provenance::Live {
+                        (window().height.0 - keyboard_height().0).max(132.)
                     } else {
-                        (content_height(data) * 0.065).clamp(46., 78.)
+                        content_height(data)
+                    };
+                    px(if state.expanded_composer {
+                        (h * 0.35).max(46.)
+                    } else {
+                        (h * 0.065).clamp(46., 78.)
                     })
                 })
                 .child(
@@ -176,7 +181,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                                     {
                                         "示例发送（不连接真实会话）"
                                     } else {
-                                        "发送"
+                                        "发送消息"
                                     },
                                 )
                                 .on_press(move || {

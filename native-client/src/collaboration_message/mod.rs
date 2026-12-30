@@ -25,6 +25,8 @@ pub struct Presentation {
     pub data: Signal<ScreenData>,
     dispatch: Rc<dyn Fn(ScopedIntent)>,
     pub resolve_asset: AssetResolver,
+    history_cap: Option<fn() -> Points>,
+    history_ref: Option<ElementRef>,
     scope: ScreenScope,
 }
 
@@ -39,8 +41,24 @@ impl Presentation {
             data,
             dispatch,
             resolve_asset,
+            history_cap: None,
+            history_ref: None,
             scope,
         }
+    }
+
+    /// Retain the formal host's existing narrow-keyboard history reservation.
+    /// Independent design examples do not have a host cap.
+    pub fn with_history_cap(mut self, cap: fn() -> Points) -> Self {
+        self.history_cap = Some(cap);
+        self
+    }
+
+    /// Optional handle for the current virtualized live history, used only
+    /// after the host verifies a search hit belongs to this exact mount.
+    pub fn with_history_ref(mut self, history_ref: ElementRef) -> Self {
+        self.history_ref = Some(history_ref);
+        self
     }
 
     /// Bind every UI intent to the mount that created it. The host must reject
@@ -221,6 +239,7 @@ fn thread(ui: Presentation) -> impl IntoElement {
         .child(when(
             move || data.get().selected_id.is_none(),
             move || {
+                let ui = ui.clone();
                 view()
                     .flex_1()
                     .child(chat_header::header(&ui))
@@ -229,6 +248,21 @@ fn thread(ui: Presentation) -> impl IntoElement {
                         || false,
                         model::ReadTarget::Conversations,
                         ui.clone(),
+                    ))
+                    .child(when(
+                        move || data.get().scope.provenance == Provenance::Live,
+                        move || {
+                            let send = ui.intent_dispatch();
+                            button()
+                                .on_press(move || send(Intent::OpenTool(Tool::NewConversation)))
+                                .self_center()
+                                .mb(px(24.))
+                                .px_4()
+                                .py_3()
+                                .rounded(px(10.))
+                                .bg(rgb(GOLD))
+                                .child(text("打开连接设置"))
+                        },
                     ))
             },
         ))
@@ -303,7 +337,12 @@ where
                 )),
         )
         .child(when(
-            move || narrow() && !data.get().mobile_thread,
+            move || {
+                narrow()
+                    && !data.get().mobile_thread
+                    && (data.get().scope.provenance == Provenance::Example
+                        || keyboard_height().0 == 0.)
+            },
             move || rail(mobile_rail.clone()),
         ))
         .child(when(
@@ -466,6 +505,113 @@ where
                                         inset: false,
                                     }])
                                     .child(narrow_panel())
+                            },
+                        )),
+                )
+        },
+    ))
+}
+
+/// The formal sidebars keep the same live history/composer mounted while a
+/// panel opens or closes. A width change must not remount the list or discard
+/// its scroll position, pending draft, or keyboard reserve.
+pub fn screen_with_live_panel_slot<P, E>(
+    ui: Presentation,
+    open: impl Fn() -> bool + Clone + 'static,
+    panel: P,
+) -> impl IntoElement
+where
+    P: Fn() -> E + Clone + 'static,
+    E: IntoElement + 'static,
+{
+    let data = ui.data;
+    let scope = ui.scope.clone();
+    view().flex_1().child(
+        when(
+            move || data.get().scope == scope && data.get().account.id == scope.account_id,
+            move || {
+                let open = open.clone();
+                let panel = panel.clone();
+                screen_shell(ui.clone(), move |ui| {
+                    let original = ui.clone();
+                    let open = open.clone();
+                    let panel = panel.clone();
+                    view().flex_1().min_w(px(0.)).child(
+                        when(
+                            move || data.get().selected_id.is_some(),
+                            move || live_thread_with_panel(ui.clone(), open.clone(), panel.clone()),
+                        )
+                        .otherwise(move || thread(original.clone())),
+                    )
+                })
+            },
+        )
+        .otherwise(|| {
+            text("当前会话范围已失效，请重新打开消息。")
+                .text_color(rgb(MUTED))
+                .p_3()
+        }),
+    )
+}
+
+fn live_thread_with_panel<P, E>(
+    ui: Presentation,
+    open: impl Fn() -> bool + Clone + 'static,
+    panel: P,
+) -> impl IntoElement
+where
+    P: Fn() -> E + Clone + 'static,
+    E: IntoElement + 'static,
+{
+    let data = ui.data;
+    view().flex_1().min_w(px(0.)).child(each(
+        move || data.get().selected_id.into_iter().collect::<Vec<_>>(),
+        |id| id.clone(),
+        move |id, _| {
+            let conversation = id.get_untracked();
+            let wide_open = open.clone();
+            let narrow_open = open.clone();
+            let wide = panel.clone();
+            let compact_panel = panel.clone();
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .child(chat_header::header(&ui))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex_row()
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(chat_header::announcement(&ui))
+                                .child(message_bubble::history(ui.clone(), conversation.clone()))
+                                .child(composer::composer(&ui, conversation)),
+                        )
+                        .child(when(
+                            move || wide_open() && window().width.0 > 1140.,
+                            move || view().w(px(320.)).flex_shrink_0().child(wide()),
+                        ))
+                        .child(when(
+                            move || narrow_open() && window().width.0 <= 1140.,
+                            move || {
+                                view()
+                                    .absolute()
+                                    .top(px(0.))
+                                    .bottom(px(0.))
+                                    .right(px(0.))
+                                    .w(|| px(window().width.0.min(320.)))
+                                    .shadow([BoxShadow {
+                                        offset_x: px(-5.),
+                                        offset_y: px(0.),
+                                        blur: px(20.),
+                                        spread: px(0.),
+                                        color: rgba(0x22222211).into(),
+                                        inset: false,
+                                    }])
+                                    .child(compact_panel())
                             },
                         )),
                 )
