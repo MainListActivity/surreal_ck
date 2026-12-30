@@ -1080,6 +1080,44 @@ pub(in crate::identity_ui) fn formal_fixture() -> impl IntoElement {
         ))
 }
 
+// Reuse the real Live message adapter in a separate navigation fixture. The
+// isolated queue must stay empty when the actual meeting rail is pressed.
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub(in crate::identity_ui) fn meeting_navigation_fixture(page: Signal<Page>) -> impl IntoElement {
+    let state = signal(fixture());
+    let (commands, input) = async_channel::unbounded();
+    let count = signal(0u32);
+    effect(move || eprintln!("meeting-navigation:chat-commands={}", count.get()));
+    spawn(async move {
+        while input.recv().await.is_ok() {
+            count.update(|n| *n += 1);
+        }
+    });
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .child(
+            view()
+                .h(px(22.))
+                .flex_shrink_0()
+                .bg(rgb(0xffe7a2))
+                .items_center()
+                .justify_center()
+                .child(text("示例 · 正式消息与会议导航夹具 · 未连接").text_size(px(12.))),
+        )
+        .child(formal_panel(
+            state,
+            commands,
+            signal(false),
+            move || page.get() == Page::Messages,
+            move |target| {
+                eprintln!("meeting-navigation:chat-route={target:?}");
+                page.set(target);
+            },
+            || {},
+        ))
+}
+
 // Actual formal D10 entry with a purely synthetic authorized direct mount.
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 pub(in crate::identity_ui) fn assistant_dialog_formal_fixture() -> impl IntoElement {

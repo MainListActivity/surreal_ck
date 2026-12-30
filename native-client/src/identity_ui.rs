@@ -1576,6 +1576,18 @@ pub(crate) fn message_formal_fixture() -> impl IntoElement {
     feature = "desktop",
     feature = "experimental-enterprise-signaling"
 ))]
+pub(crate) fn meeting_navigation_fixture(
+    page: Signal<crate::first_screen::Page>,
+) -> impl IntoElement {
+    enterprise_chat::meeting_navigation_fixture(page)
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
 pub(crate) fn panels_formal_fixture() -> impl IntoElement {
     enterprise_chat::panels_formal_fixture()
 }
@@ -1922,6 +1934,8 @@ mod enterprise_chat {
     pub(super) use message_screen::file_index_preview_fixture;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::formal_fixture;
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::meeting_navigation_fixture;
     #[cfg(feature = "experimental-enterprise-files")]
     pub(super) use message_screen::formal_panel_with_index;
     #[cfg(not(feature = "experimental-enterprise-files"))]

@@ -970,10 +970,12 @@ pub fn meeting_page_in_shell(
                                                                 || false,
                                                                 move || {
                                                                     let m = member.get();
-                                                                    send(MeetingCommand::RetryEdge {
-                                                                        member_id: m.member_id,
-                                                                        join_id: m.join_id,
-                                                                    });
+                                                                    send(
+                                                                        MeetingCommand::RetryEdge {
+                                                                            member_id: m.member_id,
+                                                                            join_id: m.join_id,
+                                                                        },
+                                                                    );
                                                                 },
                                                             ),
                                                         )

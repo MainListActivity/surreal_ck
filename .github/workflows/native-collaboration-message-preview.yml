@@ -36,6 +36,7 @@ on:
       - 'native-client/src/ui/meeting/**'
       - 'native-client/examples/collaboration_meeting_formal_preview.rs'
       - 'scripts/native-client/capture-meeting-formal-preview.sh'
+      - 'scripts/native-client/capture-first-chat-meeting-navigation.sh'
       - 'web/src/collaboration/**'
 
 permissions:
@@ -2226,5 +2227,78 @@ jobs:
         with:
           name: native-first-chat-reference-360
           path: views/
+          if-no-files-found: warn
+          retention-days: 7
+
+  linux-first-chat-meeting-navigation:
+    name: Linux NSH first-chat to meeting navigation (isolated)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify native host and checked-out revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/first-chat-meeting-target" >> "$GITHUB_ENV"
+      - name: Install bounded Linux native and virtual display dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Build actual Live chat and native or web-only meeting fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          for mode in on off; do
+            features=desktop,experimental-enterprise-signaling
+            if [[ "$mode" == on ]]; then features+=,experimental-enterprise-meeting; fi
+            cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features "$features" --example collaboration_meeting_formal_preview
+            # Match #1432's existing development-only profile detection. Its
+            # --first-chat argument creates an independent temporary profile.
+            dest="$RUNNER_TEMP/first-chat-meeting-$mode/examples"
+            mkdir -p "$dest"
+            cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_meeting_formal_preview" "$dest/"
+          done
+      - name: Click the actual meeting rail while the first-chat notice is visible
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/first-chat-meeting-navigation"
+          mkdir -p "$output"
+          export SCREENSHOT_REVISION="$EXPECTED_HEAD"
+          export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
+          for size in 'desktop 1440 900' 'compact 1024 768' 'mobile 360 800'; do
+            read -r label width height <<< "$size"
+            for mode in on off; do
+              timeout --kill-after=5s 120s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' bash scripts/native-client/capture-first-chat-meeting-navigation.sh "$RUNNER_TEMP/first-chat-meeting-$mode/examples/collaboration_meeting_formal_preview" "$output" "$label-${width}x$height-$mode" "$width" "$height" "$mode"
+            done
+          done
+          test "$(wc -l < "$output/manifest.jsonl")" -eq 20
+      - name: Upload original first-chat meeting navigation evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-first-chat-meeting-navigation
+          path: ${{ runner.temp }}/first-chat-meeting-navigation/
           if-no-files-found: warn
           retention-days: 7

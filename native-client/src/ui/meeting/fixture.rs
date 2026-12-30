@@ -62,6 +62,7 @@ fn shell(
     content: impl IntoElement + 'static,
     work: impl Fn() -> String + 'static,
     witness: impl Fn() -> String + 'static,
+    go: impl Fn(&'static str) + Copy + 'static,
 ) -> impl IntoElement {
     view()
         .flex_1()
@@ -85,7 +86,7 @@ fn shell(
                 .flex_row()
                 .child(when(
                     || !crate::shell::narrow(),
-                    || super::formal::rail(|_| {}, || {}),
+                    move || super::formal::rail(go, || {}),
                 ))
                 .child(
                     view()
@@ -128,13 +129,18 @@ fn shell(
                         ),
                 ),
         )
-        .child(when(crate::shell::narrow, || {
-            super::formal::rail(|_| {}, || {})
+        .child(when(crate::shell::narrow, move || {
+            super::formal::rail(go, || {})
         }))
 }
 
 #[cfg(any(test, feature = "experimental-enterprise-meeting"))]
 fn native_fixture() -> impl IntoElement {
+    native_fixture_with_navigation(|_| {})
+}
+
+#[cfg(any(test, feature = "experimental-enterprise-meeting"))]
+fn native_fixture_with_navigation(go: impl Fn(&'static str) + Copy + 'static) -> impl IntoElement {
     let state = MeetingState::new();
     let initial = fixture_scope(1);
     state.apply(MeetingUpdate::LocalMember(initial.member_id.clone()));
@@ -332,11 +338,22 @@ fn native_fixture() -> impl IntoElement {
             )
         },
         move || format!("请求 {count}", count = count()),
+        go,
     )
 }
 
 fn fallback_fixture() -> impl IntoElement {
+    fallback_fixture_with_navigation(|_| {}, false)
+}
+
+fn fallback_fixture_with_navigation(
+    go: impl Fn(&'static str) + Copy + 'static,
+    navigation_witness: bool,
+) -> impl IntoElement {
     let opened = signal(0u32);
+    if navigation_witness {
+        effect(move || eprintln!("meeting-fixture:web-open-count={}", opened.get()));
+    }
     shell(
         super::formal::web_only_entry(
             || true,
@@ -351,18 +368,62 @@ fn fallback_fixture() -> impl IntoElement {
         ),
         || "夹具工作区".into(),
         move || format!("网页入口 {}", opened.get()),
+        go,
     )
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+fn first_chat_navigation_fixture() -> impl IntoElement {
+    use crate::first_screen::Page;
+    let page = signal(Page::Messages);
+    effect(move || eprintln!("meeting-navigation:page={:?}", page.get()));
+    let go = move |target| {
+        if target == "消息" {
+            page.set(Page::Messages);
+        }
+    };
+    #[cfg(feature = "experimental-enterprise-meeting")]
+    let meeting = native_fixture_with_navigation(go);
+    #[cfg(not(feature = "experimental-enterprise-meeting"))]
+    let meeting = fallback_fixture_with_navigation(go, true);
+    // Like the actual root, retain sibling mounts while the real message
+    // adapter's Tool::Meetings dispatch changes Page. No App/actor is started.
+    view()
+        .flex_1()
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .style_when(move || page.get() != Page::Messages, |s| s.hidden())
+                .child(crate::identity_ui::meeting_navigation_fixture(page)),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .style_when(move || page.get() != Page::Meeting, |s| s.hidden())
+                .child(meeting),
+        )
 }
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 pub fn formal_fixture() -> impl IntoElement {
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    if std::env::args().any(|arg| arg == "--first-chat-meeting") {
+        return first_chat_navigation_fixture().into_element();
+    }
     #[cfg(feature = "experimental-enterprise-meeting")]
     {
-        native_fixture()
+        native_fixture().into_element()
     }
     #[cfg(not(feature = "experimental-enterprise-meeting"))]
     {
-        fallback_fixture()
+        fallback_fixture().into_element()
     }
 }
 
