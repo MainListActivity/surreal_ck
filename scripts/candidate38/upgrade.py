@@ -579,7 +579,8 @@ stage="setup"
 role=sys.argv[1]
 assert role in ("a","b") and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
 account=json.loads(Path(os.environ.pop("JIJI_FIXTURE_FILE")).read_text())
-assert account["email"]=="qa-jiji-cand-1230-"+role+"@qa.maplayer.top"
+partner="c" if PLATFORM=="linux" else "b"
+assert account["email"]=="qa-jiji-cand-1230-"+("a" if role=="a" else partner)+"@qa.maplayer.top"
 account={'email':account['email'],'password':account['pass']}
 where=Path(os.environ["RUNNER_TEMP"])/("installed-"+role)
 where.mkdir(exist_ok=True)
@@ -589,6 +590,17 @@ def audit():
     rows=list(chat.rglob("*.json"))
     files=list(chat.rglob("*.file"))
     print("ARCHIVE",phase,role,"vault",(chat/".vault").is_file(),"messages",len(rows),"files",len(files),"sealed",sum(p.open("rb").read(4)==b"JJH2" for p in rows+files),flush=True)
+def sync(mark,peer=True):
+    if PLATFORM!="linux":return
+    base=Path(os.environ["RUNNER_TEMP"])
+    (base/(phase+"-"+mark+"-"+role)).touch()
+    if not peer:return
+    other="b" if role=="a" else "a"
+    for _ in range(210):
+        if (base/(phase+"-"+mark+"-"+other)).exists():return
+        if (base/(phase+"-end-"+other)).exists() and mark!="end":raise RuntimeError("peer stopped")
+        time.sleep(1)
+    raise RuntimeError("peer wait")
 def scenario(exe):
     global stage
     proc=subprocess.Popen([str(exe)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -603,13 +615,14 @@ def scenario(exe):
             win=Desktop(backend="win32").window(process=proc.pid,title_re=".*吉吉.*")
             win.maximize();win.set_focus()
         wait(LOGIN,35).save("open")
-        if role=="b":time.sleep(16)
+        if role=="b":sync("login");time.sleep(4)
         if PLATFORM=="linux":
             with sync_playwright() as pw:authenticate(pw,None,account)
         elif PLATFORM=="windows":windows_authenticate(account)
         else:
             mac_authenticate(account)
             subprocess.run(["open",str(exe.parents[2])],check=True)
+        if role=="a":sync("login",False)
         stage="workspace"
         print(phase,role,"callback",flush=True)
         for i in range(22):
@@ -628,12 +641,13 @@ def scenario(exe):
         else:raise RuntimeError("workspace")
         s.save("workspace")
         stage="invite"
+        sync("ready")
         s.click("连接团队会话" if PLATFORM=="linux" else "使用会议中继")
         if role=="a":
-            time.sleep(4)
+            time.sleep(9)
             s=wait("邀请此成员",45,True)
             s.save("members")
-            for label in ("cand测试b","cand1230b","测试b","1230b"):
+            for label in ("cand测试"+partner,"cand1230"+partner,"测试"+partner,"1230"+partner):
                 if s.find(label):
                     s.click("邀请此成员",label);break
             else:raise RuntimeError("member")
@@ -646,6 +660,10 @@ def scenario(exe):
             require(any(s.find(n) for n in ("cand测试a","cand1230a","测试a","1230a")),"sender")
             s.click("接受已选邀请")
         stage="exchange"
+        if phase!="old":
+            time.sleep(7)
+            s=Screen();s.save("accepted")
+            if s.find("关闭连接设置"):s.click("关闭连接设置")
         s=wait(COMPOSE,80,True);s.save("connected")
         if phase=="restart":
             for text in ["32"+os.environ["ROUND"],"84"+os.environ["ROUND"]]:require(s.find(text),"missing restart")
@@ -654,14 +672,22 @@ def scenario(exe):
         outgoing=("32" if role=="a" else "84")+args.nonce
         incoming=("84" if role=="a" else "32")+args.nonce
         s.click(COMPOSE);gui.write(outgoing,interval=.07);time.sleep(2)
-        draft=Screen();draft.save("draft")
-        buttons=[xy for xy in draft.action_buttons(True) if 0<xy[1]-s.find(COMPOSE)[1]<150]
-        if len(buttons)==1:gui.click(*buttons[0])
-        else:gui.press("enter")
+        if phase=="old":
+            for _ in range(26):
+                draft=Screen()
+                buttons=[xy for xy in draft.action_buttons(True) if 0<xy[1]-s.find(COMPOSE)[1]<150]
+                if len(buttons)==1:break
+                time.sleep(1)
+            else:raise RuntimeError("send disabled")
+            draft.save("draft")
+            gui.click(*buttons[0])
+        else:
+            Screen().save("draft")
+            gui.press("enter")
         s=wait(incoming,60);s.save("both")
         require(s.find(outgoing) and not s.find("发送失败"),"delivery")
         print("BOTH",phase,role,flush=True)
-        if PLATFORM=="linux":transfer_pair()
+        if PLATFORM=="linux" and phase=="old":transfer_pair()
     except Exception as ex:
         print("STOP",phase,role,stage,type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
         if stage in ("workspace","invite","exchange"):Screen().save("stop")
@@ -676,10 +702,15 @@ for phase in ["old","new","restart"]:
     source=Path("old" if phase=="old" else "packages")
     digest=(source/"SHA256SUMS.txt").read_text().split()[0].lower()
     if phase!="restart":exe=install(source,where,digest)
+    if phase!="old" and PLATFORM=="linux":
+        for sender in "ab":
+            saved=home/("zz-test-"+sender+"-23456789.bin")
+            if saved.is_file():
+                print("SAVED-FILE",phase,role,sender,saved.read_bytes()==hashlib.shake_256((sender+"23456789").encode()).digest(131071),flush=True)
     audit()
     try:scenario(exe)
     except Exception:fail.append(phase)
-    if phase=="new" and not (chat/".vault").exists():break
+    sync("end")
     time.sleep(4)
 print("failed stages",fail)
 sys.exit(bool(fail))

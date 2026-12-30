@@ -215,7 +215,7 @@ jobs:
           curl -fsSL --retry 3 https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/Jiji-linux-x64.tar.gz -o old/Jiji-linux-x64.tar.gz
           echo "1bfd72d6c6a3ec9d8e2188196640bdb5c5574bdc3ba4a1ce9201a4d83ebff407  Jiji-linux-x64.tar.gz" >old/SHA256SUMS.txt
           (cd old && sha256sum -c SHA256SUMS.txt)
-          (cd packages && sha256sum -c SHA256SUMS.txt)
+          (cd packages && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
           sudo apt-get update -qq
           sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip zenity xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 libsecret-tools gnome-keyring
           python3 -m venv "$RUNNER_TEMP/qa"
@@ -223,7 +223,7 @@ jobs:
       - name: GUI upgrade
         env:
           QA_A: ${{ secrets.JIJI_CAND_A }}
-          QA_B: ${{ secrets.JIJI_CAND_B }}
+          QA_B: ${{ secrets.JIJI_CAND_C }}
         run: |
           set -eu
           umask 077
