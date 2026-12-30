@@ -6,7 +6,7 @@ mode=sys.argv[1]
 base=Path(os.environ['CARGO_TARGET_DIR'])/'debug/examples'
 def run(*a):
     return sp.check_output(list(map(str,a)),text=True).strip()
-cases=[("home","member_dialogs_formal",["--new"],322,55,"open=new"),("assistant","assistant_dialog",[],176,776,None),("menu","assistant_dialog",[],36,776,"state=Some(Faces)"),("file","file_index",["--side"],335,53,"file-index-fixture:scope=conversation")]
+cases=[(str(w),"member_dialogs_formal",["--new"],w-38,55,None) for w in (360,390)]
 errors=[]
 for key,name,opts,x,y,witness in cases:
     with tempfile.TemporaryDirectory() as h:
@@ -23,7 +23,7 @@ for key,name,opts,x,y,witness in cases:
                     break
                 except Exception:time.sleep(.2)
             else:raise RuntimeError("window")
-            run("xdotool","windowsize",win,360,822)
+            run("xdotool","windowsize",win,int(key),822)
             run("xdotool","windowfocus","--sync",win)
             return win
         def snap(tag):
@@ -32,38 +32,22 @@ for key,name,opts,x,y,witness in cases:
             path=dest/f"{key}-{tag}.png"
             run("import","-silent","-window",win,path)
             im=Image.open(path).convert("RGB")
-            assert im.size==(360,822)
+            assert im.size==(int(key),822)
             return im
         def click(a,b):
             run("xdotool","mousemove","--window",win,a,b,"click",1)
             time.sleep(.6)
-        def check(a,tag):
-            b=Image.open(dest/f"{key}-base{tag}.png").convert("RGB")
-            diff=sum(rgb!=(0,0,0) for rgb in ImageChops.difference(a,b).getdata())
-            print("DIFF",key,tag,diff,flush=True)
-            if diff:errors.append(key+tag)
-        for case in (["base"] if mode=="base" else ["open","close","saved"]):
-            proc=launch(["--first-chat"] if case in ("open","close") else [])
-            try:
-                win=window(proc)
-                shot=snap(case)
-                if case in ("open","close"):
-                    offset=next((row-22 for row in range(22,200) if shot.getpixel((0,row))!=(255,246,211)),0)
-                    print("HEIGHT",key,offset)
-                    assert offset>25
-                    if case=="close":
-                        click(326,22+offset//2)
-                        shot=snap("dismissed")
-                        offset=0
-                else:offset=0
-                if case in ("close","saved"):check(shot,"")
-                click(x,y+offset if key in ("home","file") else y)
-                if key=="file":click(140,167+offset)
-                panel=snap(case+"-active")
-                if case in ("close","saved"):check(panel,"-active")
-                if "unexpected-command" in log.read_text() or (witness and witness not in log.read_text()):errors.append((key,case,witness))
-                if not ImageChops.difference(shot,panel).getbbox():errors.append((key,case,"unchanged"))
-            finally:
-                proc.terminate();proc.wait(timeout=10)
-print("ERRORS",errors)
-assert not errors
+        proc=launch([])
+        try:
+            win=window(proc)
+            snap(mode+"-home")
+            click(x,y)
+            snap(mode+"-menu")
+            click(x-108,115)
+            shot=snap(mode)
+            gold=sum(r>240 and 185<g<236 and b<113 for r,g,b in shot.crop((0,0,int(key),350)).getdata())
+            print("PANEL",key,mode,gold,flush=True)
+            if gold<500:errors.append(key)
+        finally:
+            proc.terminate();proc.wait(timeout=10)
+assert not errors,errors

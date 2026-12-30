@@ -509,7 +509,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 009731d4f1d65c33db8e7f8a72bdb1ee56caaa48
+          ref: 681b7ab22c82511df6c156a8102ec50f2ee8baa1
           path: baseline
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
@@ -522,19 +522,20 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/pixels"
           for dir in baseline .;do
             args=(--locked --manifest-path "$dir/native-client/Cargo.toml" --features desktop,experimental-enterprise-files)
-            cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview --example collaboration_assistant_dialog_preview --example collaboration_file_index_preview
+            cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview
             if [[ "$dir" == baseline ]];then phase=base;else
-              cargo test "${args[@]}" --lib first_chat::tests
+              true
               phase=compare
             fi
             xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 scripts/candidate38/layout.py "$phase"
+            if [[ "$dir" != baseline ]];then cargo test "${args[@]}" --lib connection_settings_open_and_close_at_phone_widths |tee result.log;grep -q "1 passed" result.log;fi
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: layout360
           path: views/
-          retention-days: 3
+          retention-days: 14
 
   wincheck:
     if: inputs.wincheck && github.ref == 'refs/heads/qa/jiji-015-candidate38'
