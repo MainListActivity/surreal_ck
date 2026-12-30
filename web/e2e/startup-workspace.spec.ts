@@ -91,7 +91,7 @@ function barrier() {
   return { promise, resolve };
 }
 
-async function prepareCallback(page: Page, origin: string, emailVerified?: boolean, profileEmail?: string, subject = "local-selector-fixture", target = alpha) {
+async function prepareCallback(page: Page, origin: string, emailVerified?: boolean, profileEmail?: string, subject = "local-selector-fixture", target = alpha, adminRole: "Owner" | "Viewer" = "Owner") {
   expect(new URL(origin).hostname).toBe("127.0.0.1");
   const exp = Math.floor(Date.now() / 1000) + 3600;
   const identity = { sub: subject, exp, iss: origin + "/idp", aud: "isolated-startup", email_verified: emailVerified };
@@ -109,7 +109,7 @@ async function prepareCallback(page: Page, origin: string, emailVerified?: boole
   } }));
   return {
     accessToken,
-    scoped: { accessToken: jwt({ ...identity, ns: "main", db: target.dbName, ac: target.role, RL: [target.role === "admin" ? "Owner" : "Editor"] }), expiresIn: 3600 },
+    scoped: { accessToken: jwt({ ...identity, ns: "main", db: target.dbName, ac: target.role, RL: [target.role === "admin" ? adminRole : "Editor"] }), expiresIn: 3600 },
   };
 }
 
@@ -950,6 +950,23 @@ for (const language of ["en", "zh"] as const) {
 }
 
 // Normal browser lifecycle coverage, using only isolated loopback API/SDK fixtures.
+test("fresh login opens the selected read-only workspace", async ({ page, baseURL }) => {
+  const origin = baseURL!;
+  const identity = await prepareCallback(page, origin, true, "viewer@example.test", "viewer", alpha, "Viewer");
+  await page.route(origin + "/api/session/startup-workspace", r =>
+    r.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } }));
+  await page.route(origin + "/api/session/workspace-membership", r => r.fulfill({ json: { state: "admin" } }));
+  const peer = await prepareLoginTimingSocket(page.context(), true, { readOnly: true });
+  await page.goto("/", { waitUntil: "commit" });
+  await expect.poll(() => peer.liveSnapshot().opened).toBeGreaterThan(0);
+  await expect(page.getByText(peer.workbookName, { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "New document" })).toBeDisabled();
+  await expect(page.getByRole("link", { name: "Upgrade or renew" }).first()).toHaveAttribute("href", /billing/);
+  await expect(page.getByText(/workspace is read-only|工作区.*只读/i).first()).toBeVisible();
+  await expect(page.locator(".workspace-shell")).toBeVisible();
+  await expect(page.locator("button.workspace-name")).toHaveText(alpha.name);
+});
+
 async function prepareSessionTab(tab: Page, origin: string, target = alpha, subject = "local-selector-fixture") {
   const identity = await prepareCallback(tab, origin, true, `${subject}@example.test`, subject, target);
   await tab.route(origin + "/api/session/startup-workspace", r =>
@@ -1281,7 +1298,7 @@ function liveTableCounts(): Record<ObservedLiveTable, number> {
   return { workspace_write_state: 0, workspace_member_recheck: 0, activity_event: 0, user_notification: 0, other: 0 };
 }
 
-async function prepareLoginTimingSocket(context: BrowserContext, populated: boolean, options: { caseTemplate?: boolean; rejectWorkbookRead?: () => boolean; businessRead?: (statement: string) => OrdinaryObservationReply | undefined } = {}) {
+async function prepareLoginTimingSocket(context: BrowserContext, populated: boolean, options: { readOnly?: boolean; caseTemplate?: boolean; rejectWorkbookRead?: () => boolean; businessRead?: (statement: string) => OrdinaryObservationReply | undefined } = {}) {
   const codec = new CborCodec({});
   let liveSequence = 0;
   let memberReads = 0;
@@ -1342,7 +1359,7 @@ async function prepareLoginTimingSocket(context: BrowserContext, populated: bool
         id: new RecordId("workbook", "example"), name: workbookName,
         lifecycle: "active", updated_at: "2026-01-01T00:00:00Z",
       }] : [];
-      case "writeRead": return [{ key: "current", hosted: false }];
+      case "writeRead": return [{ key: "current", hosted: options.readOnly === true }];
       case "memberRead": memberReads++; return [{ is_admin: true, disabled_at: null }];
       default: return /workspace_member/iu.test(statement) ? [{ role: "admin", active: true, subject: "local-selector-fixture" }] : [];
     }

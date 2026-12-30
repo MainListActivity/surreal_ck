@@ -1,6 +1,14 @@
 //! A Linux NSH development-only host. Never registered by the production app.
 //! Run with --features desktop --example collaboration_message_preview -- --size 1440x900.
 
+// Standalone previews never use an installed profile.
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+mod startup {
+    pub fn private_data_dir() -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[path = "../src/collaboration_message/mod.rs"]
 pub mod collaboration_message;

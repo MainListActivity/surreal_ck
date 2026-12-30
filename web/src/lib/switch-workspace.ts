@@ -95,6 +95,22 @@ export function tokenMatchesWorkspaceScope(
   token: string | null,
   workspace: Pick<WorkspaceListItem, "dbName" | "role">,
 ): boolean {
+  return matchesScope(token, workspace, false);
+}
+
+// 仅工作区入口接受只读管理员票。需要普通管理员票的其他操作仍走原校验。
+export function tokenMatchesWorkspaceEntry(
+  token: string | null,
+  workspace: Pick<WorkspaceListItem, "dbName" | "role">,
+): boolean {
+  return matchesScope(token, workspace, true);
+}
+
+function matchesScope(
+  token: string | null,
+  workspace: Pick<WorkspaceListItem, "dbName" | "role">,
+  allowViewer: boolean,
+): boolean {
   const payload = decodeJwtPayload(token);
   if (!payload) return false;
 
@@ -105,7 +121,9 @@ export function tokenMatchesWorkspaceScope(
     payload[SURREAL_DB_CLAIM] === workspace.dbName
     && payload[SURREAL_ACCESS_CLAIM] === workspace.role
     && Array.isArray(roles)
-    && roles.includes(expectedRole)
+    && roles.length === 1
+    && (roles[0] === expectedRole
+      || (allowViewer && workspace.role === "admin" && payload.ns === "main" && roles[0] === "Viewer"))
   );
 }
 
@@ -163,7 +181,7 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
     async loadWorkspaces() {
       const { workspaces, canCreate } = await deps.listWorkspaces();
       const token = deps.getToken();
-      const entered = token && workspaces.find((ws) => tokenMatchesWorkspaceScope(token, ws) && deps.isEntered(ws, token));
+      const entered = token && workspaces.find((ws) => tokenMatchesWorkspaceEntry(token, ws) && deps.isEntered(ws, token));
       return {
         workspaces,
         currentDbName: entered ? entered.dbName : null,
@@ -179,7 +197,7 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
 
       // 已经在目标 workspace：短路，避免无谓的 switch / 换 token / 重连。
       const cached = deps.getToken();
-      if (cached && tokenMatchesWorkspaceScope(cached, target)) {
+      if (cached && tokenMatchesWorkspaceEntry(cached, target)) {
         if (deps.isEntered(target, cached)) return { ok: true, noop: true };
         // A prior switch may have stored this ticket before its WSS handshake failed.
         // Retry the handshake; never report success until the target is usable.
@@ -219,7 +237,7 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
           || typeof selected.exp !== "number" || typeof caller.exp !== "number" || selected.exp > caller.exp
           || selected.exp <= Math.floor(Date.now() / 1000)
           || !Array.isArray(selected.RL) || selected.RL.length !== 1
-          || !tokenMatchesWorkspaceScope(token, target)) {
+          || !tokenMatchesWorkspaceEntry(token, target)) {
           return { ok: false, reason: "forbidden", noStartupReplay: true };
         }
         const ready = ticket === null ? token : deps.storeAccessToken(token, ticket.expiresIn);
@@ -267,7 +285,7 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
       // entered the target before navigating. A verified ticket alone does
       // not suffice; reuse only the actual completed entry on this proxy.
       const token = deps.getToken();
-      if (token && tokenMatchesWorkspaceScope(token, target)) {
+      if (token && tokenMatchesWorkspaceEntry(token, target)) {
         if (deps.isEntered(target, token)) return { ok: true, slug: target.slug };
         await deps.enterWorkspace({
           rawToken: token,
