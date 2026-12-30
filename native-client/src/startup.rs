@@ -82,6 +82,8 @@ fn check(data_dir: Option<PathBuf>, tx: &async_channel::Sender<Event>) -> Event 
 
 /// Android 0.4.0 Rust API 尚未暴露 Context.filesDir，缺原生桥时拒绝猜测沙箱路径。
 pub fn private_data_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir)=std::env::var_os("TEST_CHAT_DIR"){return Some(dir.into());}
     #[cfg(target_os = "linux")]
     {
         std::env::var_os("XDG_DATA_HOME")
