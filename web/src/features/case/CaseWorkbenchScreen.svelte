@@ -322,7 +322,7 @@
 {/snippet}
 
 {#snippet reorgExecution()}
-  <ReorgExecutionPanel canEdit={canEditCase && (reorg || convertedFromReorg)} closeout={convertedFromReorg}
+  <ReorgExecutionPanel timeZone={currentDetails?.deadlineFacts?.timeZone} canEdit={canEditCase && (reorg || convertedFromReorg)} closeout={convertedFromReorg}
     conversions={caseRecord?.procedure_conversions} currencyCode={caseRecord?.currency_code} onupdated={refreshAfterReorgUpdate}
     onconvert={canEditCase && reorg ? () => openConversion("reorg") : undefined} />
   {#if convertAt === "reorg"}<div class="case-banner">{@render conversionForm()}</div>{/if}
@@ -362,7 +362,7 @@
       </div>
     {/if}
     <section class="deadline-bar" aria-label="{caseCopy.deadlines}">
-      <h2>{caseCopy.deadlines}</h2>
+      <h2>{caseCopy.deadlines} ({currentDetails?.deadlineFacts?.timeZone ?? "Asia/Shanghai"})</h2>
       {#if deadlines.length}
         <ul>
           {#each deadlines as deadline (deadline.key)}

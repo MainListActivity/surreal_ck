@@ -15,6 +15,7 @@
   const copy = $derived(quotaMessages[language]);
   const deadline = $derived(trialFormat(language).datetime(trial.endsAt));
   const ended = $derived(trial.state === "ended" || (trial.state === "active" && trial.remainingSeconds === 0));
+  const minutes = $derived(trial.remainingSeconds < 3600);
   const active = $derived(trial.state === "active" && trial.remainingSeconds > 0);
 </script>
 
@@ -30,7 +31,7 @@
     {#if details}
       <strong>{copy.trialActive}</strong>
       {#if trial.fixture}<span>{copy.trialFixture}</span>{/if}
-      <span>{copy.trialTime(deadline, formatQuotaCount(Math.ceil(trial.remainingSeconds / 3600), language), formatQuotaCount(trial.allowance, language))}</span>
+      <span>{copy.trialTime(deadline, formatQuotaCount(Math.ceil(trial.remainingSeconds / (minutes ? 60 : 3600)), language), formatQuotaCount(trial.allowance, language), minutes)}</span>
       <span>{copy.trialContent(trial.collections.map(c => trialText(c.label, language)).join(copy.listSeparator))}</span>
     {/if}
     {#if trial.reminder}<span role="status">{copy.trialReminder}</span>{/if}

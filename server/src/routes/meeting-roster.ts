@@ -38,6 +38,7 @@ const streamTokenBody = z.object({ meetingId: meetingScope.optional() });
 const key = z.string().trim().min(1).max(128);
 const createBody = z.object({
   title: z.string().trim().min(1).max(200),
+  creation_zone: z.string().max(80).optional(),
   scheduled_at: z.iso.datetime({ offset: true }),
   ends_at: z.iso.datetime({ offset: true }).optional(),
   sheet_id: recordId,
@@ -427,7 +428,7 @@ export function createMeetingRosterRoutes(options: Options) {
   app.get(adminPath, headers, oidc, admin, async (c) => c.json({ meetings: await service.list(database(c)) }));
   app.post(adminPath, headers, oidc, admin, async (c) => {
     const body = await input(c, createBody);
-    return c.json(await withCaller(c, (db) => service.create(db, c.var.user.subject, body)), 201);
+    return c.json(await withCaller(c, (db) => service.create(db, c.var.user.subject, { ...body, creation_zone: displayTimeZone(body.creation_zone) })), 201);
   });
   app.get(adminPath + "/:meeting/live-state", async (c) =>
     c.json(await service.liveState(hostActor(c), param(c, "meeting"))));

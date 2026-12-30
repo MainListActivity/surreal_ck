@@ -16,6 +16,7 @@ test("Markdown：核对清单紧跟概述，时间按本地时间；旧版纪要
   const note: MeetingNoteDetail = {
     room: "r", title: "周例会", kind: "private", startedAt: at, minutesStatus: "ready", mine: true, participants: [],
     minutes: {
+      deadlineTimeZone: "America/Phoenix",
       summary: "会议布置了两项工作。", topics: [], decisions: [], openQuestions: [], caveats: ["录音中段有中断"],
       actionItems: [{ task: "发补正通知", owner: "李助理", due: "2026-12-09", dueSaid: "下周三之前", refs: [1] }],
       checks: [{ kind: "名称", content: "转写为中信银行，已按名单更正为中兴银行", refs: [1] }],
@@ -24,6 +25,7 @@ test("Markdown：核对清单紧跟概述，时间按本地时间；旧版纪要
   };
   const md = meetingNoteMarkdown(note, [{ seq: 1, speakerId: "a", speakerName: "王律师", text: "好。", at }]);
   expect(md).toContain(`- 时间：${at.toLocaleString("zh-CN", { hour12: false })}（本地时间）`);
+  expect(md).toContain("期限推算时区为 America/Phoenix");
   expect(md.indexOf("## 需人工核对")).toBeGreaterThan(md.indexOf("## 会议概述"));
   expect(md).toContain("- 【名称】转写为中信银行，已按名单更正为中兴银行（依据发言 #1）");
   expect(md).toContain("| 发补正通知 | 李助理 | 2026年12月9日（推算，原话「下周三之前」） | #1 |");

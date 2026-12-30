@@ -418,6 +418,9 @@ test("到期的成员仍能核对共享额度；管理员保留工作区升级�
     state: admin ? { kind: "ready", billing: { subscription: null, transactions: [], canManageSubscription: false } }
       : { kind: "forbidden" }, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture",
   } }).body.replaceAll(/<!--.*?-->/gu, "");
+  const soon = renderLimit(true, { ...trial, state: "active", remainingSeconds: 1200 });
+  expect(soon).toContain("20 分钟");
+  expect(soon).not.toContain("1 小时");
   const member = renderLimit(false);
   expect(member).toContain("试用已到期");
   expect(member).toContain("已保存的数据仍可查看");

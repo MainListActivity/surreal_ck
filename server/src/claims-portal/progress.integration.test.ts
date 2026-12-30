@@ -45,7 +45,7 @@ afterEach(async () => {
   for (const stop of cleanup.splice(0)) stop();
 });
 
-async function fixture(maxVersion = Number.POSITIVE_INFINITY, runtimeMigrations = false) {
+async function fixture(maxVersion = Number.POSITIVE_INFINITY, runtimeMigrations = false, now?: () => number) {
   const { publicKey, privateKey } = await generateKeyPair("ES256");
   const key = await exportJWK(publicKey);
   const jwks = Bun.serve({
@@ -117,6 +117,7 @@ async function fixture(maxVersion = Number.POSITIVE_INFINITY, runtimeMigrations 
   }
   const objects = new Map<string, GetObjectResult>();
   const service = new ClaimsPortalService({
+    now,
     getSession: async () => ({ query: (sql, params) => root.query(sql, params).collect() }),
     resolveWorkspace: async () => ({ dbName: database, name: "测试破产案件" }),
     getPepper: () => "test-claims-portal-pepper-32bytes-min!!",
@@ -1346,6 +1347,21 @@ forkTest("083：发布调整结论保留未决诉讼，结案后按剩余异议�
   expect(await root.query(`SELECT VALUE stage FROM claim_progress_event WHERE submission_id = claim_submission:lit AND
     stage = "decision_published";`).collect()).toEqual([["decision_published", "decision_published"]]);
 }, 30_000);
+
+forkTest("申报截止日以案件时区跨午夜，不随访问者切换", async () => {
+  let clock = Date.parse("2026-12-02T02:00:00Z");
+  const { root, service, database } = await fixture(108, false, () => clock);
+  await root.query(`
+    CREATE bankruptcy_case:current SET case_name = "测试案件", filing_deadline = "2026-12-01", paper_zone = "America/Phoenix";
+    CREATE creditor_roster:transfer SET name = "测试", identity_code = "ORIGINAL1234", subject_type = "person";
+  `).collect();
+  const token = await service.mintToken({ workspaceDb: database, rosterId: "creditor_roster:transfer", slug: "case-a", createdBy: "管理员" });
+  const app = createClaimsPortalRoutes({ service }).onError(handleError);
+  const status = async () => (await app.request(`/api/claims-portal/case-a/${token.tokenPlaintext}/status`)).json();
+  expect(await status()).toMatchObject({ filingTimeZone: "America/Phoenix", isPastFilingDeadline: false });
+  clock = Date.parse("2026-12-02T07:00:00Z");
+  expect(await status()).toMatchObject({ effectiveFilingDeadline: "2026-12-01", isPastFilingDeadline: true });
+});
 
 forkTest("085 之前：链接事前状态、默认止息、逾期审查费及债权转让后的重新绑定", async () => {
   const { root, login, service, database } = await fixture(84);

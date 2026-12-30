@@ -18,6 +18,7 @@ const PLACEHOLDER_NAMES = new Set([UNNAMED_PARTICIPANT, "参会人"]);
 export type MinutesParticipant = { id: string; name: string; role: string };
 export type MinutesUtterance = { speakerId: string; speakerName: string; text: string; at: Date };
 export type MinutesCase = {
+  timeZone?: string;
   caseName: string; caseNumber?: string; courtName?: string; debtorName?: string; administratorName?: string;
   procedureType?: string; acceptanceDate?: string; filingDeadline?: string; bankruptcyDeclaredAt?: string;
 };
@@ -90,13 +91,33 @@ function time(date: Date, timeZone = "Asia/Shanghai"): string {
   return date.toLocaleTimeString("zh-CN", { hour12: false, timeZone });
 }
 
-/** 北京时间「2026年12月2日 星期三 10:00」；自行拼接，避免不同 ICU 版本的格式差异。 */
+/** 案件或会议基准时区「2026年12月2日 星期三 10:00」；自行拼接，避免不同 ICU 版本的格式差异。 */
 function dateTime(date: Date, timeZone = "Asia/Shanghai"): string {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("zh-CN", {
     timeZone, year: "numeric", month: "numeric", day: "numeric", weekday: "long",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   }).formatToParts(date).map((part) => [part.type, part.value]));
   return `${parts.year}年${parts.month}月${parts.day}日 ${parts.weekday} ${parts.hour}:${parts.minute}`;
+}
+
+/** 先取会议当地日历日，再按自然日运算，避免夏令时及模型换算偏差。 */
+export function calendarMinutes(minutes: MeetingMinutes, input: MinutesInput) {
+  const deadlineTimeZone = input.timeZone ?? "Asia/Shanghai";
+  const day = new Intl.DateTimeFormat("sv-SE", { timeZone: deadlineTimeZone }).format(input.startedAt);
+  const actionItems = minutes.actionItems.map(item => {
+    const phrase = item.dueSaid?.trim() ?? "";
+    const count = /^(?:会后)?([1-9]\d{0,3})\s*[天日]内$/u.exec(phrase)
+      ?? /^within\s+([1-9]\d{0,3})\s+days?$/iu.exec(phrase);
+    const week = /^下周([一二三四五六日天])(?:之前|前)?$/u.exec(phrase);
+    const next = /^next (Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/iu.exec(phrase);
+    if (!count && !week && !next) return item;
+    const date = new Date(day + "T00:00:00Z");
+    const target = week ? "一二三四五六日".indexOf(week[1]!.replace("天", "日"))
+      : ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].indexOf(next?.[1]?.slice(0, 3).toLowerCase() ?? "");
+    date.setUTCDate(date.getUTCDate() + (count ? Number(count[1]) : 7 - (date.getUTCDay() + 6) % 7 + target));
+    return { ...item, due: date.toISOString().slice(0, 10) };
+  });
+  return { ...minutes, deadlineTimeZone, actionItems };
 }
 
 function minutesBetween(start: Date, end: Date): number {

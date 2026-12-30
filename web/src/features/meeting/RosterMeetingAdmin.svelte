@@ -313,7 +313,7 @@
   async function create(event: SubmitEvent) {
     event.preventDefault();
     await run(async () => {
-      const input: RosterMeetingInput = { title, scheduled_at: localInputDate(scheduled).toISOString(), sheet_id: sheetId };
+      const input: RosterMeetingInput = { title, creation_zone: Intl.DateTimeFormat().resolvedOptions().timeZone, scheduled_at: localInputDate(scheduled).toISOString(), sheet_id: sheetId };
       if (presetKey) input.preset_key = presetKey;
       else {
         input.display_field = displayField;

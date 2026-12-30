@@ -256,8 +256,8 @@ export function createEditorStore(deps: EditorDeps) {
     failSave(issue, issue.code === "structure-denied" ? undefined : failure.message);
   }
 
-  function blockAddField(): void {
-    failSave({ code: "add-field-denied" });
+  function blockAddField(lapsed = false): void {
+    failSave({ code: lapsed ? "add-field-lapsed" : "add-field-denied" });
     emit();
   }
 

@@ -254,6 +254,7 @@
           {/if}
           {#if minutes.actionItems.length}
             <h4>{copy.actionItems}</h4>
+            {#if minutes.deadlineTimeZone}<p class="muted">{copy.deadlineZone(minutes.deadlineTimeZone)}</p>{/if}
             <table>
               <thead><tr><th>{copy.task}</th><th>{copy.owner}</th><th>{copy.due}</th><th>{copy.source}</th></tr></thead>
               <tbody>

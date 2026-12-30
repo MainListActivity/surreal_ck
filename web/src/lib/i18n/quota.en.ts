@@ -139,7 +139,7 @@ export const quotaEn = {
   trialDeadline: (endsAt: string) => `Trial ended at ${endsAt}`,
   selectorSpecific: "Specific business table",
   matchedCount: (count: string) => `${count} matching tables`,
-  trialTime: (endsAt: string, hours: string, allowance: string) => `The seven-day trial uses the server clock and ends at ${endsAt}. Hours left: ${hours}. Shared AI credits: ${allowance}. Capacity is limited.`,
+  trialTime: (endsAt: string, remaining: string, allowance: string, minutes = false) => `The seven-day trial uses the server clock and ends at ${endsAt}. ${minutes ? "Minutes" : "Hours"} left: ${remaining}. Shared AI credits: ${allowance}. Capacity is limited.`,
   trialContent: (names: string) => `Trial content: ${names}. Specialty modules are excluded.`,
   selectorExact: (table: string) => `Table ${table}`,
   resourceLabels: {

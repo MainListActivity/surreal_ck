@@ -281,7 +281,7 @@ export async function buildCaseDossier(conn: Pick<SurrealConn, "query">, referen
       judgment_note, updated_at FROM distribution_batch_item ORDER BY batch_name, line_no; /* redact */`),
   ]);
   if (!caseRecord) throw new Error("请先建立案件主档");
-  const day = bankruptcyCalendarDate(referenceDate);
+  const day = bankruptcyCalendarDate(referenceDate, facts?.timeZone);
   if (!day) throw new Error("请核对归档日期");
   const deadlines = facts ? evaluateBankruptcyDeadlines({ ...facts, referenceDate: day }) : [];
   const reorgTotals = summarizeReorgExecution(reorg.investors, reorg.milestones, day);
@@ -305,13 +305,13 @@ export async function buildCaseDossier(conn: Pick<SurrealConn, "query">, referen
   const closedLawsuits = lawsuits.filter((row) => !isOpenObjection(row));
   const lines = [
     "# 破产程序全案工作报告及电子卷宗归档目录", "",
-    `归档时间 ${localTimestamp(referenceDate)} · 案件计算日期 ${day}`, "",
+    `归档时间 ${localTimestamp(referenceDate)} · 案件计算日期 ${day} (${facts?.timeZone ?? "Asia/Shanghai"})`, "",
     "## 一、案件主档", "",
     ...table(["事项", "登记内容"], [
       ["案件名称", caseRecord.case_name], ["法院案号", caseRecord.case_number], ["受理法院", caseRecord.court_name],
       ["债务人", caseRecord.debtor_name], ["管理人", caseRecord.administrator_name],
       ["当前程序", CASE_PROCEDURE_LABELS[caseRecord.procedure_type]], ["裁定受理日", caseRecord.acceptance_date],
-      ["宣告破产日", caseRecord.bankruptcy_declared_at], ["终结裁定日期", bankruptcyCalendarDate(facts?.closureDate)],
+      ["宣告破产日", caseRecord.bankruptcy_declared_at], ["终结裁定日期", bankruptcyCalendarDate(facts?.closureDate, facts?.timeZone)],
       ["法院核定管理人报酬", money(caseRecord.court_approved_remuneration)], ["逾期补充申报审查费标准（第 56 条）", caseRecord.supplement_fee_standard],
     ]),
     "### 程序转换", "",

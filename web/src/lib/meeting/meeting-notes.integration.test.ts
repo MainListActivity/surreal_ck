@@ -48,6 +48,10 @@ async function setup(): Promise<{ host: SurrealConn; other: SurrealConn; root: S
   const script = (await loadTemplateScripts()).find((candidate) => candidate.name === "082-meeting-notes.surql");
   if (!script) throw new Error("missing 082-meeting-notes.surql");
   await root.query(script.sql).collect();
+  await root.query("DEFINE TABLE roster_meeting SCHEMAFULL PERMISSIONS NONE;").collect();
+  const calendar = (await loadTemplateScripts()).find(candidate => candidate.version === 123);
+  if (!calendar) throw new Error("missing meeting calendar");
+  await root.query(calendar.sql).collect();
   const member = async (email: string) => {
     const db = new Surreal({ websocketImpl: CloseBoundedWebSocket });
     opened.push(db);

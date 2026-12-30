@@ -14,6 +14,7 @@ export type MeetingNoteKind = "private" | "roster";
 export type MinutesStatus = "none" | "generating" | "ready" | "failed";
 export type MeetingNoteParticipant = { id: string; name: string; role: string };
 export type MeetingMinutes = {
+  deadlineTimeZone?: string;
   summary: string;
   topics: { title: string; points: string[]; refs: number[] }[];
   decisions: { content: string; status: string; decidedBy?: string | null; refs: number[] }[];
@@ -80,8 +81,8 @@ export async function openMeetingNote(conn: SurrealConn, input: {
 }): Promise<MeetingNoteParticipant[]> {
   const id = noteId(input.room);
   await conn.query(
-    "INSERT IGNORE INTO meeting_note { id: $id, kind: $kind, host: fn::current_user(), title: $title, started_at: $at, participants: $participants }",
-    { id, kind: input.kind, title: input.title.slice(0, 200), at: input.startedAt, participants: input.participants },
+    "INSERT IGNORE INTO meeting_note { id: $id, kind: $kind, host: fn::current_user(), title: $title, started_at: $at, creation_zone: $zone, participants: $participants }",
+    { id, kind: input.kind, title: input.title.slice(0, 200), at: input.startedAt, zone: MEETING_TIME_ZONE, participants: input.participants },
   );
   const [row] = await conn.query<{ participants?: MeetingNoteParticipant[] }>("UPDATE $id SET ended_at = NONE RETURN participants", { id });
   return row?.participants ?? [];
@@ -239,7 +240,8 @@ export function meetingNoteMarkdown(
       lines.push("");
     }
     if (minutes.actionItems.length) {
-      lines.push(`## ${view.actionItems}`, "", `| ${view.task} | ${view.owner} | ${view.due} | ${view.source} |`, "| --- | --- | --- | --- |");
+      lines.push(`## ${view.actionItems}`, "",
+        ...(minutes.deadlineTimeZone ? [view.deadlineZone(minutes.deadlineTimeZone), ""] : []), `| ${view.task} | ${view.owner} | ${view.due} | ${view.source} |`, "| --- | --- | --- | --- |");
       for (const item of minutes.actionItems) {
         const cell = (value: string) => value.replace(/\|/gu, "\\|").replace(/\n/gu, " ");
         lines.push(`| ${cell(item.task)} | ${cell(item.owner ?? view.unspecified)} | ${cell(dueLabel(item, language, copy))} | ${item.refs.map(value => `#${value}`).join(" ")} |`);

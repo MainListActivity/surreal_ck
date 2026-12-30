@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { bankruptcyCalendarDate } from "@surreal-ck/shared/bankruptcy-deadlines";
   import { WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
   import { paperTime } from "../lib/paper-time";
   import { getWebRuntimeConfig } from "../runtime-config";
@@ -22,7 +23,6 @@
     MAX_CLAIM_ATTACHMENT_BYTES,
     canAmendClaim,
     claimReceiptNo,
-    formatClaimPortalTime,
     summarizeClaimItems,
     type ClaimAttachmentType,
     type ClaimItem,
@@ -174,9 +174,10 @@
       forgetSession();
     }
   });
+  const filingZone = $derived(activeStatus?.filingTimeZone ?? "Asia/Shanghai");
   const effectiveFilingDeadline = $derived(activeStatus ? activeStatus.effectiveFilingDeadline : announcement?.filing_deadline ?? null);
   const effectiveIsPastFilingDeadline = $derived(!!effectiveFilingDeadline && (activeStatus?.isPastFilingDeadline === true
-    || formatClaimPortalTime(new Date(now).toISOString()).slice(0, 10) > effectiveFilingDeadline));
+    || (bankruptcyCalendarDate(new Date(now), filingZone) ?? "") > effectiveFilingDeadline));
   let busy = $state(false);
   let submissionUnconfirmed = $state(false);
   type LocalError = "networkError" | "interestInvalid" | "filingMissing" | "tabSaveFailed" | "tooLarge" | "uploadInterrupted";
@@ -1016,7 +1017,7 @@
       <dl class="case-details">
         <div><dt>{portalCopy.debtor}</dt><dd>{announcement.debtor_name}</dd></div>
         {#if effectiveFilingDeadline}
-          <div><dt>{portalCopy.filingDeadline}</dt><dd><time datetime={effectiveFilingDeadline}>{effectiveFilingDeadline}</time></dd></div>
+          <div><dt>{portalCopy.filingDeadline}</dt><dd><time datetime={effectiveFilingDeadline}>{effectiveFilingDeadline}</time> ({filingZone})</dd></div>
         {/if}
         {#if announcement.contact_info}
           <div><dt>{portalCopy.adminContact}</dt><dd>{announcement.contact_info}</dd></div>
@@ -1027,7 +1028,7 @@
       </a>
     </section>
   {:else if effectiveFilingDeadline}
-    <p class="hint">{portalCopy.filingDeadline} <time datetime={effectiveFilingDeadline}>{effectiveFilingDeadline}</time></p>
+    <p class="hint">{portalCopy.filingDeadline} <time datetime={effectiveFilingDeadline}>{effectiveFilingDeadline}</time> ({filingZone})</p>
   {/if}
 
   {#if phase === "open"}
@@ -1322,7 +1323,7 @@
         {#if lateNoticeRequired}
           <section class="warning" aria-labelledby="late-supplement-notice">
             <h2 id="late-supplement-notice">{portalCopy.lateNotice}</h2>
-            <p>{portalCopy.lateDeadline} <time datetime={effectiveFilingDeadline ?? undefined}>{effectiveFilingDeadline}</time>{language === "en" ? "." : "。"}</p>
+            <p>{portalCopy.lateDeadline} <time datetime={effectiveFilingDeadline ?? undefined}>{effectiveFilingDeadline}</time> ({filingZone}){language === "en" ? "." : "。"}</p>
             <p>{portalCopy.lateNoticeBody}</p>
             {#if activeStatus?.supplementFeeStandard}
               <p>{portalCopy.lateFeeStandard}{activeStatus.supplementFeeStandard}</p>

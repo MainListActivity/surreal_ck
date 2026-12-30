@@ -341,6 +341,7 @@ export const meetingZh = {
     requests: "各方诉求与主张",
     responded: "已回应",
     noResponse: "会上未作回应",
+    deadlineZone: (zone: string) => `期限推算时区为 ${zone}`,
     actionItems: "待办事项",
     task: "事项",
     owner: "负责人",

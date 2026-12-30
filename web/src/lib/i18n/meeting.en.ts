@@ -426,6 +426,7 @@ export const meetingEn: MeetingMessages = {
     requests: "Requests and positions",
     responded: "Addressed",
     noResponse: "Not addressed in the meeting",
+    deadlineZone: (zone: string) => `Deadlines calculated using ${zone}`,
     actionItems: "Action items",
     task: "Task",
     owner: "Owner",

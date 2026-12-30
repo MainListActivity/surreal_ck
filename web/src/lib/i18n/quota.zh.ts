@@ -137,7 +137,7 @@ export const quotaZh = {
   trialDeadline: (endsAt: string) => `试用截止 ${endsAt}`,
   selectorSpecific: "指定业务表",
   matchedCount: (count: string) => `匹配 ${count} 张表`,
-  trialTime: (endsAt: string, hours: string, allowance: string) => `七日试用以服务端时钟为准，截止 ${endsAt}；剩余 ${hours} 小时；全体成员共享可用 AI 额度 ${allowance}，容量有限`,
+  trialTime: (endsAt: string, remaining: string, allowance: string, minutes = false) => `七日试用以服务端时钟为准，截止 ${endsAt}；剩余 ${remaining} ${minutes ? "分钟" : "小时"}；全体成员共享可用 AI 额度 ${allowance}，容量有限`,
   trialContent: (names: string) => `试用内容：${names}。不含专业模块。`,
   selectorExact: (table: string) => `表 ${table}`,
   resourceLabels: {
