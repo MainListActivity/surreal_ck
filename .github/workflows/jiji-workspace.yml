@@ -1,50 +1,13 @@
-name: Synthetic client timings
+name: Public route response times
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  test:
-    environment: jiji-timing-38
-    runs-on: macos-15-intel
-    timeout-minutes: 55
-    env:
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-      RUST_MIN_STACK: '33554432'
+  timing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
-        with:
-          toolchain: '1.99.1'
-      - run: grep '^SURREAL_CK_' native-client/config/enterprise-public.env >> "$GITHUB_ENV"
-      - name: Run native suite and build external input driver
-        run: |
-          cd native-client
-          args=(--locked --lib --features experimental-enterprise-media,experimental-enterprise-files)
-          cargo test "${args[@]}" --no-run --message-format=json > "$RUNNER_TEMP/build.json"
-          bin=$(jq -r 'select(.executable!=null and .profile.test==true) | .executable' "$RUNNER_TEMP/build.json" | tail -1)
-          cp "$bin" ../latency-test
-          shasum -a 256 ../latency-test
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: native-latency-test
-          path: latency-test
-          retention-days: 1
-
-      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
-      - name: Prepare isolated browser
-        run: |
-          pnpm --version
-          mkdir "$RUNNER_TEMP/browser"
-          cd "$RUNNER_TEMP/browser"
-          echo '{"private":true}' > package.json
-          pnpm add --ignore-scripts playwright@1.65.2
-          pnpm exec playwright install chromium
-      - name: Compare authorized synthetic session
-        env:
-          QA_INPUT: ${{ secrets.QA_INPUT }}
-          NODE_PATH: ${{ runner.temp }}/browser/node_modules
-        run: bash timing.sh
+      - run: bash public-timing.sh

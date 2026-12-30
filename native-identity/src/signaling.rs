@@ -1,10 +1,10 @@
 //! 固定 062 信令接口。没有公开 SQL、bearer、root、任意表或任意数据库入口。
 use crate::{
+    members::{connect_authenticated, rpc, rpc_outcome, DatabaseSocket},
     IdentityClient, IdentityError, Result, Session, SurrealConfig,
-    members::{DatabaseSocket, connect_authenticated, rpc, rpc_outcome},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fmt,
@@ -119,7 +119,6 @@ impl SignalConnection {
         config: &SurrealConfig,
         slug: &str,
     ) -> Result<Self> {
-        eprintln!("TIMING signal-start");
         let workspaces = client.list_workspaces_async(&session).await?;
         let workspace = workspaces
             .workspaces
@@ -379,7 +378,6 @@ impl SignalConnection {
             .request_id
             .checked_add(1)
             .ok_or(IdentityError::SignalUnavailable)?;
-        let started = std::time::Instant::now();
         let result = timeout(
             Duration::from_secs(15),
             rpc_outcome(
@@ -391,11 +389,6 @@ impl SignalConnection {
         )
         .await;
         self.session.ensure_current()?;
-        eprintln!(
-            "TIMING signal-rpc timeout={} {:?}",
-            result.is_err(),
-            started.elapsed()
-        );
         let value = match result {
             Ok(Ok(Ok(value))) => value,
             Ok(Ok(Err(error))) => return Err(rpc_failure(&error)),

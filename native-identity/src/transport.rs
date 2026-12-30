@@ -101,110 +101,29 @@ impl HttpsTransport {
         if let Some(header) = &header {
             request = request.header("Authorization", header.as_str());
         }
-        let start = std::time::Instant::now();
-        let op = if url.path().contains("openid-configuration") {
-            "discovery"
-        } else if url.path().contains("jwks") {
-            "keys"
-        } else if url.path().contains("token") {
-            "token"
-        } else if url.path().contains("switch") {
-            "switch"
-        } else if url.path().contains("workspace") {
-            "workspaces"
-        } else {
-            "identity"
-        };
-        let response = read_response(request.call().map_err(|e| {
-            match e {
-                ureq::Error::Timeout(t) => {
-                    eprintln!("TIMING {op} timeout {t:?} {:?}", start.elapsed())
-                }
-                ureq::Error::Io(io) => {
-                    eprintln!("TIMING {op} io {:?} {:?}", io.kind(), start.elapsed())
-                }
-                _ => eprintln!("TIMING {op} other {:?}", start.elapsed()),
-            };
-            IdentityError::Network
-        })?);
-        eprintln!("TIMING {op} ok={} {:?}", response.is_ok(), start.elapsed());
-        response
+        read_response(request.call().map_err(|_| IdentityError::Network)?)
     }
     pub(crate) fn json(&self, url: &Url, token: &str, body: &str) -> Result<Zeroizing<Vec<u8>>> {
         let bearer = Zeroizing::new(format!("Bearer {token}"));
-        let start = std::time::Instant::now();
-        let op = if url.path().contains("openid-configuration") {
-            "discovery"
-        } else if url.path().contains("jwks") {
-            "keys"
-        } else if url.path().contains("token") {
-            "token"
-        } else if url.path().contains("switch") {
-            "switch"
-        } else if url.path().contains("workspace") {
-            "workspaces"
-        } else {
-            "identity"
-        };
-        let response = read_response(
+        read_response(
             self.agent
                 .post(self.request_url(url).as_str())
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .header("Authorization", bearer.as_str())
                 .send(body)
-                .map_err(|e| {
-                    match e {
-                        ureq::Error::Timeout(t) => {
-                            eprintln!("TIMING {op} timeout {t:?} {:?}", start.elapsed())
-                        }
-                        ureq::Error::Io(io) => {
-                            eprintln!("TIMING {op} io {:?} {:?}", io.kind(), start.elapsed())
-                        }
-                        _ => eprintln!("TIMING {op} other {:?}", start.elapsed()),
-                    };
-                    IdentityError::Network
-                })?,
-        );
-        eprintln!("TIMING {op} ok={} {:?}", response.is_ok(), start.elapsed());
-        response
+                .map_err(|_| IdentityError::Network)?,
+        )
     }
     pub(crate) fn form(&self, url: &Url, form: &str) -> Result<Zeroizing<Vec<u8>>> {
-        let start = std::time::Instant::now();
-        let op = if url.path().contains("openid-configuration") {
-            "discovery"
-        } else if url.path().contains("jwks") {
-            "keys"
-        } else if url.path().contains("token") {
-            "token"
-        } else if url.path().contains("switch") {
-            "switch"
-        } else if url.path().contains("workspace") {
-            "workspaces"
-        } else {
-            "identity"
-        };
-        let response = read_response(
+        read_response(
             self.agent
                 .post(self.request_url(url).as_str())
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .header("Accept", "application/json")
                 .send(form)
-                .map_err(|e| {
-                    match e {
-                        ureq::Error::Timeout(t) => {
-                            eprintln!("TIMING {op} timeout {t:?} {:?}", start.elapsed())
-                        }
-                        ureq::Error::Io(io) => {
-                            eprintln!("TIMING {op} io {:?} {:?}", io.kind(), start.elapsed())
-                        }
-                        _ => eprintln!("TIMING {op} other {:?}", start.elapsed()),
-                    };
-                    IdentityError::Network
-                })?,
-        );
-        eprintln!("TIMING {op} ok={} {:?}", response.is_ok(), start.elapsed());
-        response
+                .map_err(|_| IdentityError::Network)?,
+        )
     }
 }
 fn read_response(mut response: ureq::http::Response<ureq::Body>) -> Result<Zeroizing<Vec<u8>>> {
@@ -319,23 +238,16 @@ mod tests {
         assert_eq!(&**cookie.unwrap(), "__Secure-meeting-roster=fixture");
         let request = server.join().unwrap();
         assert!(request.starts_with("POST /api/meeting/roster/verify "));
-        assert!(
-            request
-                .to_ascii_lowercase()
-                .contains("origin: https://app.example")
-        );
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("origin: https://app.example"));
         assert!(!request.to_ascii_lowercase().contains("authorization:"));
     }
     #[test]
     fn real_http_errors_are_redacted_and_redirects_are_not_followed() {
-        for response in [
-            "HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret",
-            "HTTP/1.1 302 Found\r\nLocation: https://evil.test/collect\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret",
-        ] {
+        for response in ["HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret", "HTTP/1.1 302 Found\r\nLocation: https://evil.test/collect\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret"] {
             let (url, server) = fixture(response);
-            let error = HttpsTransport::default()
-                .get(&url, Some("fixture-token"))
-                .unwrap_err();
+            let error = HttpsTransport::default().get(&url, Some("fixture-token")).unwrap_err();
             assert!(matches!(error, IdentityError::Http(403 | 302)));
             assert!(!error.to_string().contains("secret"));
             assert!(!error.to_string().contains("fixture-token"));
