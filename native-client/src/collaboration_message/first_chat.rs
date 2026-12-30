@@ -28,6 +28,10 @@ pub(super) fn banner(source: Provenance) -> impl IntoElement {
     let root = (source == Provenance::Live && !cfg!(test))
         .then(data_dir::private_data_dir)
         .flatten();
+    banner_at(root)
+}
+
+fn banner_at(root: Option<std::path::PathBuf>) -> impl IntoElement {
     let visible = signal(root.as_deref().is_some_and(pending));
     let failed = signal(false);
     when(
@@ -75,6 +79,37 @@ pub(super) fn banner(source: Provenance) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static PROFILE: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+    #[component]
+    fn NoticeFixture() -> impl IntoElement {
+        let root = PROFILE.lock().unwrap().clone();
+        view().child(banner_at(root)).child(text("聊天已打开"))
+    }
+
+    #[test]
+    fn close_hides_the_notice_across_mounts() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let dir = tempfile::tempdir().unwrap();
+        *PROFILE.lock().unwrap() = Some(dir.path().to_owned());
+        let mount = || {
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<NoticeFixture>()))
+                .map_err(|e| e.to_string())
+        };
+        {
+            let mut app = mount()?;
+            app.wait_for(&format!("text:{EXPLANATION}"))?;
+            app.press("关闭本机聊天记录说明")?;
+            app.wait_for("text:聊天已打开")?;
+            assert!(!app.shows("关闭本机聊天记录说明"));
+        }
+        let mut app = mount()?;
+        app.wait_for("text:聊天已打开")?;
+        assert!(!app.shows("关闭本机聊天记录说明"));
+        assert!(!pending(dir.path()));
+        Ok(())
+    }
 
     #[test]
     fn first_open_and_reopen_only_dismiss_on_close() {
