@@ -709,7 +709,20 @@ def scenario(exe, account, profile):
             screen = Screen()
             if screen.find("进入此工作区") and screen.find(target):
                 screen.save("02-choose")
-                screen.click("进入此工作区", target)
+                if args.role=="b" and os.getenv("MEETING_PAIR")=="yes":
+                    buttons=list(screen.matches("进入此工作区"))
+                    admins=list(screen.matches("管理员"))
+                    users=list(screen.matches("成员"))
+                    print("Row geometry",buttons,admins,users,screen.find(target),flush=True)
+                    targets=[pt for pt in buttons if any(abs(pt[1]-y)<22 for x,y in users) and not any(abs(pt[1]-y)<22 for x,y in admins)]
+                    if len(targets)!=1 and len(buttons)==2 and admins:
+                        targets=[pt for pt in buttons if not any(abs(pt[1]-y)<22 for x,y in admins)]
+                    if len(targets)==1: gui.click(*targets[0])
+                    elif len(buttons)==2:
+                        gui.click(*max(buttons,key=lambda pt:abs(pt[1]-screen.find(target)[1])))
+                    else: screen.click("进入此工作区",target)
+                else: screen.click("进入此工作区",target)
+                time.sleep(4)
                 break
             if screen.find("连接团队会话"):
                 if screen.find(target):

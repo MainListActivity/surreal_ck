@@ -1,4 +1,4 @@
-name: Workspace meeting browser handoff on two machines
+name: Conference on two desktops using the participant workspace
 on:
   push:
     branches: [qa/jiji-gui-1227]
