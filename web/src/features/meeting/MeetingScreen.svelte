@@ -664,7 +664,7 @@
         <button class="icon" onclick={copyCode} aria-label={copy.copyMeetingCode}><Copy size={14} />{copied ? copy.copied : copy.copyCode}</button>
         <span class="count"><Users size={14} />{view.memberCount ?? peers.length + 1} {copy.participantSuffix}</span>
         {#if view.overflow > 0}<span class="warn">{copy.overflowPrefix} {view.overflow} {copy.overflowSuffix}</span>{/if}
-        {#if peers.some((peer) => peer.reconnecting)}
+        {#if peers.some((peer) => peer.reconnecting) || view.absent?.some((row) => row.reconnecting)}
           <span class="warn" role="status" data-testid="meeting-reconnecting">{copy.reconnectingAudio}</span>
         {/if}
         {#if view.error}<span class="error">{meetingFeedback(view.error, meetingZh.feedback.rpc, feedbackCopy.rpc)}</span>{/if}
@@ -713,6 +713,9 @@
             <li>{nameOf(peer.member)} <small>{peer.reconnecting ? copy.reconnectingPeer : STATUS_LABELS[peer.status]}</small></li>
           {/each}
         </ul>
+        {#each view.absent ?? [] as row (row.member)}
+          <div data-testid="meeting-absent" role="status">{nameOf(row.member)} · {row.reconnecting ? copy.reconnectingPeer : copy.peerLeft}</div>
+        {/each}
         {#if view.isHost}
           <button onclick={toggleInvite}><UserPlus size={14} />{copy.inviteMembers}</button>
           {#if showInvite}
