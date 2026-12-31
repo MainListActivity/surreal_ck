@@ -1,0 +1,13 @@
+{
+  "version": "0.1.5",
+  "build": 6,
+  "candidate_sha": null,
+  "desktop_run": null,
+  "android_run": null,
+  "sha256": {
+    "linux": null,
+    "windows": null,
+    "macos": null,
+    "android": null
+  }
+}

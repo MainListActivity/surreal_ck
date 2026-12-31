@@ -1,6 +1,6 @@
 <script lang="ts">
   import { apiUnavailable } from "../lib/api-outage";
-  import { claimsPortalShellCatalog } from "../lib/i18n/shell";
+  import { claimsPortalShellCatalog } from "../lib/i18n/claims-portal-shell";
 
   import QuotaToast from "../components/quota/QuotaToast.svelte";
   import ClaimsPortalScreen from "./ClaimsPortalScreen.svelte";

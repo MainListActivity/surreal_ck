@@ -2958,8 +2958,10 @@ version = "0.1.5"
 dependencies = [
  "async-channel",
  "bytes",
+ "chrono",
  "env_logger",
  "futures-util",
+ "iana-time-zone",
  "jni",
  "livekit",
  "nsh-base",

@@ -16,10 +16,11 @@ grep -q 'versionCode=4 ' "$evidence/old-meta"
 bounded 15 "$adb" -s "$serial" exec-out screencap -p > "$evidence/old.png"
 bounded 300 "$adb" -s "$serial" install -r --no-streaming "$apk"''')
 anchor='capture package.txt 20 "$adb" -s "$serial" shell dumpsys package top.maplayer.collaboration'
+assert s.count(anchor)==1
 s=s.replace(anchor,anchor+'''
 grep -E 'versionName=|versionCode=|firstInstallTime=|userId=' "$evidence/package.txt"
 grep -q 'versionName=0.1.5' "$evidence/package.txt"
-grep -q 'versionCode=5 ' "$evidence/package.txt"
+grep -q 'versionCode=6 ' "$evidence/package.txt"
 grep -q 'firstInstallTime=' "$evidence/old-meta"
 diff <(grep -E 'firstInstallTime=|userId=' "$evidence/old-meta") <(grep -E 'firstInstallTime=|userId=' "$evidence/package.txt")
 echo "Preserved firstInstallTime"''')
@@ -28,6 +29,7 @@ p.write_text(s)
 import os
 if os.getenv("PHONE")=="true":
     marker='bounded 300 "$adb" -s "$serial" install -r'
+    assert s.count(marker)==1
     s=s.replace(marker, """export ANDROID_SERIAL=$serial PATH="$ANDROID_HOME/platform-tools:$PATH"
 bash "$script_dir/verify-app-link.sh" > "$evidence/old-link"
 python scripts/candidate38/phone.py new

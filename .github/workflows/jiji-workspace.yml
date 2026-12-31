@@ -95,13 +95,13 @@ jobs:
         run: |
           target='${{ matrix.target }}'
           python scripts/native-client/check-public-inputs.py --platform "$target"
-          features=desktop,github-manual-updates,experimental-enterprise-meeting,experimental-enterprise-files
-          case "$target" in
-            macos) features+=,experimental-macos-video ;;
-            windows) features+=,experimental-windows-video ;;
-          esac
+          features=$(python scripts/native-client/package_features.py --platform "$target" --candidate)
           build_client() {
-            cargo build --release --locked --manifest-path native-client/Cargo.toml --bin surreal-collaboration --features "$features" "$@"
+            local events
+            events=$(mktemp)
+            SURREAL_CK_CUSTOMER_PACKAGE=1 cargo build --release --locked --manifest-path native-client/Cargo.toml --bin surreal-collaboration --features "$features" --message-format=json-render-diagnostics "$@" | tee "$events"
+            python scripts/native-client/package_features.py --platform "$target" --candidate --cargo-events "$events"
+            rm -f "$events"
           }
           case "$target" in
             linux)
@@ -166,7 +166,8 @@ jobs:
 
       - name: Verify archive and record checksums
         run: |
-          echo "Candidate 0.1.5 build 5 · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Candidate 0.1.5 build 6 · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          python scripts/candidate38/build6_packages.py --record-build "${{ matrix.target }}" --packages packages
           cd packages
           if [[ "$RUNNER_OS" == macOS ]]; then
             shasum -a 256 Jiji-* > SHA256SUMS.txt
@@ -236,14 +237,28 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Require frozen build 6 package references
+        id: candidate-packages
+        shell: bash
+        run: python scripts/candidate38/build6_packages.py --outputs "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-linux
-          run-id: 52928039814
+          run-id: 52872226339
+          github-token: ${{ github.token }}
+          path: old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: ${{ steps.candidate-packages.outputs.desktop_run }}
           github-token: ${{ github.token }}
           path: packages
+      - name: Verify frozen candidate identity and SHA-256
+        shell: bash
+        run: python scripts/candidate38/build6_packages.py --verify linux --packages packages
       - name: Verify and prepare
         run: |
+          (cd old && sha256sum -c SHA256SUMS.txt)
           (cd packages && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
           sudo apt-get update -qq
           sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip zenity xvfb openbox scrot imagemagick python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 gnome-keyring
@@ -323,12 +338,25 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Require frozen build 6 package references
+        id: candidate-packages
+        shell: bash
+        run: python scripts/candidate38/build6_packages.py --outputs "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-${{ env.TARGET }}
-          run-id: 52928039814
+          run-id: 52872226339
+          github-token: ${{ github.token }}
+          path: old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-${{ env.TARGET }}
+          run-id: ${{ steps.candidate-packages.outputs.desktop_run }}
           github-token: ${{ github.token }}
           path: packages
+      - name: Verify frozen candidate identity and SHA-256
+        shell: bash
+        run: python scripts/candidate38/build6_packages.py --verify windows --packages packages
       - shell: bash
         run: |
           cat packages/SHA256SUMS.txt
@@ -412,15 +440,65 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Require complete Android GUI review
+        env:
+          FULL_PHONE: ${{ inputs.phone }}
+        run: test "$FULL_PHONE" = true
+      - name: Require frozen build 6 package references
+        id: candidate-packages
+        shell: bash
+        run: python scripts/candidate38/build6_packages.py --outputs "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-signed-android
-          run-id: 52928040771
+          run-id: 52872273356
+          github-token: ${{ github.token }}
+          path: old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-signed-android
+          run-id: ${{ steps.candidate-packages.outputs.android_run }}
           github-token: ${{ github.token }}
           path: packages
-      - name: Prepare Android meeting check
+      - name: Verify frozen candidate identity and SHA-256
+        shell: bash
+        run: python scripts/candidate38/build6_packages.py --verify android --packages packages
+      - name: Require the same authorized certificate
         run: |
-          echo "e6b7088f7cecf3be72ab0e8ce30fa82d86c2d78f7385a9b69b72129df81eb791  packages/Jiji-android.apk" | sha256sum -c -
+          (cd old && sha256sum -c SHA256SUMS.txt)
+          cp old/Jiji-android.apk old.apk
+          (cd packages && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
+          tools="$ANDROID_HOME/build-tools/35.0.1"
+          test -x "$tools/apksigner" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.1'
+          for apk in old.apk packages/Jiji-android.apk; do
+            "$tools/aapt" dump badging "$apk" | grep "^package: name='top.maplayer.collaboration' "
+            digest=$("$tools/apksigner" verify --print-certs "$apk" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}')
+            echo "$apk $digest"
+            test "$digest" = 'e15927e237e1e0bccf18cada0ecf0ef0d73bb7b5701d39463acd4eddee6d28c6'
+          done
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.phone
+        with:
+          name: jiji-workspace-linux
+          run-id: 52872226339
+          github-token: ${{ github.token }}
+          path: desktop/old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.phone
+        with:
+          name: jiji-workspace-linux
+          run-id: ${{ steps.candidate-packages.outputs.desktop_run }}
+          github-token: ${{ github.token }}
+          path: desktop/packages
+      - name: Verify frozen Linux peer
+        if: inputs.phone
+        run: python scripts/candidate38/build6_packages.py --verify linux --packages desktop/packages
+      - name: Prepare desktop peer
+        if: inputs.phone
+        run: |
+          cd desktop
+          (cd old && sha256sum -c SHA256SUMS.txt)
+          (cd packages && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
           sudo apt-get update -qq
           sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip zenity xvfb openbox scrot imagemagick python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 gnome-keyring
           if [[ "$KEYCHECK" == true ]]; then
@@ -430,32 +508,42 @@ jobs:
           fi
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
-      - name: Android meeting only
+      - name: In-place install with original app data
         env:
           ANDROID_SMOKE_PROFILE: google-api35
-          QA_C: ${{ secrets.JIJI_CAND_C }}
+          PHONE: ${{ inputs.phone }}
+          RECORDS: ${{ inputs.records }}
+          QA_A: ${{ inputs.phone && secrets.JIJI_CAND_A || '' }}
+          QA_C: ${{ inputs.phone && secrets.JIJI_CAND_C || '' }}
         run: |
           umask 077
-          printf '%s' "$QA_C" > "$RUNNER_TEMP/phone.json"
-          unset QA_C
-          export PATH="$RUNNER_TEMP/qa/bin:$PATH"
-          cat >>scripts/native-client/android-install-smoke.sh <<'END'
-          export ANDROID_SERIAL="$serial" PATH="$ANDROID_HOME/platform-tools:$PATH"
-          bash "$script_dir/verify-app-link.sh" > "$evidence/new-link"
-          python scripts/candidate38/phone.py new
-          END
+          if [[ "$PHONE" == true ]]; then
+            printf '%s' "$QA_A" > "$RUNNER_TEMP/peer.json"
+            printf '%s' "$QA_C" > "$RUNNER_TEMP/phone.json"
+          fi
+          unset QA_A QA_C
+          python3 scripts/candidate38/mobile.py
           test -c /dev/kvm
           if ! command -v setfacl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y acl; fi
           getfacl --absolute-names /dev/kvm > "$RUNNER_TEMP/kvm.before"
-          trap 'sudo setfacl --restore="$RUNNER_TEMP/kvm.before"' EXIT
+          trap 'sudo setfacl --restore="$RUNNER_TEMP/kvm.before"; rm -f "$RUNNER_TEMP/peer.json" "$RUNNER_TEMP/phone.json"' EXIT
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          if [[ "$PHONE" == true ]]; then
+            export PATH="$RUNNER_TEMP/qa/bin:$PATH" ROUND=98765432 PAIR=true PEER=c
+            ln -s "$PWD/scripts" desktop/scripts
+            (cd desktop && JIJI_FIXTURE_FILE="$RUNNER_TEMP/peer.json" xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/candidate38/linux.sh a) &
+            peer=$!
+          fi
           bash scripts/native-client/android-install-smoke.sh packages/Jiji-android.apk "$RUNNER_TEMP/mobile"
+          if [[ "$PHONE" == true ]]; then wait "$peer"; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: meeting-android
+          name: upgrade-android
           path: |
             ${{ runner.temp }}/accepted/*/*.png
+            ${{ runner.temp }}/accepted/*/meeting-timeline.jsonl
+            desktop/evidence/**/*.png
           retention-days: 3
 
   mac-peer:
@@ -472,14 +560,28 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Require frozen build 6 package references
+        id: candidate-packages
+        shell: bash
+        run: python scripts/candidate38/build6_packages.py --outputs "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-linux
-          run-id: 52928039814
+          run-id: 52872226339
+          github-token: ${{ github.token }}
+          path: old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: ${{ steps.candidate-packages.outputs.desktop_run }}
           github-token: ${{ github.token }}
           path: packages
+      - name: Verify frozen candidate identity and SHA-256
+        shell: bash
+        run: python scripts/candidate38/build6_packages.py --verify linux --packages packages
       - name: Verify and prepare
         run: |
+          (cd old && sha256sum -c SHA256SUMS.txt)
           (cd packages && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
           sudo apt-get update -qq
           sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip zenity xvfb openbox scrot imagemagick python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 gnome-keyring
@@ -560,12 +662,25 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Require frozen build 6 package references
+        id: candidate-packages
+        shell: bash
+        run: python scripts/candidate38/build6_packages.py --outputs "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-${{ env.TARGET }}
-          run-id: 52928039814
+          run-id: 52872226339
+          github-token: ${{ github.token }}
+          path: old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-${{ env.TARGET }}
+          run-id: ${{ steps.candidate-packages.outputs.desktop_run }}
           github-token: ${{ github.token }}
           path: packages
+      - name: Verify frozen candidate identity and SHA-256
+        shell: bash
+        run: python scripts/candidate38/build6_packages.py --verify macos --packages packages
       - shell: bash
         run: |
           cat packages/SHA256SUMS.txt
@@ -653,14 +768,28 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Require frozen build 6 package references
+        id: candidate-packages
+        shell: bash
+        run: python scripts/candidate38/build6_packages.py --outputs "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-linux
-          run-id: 52928039814
+          run-id: 52872226339
+          github-token: ${{ github.token }}
+          path: old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: ${{ steps.candidate-packages.outputs.desktop_run }}
           github-token: ${{ github.token }}
           path: packages
+      - name: Verify frozen candidate identity and SHA-256
+        shell: bash
+        run: python scripts/candidate38/build6_packages.py --verify linux --packages packages
       - name: Verify and prepare
         run: |
+          (cd old && sha256sum -c SHA256SUMS.txt)
           (cd packages && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
           sudo apt-get update -qq
           sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip zenity xvfb openbox scrot imagemagick python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 gnome-keyring
@@ -684,7 +813,10 @@ jobs:
           printf '%s' "$QA_B" >"$RUNNER_TEMP/b.json"
           printf '%s' "$QA_C" >"$RUNNER_TEMP/c.json"
           unset QA_A QA_B QA_C
-          export GROUP=1 PAIR=true ROUND=98765432
+          trap 'rm -f "$RUNNER_TEMP/a.json" "$RUNNER_TEMP/b.json" "$RUNNER_TEMP/c.json"' EXIT
+          export GROUP=1 PAIR=true
+          export ROUND="${GITHUB_RUN_ID: -8}"
+          [[ "$ROUND" =~ ^[0-9]{8}$ ]]
           display=90
           pids=()
           for role in a b c;do

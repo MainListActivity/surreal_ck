@@ -5,6 +5,8 @@ export PATH="$RUNNER_TEMP/qa/bin:$PATH"
 export DIGEST=$(sha256sum packages/Jiji-linux-x64.tar.gz|cut -d' ' -f1)
 export HOME="$RUNNER_TEMP/home-$1"
 export JIJI_TEST_PROFILE="$HOME/test-chrome" JIJI_ISOLATED_RUNNER=1
+# Process-local device timezone for the dedicated Linux QA client; never change host clock.
+export TZ=America/Phoenix
 export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_RUNTIME_DIR="$HOME/runtime"
 mkdir -p "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
 cat > "$XDG_DATA_HOME/applications/qa.desktop" <<END
@@ -18,12 +20,12 @@ printf '[Default Applications]\nx-scheme-handler/https=qa.desktop\n' > "$XDG_CON
 cat > "$HOME/qa-browser" <<'END'
 #!/bin/bash
 set -eu
-if [[ "$1" == https://o.maplayer.top/t/ck/logout ]]; then
-  exec google-chrome --user-data-dir="$JIJI_TEST_PROFILE" --no-first-run --start-minimized "$1" >/dev/null 2>&1
-fi
-if [[ "$1" == https://l.maplayer.top/w/*/meeting ]]; then
-  printf '%s' "$1" > "$HOME/meeting.url"
-  exit 0
+# Use the profile from the real login of this phase. The actual URL arrives
+# from the installed application's OS browser-open request, not a test goto.
+if [[ "$1" == https://o.maplayer.top/t/ck/logout || "$1" == https://l.maplayer.top/w/*/meeting ]]; then
+  profile=$(cat "$HOME/current-browser-profile")
+  [[ "$profile" =~ ^(new|restart|old|old_restart|reboot|group|seed)$ ]] || exit 1
+  exec google-chrome --user-data-dir="$JIJI_TEST_PROFILE-$profile" --no-first-run --remote-debugging-port=0 "$1" >/dev/null 2>&1
 fi
 [[ "$1" == https://o.maplayer.top/* ]] || exit 1
 printf '%s\n' "$1" > "$HOME/launch.fifo"

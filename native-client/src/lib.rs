@@ -1,4 +1,20 @@
 //! Surreal 协作客户端：NSH 原生界面，无 WebView。
+#[cfg(all(
+    feature = "customer-collaboration",
+    any(
+        feature = "experimental-native-roster-sfu",
+        all(not(target_os = "macos"), feature = "experimental-enterprise-meeting")
+    )
+))]
+compile_error!(
+    "Customer packages may use native meetings only on macOS; non-Mac packages must use Web meetings."
+);
+#[cfg(all(
+    feature = "customer-collaboration",
+    target_os = "macos",
+    not(feature = "experimental-enterprise-meeting")
+))]
+compile_error!("macOS customer packages must include the native meeting feature.");
 #[cfg(all(target_os = "android", feature = "android-native-media"))]
 mod android_call_bridge;
 #[cfg(all(target_os = "android", feature = "android-documents"))]
@@ -35,6 +51,7 @@ mod first_screen;
 #[cfg(manual_update_preview)]
 mod github_update_ui;
 mod identity_ui;
+pub mod local_time;
 #[cfg(feature = "experimental-enterprise-meeting")]
 mod meeting_actor;
 pub mod model;
@@ -522,6 +539,7 @@ pub fn Collaboration() -> impl IntoElement {
                                 .style_when(mine, |style| style.items_end())
                                 .child(
                                     text(move || {
+                                        local_time::observe();
                                         messages.get().get(index).map_or_else(
                                             String::new,
                                             |message| {
@@ -795,6 +813,7 @@ pub fn Collaboration() -> impl IntoElement {
         );
     let identity_ui::IdentityPanels {
         account,
+        account_confirmation,
         directory,
         file_directory,
         chat,
@@ -1125,55 +1144,8 @@ pub fn Collaboration() -> impl IntoElement {
         .child(call.stop_control(screen_commands, Source::Screen))
         .child(stop_media())
         .child(call.privacy_view());
-    let account_panel = scroll()
-        .style_when(
-            move || !onboarding() && !account_open.get(),
-            |style| style.hidden(),
-        )
-        .style_when(
-            move || !onboarding(),
-            |style| {
-                style
-                    .absolute()
-                    .top(px(54.0))
-                    .right(px(12.0))
-                    .w(px(360.0))
-                    .max_w(relative(0.94))
-                    .bg(theme().background)
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(theme().border)
-            },
-        )
-        .style_when(onboarding, |style| style.flex_1())
-        .max_h(px(520.0))
-        .child(
-            view()
-                .w_full()
-                .max_w(px(510.0))
-                .self_center()
-                .gap_4()
-                .p_4()
-                .child(when(
-                    move || !onboarding(),
-                    move || {
-                        ui::secondary("关闭账号面板", || false, move || account_open.set(false))
-                    },
-                ))
-                .child(when(onboarding, || {
-                    view()
-                        .items_center()
-                        .gap_3()
-                        .child(ui::brand_mark(56.0))
-                        .child(
-                            text("吉吉 · 团队协同")
-                                .text_size(px(25.0))
-                                .font_weight(FontWeight::BOLD),
-                        )
-                        .child(ui::note(|| "登录与选择工作区".into()))
-                }))
-                .child(account),
-        );
+    let account_panel =
+        render_account_panel(account, account_confirmation, onboarding, account_open);
     #[cfg(all(
         any(target_os = "linux", target_os = "android"),
         feature = "experimental-native-roster-sfu"
@@ -1346,8 +1318,8 @@ pub fn Collaboration() -> impl IntoElement {
                 ),
         )
         .child(meeting_mini_bar)
-        .child(account_panel)
         .child(when(move || !wide() && !onboarding() && !team_message_page() && !contacts_page() && !team_files_page() && keyboard_height().0 == 0., nav))
+        .child(account_panel)
         .child(collaboration_settings_dialogs::screen(settings, move |route| {
             use collaboration_settings_dialogs::model::Route;
             match route {
@@ -1356,6 +1328,84 @@ pub fn Collaboration() -> impl IntoElement {
                 Route::Diagnostics => page.set(Page::Diagnostics),
             }
         }))
+}
+
+// The account overlay must fit the actual available window, not just obey a
+// fixed 520px maximum while starting 54px from its top. Keep long content
+// scrollable and the separate, authoritative confirmation footer outside it.
+fn render_account_panel(
+    account: nsh_core::element::AnyElement,
+    account_confirmation: nsh_core::element::AnyElement,
+    onboarding: impl Fn() -> bool + Copy + 'static,
+    account_open: Signal<bool>,
+) -> impl IntoElement {
+    view()
+        .style_when(
+            move || !onboarding() && !account_open.get(),
+            |style| style.hidden(),
+        )
+        .style_when(
+            move || !onboarding(),
+            |style| {
+                style
+                    .absolute()
+                    .top(px(54.0))
+                    .right(px(12.0))
+                    .w(px(360.0))
+                    .max_w(relative(0.94))
+                    .h(|| {
+                        let safe = safe_area();
+                        let keyboard = (keyboard_height().0 - safe.bottom.0).max(0.);
+                        px(
+                            (window().height.0 - safe.top.0 - safe.bottom.0 - keyboard - 54. - 12.)
+                                .clamp(0., 520.),
+                        )
+                    })
+                    .bg(theme().background)
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(theme().border)
+            },
+        )
+        .style_when(onboarding, |style| style.flex_1().max_h(px(520.0)))
+        .child(
+            scroll()
+                .test_id("account-body-scroll")
+                .flex_1()
+                .min_h(px(0.))
+                .child(
+                    view()
+                        .w_full()
+                        .max_w(px(510.0))
+                        .self_center()
+                        .gap_4()
+                        .p_4()
+                        .child(when(
+                            move || !onboarding(),
+                            move || {
+                                ui::secondary(
+                                    "关闭账号面板",
+                                    || false,
+                                    move || account_open.set(false),
+                                )
+                            },
+                        ))
+                        .child(when(onboarding, || {
+                            view()
+                                .items_center()
+                                .gap_3()
+                                .child(ui::brand_mark(56.0))
+                                .child(
+                                    text("吉吉 · 团队协同")
+                                        .text_size(px(25.0))
+                                        .font_weight(FontWeight::BOLD),
+                                )
+                                .child(ui::note(|| "登录与选择工作区".into()))
+                        }))
+                        .child(account),
+                ),
+        )
+        .child(account_confirmation)
 }
 
 fn bubble_fill(mine: bool) -> AdaptiveColor {
@@ -1392,6 +1442,7 @@ pub fn App() -> impl IntoElement {
 }
 
 fn apply_theme() {
+    local_time::install_refresh();
     if let Ok(tokens) = nsh_base::tokens_of(Some(include_str!("../theme.json"))) {
         nsh_core::element::set_tokens(tokens);
     }
@@ -1401,6 +1452,30 @@ fn apply_theme() {
 #[cfg(all(target_os = "android", feature = "android-native-media"))]
 pub fn ensure_android_media_linked() {
     surreal_ck_native_media_platform::android::ensure_linked();
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+#[component]
+pub fn CollaborationLocalTimeFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::local_time_preview_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+#[component]
+pub fn CollaborationAccountLayoutFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::account_layout_fixture()
 }
 
 // Standalone Linux development fixture for the actual message adapter, never a

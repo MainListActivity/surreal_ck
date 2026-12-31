@@ -291,9 +291,12 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                                     ))
                                     .child(view().flex_1())
                                     .child(
-                                        text(move || entry.get().time_label)
-                                            .text_size(px(11.))
-                                            .text_color(rgb(MUTED)),
+                                        text(move || {
+                                            let row = entry.get();
+                                            crate::local_time::display(row.time_at, row.time_label)
+                                        })
+                                        .text_size(px(11.))
+                                        .text_color(rgb(MUTED)),
                                     ),
                             )
                             .child(

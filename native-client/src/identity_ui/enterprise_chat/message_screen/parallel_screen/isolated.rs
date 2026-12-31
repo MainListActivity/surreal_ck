@@ -736,19 +736,26 @@ mod tests {
 
     fn real_controls(width: f32, height: f32) -> Result<(), String> {
         let mut app = start_parallel(width, height)?;
-        app.wait_for("确认加入 / 重新确认在线群聊")?;
-        app.press("确认加入 / 重新确认在线群聊")?;
+        app.wait_for("text:加入群聊")?;
+        assert!(!app.shows("text:重新加入"));
+        app.press("加入群聊")?;
+        app.wait_for("text:重新加入")?;
+        assert!(!app.shows("text:加入群聊"));
         app.press_key("escape")?;
         app.wait_for("text:群回执:false:2:None:0")?;
         app.wait_for("在线群聊")?;
         app.press("在线群聊")?;
         app.wait_for("打开会话 在线群聊 · 林小满、陈宇")?;
         app.press("打开会话 在线群聊 · 林小满、陈宇")?;
-        app.wait_for("text:尚未连通或确认加入：陈宇。当前不能发送。")?;
+        app.wait_for("text:实验功能")?;
+        app.wait_for(
+            "text:所有成员要同时在线，离线期间收不到消息。所有成员须互相连接，仅支持文字。",
+        )?;
+        app.wait_for("text:尚未连接或加入：陈宇。暂时不能发送。")?;
         assert!(app.press("发送消息").is_err());
         app.press_key("f8")?;
         app.wait_for("text:群回执:true:3:None:0")?;
-        app.wait_for("text:本机连接及成员加入已确认；其他成员之间的即时连通状态未单独确认。")?;
+        app.wait_for("text:你已连接所有成员，大家均已加入；其他成员之间能否互相连接尚未确认。")?;
         for unavailable in [
             "发送图片",
             "添加附件",
@@ -788,7 +795,7 @@ mod tests {
         }
         assert!(app.press("重试").is_err());
         app.press("检查连接设置")?;
-        app.wait_for("text:多会话 / 在线群聊")?;
+        app.wait_for("text:多会话 / 在线群聊 · 实验功能")?;
         app.press_key("escape")?;
         app.press_key("f6")?;
         app.wait_for("在线群聊")?;
@@ -806,8 +813,8 @@ mod tests {
         app.press("在线群聊连接设置")?;
         app.wait_for("启用多会话与在线群聊（文字）")?;
         app.press("启用多会话与在线群聊（文字）")?;
-        app.wait_for("text:本机已确认成员：陆远；全局在线状态未提供。")?;
-        app.wait_for("text:通道 3 · 待连接成员 · 本机连接未确认")?;
+        app.wait_for("text:当前成员：陆远；无法确认成员是否在线。")?;
+        app.wait_for("text:连接 3 · 待连接成员 · 尚未连接")?;
         Ok(app)
     }
 
@@ -817,8 +824,8 @@ mod tests {
             let mut app = start_parallel(width, height)?;
             for reopen in [true, false] {
                 app.wait_for("id:parallel-chat-scroll")?;
-                app.wait_for("text:多会话 / 在线群聊")?;
-                app.wait_for("text:所有成员须同时在线，并与其他每位成员建立连接。离线期间不能收消息。并行模式仅文字；本模式未接通会话历史搜索、文件侧栏、群文件、附件或通话。原单聊保留本机历史搜索、文件收发及通话。")?;
+                app.wait_for("text:多会话 / 在线群聊 · 实验功能")?;
+                app.wait_for("text:所有成员要同时在线，离线期间收不到消息。每位成员都须与其他成员建立连接。多会话模式仅支持文字，暂不支持会话历史搜索、文件侧栏、群文件、附件或通话。原单聊仍支持本机历史搜索、文件收发及通话。")?;
                 app.press("关闭连接设置")?;
                 app.wait_for("新建会话")?;
                 assert!(!app.shows("id:parallel-chat-scroll"));
@@ -833,8 +840,11 @@ mod tests {
     #[test]
     fn formal_activity_parallel_closed_watch_is_read_only_with_real_stop() -> Result<(), String> {
         let mut app = start_parallel(1440., 900.)?;
-        app.wait_for("确认加入 / 重新确认在线群聊")?;
-        app.press("确认加入 / 重新确认在线群聊")?;
+        app.wait_for("text:加入群聊")?;
+        assert!(!app.shows("text:重新加入"));
+        app.press("加入群聊")?;
+        app.wait_for("text:重新加入")?;
+        assert!(!app.shows("text:加入群聊"));
         app.press_key("escape")?;
         app.wait_for("text:群回执:false:2:None:0")?;
         app.press("在线群聊")?;
@@ -849,7 +859,7 @@ mod tests {
         app.press("发送方式")?;
         app.wait_for("text:当前固定方式，暂不可切换")?;
         app.press_key("ctrl+4")?;
-        app.wait_for("text:会话状态未确认：多会话状态通道已关闭；请检查连接设置。")?;
+        app.wait_for("text:会话状态未确认：无法更新多会话状态，请检查连接设置。")?;
         assert!(!app.shows("text:当前固定方式，暂不可切换"));
         app.wait_for("text:retained-group-row")?;
         assert!(app.press("发送消息").is_err());
@@ -863,12 +873,12 @@ mod tests {
         app.press("关闭侧栏")?;
         app.press("检查连接设置")?;
         app.wait_for(
-            "text:状态通道不可用；上次确认的数据只读。请退出多会话模式，等待实际停止后再启用。",
+            "text:无法更新连接状态，只能查看上次确认的记录。请退出多会话模式，确认停止后再启用。",
         )?;
-        assert!(app.press("添加直连通道").is_err());
-        assert!(app.press("添加中继通道").is_err());
-        app.wait_for("退出多会话模式（关闭所有本机通道）")?;
-        app.press("退出多会话模式（关闭所有本机通道）")?;
+        assert!(app.press("新增成员连接（直连）").is_err());
+        assert!(app.press("新增成员连接（中继）").is_err());
+        app.wait_for("退出多会话模式（断开本机连接）")?;
+        app.press("退出多会话模式（断开本机连接）")?;
         app.wait_for("text:尚未连接会话。点击 + 连接成员或进入连接设置。")?;
         Ok(())
     }
@@ -891,13 +901,14 @@ mod tests {
             app.press_key(key)?;
             app.wait_for(error)?;
             app.wait_for(
-                "text:状态通道不可用；上次确认的数据只读。请退出多会话模式，等待实际停止后再启用。",
+                "text:无法更新连接状态，只能查看上次确认的记录。请退出多会话模式，确认停止后再启用。",
             )?;
-            assert!(app.press("添加直连通道").is_err());
-            assert!(app.press("添加中继通道").is_err());
-            assert!(app.press("确认加入 / 重新确认在线群聊").is_err());
-            app.wait_for("退出多会话模式（关闭所有本机通道）")?;
-            app.press("退出多会话模式（关闭所有本机通道）")?;
+            assert!(app.press("新增成员连接（直连）").is_err());
+            assert!(app.press("新增成员连接（中继）").is_err());
+            assert!(app.press("加入群聊").is_err());
+            assert!(app.press("重新加入").is_err());
+            app.wait_for("退出多会话模式（断开本机连接）")?;
+            app.press("退出多会话模式（断开本机连接）")?;
             app.wait_for("text:尚未连接会话。点击 + 连接成员或进入连接设置。")?;
         }
         Ok(())

@@ -8,7 +8,7 @@
   import { runLoginAttempt } from "../../lib/login-loop";
   import { sanitizeReturnTo } from "../../lib/auth-embed-protocol";
   import { localeTag } from "../../lib/i18n/locale";
-  import { shellCatalog, signInErrorText } from "../../lib/i18n/shell";
+  import { authShellCatalog, signInErrorText } from "../../lib/i18n/auth-shell";
 
   let { attempt }: { attempt?: Promise<boolean> } = $props();
   const query = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
@@ -25,8 +25,8 @@
   let error = $state<string | null>(null);
   let temporarilyUnavailable = $state(false);
   let slow = $state(false);
-  const copy = $derived($shellCatalog.messages);
-  const language = $derived($shellCatalog.language);
+  const copy = $derived($authShellCatalog.messages);
+  const language = $derived($authShellCatalog.language);
 
   function callbackErrorMessage(value: unknown): string {
     return value instanceof Error ? value.message : String(value);

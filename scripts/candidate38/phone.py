@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 from xml.etree import ElementTree
 from PIL import Image
 from playwright.sync_api import sync_playwright
+from build6_observation import append_event, meeting_target
 
 assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted"
 acct=json.loads((Path(os.environ["RUNNER_TEMP"])/"phone.json").read_text())
@@ -118,28 +119,129 @@ def tap(x,y):
     assert pkg in focused()
     sh('input','tap',str(int(x)),str(int(y)))
     time.sleep(2)
-def find(name,labels,seconds):
+def locate(im,labels,region=None,unique=False):
+    found=[]
+    for mode,scale in (("6",.65),("11",.65),("6",1),("11",.45)):
+        tmp=out.parent/"current.png"
+        im.resize((int(im.width*scale),int(im.height*scale))).save(tmp)
+        rows=subprocess.run(["tesseract",str(tmp),"stdout","-l","chi_sim+eng","--psm",mode,"tsv"],capture_output=True,check=True)
+        groups={}
+        for r in csv.DictReader(io.StringIO(rows.stdout.decode()),delimiter="\t",quoting=csv.QUOTE_NONE):
+            if r["level"]=="5":
+                groups.setdefault((r["block_num"],r["line_num"],r["par_num"]),[]).append(r)
+        found=[]
+        for group in groups.values():
+            chars=[(c,w) for w in group for c in w["text"] if c.isalnum()]
+            line="".join(c for c,_ in chars)
+            for label in labels:
+                label="".join(c for c in label if c.isalnum())
+                start=line.find(label)
+                if start>=0:
+                    a,b=chars[start][1],chars[start+len(label)-1][1]
+                    x=(int(a["left"])+int(b["left"])+int(b["width"]))/(2*scale)
+                    y=(int(a["top"])+int(a["height"])/2)/scale
+                    if region is None or region(x,y):
+                        found.append((x,y))
+        if found and (not unique or len(found)==1):
+            return found[0]
+    return None
+
+
+def find(name,labels,seconds,region=None):
     deadline=time.monotonic()+seconds
     while time.monotonic()<deadline:
         im=snap(name)
-        for mode,scale in (("6",.65),("11",.65),("6",1),("11",.45)):
-            tmp=out.parent/"current.png"
-            im.resize((int(im.width*scale),int(im.height*scale))).save(tmp)
-            rows=subprocess.run(["tesseract",str(tmp),"stdout","-l","chi_sim+eng","--psm",mode,"tsv"],capture_output=True,check=True)
-            groups={}
-            for r in csv.DictReader(io.StringIO(rows.stdout.decode()),delimiter="\t",quoting=csv.QUOTE_NONE):
-                if r["level"]=="5":
-                    groups.setdefault((r["block_num"],r["line_num"],r["par_num"]),[]).append(r)
-            for group in groups.values():
-                chars=[(c,w) for w in group for c in w["text"] if c.isalnum()]
-                line="".join(c for c,_ in chars)
-                for label in labels:
-                    start=line.find(label)
-                    if start>=0 and (name!="sender" or int(chars[start][1]["top"])>im.height*scale*.15):
-                        a,b=chars[start][1],chars[start+len(label)-1][1]
-                        return ((int(a["left"])+int(b["left"])+int(b["width"]))/(2*scale),(int(a["top"])+int(a["height"])/2)/scale)
+        target=locate(im,labels,region or (lambda x,y:name!="sender" or y>im.height*.15))
+        if target is not None:
+            return target
         time.sleep(4)
     raise RuntimeError(name)
+
+
+def focus_category():
+    focus=focused()
+    if pkg in focus:return "client"
+    if "com.android.chrome/" in focus:return "browser"
+    if any(x in focus for x in ("ResolverActivity","ChooserActivity")):return "chooser"
+    return "other"
+
+
+def meeting_frame(name,requested_seconds,click_started,click_returned):
+    # The screen is captured even if the browser failed to open. No App-only
+    # predicate, URL, account details or raw dumpsys text is exported.
+    deadline=click_returned+requested_seconds
+    time.sleep(max(0,deadline-time.monotonic()))
+    before=focus_category()
+    captured=time.monotonic()
+    data=adb("exec-out","screencap","-p")
+    captured_end=time.monotonic()
+    after=focus_category()
+    path=out/(name+".png")
+    path.write_bytes(data)
+    timing_met=0<=captured-deadline<=2
+    append_event(out/"meeting-timeline.jsonl",event="after-click",requested_seconds=requested_seconds,timing_met=timing_met,
+                 elapsed_from_tap_start_ms=round((captured-click_started)*1000),
+                 elapsed_from_tap_return_ms=round((captured-click_returned)*1000),
+                 capture_end_from_tap_return_ms=round((captured_end-click_returned)*1000),
+                 foreground_before=before,foreground_after=after,screenshot=path.name)
+    return timing_met, before==after=="browser"
+
+
+def verify_web_meeting():
+    image=snap("meeting-home")
+    find("meeting-card",["快速会议"],12)
+    image=snap("web-entry")
+    require_labels=("打开网页版会议","在浏览器打开工作区会议")
+    # Read the actual action text, constrained to the quick meeting card.
+    button=locate(image,require_labels,lambda x,y:.18*w<x<.82*w and .19*h<y<.45*h,unique=True)
+    assert button is not None, "unique web meeting action not visible"
+    bx,by=map(round,button)
+    samples=list(image.crop((max(0,bx-15),max(0,by-13),min(w,bx+16),min(h,by+14))).convert("RGB").getdata())
+    assert samples and sum(r>225 and 175<g<245 and b<145 for r,g,b in samples)>len(samples)*.22, "visible enabled gold web action"
+    assert locate(image,["当前版本的原生会议暂未开放","原生会议暂未开放"]) is not None, "Android web-only state"
+    assert pkg in focused()
+    started=time.monotonic()
+    sh("input","tap",str(int(button[0])),str(int(button[1])))
+    returned=time.monotonic()
+    append_event(out/"meeting-timeline.jsonl",event="single-click",tap_duration_ms=round((returned-started)*1000))
+    timing5,browser5=meeting_frame("web-meeting-after-05s",5,started,returned)
+    timing20,browser20=meeting_frame("web-meeting-after-20s",20,started,returned)
+    # Use only the runner's existing Chrome debugging endpoint. Never navigate
+    # directly to an expected meeting URL or count a chooser/login/error page.
+    verified=False
+    try:
+        with sync_playwright() as pw:
+            browser=pw.chromium.connect_over_cdp("http://127.0.0.1:9222",timeout=20000)
+            deadline=returned+25
+            while time.monotonic()<=deadline:
+                pages=[p for c in browser.contexts for p in c.pages]
+                targets=[p for p in pages if meeting_target(p.url)]
+                visible=[p for p in targets if p.evaluate("document.visibilityState")=="visible"]
+                joins=0
+                if len(visible)==1:
+                    joins=visible[0].get_by_text(re.compile("加入会议|加入房间|^加入$")).count()
+                append_event(out/"meeting-timeline.jsonl",event="browser-readback",foreground=focus_category(),
+                             page_count=len(pages),target_count=len(targets),visible_target_count=len(visible),
+                             join_controls=joins)
+                if len(visible)==1 and len(targets)==1 and joins>0 and focus_category()=="browser":
+                    controls=visible[0].get_by_text(re.compile("加入会议|加入房间|^加入$"))
+                    if any(controls.nth(i).is_visible() for i in range(joins)):
+                        visible[0].screenshot(path=str(out/"web-meeting.png"))
+                        verified=True
+                        break
+                time.sleep(.5)
+    except Exception as ex:
+        append_event(out/"meeting-timeline.jsonl",event="browser-readback-failed",error=type(ex).__name__,foreground=focus_category())
+        raise RuntimeError("Android actual meeting browser readback failed") from None
+    append_event(out/"meeting-timeline.jsonl",event="meeting-verdict",timing5=timing5,timing20=timing20,
+                 browser5=browser5,browser20=browser20,verified=verified)
+    # Five seconds is an observation requested by the user, not an invented
+    # five-second product SLA; the 20-second witness and actual target still
+    # must be real, and both requested captures must have occurred on time.
+    assert timing5 and timing20 and browser20 and verified, "Android web meeting not verified"
+    print("ANDROID WEB MEETING OK",flush=True)
+
+
 nonce="23456789" if phase=="old" else "98765432"
 time.sleep(3)
 image=snap("workspace")
@@ -167,22 +269,106 @@ if phase!="old":
     assert not gold(.91,.143)
     print("First chat strip absent",phase,flush=True)
     find("home-check",["消息","连接成员","尚未连接","历史搜索"],15)
-    tap(.30*w,.92*h)
-    image=snap("meeting-home")
-    find("meeting-card",["快速会议","当前版本","原生会议"],12)
-    image=snap("web-entry")
-    # Only the gold action in the quick meeting card, above the explanation.
-    rows=[y for y in range(int(.19*h),int(.45*h)) if gold(.38,y/h) and gold(.62,y/h)]
-    assert rows and .022*h < max(rows)-min(rows) < .07*h
-    tap(.50*w,(min(rows)+max(rows))/2)
-    with sync_playwright() as pw:
-        browser=pw.chromium.connect_over_cdp("http://127.0.0.1:9222",timeout=20000)
-        for _ in range(25):
-            pages=[p for c in browser.contexts for p in c.pages if re.fullmatch(r"https://l[.]maplayer[.]top/w/[^/?#]+/meeting/?",p.url.split("?")[0]) and p.evaluate("document.visibilityState")=="visible"]
-            if len(pages)==1:break
-            time.sleep(1)
-        assert len(pages)==1
-        pages[0].get_by_text(re.compile("加入会议|加入房间|^加入$")).first.wait_for(timeout=45000)
-        assert urlsplit(pages[0].url).hostname=="l.maplayer.top"
-        pages[0].screenshot(path=str(out/"web-meeting.png"))
-        print("ANDROID WEB MEETING OK",flush=True)
+    tap(.906*w,.145*h)
+    tap(*find("settings-entry",["连接设置","收到的邀请"],14))
+try:tap(*find("relay",["使用会议中继","会议中继"],20))
+except RuntimeError:
+    if (w,h)!=(1080,2400):raise
+    if phase=="old":
+        find("team",["团队会话","连接团队"],10)
+        tap(w*.489,h*.206)
+    else:
+        image=snap("team")
+        assert gold(.06,.153) and gold(.30,.153) and not gold(.47,.153)
+        tap(w*.489,h*.153)
+time.sleep(5)
+snap("listening")
+(Path(os.environ["RUNNER_TEMP"])/("phone-"+phase)).touch()
+for _ in range(140):
+    if (Path(os.environ["RUNNER_TEMP"])/("linux-"+phase)).exists():break
+    time.sleep(1)
+else:raise RuntimeError("peer")
+time.sleep(4)
+x,y=find("sender",["1230a","1230A"],25)
+image=snap("member")
+# Match a gold invite control in the same row as synthetic A.
+buttons=[]
+for yy in range(max(0,int(y)-20),min(h,int(y)+40)):
+    if sum(gold(x/w,yy/h) for x in range(int(w*.72),int(w*.95),5))>w*.02:
+        buttons.append(yy)
+assert buttons and x<w*.7
+tap(w*.83,(min(buttons)+max(buttons))/2)
+time.sleep(5)
+snap("invited")
+time.sleep(12)
+if phase!="old":
+    try: tap(*find("settings",["关闭连接设置","关闭连接"],8))
+    except RuntimeError:
+        if pkg in focused():
+            snap("post-accept")
+            sh("input","keyevent","4")
+            time.sleep(3)
+    snap("after-setup")
+try:x,y=find("composer",["输入消息","Enter"],20)
+except RuntimeError:
+    if phase=="old":raise
+    tap(*find("session",["1230a","1230A"],20))
+    x,y=find("opened",["输入消息","Enter"],30)
+if phase in ("old","new"):
+    tap(x,y)
+    sh("input","text","84"+nonce)
+    time.sleep(2)
+    snap("draft")
+    sh("input","keyevent","66")
+    time.sleep(4)
+    if "mInputShown=true" in sh("dumpsys","input_method"):sh("input","keyevent","4")
+if phase=="old":
+    find("received",["32"+nonce],70)
+    find("both",["84"+nonce],25)
+else:
+    time.sleep(8)
+    snap("both")
+    print("Review both message bubbles in screenshot",phase,flush=True)
+if phase=="restart":
+    missing=[]
+    for prefix in ("32","84"):
+        try:find("restored-"+prefix,[prefix+nonce],12)
+        except RuntimeError:missing.append(prefix)
+    print("Missing bubble OCR",missing,flush=True)
+    assert not missing, "existing two messages must survive upgrade"
+    tap(.17*w,.083*h)
+    for i in range(4):
+        try:
+            target=find("account-"+str(i),["清除当前账号","全部本机记录"],6)
+            break
+        except RuntimeError:
+            assert pkg in focused()
+            sh("input","swipe",str(int(w*.75)),str(int(h*.77)),str(int(w*.75)),str(int(h*.44)),"450")
+    else:raise RuntimeError("scope")
+    tap(*target)
+    confirmation=snap("clear-default-confirmation")
+    cancel=locate(confirmation,["取消"],lambda x,y:y>.50*h,unique=True)
+    confirm=locate(confirmation,["确认永久清除"],lambda x,y:y>.50*h,unique=True)
+    assert cancel and confirm, "both confirmation controls visible without scroll"
+    tap(*cancel)
+    snap("clear-cancelled")
+    try:tap(*find("cancel-close-account",["关闭账号面板"],6))
+    except RuntimeError:sh("input","keyevent","4");time.sleep(2)
+    for prefix in ("32","84"):
+        find("cancel-preserved-"+prefix,[prefix+nonce],15)
+    tap(.17*w,.083*h)
+    tap(*find("clear-reopen",["清除当前账号","全部本机记录"],14))
+    confirmation=snap("clear-default-confirmation-reopened")
+    cancel=locate(confirmation,["取消"],lambda x,y:y>.50*h,unique=True)
+    confirm=locate(confirmation,["确认永久清除"],lambda x,y:y>.50*h,unique=True)
+    assert cancel and confirm, "both confirmation controls visible again"
+    tap(*confirm)
+    time.sleep(3)
+    snap("after-clear")
+    find("receipt",["已清除","记录已清"],18)
+    print("Android account clear receipt",flush=True)
+    try:tap(*find("close-account",["关闭账号面板"],6))
+    except RuntimeError:sh("input","keyevent","4");time.sleep(2)
+    tap(*find("meeting-nav",["会议"],18,lambda x,y:y>.82*h and .10*w<x<.48*w))
+    verify_web_meeting()
+    assert not missing

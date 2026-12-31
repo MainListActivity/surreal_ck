@@ -17,6 +17,7 @@ features=()
 if [[ "${JIJI_WORKSPACE_TEST:-0}" == 1 ]]; then
   [[ -z "${ANDROID_KEYSTORE_PATH:-}" && -z "${SURREAL_UPDATE_CONFIG_JSON:-}" && "${ANDROID_PRODUCTION:-false}" == false ]] || exit 1
   features+=(--no-default-features --features workspace-test)
+  export SURREAL_CK_CUSTOMER_PACKAGE=1
 fi
 if [[ "${ANDROID_NATIVE_MEDIA:-0}" == 1 ]]; then features+=(--features android-native-media); fi
 if [[ "${ANDROID_NATIVE_OAUTH:-0}" == 1 ]]; then features+=(--features android-native-oauth); fi
@@ -24,6 +25,7 @@ if [[ "${ANDROID_ROSTER_SFU:-0}" == 1 ]]; then features+=(--features experimenta
 if [[ "${ANDROID_ENTERPRISE_COLLABORATION:-0}" == 1 ]]; then
   [[ "${ANDROID_NATIVE_MEDIA:-0}" == 1 && "${ANDROID_NATIVE_OAUTH:-0}" == 1 ]] || { echo 'Enterprise preview requires explicit media and OAuth host packaging flags' >&2; exit 1; }
   features+=(--features enterprise-collaboration)
+  export SURREAL_CK_CUSTOMER_PACKAGE=1
 fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/native-client/target}"
 for target in aarch64-linux-android x86_64-linux-android; do
