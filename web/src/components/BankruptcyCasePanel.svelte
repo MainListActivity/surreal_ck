@@ -7,6 +7,7 @@
 </script>
 
 <script lang="ts">
+  import { browserCaseZone, calendarConfirmation, caseZone, filingCutoff, legacyZone } from "../lib/case-calendar";
   import { localTimestamp } from "../lib/local-time";
   import { claimLabels, localizedClaimIdentityHint } from "../lib/i18n/claim-labels";
   import { localeTag } from "../lib/i18n/locale";
@@ -17,6 +18,7 @@
     listEmployeeClaims,
     liquidationConversionRuling,
     loadBankruptcyCase,
+    publishedCalendarDates,
     saveBankruptcyCase,
     saveCourtRuling,
     saveEmployeeClaim,
@@ -45,6 +47,8 @@
     onupdated?: () => void;
   } = $props();
   let caseRecord = $state<BankruptcyCase | null>(null);
+  const zones = $derived([...new Set([legacyZone, browserCaseZone(), "UTC", ...Intl.supportedValuesOf("timeZone"),
+    ...(caseRecord?.paper_zone ? [caseRecord.paper_zone] : [])])].sort());
   const money = $derived(caseMoney(language, caseRecord?.currency_code));
   let employees = $state<EmployeeClaim[]>([]);
   let rulings = $state<CourtRuling[]>([]);
@@ -155,7 +159,7 @@
 
   function startCase() {
     caseDraft = caseRecord ? { ...caseRecord, supplement_fee_standard: caseRecord.supplement_fee_standard ?? "" }
-      : { case_name: "", procedure_type: "liquidation", require_partner_approval: false };
+      : { case_name: "", paper_zone: browserCaseZone(), procedure_type: "liquidation", require_partner_approval: false };
     convertedAt = "";
     conversionRulingNo = "";
   }
@@ -187,7 +191,23 @@
     const draft = caseDraft;
     if (!draft || !canEdit) return;
     void run(async () => {
-      await saveBankruptcyCase(getSurreal(), draft, { expectedUpdatedAt: caseRecord?.updated_at, convertedAt, conversionRulingNo });
+      const conn = getSurreal();
+      const zone = draft.paper_zone ? caseZone(draft.paper_zone) : undefined;
+      const confirmed = zone && zone !== caseRecord?.paper_zone
+        ? calendarConfirmation(caseRecord?.paper_zone, zone, await publishedCalendarDates(conn)) : undefined;
+      if (confirmed) {
+        const { previous, zone: next, notices } = confirmed;
+        const days = new Set(notices.map(item => item.deadline));
+        if (caseRecord?.filing_deadline) days.add(caseRecord.filing_deadline);
+        if (draft.filing_deadline) days.add(draft.filing_deadline);
+        const shifts = [...days].sort().map(day => {
+          const delta = filingCutoff(day, next) - filingCutoff(day, previous);
+          const impact = delta === 0 ? recordCopy.sameInstant : (delta < 0 ? recordCopy.earlier : recordCopy.later);
+          return day + " · " + impact + (delta ? " " + Math.abs(delta) / 60000 + " " + recordCopy.zoneMinutes : "");
+        });
+        if (!window.confirm([recordCopy.zoneWarning, previous + " → " + next, ...shifts, recordCopy.zoneAudit].join("\n"))) return;
+      }
+      await saveBankruptcyCase(conn, draft, { confirmed, expectedUpdatedAt: caseRecord?.updated_at, convertedAt, conversionRulingNo });
       caseDraft = null;
       await load();
       onupdated?.();
@@ -326,6 +346,12 @@
             {#each textFields as [key, label] (key)}
               <label>{label}<input required={key === "case_name"} maxlength="256" bind:value={caseDraft[key]} /></label>
             {/each}
+            <label>{recordCopy.caseZone}
+              <select required={!caseRecord || !!caseRecord.paper_zone} bind:value={caseDraft.paper_zone}>
+                {#if caseRecord && !caseRecord.paper_zone}<option value={undefined}>{recordCopy.legacyZone}</option>{/if}
+                {#each zones as zone (zone)}<option value={zone}>{zone}</option>{/each}
+              </select>
+            </label>
             <label>{recordCopy.procedure}<select bind:value={caseDraft.procedure_type}>
               {#each Object.entries(recordCopy.procedures) as [key, label] (key)}
                 {#if key !== "liquidation" || !caseRecord || !liquidationConversionRuling(caseRecord.procedure_type)}
@@ -348,6 +374,7 @@
         {:else if caseRecord}
           <dl class="facts">
             {#each textFields as [key, label] (key)}<div><dt>{label}</dt><dd>{caseRecord[key] || "—"}</dd></div>{/each}
+            <div><dt>{recordCopy.caseZone}</dt><dd>{caseRecord.paper_zone ?? recordCopy.legacyZone}</dd></div>
             <div><dt>{recordCopy.procedure}</dt><dd>{recordCopy.procedures[caseRecord.procedure_type]}</dd></div>
             <div><dt>{recordCopy.reviewRequired}</dt><dd>{caseRecord.require_partner_approval ? recordCopy.enabled : recordCopy.disabled}</dd></div>
             {#each dateFields as [key, label] (key)}<div><dt>{label}</dt><dd>{caseRecord[key] || "—"}</dd></div>{/each}

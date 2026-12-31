@@ -32,10 +32,10 @@ export async function paperIntake(db: ClaimsQueryable, actor: string, name: stri
   const [info] = await query(db, `SELECT case_name, paper_zone, filing_deadline, acceptance_date,
     fn::paper_intake_ready() AS ready FROM bankruptcy_case:current`, {});
   if (!info?.ready) throw new HttpError(409, "paper-case-required", "请先登记案件");
-  const zone = String(info.paper_zone ?? body.zone ?? "Asia/Shanghai");
-  const today = paperToday(zone, now);
-  const [existing] = await query(db, `SELECT id, status, paper_actor, paper_source, paper_received, paper_review,
+  const [existing] = await query(db, `SELECT id, status, paper_actor, paper_source, paper_received, paper_zone, paper_review,
     claim_items, statement, submitted_at, portal_stage FROM claim_submission WHERE roster_id=$roster LIMIT 1`, { roster });
+  const zone = String(existing?.paper_zone ?? info.paper_zone ?? "Asia/Shanghai");
+  const today = paperToday(zone, now);
   if (existing?.paper_actor && existing.status !== "draft") {
     if (body.action === "read" && body.includeHistory === true) return { zone, today, fixed: true, submittedId: String(existing.id) };
     if (body.action === "history") {
@@ -47,7 +47,7 @@ export async function paperIntake(db: ClaimsQueryable, actor: string, name: stri
   }
   if (body.action === "history") throw blocked();
   if (body.action === "read") {
-    if (!existing) return { zone, today, fixed: Boolean(info.paper_zone) };
+    if (!existing) return { zone, today, fixed: true };
     if (existing.paper_actor !== actor || existing.status !== "draft") throw blocked();
     const files = await query(db, "SELECT id, file_name, byte_size FROM claim_attachment WHERE submission_id=$id", { id: existing.id });
     return { zone, today, fixed: true, draft: { id: String(existing.id), source: existing.paper_source,
@@ -82,8 +82,7 @@ export async function paperIntake(db: ClaimsQueryable, actor: string, name: stri
   try {
     await db.query(`BEGIN TRANSACTION;
       IF !fn::paper_intake_ready() OR bankruptcy_case:current.case_name=NONE { THROW "paper-conflict"; };
-      IF bankruptcy_case:current.paper_zone=NONE { UPDATE bankruptcy_case:current SET paper_zone=$zone; };
-      IF bankruptcy_case:current.paper_zone!=$zone OR $roster.identity_code=NONE
+      IF (bankruptcy_case:current.paper_zone ?? "Asia/Shanghai")!=$zone OR $roster.identity_code=NONE
         OR $roster.transfer_identity_pending=true OR $roster.employee_claim_id!=NONE
         OR $roster.identity_code!=$identity OR $roster.name!=$creditor { THROW "paper-conflict"; };
       CREATE claim_submission SET roster_id=$roster, identity_code=$identity, status="draft",
