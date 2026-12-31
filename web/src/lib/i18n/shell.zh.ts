@@ -1,3 +1,4 @@
+import { serviceUnavailableCopy } from "./service-unavailable";
 import { authShellZh } from "./auth-shell.zh";
 import { supportZh } from "./support.zh";
 
@@ -52,7 +53,7 @@ export const shellZh = {
   loadingPage: "正在加载…",
   pageLoadFailed: "页面资源加载失败。请检查网络连接并重新加载。",
   reloadPage: "重新加载",
-  serviceUnavailable: "服务暂时不可用，正在重试…",
+  serviceUnavailable: serviceUnavailableCopy.zh,
   connectingWorkspace: "正在连接工作区…",
   enteringWorkspace: "正在进入工作区…",
   checkingSession: "正在检查登录状态。",

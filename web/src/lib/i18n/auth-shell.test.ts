@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { get } from "svelte/store";
+import { claimsPortalShellCatalog } from "./claims-portal-shell";
+import { claimsPortalLocale } from "./claims-portal-locale";
 import { authShellCatalog, signInErrorText } from "./auth-shell";
 import { authShellEn } from "./auth-shell.en";
 import { authShellZh } from "./auth-shell.zh";
@@ -41,5 +43,25 @@ test("认证与完整工作区词典继续随同一个语言偏好切换，错�
     }
   } finally {
     setPageLocale(saved);
+  }
+});
+
+
+test("公开申报词典只同步需要的告警与客服，不引入认证或完整工作区文案", () => {
+  const saved = get(claimsPortalLocale);
+  const authLanguage = currentLocale.current;
+  try {
+    for (const language of ["zh", "en"] as const) {
+      claimsPortalLocale.set(language);
+      const current = get(claimsPortalShellCatalog);
+      const full = language === "zh" ? shellZh : shellEn;
+      expect(current.language).toBe(language);
+      expect(Object.keys(current.messages).sort()).toEqual(["serviceUnavailable", "support"]);
+      expect(current.messages.serviceUnavailable).toBe(full.serviceUnavailable);
+      expect(current.messages.support).toBe(full.support);
+      expect(currentLocale.current).toBe(authLanguage);
+    }
+  } finally {
+    claimsPortalLocale.set(saved);
   }
 });
