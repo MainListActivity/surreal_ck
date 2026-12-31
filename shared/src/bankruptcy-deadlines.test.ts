@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { evaluateBankruptcyDeadlines } from "./bankruptcy-deadlines";
+import { bankruptcyCalendarDate, evaluateBankruptcyDeadlines } from "./bankruptcy-deadlines";
 
 test("七项日期按日历推算，月底与闰日向目标月末收敛", () => {
   const entries = evaluateBankruptcyDeadlines({
@@ -45,4 +45,16 @@ test("无效日历字段不生成期限，无效检查日期显式报错", () =>
     procedureType: "liquidation", acceptanceDate: "2026-02-30", firstMeetingDate: "2026-03-32", referenceDate: "2026-02-03",
   })).toEqual([]);
   expect(() => evaluateBankruptcyDeadlines({ procedureType: "liquidation", referenceDate: "2026-02-29" })).toThrow("检查日期");
+});
+
+test("案件日期按案件时区归日，已登记的日历日不随时区移动", () => {
+  const instant = "2026-12-02T02:00:00Z";
+  const facts = { procedureType: "liquidation", referenceDate: instant, filingDeadline: "2026-12-01" } as const;
+  for (const [timeZone, days] of [["America/Phoenix", 0], ["Asia/Shanghai", -1]] as const) {
+    expect(evaluateBankruptcyDeadlines({ ...facts, timeZone }).find(item => item.key === "claims-filing"))
+      .toMatchObject({ dueDate: "2026-12-01", daysRemaining: days });
+  }
+  expect(bankruptcyCalendarDate(instant, "America/Phoenix")).toBe("2026-12-01");
+  expect(bankruptcyCalendarDate(instant, "Asia/Shanghai")).toBe("2026-12-02");
+  expect(bankruptcyCalendarDate("2026-12-02", "America/Phoenix")).toBe("2026-12-02");
 });

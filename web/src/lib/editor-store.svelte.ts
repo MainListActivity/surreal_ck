@@ -22,7 +22,7 @@ import {
   type SaveRowPatch,
 } from "./editor-store";
 import type { ImportCsvRowsInput } from "./data-table-runtime";
-import { getCurrentWorkspace } from "./workspace-store.svelte";
+import { getCurrentWorkspace, getWorkspaceWriteStatus } from "./workspace-store.svelte";
 import { workbookRowDraftPersistence } from "./workbook-record-draft-session";
 import type { LegacyCreditorPresence } from "./legacy-creditor-presence";
 
@@ -124,7 +124,7 @@ export const editorStore = {
   get saveError(): string | null { return reactive.saveError; },
   get saveIssue() { return reactive.saveIssue; },
   get saveReadback(): boolean { return reactive.saveReadback; },
-  blockAddField: () => store.blockAddField(),
+  blockAddField: () => store.blockAddField(getWorkspaceWriteStatus() === "lapsed"),
   get saveConflict() { return reactive.saveConflict; },
   get workbook(): WorkbookMeta | null { return reactive.workbook; },
   get activeSheetId(): RecordIdString | null { return reactive.activeSheetId; },

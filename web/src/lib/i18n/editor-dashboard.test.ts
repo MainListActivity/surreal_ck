@@ -39,7 +39,7 @@ describe("editor and dashboard localization", () => {
       .toBe("债权台账 Record count");
     expect(widgetFromDraft({ ...draft, title: "运营概况" }, { widgets: [] }, formatMetric).title).toBe("运营概况");
     expect(toPieChartModel(undefined, dashboardEn.noData).emptyText).toBe("No data");
-    expect(dashboardTimestamp("2026-11-20T03:00:00Z", "en")).toContain("UTC");
+    expect(dashboardTimestamp("2026-11-20T03:00:00Z", "en")).toBe(new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "long" }).format(new Date("2026-11-20T03:00:00Z")));
   });
 
   test("undo blockers describe the known failure without translating the record ID", () => {

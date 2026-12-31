@@ -111,7 +111,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     when(
                         move || data.get().scope.provenance == Provenance::Live,
                         || {
-                            text("历史搜索暂未开通")
+                            text("跨会话历史搜索未开通")
                                 .flex_1()
                                 .text_size(px(14.))
                                 .text_color(rgb(MUTED))

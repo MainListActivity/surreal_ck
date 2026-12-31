@@ -288,8 +288,12 @@ export function statusCards(statuses: QuotaApiStatuses, language = currentLocale
   } else if (access?.writeStatus === "checking" || access?.writeStatus === "unverified") {
     service = { label: copy.readOnlyService.label, description: copy.readOnlyService.unverified, tone: "unknown" };
   }
+  const capacity = { ...capacityPresentation(statuses.capacity, language) };
+  if (statuses.capacity === "over_limit" && (statuses.service_mode === "retention" || access?.trialEnded || (access && access.writeStatus !== "writable"))) {
+    capacity.description = copy.compliance.over_limit.description;
+  }
   return [
-    { key: "capacity", title: copy.capacityTitle, ...capacityPresentation(statuses.capacity, language) },
+    { key: "capacity", title: copy.capacityTitle, ...capacity },
     { key: "compliance", title: copy.complianceTitle, ...compliancePresentation(statuses.compliance, language) },
     { key: "sync", title: copy.syncTitle, ...syncPresentation(statuses.sync, language) },
     { key: "service", title: copy.serviceTitle, ...service },

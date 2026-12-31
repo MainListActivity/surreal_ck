@@ -352,7 +352,8 @@ jobs:
         run: |
           # Acquire the exact Wrangler dependency before starting the HTTP regression.
           # Retry package acquisition only; the actual route tests still run once.
-          scripts/ci/retry-network-install.sh wrangler 2 60 -- bash scripts/ci/wrangler-production.sh --version
+          WRANGLER_BIN=$(scripts/ci/retry-network-install.sh wrangler 2 60 -- bash scripts/ci/resolve-pages-wrangler.sh)
+          export WRANGLER_BIN
           node --test scripts/ci/pages-release-guard.test.mjs scripts/ci/retain-pages-assets.test.mjs
           node status/build.mjs
           node scripts/ci/pages-route-wrangler.mjs
@@ -904,7 +905,9 @@ jobs:
 
       - name: Install Chromium for claims portal regression
         timeout-minutes: 5
-        run: scripts/ci/retry-network-install.sh chromium-shell 2 120 -- pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
+        run: |
+          pnpm --filter @surreal-ck/web exec playwright install-deps chromium
+          scripts/ci/retry-network-install.sh chromium-shell 2 120 -- pnpm --filter @surreal-ck/web exec playwright install --only-shell chromium
 
       - name: Test claims portal in Chromium
         id: claims-browser

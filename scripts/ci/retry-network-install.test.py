@@ -136,6 +136,42 @@ class BoundedDownloadTests(unittest.TestCase):
             self.assertIn("FAILED", result.stdout)
             self.assertNotIn("dependency-install", result.stderr)
 
+    def test_system_transaction_never_retried_with_browser_download(self):
+        build = RETRY.with_name("build-production-sites.sh").resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "web").mkdir()
+            (root / "scripts/ci").mkdir(parents=True)
+            wrapper = root / "scripts/ci" / RETRY.name
+            wrapper.write_text('#!/bin/bash\necho "$@" >> "$TRACE"\nexit 42\n')
+            wrapper.chmod(0o755)
+            tool = root / "pnpm"
+            tool.write_text('#!/bin/bash\necho "$@" >> "$TRACE"\nexit "$SYSTEM_STATUS"\n')
+            tool.chmod(0o755)
+            for status in (100, 0):
+                trace = root / str(status)
+                env = {"PATH": f"{tmp}:/usr/bin:/bin", "TRACE": str(trace), "SYSTEM_STATUS": str(status)}
+                result = subprocess.run(["bash", str(build)], cwd=root, env=env, timeout=5)
+                self.assertEqual(result.returncode, status or 42)
+                expected = ["exec playwright install-deps chromium"]
+                if status == 0:
+                    expected.append("chromium-full 2 120 -- pnpm exec playwright install chromium")
+                self.assertEqual(trace.read_text().splitlines(), expected)
+
+    def test_local_pages_exit_is_classified_without_tool_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "wrangler"
+            binary.write_text('#!/bin/bash\n[[ " $* " == *" --port 0 --inspector-port 0 "* ]] || exit 24\n'
+                              'echo "bind(): Address already in use hidden-output" >&2\nexit 23\n')
+            binary.chmod(0o755)
+            result = subprocess.run(["node", str(RETRY.with_name("pages-route-wrangler.mjs"))],
+                                    env={**os.environ, "WRANGLER_BIN": str(binary)},
+                                    capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("site=app exit=23", result.stderr)
+            self.assertIn("reason=EADDRINUSE", result.stderr)
+            self.assertNotIn("hidden-output", result.stderr)
+
     def test_invalid_install_contract_does_not_start_command(self):
         result = subprocess.run([str(RETRY), "fixture", "9", "1", "--", "false"], capture_output=True)
         self.assertEqual(result.returncode, 2)

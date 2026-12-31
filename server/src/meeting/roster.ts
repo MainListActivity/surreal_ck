@@ -168,7 +168,7 @@ type CheckMode = z.infer<typeof checkModeSchema>;
 export type RosterInvitation = { name: string; pass: string; code: string; identityHint: string; checkLabel?: string; checkMode?: CheckMode };
 type Actor = SfuActor;
 type Create = {
-  title: string; scheduled_at: string; ends_at?: string; sheet_id: string; display_field?: string;
+  title: string; scheduled_at: string; creation_zone?: string; ends_at?: string; sheet_id: string; display_field?: string;
   check_field?: string; check_mode?: z.infer<typeof checkModeSchema>; check_label?: string;
   admission?: Admission; concurrency?: Meeting["concurrency"]; preset_key?: string;
 };
@@ -633,12 +633,12 @@ export class RosterMeetingService {
     if (!display || !keys.has(display) || (check && !keys.has(check)) || (!check && (checkMode || checkLabel))
       || !admission || !Number.isFinite(scheduled) || (ends !== undefined && (!Number.isFinite(ends) || ends <= scheduled))) throw invalid();
     const [created] = statement<Meeting>(await db.query(`
-      CREATE roster_meeting SET title = $title, roster_sheet = $sheet, scheduled_at = $scheduled, ends_at = $ends,
+      CREATE roster_meeting SET title = $title, roster_sheet = $sheet, scheduled_at = $scheduled, ends_at = $ends, creation_zone = $zone,
         display_field = $display, check_field = $check, check_mode = $checkMode, check_label = $checkLabel,
         admission = $admission, concurrency = $concurrency, created_by = $subject,
         vote_weight_key = $weightKey, vote_agenda = $agenda;
     `, {
-      title: input.title, sheet: sheet.id, scheduled: new DateTime(new Date(scheduled)),
+      title: input.title, sheet: sheet.id, zone: input.creation_zone, scheduled: new DateTime(new Date(scheduled)),
       ends: ends === undefined ? undefined : new DateTime(new Date(ends)),
       display, check, checkMode, checkLabel, admission, concurrency, subject,
       weightKey: (preset || undefined)?.vote_weight_key ?? canonicalRosterWeightField(sheet.column_defs),

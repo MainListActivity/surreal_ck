@@ -46,6 +46,7 @@
   let aiCredits = $state<number | null>(null);
   let entitlementBase = $state<string | null>(null);
   let currentPlan = $state<CustomerProductEntitlementView["baseSource"] | null>(null);
+  let checkoutPlans = $state<string[]>([]);
   let directCheckout = $state<"available" | "legacy-pending" | "disabled">("disabled");
 
   let returnCandidate: CheckoutReturnCandidate | null = null;
@@ -204,6 +205,7 @@
       if (result.kind === "forbidden") paymentReview = { kind: "none" };
       const subscriptionStatus = result.kind === "ready" ? result.billing.subscription?.status : undefined;
       if (result.kind !== "ready" || (subscriptionStatus && subscriptionStatus !== "canceled")) {
+        checkoutPlans = [];
         directCheckout = "disabled";
         return;
       }
@@ -211,6 +213,7 @@
       const availability = await api.api.workspaces[":slug"].billing.checkout.$get({ param: { slug } }, { init: { signal } })
         .then(async response => response.ok ? await response.json() : undefined).catch(() => undefined);
       if (lifetime.signal.aborted || current !== billingRevision) return;
+      checkoutPlans = availability?.available ? availability.plans ?? [] : [];
       directCheckout = availability?.legacyVerificationPending ? "legacy-pending"
         : availability?.available && availability.plans?.length ? "available" : "disabled";
     } catch {
@@ -266,6 +269,7 @@
   {entitlementBase}
   {currentPlan}
   {directCheckout}
+  {checkoutPlans}
   paymentPhase={canManage ? paymentPhase : "none"}
   paymentOrder={checkoutOrder?.orderId ?? ""}
   onverifyPayment={() => void verifyReturn(true)}

@@ -11,6 +11,8 @@ function instantValue(value: Instant): Date | number {
 }
 
 export function formatFor(language: Locale) {
+  const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const defaultZone = (value: Instant) => typeof value === "string" && value.length === 10 ? "UTC" : localZone;
   const tag = localeTag(language);
   const number = new Intl.NumberFormat(tag);
   const list = new Intl.ListFormat(tag);
@@ -24,8 +26,8 @@ export function formatFor(language: Locale) {
   }
 
   return {
-    date: (value: Instant, timeZone = "UTC") => dateTimeFormat(timeZone, false).format(instantValue(value)),
-    datetime: (value: Instant, timeZone = "UTC") => dateTimeFormat(timeZone, true).format(instantValue(value)),
+    date: (value: Instant, timeZone = defaultZone(value)) => dateTimeFormat(timeZone, false).format(instantValue(value)),
+    datetime: (value: Instant, timeZone = defaultZone(value)) => dateTimeFormat(timeZone, true).format(instantValue(value)),
     number: (value: number) => number.format(value),
     currency: (amount: number, currency: string) => new Intl.NumberFormat(tag, {
       style: "currency", currency, currencyDisplay: "code",

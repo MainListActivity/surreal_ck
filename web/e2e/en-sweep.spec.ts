@@ -388,3 +388,41 @@ test("7 / 3 / 1 天内联提醒；关闭本档、刷新不重弹，升级只给�
   await expect(notice).toHaveCount(0);
   expect(posts).toBe(0);
 });
+
+for (const [language, timezoneId, clock] of [
+  ["en", "America/Phoenix", "10:26"], ["zh", "Asia/Shanghai", "01:26"],
+] as const) {
+  test.describe("local trial deadline " + language, () => {
+    test.use({ timezoneId });
+    test("expired trial and checkout prices", async ({ page, context, baseURL }) => {
+      await context.addCookies([{ name: "mp_lang", value: language, url: baseURL! }]);
+      await page.addInitScript(() => {
+        sessionStorage.setItem("oidc.access_token", "fixture");
+        sessionStorage.setItem("oidc.exp", String(Date.now() / 1000 + 1800));
+      });
+      await page.route("**/api/**", route => {
+        const path = new URL(route.request().url()).pathname;
+        if (path.endsWith("/billing/checkout")) return route.fulfill({ json: {
+          available: true, plans: ["team_usd_monthly", "business_cny_annual_once"],
+        } });
+        if (path.endsWith("/quota")) return route.fulfill({ json: {
+          view: "workspace_admin", resources: [], billing_account: {
+            name: "Example", account_key: "example", subscription: { status: "trialing" },
+          }, statuses: { capacity: "over_limit", compliance: "over_limit", sync: "in_sync", service_mode: "retention" },
+        } });
+        if (path.endsWith("/pro-trial")) return route.fulfill({ json: {
+          state: "ended", remainingSeconds: 0, endsAt: "2026-12-30T17:26:16.286Z",
+        } });
+        if (path.endsWith("/transcription-usage")) return route.fulfill({ json: { usage: null } });
+        return route.fulfill({ status: 503, json: {} });
+      });
+      await page.goto("/e2e/en-sweep.html?checkout#export");
+      await expect(page.locator(".trial-notice")).toContainText(clock);
+      await expect(page.locator(".billing-link")).toContainText(/Trial ended|试用已到期/);
+      await expect(page.locator(".status-grid")).not.toContainText(/delete|删除/i);
+      await expect(page.locator(".checkout strong")).toContainText("147.00");
+      await page.locator(".checkout select").selectOption("business_cny_annual_once");
+      await expect(page.locator(".checkout strong")).toContainText("9,840.00");
+    });
+  });
+}

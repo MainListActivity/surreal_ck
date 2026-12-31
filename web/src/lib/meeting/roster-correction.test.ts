@@ -1,3 +1,4 @@
+import { localTimestamp } from "../local-time";
 import { expect, test } from "bun:test";
 import type { ManagedCreditorAnnouncement } from "@surreal-ck/shared/creditor-announcements";
 import { buildArchivedMeetingTally, type ArchivedTallyBasis, type TallyNotice } from "@surreal-ck/shared/roster-meeting-tally";
@@ -55,7 +56,7 @@ test("只提示早于更正、仍在公开的本场决议公告", () => {
 
 test("更正说明附时间和补录标注，中英文一致", () => {
   const notice: TallyNotice = { kind: "corrected_snapshot", tallyNoticeText: "", differences: [], correctedAt: "2026-12-24T00:00:00.000Z", offlineBackfilled: true };
-  expect(tallyNoticeLabel(notice, meetingZh.tallyNotice)).toBe("结果已更正，已偏离到期前快照；更正时间：2026-12-24 08:00:00；含归档后补录的职工组线下票");
+  expect(tallyNoticeLabel(notice, meetingZh.tallyNotice)).toBe("结果已更正，已偏离到期前快照；更正时间：" + localTimestamp(notice.correctedAt) + "；含归档后补录的职工组线下票");
   expect(tallyNoticeLabel(notice, meetingEn.tallyNotice)).toContain("no longer follows the snapshot");
   expect(tallyNoticeLabel({ ...notice, kind: "weight_changed", correctedAt: undefined, offlineBackfilled: undefined }, meetingZh.tallyNotice)).toBe(meetingZh.tallyNotice.kinds.weight_changed);
 });

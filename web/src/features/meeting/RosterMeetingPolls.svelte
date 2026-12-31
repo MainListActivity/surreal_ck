@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { withBeijingZone } from "../../lib/beijing-time-display";
+  import { localTimestamp } from "../../lib/local-time";
   import { meetingCatalog, rosterIssueText, voterStandingText } from "../../lib/i18n/meeting";
   import { onMount } from "svelte";
-  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { archivedBallotText, ballotExclusion } from "@surreal-ck/shared/roster-meeting-voting";
   import type { MeetingVoterStanding } from "../../lib/meeting/roster";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
@@ -135,15 +134,15 @@
     <article>
       <h3>{poll.title}</h3>
       <p class="meta"><span class="tag" class:open={!(ended || isPollClosed(poll.deadline, now))}>{ended || isPollClosed(poll.deadline, now) ? copy.closed : copy.open}</span> {poll.allowChange ? copy.canRevote : copy.cannotRevote}</p>
-      <p class="meta">{copy.deadline}{" "}<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
-      {#if poll.correctedAt}<p class="standing" role="note">{copy.resultCorrected}{" "}<time datetime={poll.correctedAt}>{withBeijingZone(formatBeijingTime(poll.correctedAt))}</time></p>{/if}
+      <p class="meta">{copy.deadline}{" "}<time datetime={poll.deadline}>{localTimestamp(poll.deadline)}</time></p>
+      {#if poll.correctedAt}<p class="standing" role="note">{copy.resultCorrected}{" "}<time datetime={poll.correctedAt}>{localTimestamp(poll.correctedAt)}</time></p>{/if}
       <details><summary>{copy.revision}</summary><code>{poll.version}</code></details>
       {#if poll.ballot}
         <div role="status">
           <p class="recorded">{copy.voteRecorded}{" "}{poll.options.find(({ key }) => key === poll.ballot?.option)?.label ?? poll.ballot.option}</p>
           {#if tally}<p class="standing">{tally}</p>{/if}
         </div>
-        <p>{copy.submissionTime}{" "}<time datetime={poll.ballot.at}>{formatBeijingTime(poll.ballot.at)}</time></p>
+        <p>{copy.submissionTime}{" "}<time datetime={poll.ballot.at}>{localTimestamp(poll.ballot.at)}</time></p>
         <p>{copy.receiptNumber} <code>{poll.ballot.receiptNo}</code></p>
         {#if poll.ballot.note}<p>{copy.writtenComment}{poll.ballot.note}</p>{/if}
         <button disabled={!!busy} onclick={() => void receipt(poll)}>{copy.downloadReceipt}</button>

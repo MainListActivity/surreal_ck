@@ -1,3 +1,4 @@
+import { displayTimeZone } from "@surreal-ck/shared/date-format";
 /**
  * 会议纪要生成：主持人请求后，服务端用其调用者会话读取 meeting_note 与逐条发言、案件背景，
  * 调 Gemini 生成结构化纪要并写回 meeting_note。生成可能超过边缘代理的响应时限，
@@ -10,7 +11,7 @@ import { env, type ServerEnv } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { isSfuRoomId } from "../meeting/sfu";
-import { generateMinutes, MAX_NAMES, MinutesError, type MeetingMinutes, type MinutesCase, type MinutesInput } from "../meeting/minutes";
+import { calendarMinutes, generateMinutes, MAX_NAMES, MinutesError, type MeetingMinutes, type MinutesCase, type MinutesInput } from "../meeting/minutes";
 import { parseServiceAccount, serviceAccountToken } from "../meeting/transcribe-providers";
 import { requireOidc } from "../middleware/oidc";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
@@ -31,12 +32,13 @@ type Options = {
 
 type DateLike = Date | { toDate(): Date } | string;
 type NoteRow = {
+  creation_zone?: string; deadline_zone?: string;
   host: RecordId; title: string; kind: "private" | "roster"; context?: string;
   started_at: DateLike; ended_at?: DateLike; participants?: { id: string; name: string; role: string }[];
 };
 type UtteranceRow = { speaker_id: string; speaker_name: string; text: string; at: DateLike };
 type CaseRow = {
-  case_name?: string; case_number?: string; court_name?: string; debtor_name?: string; administrator_name?: string;
+  paper_zone?: string; case_name?: string; case_number?: string; court_name?: string; debtor_name?: string; administrator_name?: string;
   procedure_type?: string; acceptance_date?: string; filing_deadline?: string; bankruptcy_declared_at?: string;
 };
 
@@ -63,18 +65,14 @@ export function minutesGeneratorFromEnv(source: MinutesEnv = env): MinutesGenera
 }
 
 async function readCase(session: NotesSession): Promise<MinutesCase | undefined> {
-  try {
-    const [row] = await session.query<[CaseRow | undefined]>("SELECT * FROM ONLY bankruptcy_case:current").collect();
-    if (!row?.case_name) return undefined;
-    return {
-      caseName: row.case_name, caseNumber: row.case_number, courtName: row.court_name, debtorName: row.debtor_name,
-      administratorName: row.administrator_name, procedureType: row.procedure_type, acceptanceDate: row.acceptance_date,
-      filingDeadline: row.filing_deadline, bankruptcyDeclaredAt: row.bankruptcy_declared_at,
-    };
-  } catch {
-    // 非破产案件工作区没有该表。
-    return undefined;
-  }
+  const [row] = await session.query<[CaseRow | undefined]>("SELECT * FROM ONLY bankruptcy_case:current").collect();
+  if (!row) return undefined;
+  if (row.paper_zone && !displayTimeZone(row.paper_zone)) throw new HttpError(409, "meeting-calendar-invalid", "请核对案件时区");
+  return {
+    timeZone: displayTimeZone(row.paper_zone), caseName: row.case_name ?? "", caseNumber: row.case_number, courtName: row.court_name, debtorName: row.debtor_name,
+    administratorName: row.administrator_name, procedureType: row.procedure_type, acceptanceDate: row.acceptance_date,
+    filingDeadline: row.filing_deadline, bankruptcyDeclaredAt: row.bankruptcy_declared_at,
+  };
 }
 
 /** 债权人名称与联系人，作为纪要纠正同音错字的名单；没有名册表时为空。 */
@@ -126,15 +124,30 @@ export function createMeetingNotesRoutes(options: Options) {
         "SELECT seq, speaker_id, speaker_name, text, at FROM meeting_utterance WHERE note = $note ORDER BY at, seq", { note },
       ).collect();
       if (!utterances.length) throw new HttpError(409, "meeting-note-empty", "本场会议还没有转写文字，无法生成纪要");
+      const caseInfo = await readCase(session);
+      let zone = displayTimeZone(row.deadline_zone) ?? caseInfo?.timeZone;
+      if (!zone && row.kind === "roster") {
+        const [creation] = await session.query<[string | undefined]>(
+          "SELECT VALUE creation_zone FROM ONLY roster_meeting WHERE room_id = $room LIMIT 1;", { room },
+        ).collect();
+        zone = displayTimeZone(creation);
+      }
+      zone ??= displayTimeZone(row.creation_zone) ?? displayTimeZone(c.req.header("X-Display-Time-Zone")) ?? "Asia/Shanghai";
+      const names = await readNames(session);
+      const [[saved]] = await session.query<[{ deadline_zone: string }[]]>(
+        "UPDATE $note SET deadline_zone = $zone, minutes_status = 'generating', minutes_error = NONE RETURN deadline_zone",
+        { note, zone },
+      ).collect();
+      const timeZone = displayTimeZone(saved?.deadline_zone);
+      if (!timeZone) throw denied();
       input = {
+        timeZone,
         uiLocale: c.req.header("accept-language") === "en" ? "en" : "zh",
         title: row.title, kind: row.kind, context: row.context, startedAt: toDate(row.started_at),
         endedAt: row.ended_at ? toDate(row.ended_at) : undefined, participants: row.participants ?? [],
         utterances: utterances.map((item) => ({ speakerId: item.speaker_id, speakerName: item.speaker_name, text: item.text, at: toDate(item.at) })),
-        caseInfo: await readCase(session),
-        names: await readNames(session),
+        caseInfo, names,
       };
-      await session.query("UPDATE $note SET minutes_status = 'generating', minutes_error = NONE", { note }).collect();
     } catch (error) {
       await closeSurrealBounded(session);
       throw error;
@@ -147,7 +160,7 @@ export function createMeetingNotesRoutes(options: Options) {
         await options.assertWorkspaceWritable?.(db);
         await session.query(
           "UPDATE $note SET minutes = $minutes, minutes_status = 'ready', minutes_model = $model, minutes_at = time::now(), minutes_error = NONE",
-          { note, minutes, model: generator.model },
+          { note, minutes: calendarMinutes(minutes, input), model: generator.model },
         ).collect();
       } catch (error) {
         const message = error instanceof MinutesError ? error.code : "failed";

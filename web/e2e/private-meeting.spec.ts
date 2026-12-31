@@ -465,7 +465,7 @@ for (const locale of ["zh","en"] as const) {
     await page.goto(`/e2e/private-meeting-harness.html?mode=roster-admin&locale=${locale}`);
     const future = page.getByRole("button",{name:/Future fixture/u});
     await expect(future).toContainText(locale==="zh" ? "未开始" : "Not started");
-    await expect(future).toContainText(locale==="zh" ? "北京时间" : "Beijing time");
+    await expect(future).toContainText(/UTC[+-]\d{2}:\d{2}/);
     await expect(future.locator("time")).toHaveAttribute("datetime",scheduledAt);
     await expect(page.getByRole("button",{name:/Early room fixture/u})).toContainText(locale==="zh" ? "已建立媒体房间" : "Media room created");
     await expect(page.getByRole("button",{name:/Closed fixture/u})).toContainText(locale==="zh" ? "已结束" : "Ended");

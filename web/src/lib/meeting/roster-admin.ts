@@ -9,7 +9,7 @@ import type { RosterArchiveConfig, RosterArchiveSheets } from "./roster-archive"
 import type { RosterPollInput, RosterPollResult } from "./roster-polls";
 
 export type RosterMeetingInput = {
-  title: string; scheduled_at: string; sheet_id: string; preset_key?: string;
+  title: string; scheduled_at: string; creation_zone?: string; sheet_id: string; preset_key?: string;
   display_field?: string; check_field?: string; check_label?: string; check_mode?: "full" | "suffix4";
   admission?: "direct" | "waiting"; concurrency?: "replace" | "reject";
 };

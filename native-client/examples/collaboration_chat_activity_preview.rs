@@ -6,6 +6,7 @@
     feature = "experimental-enterprise-signaling"
 ))]
 fn main() -> impl std::process::Termination {
+    env_logger::init(); // Only this explicitly synthetic executable traces native input.
     let args: Vec<String> = std::env::args().collect();
     let size = match args.windows(2).find(|pair| pair[0] == "--size") {
         Some(pair) if pair[1] == "1024x768" => (1024, 790),

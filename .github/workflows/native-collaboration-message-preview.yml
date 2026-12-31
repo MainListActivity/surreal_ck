@@ -2115,6 +2115,7 @@ jobs:
           set -euo pipefail
           flags=(--locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files)
           cargo test "${flags[@]}" --lib formal_activity_
+          cargo test "${flags[@]}" --lib connection_settings_open_and_close_at_phone_widths
           cargo test "${flags[@]}" --lib collaboration::history::activity::tests
           cargo test "${flags[@]}" --lib identity_ui::enterprise_chat::parallel::tests
           cargo build "${flags[@]}" --example collaboration_chat_activity_preview
@@ -2142,9 +2143,9 @@ jobs:
           import hashlib,json,pathlib,sys
           root=pathlib.Path(sys.argv[1])
           rows=[json.loads(line) for line in (root/'manifest.jsonl').read_text().splitlines()]
-          assert len(rows)==53, len(rows)
-          assert len({r['scene'] for r in rows})==53
-          assert len(list(root.glob('*.png')))==53
+          assert len(rows)==59, len(rows)
+          assert len({r['scene'] for r in rows})==59
+          assert len(list(root.glob('*.png')))==59
           assert len(list(root.glob('*.log')))==7
           for row in rows:
               path=root/(row['scene']+'.png')

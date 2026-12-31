@@ -620,7 +620,7 @@ export const resolutionNoticeZh = {
   attendanceHeading: "一、会议召开及法定出席情况",
   resultsHeading: "二、议题表决结果与法定判定",
   meetingName: "会议名称",
-  scheduled: "召开时间（北京时间）",
+  scheduled: "召开时间",
   dateSeparator: " 至 ",
   labelSeparator: "：",
   eligible: "应出席有表决权债权人人数（名册基数）",
@@ -677,13 +677,14 @@ export function buildResolutionAnnouncementDraft(
     resolutionNotice: copy = resolutionNoticeZh,
     votingDetails: details = votingDetailsZh,
   } = {},
+  formatTime = formatBeijingTime,
 ): {
   title: string;
   category: "resolution";
   body_markdown: string;
 } {
-  const scheduledText = formatBeijingTime(input.scheduledAt);
-  const endedText = input.endedAt ? formatBeijingTime(input.endedAt) : null;
+  const scheduledText = formatTime(input.scheduledAt);
+  const endedText = input.endedAt ? formatTime(input.endedAt) : null;
   const firstUnsecured = input.polls.find(
     (poll): poll is Extract<ResolutionAnnouncementPollSummary, { threshold: UnsecuredResolutionThreshold }> =>
       poll.threshold !== "reorganization_grouped",

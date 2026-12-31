@@ -70,7 +70,7 @@ export const claimsPortalCaseEn = {
   bank: "Bank name",
   accountNumber: "Bank account number",
   bankCode: "Bank routing code",
-  confirmedAt: "Confirmed at (Beijing time)",
+  confirmedAt: "Confirmed at (local time)",
   branch: "Bank name and branch",
   accountHint: "Enter 5–32 digits for the bank account number",
   optionalBankCode: "Bank routing code (optional)",

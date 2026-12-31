@@ -9,8 +9,8 @@ if [[ "$mode" != direct ]]; then args+=(--parallel --visual-parallel); fi
 if [[ "$mode" == first-chat ]]; then args+=(--first-chat); fi
 env -i HOME="$profile" PATH="$PATH" DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" \
   XDG_RUNTIME_DIR="$profile/runtime" LANG=C.UTF-8 GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1 \
-  GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 "$binary" \
-  --size "${width}x${content_height}" "${args[@]}" > "$profile/app.log" 2>&1 &
+  GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 RUST_LOG=nsh::input=debug "$binary" \
+  --size "${width}x${content_height}" "${args[@]}" >> "$profile/app.log" 2>&1 &
 pid=$!
 cleanup() {
   kill "$pid" 2>/dev/null || true
@@ -35,7 +35,9 @@ for _ in $(seq 1 40); do
   sleep .2
 done
 [[ "$geometry" == "$width $height" ]] || fail "Wrong window geometry: $geometry"
+xdotool windowraise "$window"
 xdotool windowfocus --sync "$window"
+[[ "$(xdotool getwindowfocus)" == "$window" ]] || fail 'Actual X11 window does not have input focus'
 click() { xdotool mousemove --window "$window" "$1" "$2" click 1; }
 key() { xdotool key --window "$window" --clearmodifiers "$1"; }
 expect() {
@@ -46,6 +48,23 @@ expect() {
   done
   fail "Actual witness missing: $1"
 }
+require_active() {
+  # Input focus is not the same thing as the app's real GTK lifecycle.
+  # Do not synthesize active or dispatch a preference while inactive.
+  for _ in $(seq 1 50); do
+    local latest
+    latest=$(grep '^chat-activity-fixture:lifecycle=' "$profile/app.log" | tail -1 || true)
+    if [[ "$latest" == 'chat-activity-fixture:lifecycle=active' && "$(xdotool getwindowfocus)" == "$window" ]]; then
+      echo "Actual isolated foreground: $latest; X11 input focus matches the window" >> "$profile/app.log"
+      return
+    fi
+    sleep .1
+  done
+  xprop -root _NET_ACTIVE_WINDOW _NET_SUPPORTING_WM_CHECK >> "$profile/app.log" 2>&1 || true
+  xprop -id "$window" _NET_WM_STATE >> "$profile/app.log" 2>&1 || true
+  fail 'Actual isolated GTK foreground was not confirmed; no preference/send was attempted while inactive'
+}
+
 current() {
   for _ in $(seq 1 100); do
     local latest
@@ -108,6 +127,7 @@ if [[ "$mode" == direct ]]; then
   click "$more_x" "$header_y"
   sleep 1
   capture P01-preferences-off
+  require_active
   # The actual off switch is a 36×22 gray rounded track. Derive its
   # position from the rendered pane, not from a pretend event or fixed row.
   switches() {
@@ -134,12 +154,21 @@ PY
   capture P01-pinned
   mapfile -t points < <(switches "$output/${size}-P01-pinned.png")
   [[ "${#points[@]}" == 1 ]] || fail "Pin did not change its actual switch"
+  require_active
   read -r x y <<< "${points[0]}"; click "$x" "$y"
   expect 'chat-activity-fixture:direct=2:true:true'
   capture P01-muted-pinned
 else
   expect 'chat-activity-fixture:group=false:1:None:0'
   current 'All:Ready:None:None:3:None'
+  if [[ "$mode" == parallel ]]; then
+    capture W01-parallel-connection-settings
+    # Real wheel gestures inside the modal show its opaque footer and controls.
+    xdotool mousemove --window "$window" "$((width/2))" "$((height/2))"
+    xdotool click --repeat 24 --delay 30 5
+    sleep .6
+    capture W01-parallel-connection-settings-footer
+  fi
   key Escape
   sleep .8
   if [[ "$mode" == first-chat ]]; then
@@ -154,6 +183,7 @@ else
     exit 0
   fi
   capture W01-conversation-list
+  require_active
   click "$unread_x" "$filter_y"
   current 'Unread:Ready:None:None:2:None'
   capture W01-unread
@@ -174,6 +204,7 @@ else
   capture group-ready
   click "$input_x" "$input_y"
   xdotool type --clearmodifiers 'group-ack'
+  require_active
   click "$send_x" "$send_y"
   expect 'chat-activity-fixture:group=true:3:Some(Sending):0'
   capture group-queued
@@ -186,6 +217,7 @@ else
   capture group-all-ack
   click "$input_x" "$input_y"
   xdotool type --clearmodifiers 'group-unconfirmed'
+  require_active
   click "$send_x" "$send_y"
   group_current 'group=true:3:Some(Sending):0'
   key F7

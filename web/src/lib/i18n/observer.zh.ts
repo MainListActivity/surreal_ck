@@ -46,7 +46,7 @@ export const observerZh = {
   issuing: "正在签发…",
   visitor: "查看者标签",
   role: "查看角色",
-  deadline: "到期时间（中国标准时间）",
+  deadline: "到期时间（本地时间）",
   invalidExpiry: "请选择晚于当前时间的到期时间。",
   issueUnconfirmed: "请刷新列表确认签发结果。如需恢复凭证，可作废后重新签发。",
   issuedInstructions: "凭证只显示一次。请通过不同渠道发送链接和访问码。",

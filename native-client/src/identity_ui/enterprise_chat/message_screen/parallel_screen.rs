@@ -1174,11 +1174,14 @@ impl Controller {
         let select_key = key.clone();
         nsh_base::dialog()
             .on_cancel(move || self.settings.set(false))
-            .child(scroll().keyboard_taps(KeyboardTaps::Handled)
+            .child(scroll()
+                .test_id("parallel-chat-scroll")
+                .bg(rgb(0xffffff))
+                .keyboard_taps(KeyboardTaps::Handled)
                 .max_h(|| px((window().height.0 - keyboard_height().0 - 100.).max(140.)))
                 .child(ui::card()
                     .child(ui::page_title("多会话 / 在线群聊"))
-                    .child(ui::note(|| "所有成员须同时在线，并与其他每位成员建立连接。离线期间不能收消息。并行模式仅文字，不开放群文件、附件、通话或跨会话历史搜索；原文件收发与通话请使用原单聊连接。".into()))
+                    .child(ui::note(|| "所有成员须同时在线，并与其他每位成员建立连接。离线期间不能收消息。并行模式仅文字；本模式未接通会话历史搜索、文件侧栏、群文件、附件或通话。原单聊保留本机历史搜索、文件收发及通话。".into()))
                     .child(ui::note(move || if let Some(me) = person(&self.state.get(), &self.snapshot.get().local) { format!("本机已确认成员：{}；全局在线状态未提供。", me.name) } else { "当前本机身份尚未确认，先等待连接。".into() }))
                     .child(when(move || !self.authority_live.get(), || ui::note(|| "状态通道不可用；上次确认的数据只读。请退出多会话模式，等待实际停止后再启用。".into())))
                     .child(when(move || self.error.get().is_some() || self.snapshot.get().error.is_some(), move || ui::note(move || self.error.get().or_else(|| self.snapshot.get().error).unwrap_or_default())))
@@ -1315,8 +1318,12 @@ impl Controller {
                                 if self.snapshot.get_untracked().groups.contains_key(&leave_id) { self.request(leave_key.clone(), parallel::Request::Leave(leave_id.clone()), None); }
                             }))
                     }))
-                    .child(ui::secondary("退出多会话模式（关闭所有本机通道）", move || self.pending.get(), move || self.stop(&close, stop_tools)))
-                    .child(ui::secondary("关闭连接设置", || false, move || self.settings.set(false)))))
+                    .child(view()
+                        .p(px(12.))
+                        .gap_2()
+                        .bg(rgb(0xffffff))
+                        .child(ui::secondary("退出多会话模式（关闭所有本机通道）", move || self.pending.get(), move || self.stop(&close, stop_tools)))
+                        .child(ui::secondary("关闭连接设置", || false, move || self.settings.set(false))))))
     }
 
     fn roster_ready(self, key: &Key) -> bool {

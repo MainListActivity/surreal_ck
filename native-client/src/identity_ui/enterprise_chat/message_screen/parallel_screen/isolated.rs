@@ -357,6 +357,9 @@ impl Sample {
 }
 
 pub(in crate::identity_ui) fn fixture(is_parallel: bool) -> impl IntoElement {
+    // Observe the actual platform's lifecycle; do not override its foreground
+    // guard for either the native screenshot or the headless fixture.
+    effect(move || eprintln!("chat-activity-fixture:lifecycle={}", lifecycle().name()));
     if !is_parallel {
         let mut source = super::super::fixture();
         source.chat.activity = Some(activity(&source.chat.messages[0], 2, false, false));
@@ -553,14 +556,18 @@ fn frame(
     state: Signal<IdentityViewState>,
     commands: async_channel::Sender<Command>,
 ) -> impl IntoElement {
-    view().flex_1().child(marker()).child(formal_panel(
-        state,
-        commands,
-        signal(false),
-        || true,
-        |_| {},
-        || {},
-    ))
+    view()
+        .flex_1()
+        .child(marker())
+        .child(super::super::formal_panel_impl(
+            state,
+            commands,
+            signal(false),
+            || true,
+            |_| {},
+            || {},
+            (|| true, false, false, false, true),
+        ))
 }
 
 #[cfg(test)]
@@ -797,6 +804,25 @@ mod tests {
     }
 
     #[test]
+    fn formal_activity_parallel_connection_settings_at_all_widths() -> Result<(), String> {
+        for (width, height) in [(1440., 900.), (1024., 768.), (360., 800.), (390., 800.)] {
+            let mut app = start_parallel(width, height)?;
+            for reopen in [true, false] {
+                app.wait_for("id:parallel-chat-scroll")?;
+                app.wait_for("text:多会话 / 在线群聊")?;
+                app.wait_for("text:所有成员须同时在线，并与其他每位成员建立连接。离线期间不能收消息。并行模式仅文字；本模式未接通会话历史搜索、文件侧栏、群文件、附件或通话。原单聊保留本机历史搜索、文件收发及通话。")?;
+                app.press("关闭连接设置")?;
+                app.wait_for("新建会话")?;
+                assert!(!app.shows("id:parallel-chat-scroll"));
+                if reopen {
+                    app.press("新建会话")?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn formal_activity_parallel_closed_watch_is_read_only_with_real_stop() -> Result<(), String> {
         let mut app = start_parallel(1440., 900.)?;
         app.wait_for("确认加入 / 重新确认在线群聊")?;
@@ -835,7 +861,7 @@ mod tests {
         assert!(app.press("添加中继通道").is_err());
         app.wait_for("退出多会话模式（关闭所有本机通道）")?;
         app.press("退出多会话模式（关闭所有本机通道）")?;
-        app.wait_for("text:尚未连接会话。点击 + 连接成员。")?;
+        app.wait_for("text:尚未连接会话。点击 + 连接成员或进入连接设置。")?;
         Ok(())
     }
 
@@ -864,7 +890,7 @@ mod tests {
             assert!(app.press("确认加入 / 重新确认在线群聊").is_err());
             app.wait_for("退出多会话模式（关闭所有本机通道）")?;
             app.press("退出多会话模式（关闭所有本机通道）")?;
-            app.wait_for("text:尚未连接会话。点击 + 连接成员。")?;
+            app.wait_for("text:尚未连接会话。点击 + 连接成员或进入连接设置。")?;
         }
         Ok(())
     }

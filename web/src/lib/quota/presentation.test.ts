@@ -290,3 +290,12 @@ describe("quotaExceededMessage", () => {
     expect(text).not.toContain("升级");
   });
 });
+
+test("只读期间的容量卡不提示删除", () => {
+  const snapshot = { capacity: "over_limit", compliance: "over_limit", sync: "in_sync", service_mode: "standard", ledger: "ready" } as const;
+  for (const language of ["en", "zh"] as const) {
+    const cards = statusCards(snapshot, language, { writeStatus: "lapsed", trialEnded: true, subscriptionStatus: "trialing" });
+    expect(cards[0].description).not.toMatch(/delete|删除/iu);
+    expect(cards[0].tone).toBe(statusCards(snapshot, language)[0].tone);
+  }
+});

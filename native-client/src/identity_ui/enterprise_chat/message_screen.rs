@@ -285,7 +285,7 @@ pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
         visible,
         navigate,
         stop_tools,
-        (allow_submit, false, false, false),
+        (allow_submit, false, false, false, false),
     )
 }
 
@@ -306,7 +306,7 @@ pub(in crate::identity_ui) fn formal_panel_with_index(
         visible,
         navigate,
         stop_tools,
-        (allow_submit, true, false, false),
+        (allow_submit, true, false, false, false),
     )
 }
 
@@ -317,9 +317,15 @@ fn formal_panel_impl(
     visible: impl Fn() -> bool + Copy + 'static,
     navigate: impl Fn(Page) + Copy + 'static,
     stop_tools: impl Fn() + Copy + 'static,
-    options: (impl Fn() -> bool + Copy + 'static, bool, bool, bool),
+    options: (impl Fn() -> bool + Copy + 'static, bool, bool, bool, bool),
 ) -> impl IntoElement {
-    let (allow_submit, file_index_enabled, member_marker, assistant_marker) = options;
+    let (
+        allow_submit,
+        file_index_enabled,
+        member_marker,
+        assistant_marker,
+        _activity_fixture_trace,
+    ) = options;
     let parallel = parallel_screen::Controller::new(state, commands.clone());
     let host_visible = visible;
     let visible = move || host_visible() && !parallel.active();
@@ -618,6 +624,18 @@ fn formal_panel_impl(
                 let panel_key = key.clone();
                 let dispatch_panel = Rc::new(move |intent: pane::ScopedIntent| {
                     let snapshot = state.get_untracked();
+                    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+                    if _activity_fixture_trace && matches!(&intent.action, pane::Intent::Pin(_) | pane::Intent::Mute(_)) {
+                        let current = panel_send.data.get_untracked();
+                        // Diagnostics only for the explicitly synthetic X11 fixture.
+                        // Avoid identities, messages or credentials and do not
+                        // change any authorization or lifecycle condition.
+                        eprintln!("chat-activity-fixture:preference-dispatch={:?}:lifecycle={}:visible={}:mount={}:scope={}:details={}:writable={}:status_empty={}:submit_allowed={}:setup_closed={}:member_closed={}:assistant_closed={}:menu_closed={}",
+                            intent.action, lifecycle().name(), visible(), Mount::current(&snapshot).as_ref() == Some(&panel_key),
+                            panel_send.accepts(&panel_key, &intent), current.kind == Some(pane::PanelKind::Details),
+                            current.activity_writable, snapshot.chat.status.is_empty(), allow_submit(), !setup_open.get_untracked(),
+                            new_dialog.get_untracked().is_none(), assistant_open.get_untracked().is_none(), menu.get_untracked().is_none());
+                    }
                     if !visible()
                         || assistant_open.get_untracked().is_some()
                         || menu.get_untracked().is_some()
@@ -936,39 +954,45 @@ fn formal_panel_impl(
         .child(when(
             move || visible() && setup_open.get() && Mount::current(&state.get()).is_some(),
             move || {
+                let file_availability = if file_index_enabled {
+                    "文件汇总仅列出启用后本机确认完成的收发记录；单个文件打开、下载与群文件尚未开通。"
+                } else {
+                    "文件汇总已支持本机确认记录，当前客户端未启用。"
+                };
                 nsh_base::dialog()
                     .on_cancel(move || setup_open.set(false))
                     .child(
                         scroll()
                             .test_id("team-chat-scroll")
+                            .bg(rgb(0xffffff))
                             .keyboard_taps(KeyboardTaps::Handled)
                             .max_h(
                                 || px((window().height.0 - keyboard_height().0 - 100.).max(140.)),
                             )
                             .child(panel(state, setup_commands.clone(), stop_tools))
-                            .child(ui::action(
-                                "启用多会话与在线群聊（文字）",
-                                move || !parallel.can_start(),
-                                move || {
-                                    // A live legacy direct/transfer worker must be
-                                    // explicitly stopped by its existing controls first.
-                                    if parallel.start() { setup_open.set(false); }
-                                },
-                            ))
-                            .child(ui::note(|| "多会话模式仅文字。请先完成原单聊的文件收发或通话并确认断开，再启用；原单聊连接仍保留。".into()))
-                            .child(ui::note(move || {
-                                if file_index_enabled {
-                                    "跨会话历史搜索暂未开通。"
-                                } else {
-                                    "跨会话历史搜索和文件汇总暂未开通。"
-                                }
-                                .to_owned()
-                            }))
-                            .child(ui::secondary(
-                                "关闭连接设置",
-                                || false,
-                                move || setup_open.set(false),
-                            )),
+                            .child(
+                                view()
+                                    .p(px(12.))
+                                    .gap_2()
+                                    .bg(rgb(0xffffff))
+                                    .child(ui::action(
+                                        "启用多会话与在线群聊（文字）",
+                                        move || !parallel.can_start(),
+                                        move || {
+                                            // A live legacy direct/transfer worker must be
+                                            // explicitly stopped by its existing controls first.
+                                            if parallel.start() { setup_open.set(false); }
+                                        },
+                                    ))
+                                    .child(ui::note(|| "未读、置顶和免打扰适用于已确认会话。多会话模式仅文字；请先完成原单聊文件收发或通话并确认断开，再启用。".into()))
+                                    .child(ui::note(|| "已连接的单聊可在会话中搜索本机历史；跨会话历史搜索尚未开通。".into()))
+                                    .child(ui::note(move || file_availability.to_owned()))
+                                    .child(ui::secondary(
+                                        "关闭连接设置",
+                                        || false,
+                                        move || setup_open.set(false),
+                                    )),
+                            ),
                     )
             },
         ));
@@ -1070,7 +1094,7 @@ pub(in crate::identity_ui) fn member_new_formal_fixture() -> impl IntoElement {
             || true,
             |_| {},
             || {},
-            (|| true, false, true, false),
+            (|| true, false, true, false, false),
         ))
 }
 
@@ -1216,7 +1240,7 @@ pub(in crate::identity_ui) fn assistant_dialog_formal_fixture() -> impl IntoElem
             || true,
             |_| {},
             || {},
-            (|| true, false, false, true),
+            (|| true, false, false, true, false),
         ))
 }
 
@@ -1552,6 +1576,27 @@ mod tests {
         assert!(
             target_for_read(&source.chat, &vm::MessageId::Example(newer.as_str().into())).is_none()
         );
+    }
+
+    #[test]
+    fn formal_activity_empty_copy_distinguishes_unknown_and_true_empty() {
+        let source = fixture();
+        let mut data = project(&source, &Mount::current(&source).unwrap());
+        data.filter = vm::Filter::Unread;
+        assert!(data.visible().is_empty());
+        assert_eq!(data.list_empty_label(), "部分未读数量尚未确认");
+        data.conversations[0].unread = Some(0);
+        assert!(data.visible().is_empty());
+        assert_eq!(data.list_empty_label(), "没有未读会话");
+        data.filter = vm::Filter::Group;
+        assert!(data.visible().is_empty());
+        assert_eq!(data.list_empty_label(), "当前列表没有在线群聊");
+        data.filter = vm::Filter::All;
+        data.conversations.clear();
+        data.selected_id = None;
+        assert_eq!(data.list_empty_label(), "当前没有已确认会话");
+        data.list_phase = vm::ReadPhase::Failed;
+        assert_eq!(data.list_empty_label(), "读取失败，请重试。");
     }
 
     struct ActivityUiSeed {
@@ -2902,6 +2947,95 @@ mod tests {
                 || {},
             ))
             .child(text(move || receipt.get()))
+    }
+
+    #[test]
+    fn connection_settings_open_and_close_at_phone_widths() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<NewMemberDialogFixture>()))
+                .map_err(|error| error.to_string())?;
+        for width in [360., 390.] {
+            app.set_viewport(Size::new(px(width), px(800.)))?;
+            app.wait_for("新建会话")?;
+            app.press("新建会话")?;
+            app.wait_for("连接设置")?;
+            app.press("连接设置")?;
+            app.wait_for("关闭连接设置")?;
+            assert!(!app.shows("id:member-dialog-search"));
+            app.press("关闭连接设置")?;
+            app.wait_for("新建会话")?;
+        }
+        Ok(())
+    }
+
+    fn check_connection_settings_copy(
+        mut app: nsh_testing::Headless,
+        file_note: &str,
+    ) -> Result<(), String> {
+        for (width, height) in [(1440., 900.), (1024., 768.), (360., 800.), (390., 800.)] {
+            app.set_viewport(Size::new(px(width), px(height)))?;
+            app.wait_for("text:跨会话历史搜索未开通")?;
+            app.wait_for("text:尚未连接会话。点击 + 连接成员或进入连接设置。")?;
+            app.press("新建会话")?;
+            app.wait_for("连接设置")?;
+            app.press("连接设置")?;
+            app.wait_for("id:team-chat-scroll")?;
+            app.wait_for("启用多会话与在线群聊（文字）")?;
+            app.wait_for("text:已连接的单聊可在会话中搜索本机历史；跨会话历史搜索尚未开通。")?;
+            app.wait_for(file_note)?;
+            assert!(!app.shows("text:多会话、群聊、置顶、免打扰、历史搜索和文件汇总暂未开通。"));
+            assert!(!app.shows("id:member-dialog-search"));
+            app.press("关闭连接设置")?;
+            app.wait_for("新建会话")?;
+            assert!(!app.shows("id:team-chat-scroll"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn formal_activity_connection_settings_copy_without_index_enabled() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<NewMemberDialogFixture>()))
+                .map_err(|error| error.to_string())?;
+        check_connection_settings_copy(app, "text:文件汇总已支持本机确认记录，当前客户端未启用。")
+    }
+
+    #[cfg(feature = "experimental-enterprise-files")]
+    #[component]
+    fn ConnectionSettingsWithIndexFixture() -> impl IntoElement {
+        let state = signal(member_fixture_source(true));
+        let (commands, events) = async_channel::unbounded();
+        spawn(async move {
+            assert!(
+                events.recv().await.is_err(),
+                "Opening or closing connection settings must not dispatch commands"
+            );
+        });
+        formal_panel_with_index(
+            state,
+            commands,
+            signal(false),
+            || true,
+            || true,
+            |_| {},
+            || {},
+        )
+    }
+
+    #[cfg(feature = "experimental-enterprise-files")]
+    #[test]
+    fn formal_activity_connection_settings_copy_with_index_enabled() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<
+            ConnectionSettingsWithIndexFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
+        check_connection_settings_copy(
+            app,
+            "text:文件汇总仅列出启用后本机确认完成的收发记录；单个文件打开、下载与群文件尚未开通。",
+        )
     }
 
     #[test]

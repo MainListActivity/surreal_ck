@@ -685,3 +685,95 @@ test("仅已连通的成员断开时提示重连，换席后保留，媒体恢�
   h.edges[1]!.connect();
   expect(notice()).toBe(false);
 });
+
+async function interruptedPeer() {
+  const h = harness(undefined, true);
+  const read = h.rpc.renew;
+  h.rpc.renew = async (room, join) => {
+    const value = await read(room, join);
+    return { ...value, server_unix: h.clock.now / 1000,
+      members: value.members.map(m => ({ ...m, lease_expires_unix: 1036 })) };
+  };
+  await h.controller.create();
+  h.setMembers([ME, HIGH]);
+  await h.controller.tick();
+  const edge = h.edges[0]!;
+  edge.connect();
+  return { h, edge, interrupt() {
+    edge.state = "connecting";
+    edge.options.events.onState("connecting");
+  } };
+}
+
+test("短断恢复清除提示，主动离开时不误报重连", async () => {
+  const { h, edge, interrupt } = await interruptedPeer();
+  interrupt();
+  expect(h.controller.view.peers[0]?.reconnecting).toBe(true);
+  h.clock.now += 3000;
+  edge.connect();
+  expect(h.controller.view.peers[0]?.reconnecting).toBe(false);
+  edge.options.events.onLeave?.();
+  interrupt();
+  expect(h.controller.view.peers[0]?.reconnecting).toBe(false);
+  h.setMembers([ME]);
+  await h.controller.tick();
+  expect(h.controller.view.absent).toEqual([{ member: "user:9", reconnecting: false }]);
+});
+
+test("40 秒断网跨过席位到期，换席建连前后连续展示且不占席", async () => {
+  const { h, interrupt } = await interruptedPeer();
+  const visible: boolean[] = [];
+  interrupt();
+  const stop = h.controller.subscribe(v => visible.push(
+    v.peers.some(p => p.reconnecting) || !!v.absent?.some(p => p.reconnecting)));
+  h.clock.now += 37_000;
+  h.setMembers([ME]);
+  await h.controller.tick();
+  expect(h.controller.view.peers).toHaveLength(0);
+  expect(h.controller.view.memberCount).toBe(1);
+  expect(h.controller.view.absent).toEqual([{ member: "user:9", reconnecting: true }]);
+  h.clock.now += 3000;
+  h.setMembers([ME, "9" + "6".repeat(63)]);
+  await h.controller.tick();
+  expect(h.controller.view.absent).toEqual([]);
+  expect(visible.length).toBeGreaterThan(1);
+  expect(visible.every(Boolean)).toBe(true);
+  h.edges.at(-1)!.connect();
+  expect(visible.at(-1)).toBe(false);
+  stop();
+});
+
+test("席位未到期即消失，旧客户端未发离开标记也直接显示离开", async () => {
+  const { h } = await interruptedPeer();
+  h.setMembers([ME]);
+  await h.controller.tick();
+  expect(h.controller.view.absent?.[0]?.reconnecting).toBe(false);
+});
+
+test("失联后一直未返回，75 秒转为已离开并自动清除", async () => {
+  const { h, interrupt } = await interruptedPeer();
+  interrupt();
+  h.setMembers([ME]);
+  h.clock.now += 40_000;
+  await h.controller.tick();
+  expect(h.controller.view.absent?.[0]?.reconnecting).toBe(true);
+  h.clock.now += 35_000;
+  await h.controller.tick();
+  expect(h.controller.view.absent?.[0]?.reconnecting).toBe(false);
+  h.clock.now += 12_000;
+  await h.controller.tick();
+  expect(h.controller.view.absent).toEqual([]);
+});
+
+test("主动离开先通知已连接的同伴，再关闭媒体和释放席位", async () => {
+  const { h, edge } = await interruptedPeer();
+  let sent = 0;
+  Object.assign(edge, { notifyLeave() {
+    expect(edge.closed).toBe(false);
+    sent++;
+  } });
+  await h.controller.leave();
+  expect(sent).toBe(1);
+  expect(edge.closed).toBe(true);
+  expect(h.rpc.left).toBe(true);
+});

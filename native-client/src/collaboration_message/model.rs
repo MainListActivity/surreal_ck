@@ -224,7 +224,7 @@ impl ScreenData {
             ReadPhase::Failed => "读取失败，请重试。",
             ReadPhase::Offline => "连接已断开，等待恢复。",
             ReadPhase::Unavailable if self.scope.provenance == Provenance::Live => {
-                "尚未连接会话。点击 + 连接成员。"
+                "尚未连接会话。点击 + 连接成员或进入连接设置。"
             }
             ReadPhase::Unavailable => "会话功能尚未可用。",
             ReadPhase::Ready if !self.query.trim().is_empty() => "未找到相关消息",
@@ -238,6 +238,12 @@ impl ScreenData {
                 "部分未读数量尚未确认"
             }
             ReadPhase::Ready if self.filter == Filter::Group => "当前列表没有在线群聊",
+            ReadPhase::Ready
+                if self.scope.provenance == Provenance::Live && self.filter == Filter::Unread =>
+            {
+                "没有未读会话"
+            }
+            ReadPhase::Ready if self.scope.provenance == Provenance::Live => "当前没有已确认会话",
             ReadPhase::Ready => "没有更多会话",
         }
     }

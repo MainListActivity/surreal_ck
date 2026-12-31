@@ -1,3 +1,4 @@
+import { displayTimeZone } from "@surreal-ck/shared/date-format";
 import { env } from "../env";
 import { BusinessArchiveChanged, businessArchiveChangedTrailer, exportBusiness } from "../workspaces/business-export";
 import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
@@ -330,7 +331,7 @@ export function createClaimsPortalRoutes(
     }
     const receiptNo = claimReceiptNo(record.submission.id);
     const suffix = receiptNo ? `-${receiptNo}.pdf` : ".pdf";
-    const pdf = await renderClaimRecordPdf(record, record.submission, record.caseName || workspaceName);
+    const pdf = await renderClaimRecordPdf(record, record.submission, record.caseName || workspaceName, displayTimeZone(c.req.header("X-Display-Time-Zone")));
     return c.body(new Uint8Array(pdf), 200, {
       "Cache-Control": "private, no-store",
       "Content-Type": "application/pdf",

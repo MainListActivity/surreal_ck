@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { withBeijingZone } from "../../lib/beijing-time-display";
   import RecordingDisclosure from "./RecordingDisclosure.svelte";
   import RecordingIndicator from "./RecordingIndicator.svelte";
   import { leaseDelay } from "../../lib/meeting/lease-delay";
@@ -26,7 +25,7 @@
   import { MeetingNoteRecorder } from "../../lib/meeting/meeting-note-recorder";
   import { createMeetingLeaveGuard, refreshBusyAttribute } from "../../lib/meeting/meeting-refresh-guard";
   import {
-    defaultNoteTitle, openMeetingNote, requestMinutes, saveUtterances, updateMeetingNote, MEETING_TIME_ZONE, type MeetingNoteParticipant,
+    defaultNoteTitle, openMeetingNote, requestMinutes, saveUtterances, updateMeetingNote, type MeetingNoteParticipant,
   } from "../../lib/meeting/meeting-notes";
 
   const copy = $derived($meetingCatalog.messages.privateMeeting);
@@ -806,7 +805,7 @@
           <ol bind:this={transcriptList} aria-live="polite">
             {#each segments as segment (segment.seq)}
               <li>
-                <div class="meta"><strong>{segment.speaker}</strong><time datetime={new Date(segment.at).toISOString()}>{withBeijingZone(new Date(segment.at).toLocaleTimeString(localeTag($meetingCatalog.language), { hour12: false, timeZone: MEETING_TIME_ZONE }))}</time></div>
+                <div class="meta"><strong>{segment.speaker}</strong><time datetime={new Date(segment.at).toISOString()}>{new Date(segment.at).toLocaleTimeString(localeTag($meetingCatalog.language), { hour12: false, timeZoneName: "short" })}</time></div>
                 <p>{segment.text}</p>
               </li>
             {/each}
