@@ -166,14 +166,17 @@ jobs:
 
       - name: Verify archive and record checksums
         run: |
+          echo "Candidate 0.1.5 build 5 · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           cd packages
           if [[ "$RUNNER_OS" == macOS ]]; then
             shasum -a 256 Jiji-* > SHA256SUMS.txt
             shasum -a 256 -c SHA256SUMS.txt
+            cat SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           sha256sum Jiji-* > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: jiji-workspace-${{ matrix.target }}
