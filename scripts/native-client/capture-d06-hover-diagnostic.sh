@@ -35,7 +35,9 @@ move_absolute() {
   if [[ "$got" != "$x $y" ]]; then
     timeout 5s xdotool mousemove --sync "$x" "$y" || fail "Real pointer move failed: $x,$y"
   fi
-  [[ "$(pointer)" == "$x $y" ]] || fail "Actual pointer did not reach $x,$y"
+  got=$(pointer)
+  printf 'move-absolute requested=%s,%s observed=%s\n' "$x" "$y" "$got" >> "$log"
+  [[ "$got" == "$x $y" ]] || fail "Actual pointer did not reach $x,$y (observed $got)"
 }
 outside_point() {
   local ox=$1 oy=$2 rx ry x y
@@ -108,6 +110,7 @@ case "$scenario" in
     launch geometry-probe
     read -r px py <<< "$(origin)"
     cleanup; pid=''; window=''
+    record 'geometry-probe-disconnected'
     if [[ "$scenario" == initial-hover ]]; then
       move_absolute "$((px+720))" "$((py+744))"
     else
@@ -210,3 +213,12 @@ assert pairs['verified-neutral-stable->verified-neutral']['changed']==0
 assert pairs['verified-open->verified-neutral']['changed']>0
 assert pairs['verified-after-close->verified-neutral']['changed']==0
 PY
+
+if [[ "$scenario" == default ]]; then
+  cleanup; pid=''; window=''
+  record 'default-fixture-disconnected'
+  status=0
+  timeout 5s xdotool mousemove --sync 720 744 || status=$?
+  printf 'post-disconnect move requested=720,744 status=%s\n' "$status" >> "$log"
+  record 'default-post-disconnect-pointer'
+fi

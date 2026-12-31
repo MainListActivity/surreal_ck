@@ -1608,7 +1608,12 @@ jobs:
           export SCREENSHOT_REVISION="$EXPECTED_HEAD"
           status=0
           for scenario in default initial-hover initial-outside; do
-            if ! timeout --kill-after=5s 75s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' bash scripts/native-client/capture-d06-hover-diagnostic.sh "$binary" "$root" "$scenario"; then
+            server='-screen 0 1800x1100x24 -dpi 96'
+            # Only the deliberately pre-positioned scenarios keep the fresh
+            # server alive across the warm-up client's disconnect. The
+            # normal baseline still uses the original unmodified recipe.
+            [[ "$scenario" == default ]] || server+=' -noreset'
+            if ! timeout --kill-after=5s 75s xvfb-run -a -s "$server" bash scripts/native-client/capture-d06-hover-diagnostic.sh "$binary" "$root" "$scenario"; then
               status=1
             fi
           done
