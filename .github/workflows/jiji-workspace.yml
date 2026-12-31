@@ -647,7 +647,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          ref: f0ff4994e6061a481d6582b35bd1da77fd7d371c
+          ref: 29d6dad468b35afa99da50e03dc5ff738333dfb8
           path: tested
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
@@ -655,9 +655,18 @@ jobs:
       - name: Read synthetic encrypted message after a user decision
         run: |
           python3 -m venv "$RUNNER_TEMP/ui"
-          "$RUNNER_TEMP/ui/bin/pip" install -q pyobjc-framework-ApplicationServices pyobjc-framework-Cocoa
+          "$RUNNER_TEMP/ui/bin/pip" install -q pyobjc-framework-ApplicationServices pyobjc-framework-Cocoa pyobjc-framework-Quartz
           export FIXTURE="$RUNNER_TEMP/fixture"
           swiftc scripts/candidate38/grant/fixture.swift -o "$FIXTURE"
           sed -i '' 's/top.maplayer.collaboration.history/JijiDisposableGrant38/g' tested/native-client/src/collaboration/history/vault.rs
           cat scripts/candidate38/grant/test.rs >> tested/native-client/src/collaboration/history.rs
           "$RUNNER_TEMP/ui/bin/python" scripts/candidate38/grant/dialog.py cargo test --locked --manifest-path tested/native-client/Cargo.toml --features desktop,experimental-enterprise-files --lib mac_system_grant_retry -- --nocapture
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: keychain-prompts
+          path: |
+            ${{ runner.temp }}/grant-views/Deny.png
+            ${{ runner.temp }}/grant-views/Allow.png
+          retention-days: 1
+          if-no-files-found: error
