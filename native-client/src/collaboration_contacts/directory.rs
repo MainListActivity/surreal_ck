@@ -12,8 +12,6 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
     let select = ui.intent_dispatch();
     let retry = ui.intent_dispatch();
     let retry_old = ui.intent_dispatch();
-    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-    let hover_diagnostic = use_context::<super::D06HoverDiagnostic>().is_some();
     scroll()
         .keyboard_taps(KeyboardTaps::Handled)
         .flex_1()
@@ -200,7 +198,7 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                             |member| member.id.clone(),
                             move |member, _| {
                                 let send = select.clone();
-                                let row = button()
+                                button()
                                     .on_press(move || {
                                         send(Intent::OpenProfile(member.get_untracked().id))
                                     })
@@ -263,37 +261,7 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                                 .truncate(),
                                             ),
                                     )
-                                    .child(glyph(Icon::Chevron, 17., "#202127"));
-                                #[cfg(all(
-                                    debug_assertions,
-                                    target_os = "linux",
-                                    feature = "desktop"
-                                ))]
-                                if hover_diagnostic && member.get_untracked().pending {
-                                    // The Button itself stays unmodified. This
-                                    // equal-size BoxNone envelope observes real
-                                    // pointer crossing only in the explicit
-                                    // synthetic experiment and never owns presses.
-                                    return view()
-                                        .w_full()
-                                        .h(px(62.))
-                                        .pointer_events(PointerEvents::BoxNone)
-                                        .on_mouse_enter(move |event: &MouseEvent| {
-                                            eprintln!(
-                                                "d06-hover:event=enter pending=true root={},{}",
-                                                event.page_position.x.0, event.page_position.y.0
-                                            );
-                                        })
-                                        .on_mouse_leave(move |event: &MouseEvent| {
-                                            eprintln!(
-                                                "d06-hover:event=leave pending=true root={},{}",
-                                                event.page_position.x.0, event.page_position.y.0
-                                            );
-                                        })
-                                        .child(row)
-                                        .into_element();
-                                }
-                                row.into_element()
+                                    .child(glyph(Icon::Chevron, 17., "#202127"))
                             },
                         )),
                 ),
