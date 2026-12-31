@@ -3,6 +3,14 @@ import { REORG_VOTING_GROUP_LABELS } from "@surreal-ck/shared/roster-polls";
 import { REORG_DEPOSIT_DISPOSITIONS, REORG_INVESTOR_STATUSES } from "../reorg-execution";
 
 export const bankruptcyCaseZh = {
+  caseZone: "案件时区",
+  legacyZone: "按上海时间计算",
+  zoneWarning: "已公布的申报截止日按新时区计算，生效时间将有以下变化。",
+  earlier: "实际截止提前",
+  later: "实际截止推后",
+  sameInstant: "实际截止时刻不变",
+  zoneMinutes: "分钟",
+  zoneAudit: "请核对公告并按需更正。确认后将记录操作人和时区变更。",
   caseName: "案件名称",
   caseNumber: "案号",
   court: "受理法院",

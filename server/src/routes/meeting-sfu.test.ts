@@ -60,6 +60,34 @@ const topologyFixture = (service?: PrivateMeetingSfu, routeConfig = config,
   checkTokenActivity: async (rawToken) => rawToken !== "expired|workspace1",
 });
 
+test("移除听众先暂停信令，上游完成或失败均关闭，失败保持拒绝", async () => {
+  for (const fail of [false, true]) {
+    const events: string[] = [];
+    const service = new PrivateMeetingSfu({ privateUrl: privateAddress, signalUrl: signalAddress, key, secret, maxSeats: 4 }, {
+      createRoom: async ({ name }) => new Room({ name }), listRooms: async () => [],
+      deleteRoom: async () => {}, updateParticipant: async () => new ParticipantInfo(),
+      removeParticipant: async () => {
+        events.push("remove");
+        if (fail) throw new Error("unavailable");
+      },
+    });
+    try {
+      const host = { workspace: "workspace1", subject: "host", name: "主持人", expiresAt: Date.now() + 60_000 };
+      const room = await service.create(host, 2);
+      const member = await service.invite(host, room.id, "reader", "listener");
+      const grant = await service.credentials({ ...host, subject: "reader" }, room.id);
+      const lease = await service.authorizeSignal(grant.token);
+      if (!lease || lease === "unavailable") throw new Error("expected listener lease");
+      service.attachSignal(lease, () => events.push("close"), () => events.push("pause"));
+      const kick = service.kick(host, room.id, member.id);
+      if (fail) await expect(kick).rejects.toThrow();
+      else await kick;
+      expect(events).toEqual(["pause", "remove", "close"]);
+      expect(await service.authorizeSignal(grant.token)).toBeUndefined();
+    } finally { service.close(); }
+  }
+});
+
 test("共享 Bun handler 可升级 LiveKit 信令并双向转发帧", async () => {
   const upstream = Bun.serve({
     hostname: "127.0.0.1", port: 0,
