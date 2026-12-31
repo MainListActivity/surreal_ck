@@ -670,6 +670,83 @@ def sync(mark,peer=True):
         if (base/(phase+"-end-"+other)).exists() and mark!="end":raise RuntimeError("peer stopped")
         time.sleep(1)
     raise RuntimeError("peer wait")
+def verify_switch():
+    global stage
+    stage="workspace"
+    def header(label):
+        time.sleep(3)
+        s=Screen()
+        s.save(label+"-start")
+        matches=[xy for k in ("cand测试"+label,"测试"+label,"cand测试","cand") for xy in s.matches(k) if xy[0]<gui.size().width*.3 and xy[1]<gui.size().height*.26]
+        require(matches,"workspace label")
+        gui.click(*matches[0])
+        p=wait("退出登录",18)
+        p.save(label+"-account")
+        return p
+    panel=header("a")
+    for dest in (partner,"a"):
+        label=next((k for k in ("cand测试"+dest,"测试"+dest,"cand1230"+dest) if any(x>gui.size().width*.45 for x,y in panel.matches(k))),None)
+        require(label,"target missing")
+        candidates=[(abs(y-v),u,v) for x,y in panel.matches(label) for u,v in panel.matches("进入此工作区") if x>gui.size().width*.45 and u>x and abs(y-v)<38]
+        require(candidates,"button")
+        gui.click(*min(candidates)[1:])
+        time.sleep(9)
+        s=Screen();s.save("switch-"+dest)
+        if s.find("关闭账号面板"):s.click("关闭账号面板")
+        time.sleep(2)
+        s=Screen();s.save("home-"+dest)
+        require(any(x<gui.size().width*.3 for k in ("cand测试"+dest,"测试"+dest) for x,y in s.matches(k)),"wrong workspace")
+        require(not any(s.find(v+args.nonce) for v in ("32","84","zz-test-a-","zz-test-b-")),"foreign content")
+        print("WORKSPACE HOME",dest,"no prior rows",flush=True)
+        if dest!= "a":
+            if s.find("文件"):
+                hits=[xy for xy in s.matches("文件") if xy[0]<gui.size().width*.16 and xy[1]<gui.size().height*.72]
+                if hits:
+                    gui.click(*hits[0]);time.sleep(4)
+                    f=Screen();f.save("foreign-files")
+                    require(not f.find(args.nonce),"foreign receipt")
+            panel=header(dest)
+    panel=header("a")
+    panel.click("退出登录")
+    time.sleep(6)
+    if PLATFORM=="windows":
+        from pywinauto import Desktop
+        Desktop(backend="win32").window(process=current_pid,title_re=".*吉吉.*").set_focus()
+    elif PLATFORM=="macos":
+        from AppKit import NSRunningApplication
+        NSRunningApplication.runningApplicationWithProcessIdentifier_(current_pid).activateWithOptions_(3)
+    else:
+        subprocess.run(["xdotool","search","--onlyvisible","--pid",str(current_pid),"windowactivate"],check=False)
+    stage="login"
+    login=wait(LOGIN,20)
+    login.save("signed-out")
+    require(not login.find(args.nonce),"visible after logout")
+    print("LOGOUT no prior rows",flush=True)
+
+def check_mac_prompt():
+    import ApplicationServices as ax
+    from AppKit import NSWorkspace
+    def attr(obj,key):
+        rc,value=ax.AXUIElementCopyAttributeValue(obj,key,None)
+        return value if rc==0 else None
+    def walk(obj,d=0):
+        yield obj
+        if d<7:
+            for child in attr(obj,"AXChildren") or []:yield from walk(child,d+1)
+    for _ in range(14):
+        front=NSWorkspace.sharedWorkspace().frontmostApplication()
+        if front.bundleIdentifier()=="com.apple.SecurityAgent":
+            app=ax.AXUIElementCreateApplication(front.processIdentifier())
+            for win in attr(app,"AXWindows") or []:
+                nodes=list(walk(win))
+                if not any("top.maplayer.collaboration.history" in str(attr(x,"AXValue")) for x in nodes if attr(x,"AXRole")=="AXStaticText"):continue
+                deny=[x for x in nodes if attr(x,"AXRole")=="AXButton" and attr(x,"AXTitle") in ("Deny","拒绝")]
+                if len(deny)==1:
+                    print("KEYCHAIN explicit deny",ax.AXUIElementPerformAction(deny[0],"AXPress")==0,flush=True)
+                    return
+        time.sleep(1)
+    print("KEYCHAIN no matching denial dialog",flush=True)
+
 def scenario(exe):
     global stage,current_pid
     proc=subprocess.Popen([str(exe)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -792,6 +869,10 @@ def scenario(exe):
                 require(any(s.find(n+sender) for n in ("cand测试","cand1230","测试","1230")),"sender")
                 s.click("接受已选邀请")
         stage="exchange"
+        if phase=="restart" and PLATFORM=="macos":
+            check_mac_prompt()
+            time.sleep(9)
+            Screen().save("key-result")
         if keycheck:
             time.sleep(12)
             for i in range(8):
@@ -843,6 +924,7 @@ def scenario(exe):
                     files=Screen()
                     files.save("restored-files")
                     print("INDEX",role,[bool(files.find("zz-test-"+v)) for v in "ab"],flush=True)
+            if role=="b":verify_switch()
             return
         outgoing=("32" if role=="a" else "84")+args.nonce
         incoming=("84" if role=="a" else "32")+args.nonce
@@ -864,8 +946,11 @@ def scenario(exe):
         print("BOTH",phase,role,flush=True)
         if os.getenv("PHONE")=="true":time.sleep(35)
         if phase=="new" and os.getenv("PHONE")!="true" and partner!="b":
-            stage="files"
-            transfer_pair()
+            try:transfer_pair()
+            except Exception as ex:
+                print("FILE STOP",type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
+                Screen().save("file-stop")
+                fail.append("files")
     except Exception as ex:
         print("STOP",phase,role,stage,type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
         if stage in ("workspace","invite","exchange"):Screen().save("stop")
