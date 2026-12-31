@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cancelExitOnReload } from "./lib/meeting/resume-exit";
   import { hostedProviderEnabled } from "./lib/provider-links";
   import { booksReady, openingBook } from "./lib/startup-rum";
   import { apiUnavailable, pendingRecovery } from "./lib/api-outage";
@@ -45,6 +46,7 @@
   }
 
   const bootRoute = initialRoute();
+  if (bootRoute.kind === "workspace" && bootRoute.page === "meeting") cancelExitOnReload();
   // 与票据刷新及连库并行，只预取本次访问的首屏。保留原 Promise，
   // 让失败在对应 UI 挂载后统一恢复，包括 Vite 发出的 CSS 预加载错误。
   const loadWorkspace = () => import("./screens/WorkspaceScreen.svelte");

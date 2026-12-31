@@ -112,3 +112,19 @@ test("只监听会议所用的数据库连接，关闭后解除唤醒", async ()
   expect(stop).toHaveBeenCalledTimes(1);
   expect(ready).toHaveBeenCalledTimes(1);
 });
+
+test("关页离会只携带本人当前工作区成员票，不透传管理员票或跨身份复用", async () => {
+  for (const source of [admin, participant]) {
+    const f = fixture(source);
+    const request = () => f.connection.exitRequest("room", "join", "wss://db.invalid/rpc");
+    if (source === admin) expect(request()).toBeUndefined();
+    await f.rpc.invitations();
+    expect(request()?.token).toBe(participant);
+    f.setToken(token("participant", "ws_test", "other"));
+    expect(request()).toBeUndefined();
+    f.setToken(token("participant", "ws_other"));
+    expect(request()).toBeUndefined();
+    await f.connection.close();
+    expect(request()).toBeUndefined();
+  }
+});
