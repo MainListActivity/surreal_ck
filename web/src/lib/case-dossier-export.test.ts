@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { browserCaseZone, calendarConfirmation } from "./case-calendar";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DateTime, RecordId, Surreal } from "surrealdb";
@@ -7,7 +8,7 @@ import { compile } from "svelte/compiler";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import {
   convertCaseToLiquidation, listCourtRulings, loadBankruptcyCase, loadLatestPublishedFilingAnnouncement,
-  saveBankruptcyCase, saveCourtRuling,
+  publishedCalendarDates, saveBankruptcyCase, saveCourtRuling,
 } from "./bankruptcy-case";
 import { buildCaseDossier, evaluateCaseDossierAudit, type CaseDossierAuditFacts } from "./case-dossier-export";
 import { listEstateAssets, removeEstateEntry } from "./estate-ledger";
@@ -176,11 +177,23 @@ async function workspaceFixture() {
   return { conn: createBrowserConn(root), url, namespace, database };
 }
 
+forkTest("旧案编辑保留上海日历，明确设置后持久保存", async () => {
+  const { conn } = await workspaceFixture();
+  await conn.query("CREATE bankruptcy_case:current SET case_name = '旧案';");
+  const original = (await loadBankruptcyCase(conn))!;
+  await saveBankruptcyCase(conn, { ...original, case_name: "旧案更名" }, { expectedUpdatedAt: original.updated_at });
+  const edited = (await loadBankruptcyCase(conn))!;
+  expect(edited.paper_zone).toBeUndefined();
+  await saveBankruptcyCase(conn, { ...edited, paper_zone: "America/Phoenix" }, { expectedUpdatedAt: edited.updated_at });
+  expect((await loadBankruptcyCase(conn))?.paper_zone).toBe("America/Phoenix");
+});
+
 forkTest("公司 fork：转清算冻结表决与财产快照，清算后并发和重复同步沿用同一财产", async () => {
   const { conn } = await workspaceFixture();
   const initial = { case_name: "测试重整案", procedure_type: "reorganization" as const, filing_deadline: "2026-06-01",
     supplement_fee_standard: "  每件 2,000 元由补充申报人承担  " };
   await saveBankruptcyCase(conn, initial);
+  expect((await loadBankruptcyCase(conn))?.paper_zone).toBe(browserCaseZone());
   await conn.query(`
     CREATE creditor_roster:first SET name = '债权人一', subject_type = 'person', identity_code = 'FIRST',
       reorg_group_summary = '有财产担保债权 12.50；普通债权 0.10';
@@ -286,7 +299,7 @@ forkTest("公司 fork：从当前名册和签发、转让台账追溯，按最�
     CREATE creditor_announcement:draft SET title = '更正草稿', category = 'correction', case_name = '案件', debtor_name = '债务人',
       body_markdown = '正文', filing_deadline = '2026-12-30';
   `);
-  await saveBankruptcyCase(conn, { case_name: "案件", procedure_type: "liquidation", filing_deadline: "2026-12-10", require_partner_approval: true });
+  await saveBankruptcyCase(conn, { case_name: "案件", paper_zone: "Asia/Shanghai", procedure_type: "liquidation", filing_deadline: "2026-12-10", require_partner_approval: true });
   expect(await loadLatestPublishedFilingAnnouncement(conn)).toMatchObject({ filing_deadline: "2026-12-03" });
   expect((await loadBankruptcyCase(conn))?.filing_deadline).toBe("2026-12-10");
 
@@ -302,6 +315,18 @@ forkTest("公司 fork：从当前名册和签发、转让台账追溯，按最�
   }
   const author = await admin("author");
   const reviewer = await admin("reviewer");
+  const original = (await loadBankruptcyCase(author))!;
+  const edit = { ...original, paper_zone: "America/Phoenix" };
+  const expectedUpdatedAt = original.updated_at;
+  await expect(saveBankruptcyCase(author, edit, { expectedUpdatedAt })).rejects.toThrow("确认公告");
+  await expect(author.query("UPDATE bankruptcy_case:current SET paper_zone = 'America/Phoenix';")).rejects.toThrow();
+  const confirmed = calendarConfirmation(original.paper_zone, edit.paper_zone, await publishedCalendarDates(author));
+  expect(confirmed?.notices).toHaveLength(3);
+  await expect(saveBankruptcyCase(author, edit, { expectedUpdatedAt, confirmed: { ...confirmed!, notices: [] } })).rejects.toThrow("确认公告");
+  await saveBankruptcyCase(author, edit, { expectedUpdatedAt, confirmed });
+  expect((await loadBankruptcyCase(reviewer))?.paper_zone).toBe("America/Phoenix");
+  expect(await reviewer.query("SELECT <string>actor AS who, previous, notices FROM case_calendar_log WHERE zone = 'America/Phoenix';"))
+    .toEqual([{ who: "user:author", previous: "Asia/Shanghai", notices: confirmed!.notices }]);
   await author.query(`CREATE claim_decision_draft:fixture SET submission_id = claim_submission:receipt9001, version = 1,
     submission_updated_at = claim_submission:receipt9001.updated_at, confirmed_principal = 10, confirmed_interest = 0.1,
     confirmed_penalty = 0.2, unconfirmed_amount = 1.1, reason = '复核拟稿', drafted_by = <string>fn::current_user();`);

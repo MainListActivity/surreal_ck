@@ -1,6 +1,14 @@
 import type { BankruptcyCaseMessages } from "./bankruptcy-case.zh";
 
 export const bankruptcyCaseEn = {
+  caseZone: "Case time zone",
+  legacyZone: "Calculated in Shanghai time",
+  zoneWarning: "Review how the new time zone affects the published filing deadline.",
+  earlier: "Earlier by",
+  later: "Later by",
+  sameInstant: "No change to the cutoff instant",
+  zoneMinutes: "minutes",
+  zoneAudit: "Check the notice and correct it if needed. Confirmation records your identity and the time zone change.",
   caseName: "Case name",
   caseNumber: "Case number",
   court: "Accepting court",
