@@ -1370,7 +1370,7 @@ jobs:
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/native-member-dialogs-formal-preview"
-          mkdir -p "$root/before" "$root/after"
+          mkdir -p "$root/before" "$root/after" "$root/pointer"
           binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_member_dialogs_formal_preview"
           export SCREENSHOT_REVISION="$EXPECTED_HEAD"
           export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
@@ -1387,11 +1387,31 @@ jobs:
           [[ "$mode" != failed ]] || flags+=(--failed)
           app_home="$(mktemp -d "$RUNNER_TEMP/member-preview-home.XXXXXX")"
           mkdir -m 700 "$app_home/runtime"
+          pointer_log="$root/pointer/$scene.log"
+          fail() { echo "$1" | tee -a "$pointer_log" >&2; if [[ -f "$app_home/app.log" ]]; then cat "$app_home/app.log" >&2; fi; exit 1; }
+          pointer() {
+            xdotool getmouselocation --shell | awk -F= '/^X=/{x=$2}/^Y=/{y=$2} END{print x,y}'
+          }
+          move_absolute() {
+            local stage=$1 x=$2 y=$3 observed
+            observed=$(pointer)
+            if [[ "$observed" != "$x $y" ]]; then
+              timeout 5s xdotool mousemove --sync "$x" "$y" || fail "Actual pointer move failed ($scene/$stage)"
+            fi
+            observed=$(pointer)
+            printf '%s requested=%s,%s observed=%s\n' "$stage" "$x" "$y" "$observed" >> "$pointer_log"
+            [[ "$observed" == "$x $y" ]] || fail "Actual pointer position differs ($scene/$stage)"
+          }
+          # An X server can reset the pointer when its last client closes.
+          # This display is started with -noreset. Park and read back the
+          # pointer before launching the real fixture, not after it maps.
+          root_height=$(xwininfo -root | awk '/Height:/{print $2}')
+          outside_x=2; outside_y=$((root_height-3))
+          move_absolute prelaunch "$outside_x" "$outside_y"
           env -i HOME="$app_home" PATH="$PATH" DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" XDG_RUNTIME_DIR="$app_home/runtime" LANG=C.UTF-8 GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1 GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 "$binary" --size "${width}x${content_height}" "${flags[@]}" > "$app_home/app.log" 2>&1 &
           pid=$!
           cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
           trap cleanup EXIT
-          fail() { echo "$1" >&2; cat "$app_home/app.log" >&2; exit 1; }
           window=''
           for _ in $(seq 1 100); do
             kill -0 "$pid" 2>/dev/null || fail "Native fixture exited ($scene)"
@@ -1408,6 +1428,34 @@ jobs:
             sleep 0.2
           done
           [[ "$observed" == "$width $height" ]] || fail "Wrong native window size ($scene)"
+          read -r ox oy <<< "$(xwininfo -id "$window" | awk '/Absolute upper-left X:/{x=$NF}/Absolute upper-left Y:/{y=$NF} END{print x,y}')"
+          (( outside_x < ox || outside_x >= ox+width || outside_y < oy || outside_y >= oy+height )) || fail "Prelaunch pointer was not outside the actual fixture ($scene)"
+          observed=$(pointer)
+          printf 'mapped origin=%s,%s size=%s,%s outside=%s,%s observed=%s\n' "$ox" "$oy" "$width" "$height" "$outside_x" "$outside_y" "$observed" >> "$pointer_log"
+          [[ "$observed" == "$outside_x $outside_y" ]] || fail "Prelaunch pointer not retained through mapping ($scene)"
+          neutral_x=$((ox+2)); neutral_y=$((oy+2))
+          park_at_neutral() {
+            local stage=$1 delay=$2
+            # Real pointer exit precedes moving into the noninteractive
+            # 22px marker; leave events get a fixed interval to dispatch.
+            # Keep the original settling interval.
+            move_absolute "$stage-outside" "$outside_x" "$outside_y"
+            sleep .3
+            move_absolute "$stage-marker" "$neutral_x" "$neutral_y"
+            sleep "$delay"
+          }
+          snapshot_at_neutral() {
+            local stage=$1 png=$2 observed
+            observed=$(pointer)
+            printf '%s-capture expected=%s,%s observed=%s\n' "$stage" "$neutral_x" "$neutral_y" "$observed" >> "$pointer_log"
+            [[ "$observed" == "$neutral_x $neutral_y" ]] || fail "Pointer moved before actual capture ($scene/$stage)"
+            import -silent -window "$window" "$png"
+          }
+          capture_at_neutral() {
+            local stage=$1 delay=$2 png=$3
+            park_at_neutral "$stage" "$delay"
+            snapshot_at_neutral "$stage" "$png"
+          }
           check_image() {
             local png=$1 dimensions top left right content_right
             dimensions=$(identify -format '%w %h' "$png")
@@ -1419,10 +1467,8 @@ jobs:
             [[ "$content_right" != FFE7A2* ]] || fail "Content starts at wrong offset ($scene)"
           }
           xdotool windowfocus --sync "$window"
-          xdotool mousemove --window "$window" 2 2
-          sleep 1
           before="$root/before/$scene.png"; after="$root/after/$scene.png"; main="$root/$scene.png"
-          import -silent -window "$window" "$before"; check_image "$before"
+          capture_at_neutral before 1 "$before"; check_image "$before"
           case "$width" in
             1440) first_y=248; plus_x=392; plus_y=61 ;;
             1024) first_y=227; plus_x=334; plus_y=55 ;;
@@ -1453,13 +1499,12 @@ jobs:
           if [[ -n "$query_witness" ]]; then
             grep -Fxq "$query_witness" "$app_home/app.log" || fail "Exact directory state not observed ($scene)"
           fi
-          xdotool mousemove --window "$window" 2 2
-          sleep 1
+          park_at_neutral opened 1
           if [[ "$mode" == empty ]]; then
             # Measure the actual open white card in its original window to
             # target the real search field, not an injected or prefilled model.
             initial="$app_home/open.png"
-            import -silent -window "$window" "$initial"
+            snapshot_at_neutral search-open "$initial"
             search_y=$(python3 - "$initial" "$width" "$height" <<'PY'
           import subprocess,sys
           name,w,h=sys.argv[1],int(sys.argv[2]),int(sys.argv[3]); card=min(440,int(w*.94)); x=(w-card)//2+12
@@ -1486,16 +1531,12 @@ jobs:
             grep -Fxq 'member-dialog-fixture:search=no-match:0' "$app_home/app.log" || fail "Real empty search edit not observed ($scene)"
             query_witness='member-dialog-fixture:search=no-match:0'
           fi
-          xdotool mousemove --window "$window" 2 2
-          sleep 1
-          import -silent -window "$window" "$main"; check_image "$main"
+          capture_at_neutral open 1 "$main"; check_image "$main"
           before_edge=$(identify -format "%[hex:p{$((width-1)),22}]" "$before")
           open_edge=$(identify -format "%[hex:p{$((width-1)),22}]" "$main")
           [[ "$open_edge" != "$before_edge" ]] || fail "No modal overlay visible ($scene)"
           xdotool key Escape
-          xdotool mousemove --window "$window" 2 2
-          sleep 1
-          import -silent -window "$window" "$after"; check_image "$after"
+          capture_at_neutral after 1 "$after"; check_image "$after"
           after_edge=$(identify -format "%[hex:p{$((width-1)),22}]" "$after")
           [[ "$after_edge" == "$before_edge" ]] || fail "Modal did not close ($scene)"
           difference=$(compare -metric AE "$before" "$after" null: 2>&1 || true)
@@ -1540,10 +1581,8 @@ jobs:
               done
               [[ "$actual" == "$header_hits" ]] || fail "Real connection header edge $dy not activated ($scene)"
               xdotool key Escape
-              xdotool mousemove --window "$window" 2 2
-              sleep 0.5
               check="$app_home/route-closed.png"
-              import -silent -window "$window" "$check"
+              capture_at_neutral "route-$dy-closed" 0.5 "$check"
               [[ "$(identify -format "%[hex:p{$((width-1)),22}]" "$check")" == "$before_edge" ]] || fail "Original connection setting modal did not close ($scene)"
             done
           fi
@@ -1566,7 +1605,7 @@ jobs:
             for pair in 'D06-member-profile other' 'D06-self-profile self' 'D06-pending-profile pending' 'D07-new-chat new' 'D07-search-empty empty' 'D07-identity-unknown unknown' 'D07-read-failed failed'; do
               read -r label mode <<< "$pair"
               scene="$group-$label-${width}x${height}"
-              timeout --kill-after=5s 40s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-member-dialog.sh" "$binary" "$root" "$scene" "$width" "$height" "$mode"
+              timeout --kill-after=5s 40s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96 -noreset' "$RUNNER_TEMP/capture-native-member-dialog.sh" "$binary" "$root" "$scene" "$width" "$height" "$mode"
             done
           done
           python3 - "$root/manifest.jsonl" <<'PY'
@@ -1579,7 +1618,7 @@ jobs:
           assert sum(r.get('headerAction',{}).get('confirmedPresses',0) for r in rows)==6
           print('21 actual isolated member dialog windows and six header action edge hits verified.')
           PY
-      - name: Preserve original synthetic images and manifest
+      - name: Preserve original synthetic images, manifest and actual pointer coordinates
         if: always() && steps.screenshots.outcome != 'skipped'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -1589,6 +1628,7 @@ jobs:
             ${{ runner.temp }}/native-member-dialogs-formal-preview/before/*.png
             ${{ runner.temp }}/native-member-dialogs-formal-preview/after/*.png
             ${{ runner.temp }}/native-member-dialogs-formal-preview/manifest.jsonl
+            ${{ runner.temp }}/native-member-dialogs-formal-preview/pointer/*.log
           if-no-files-found: warn
           retention-days: 7
 
