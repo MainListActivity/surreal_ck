@@ -515,45 +515,63 @@ jobs:
 
   layout:
     if: inputs.layout && github.ref == 'refs/heads/qa/jiji-015-candidate38'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 52
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, check: privacy }
+          - { os: macos-15, check: privacy }
+          - { os: ubuntu-24.04, check: privacy }
+          - { os: ubuntu-24.04, check: guidance }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
     env:
       CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
+      RUST_MIN_STACK: '16777216'
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 681b7ab22c82511df6c156a8102ec50f2ee8baa1
-          path: baseline
+          ref: ${{ matrix.check == 'privacy' && '536dd5ab0a207cf177f1dc622ef58f207def1774' || 'f152ea7522d1e57e8dc381e027e63e4502a39b1c' }}
+          path: tested
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: '1.99.1'
-      - name: Compare on the same display
+      - if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk python3-pil
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/pixels"
-          for dir in baseline .;do
-            args=(--locked --manifest-path "$dir/native-client/Cargo.toml" --features desktop,experimental-enterprise-files)
-            cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview
-            if [[ "$dir" == baseline ]];then phase=base;else
-              true
-              phase=compare
+          sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev dbus-x11 gnome-keyring libglib2.0-bin
+      - run: |
+          cat scripts/candidate38/privacy.rs >>tested/native-client/src/collaboration/history.rs
+          echo 'cargo test --locked --manifest-path tested/native-client/Cargo.toml --features desktop,experimental-enterprise-files --lib "$@" -- --nocapture --test-threads=1' > probe.sh
+          if [[ "${{ matrix.check }}" == guidance ]]; then
+            test ! -e /usr/bin/secret-tool
+            EXPECT_GUIDANCE=安装 bash probe.sh guidance_probe
+            sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq libsecret-tools
+            DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent EXPECT_GUIDANCE=启动 bash probe.sh guidance_probe
+            dbus-run-session -- bash -ec '
+              openssl rand -hex 32 | tr -d "\n" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+              gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets --method org.freedesktop.Secret.Service.Lock "[\"/org/freedesktop/secrets/collection/login\"]"
+              EXPECT_GUIDANCE=已锁定 bash probe.sh guidance_probe
+            '
+          else
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq libsecret-tools
+              dbus-run-session -- bash -ec '
+                openssl rand -hex 32 | tr -d "\n" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+                bash probe.sh privacy_matrix confirmation_expires logout_expiry stale_identity enterprise_chat_stop successful_switch
+              '
+            else
+              bash probe.sh privacy_matrix confirmation_expires logout_expiry stale_identity enterprise_chat_stop successful_switch
             fi
-            xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 scripts/candidate38/layout.py "$phase"
-            if [[ "$dir" != baseline ]];then cargo test "${args[@]}" --lib connection_settings_open_and_close_at_phone_widths |tee result.log;grep -q "1 passed" result.log;fi
-          done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: layout360
-          path: views/
-          retention-days: 14
+          fi
 
   wincheck:
     if: inputs.wincheck && github.ref == 'refs/heads/qa/jiji-015-candidate38'
