@@ -6,6 +6,8 @@ test "$RUNNER_ENVIRONMENT" = github-hosted
 work=$(mktemp -d "$RUNNER_TEMP/identity.XXXXXXXX")
 kc="$work/test.keychain-db"
 cleanup() {
+  if declare -F restore_search >/dev/null;then restore_search || true;fi
+  if [[ -f "$work/trust.log" ]];then sudo security remove-trusted-cert -d "$work/cert" >/dev/null 2>&1 || true;fi
   security delete-keychain "$kc" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -29,6 +31,42 @@ unset pass
 identity=$("$openssl" x509 -in "$work/cert" -fingerprint -sha1 -noout|cut -d= -f2|tr -d :)
 test "${#identity}" = 40
 echo 'Ephemeral signing identity created, no trust settings changed'
+# Keep the temporary signing identity out of the application's search list.
+original=()
+while IFS= read -r item;do original+=("$item");done < <(security list-keychains -d user | sed -E 's/^ *"//;s/"$//')
+test "${#original[@]}" -gt 0
+restore_search() { security list-keychains -d user -s "${original[@]}"; }
+sign_test_bundle() {
+  local outcome=0
+  security list-keychains -d user -s "$kc" "${original[@]}"
+  codesign --force --sign "$identity" --timestamp=none "$1" >"$work/sign.err" 2>&1 || outcome=$?
+  restore_search
+  if [[ $outcome != 0 ]];then
+    for reason in errSecInternalComponent 'not found' 'no identity' 'unable to build chain' 'not trusted' 'not valid' 'user interaction' 'ambiguous' 'unsealed contents' 'resource fork' 'invalid signature' 'CSSMERR' 'bundle format';do
+      if grep -qi "$reason" "$work/sign.err";then echo "Signing diagnostic: $reason";fi
+    done
+    echo "Signing returned $outcome"
+    return 1
+  fi
+}
+printf 'int main(void){return 0;}\n' | clang -x c - -o "$work/probe"
+if ! sign_test_bundle "$work/probe"; then
+  echo 'Retry only on disposable signing host, with temporary code-signing trust'
+  # Only the disposable certificate, only while signing. Restore trust before
+  # verifying and running the binaries as on a separate end-user Mac.
+  function build_sign {
+    local outcome=0
+    sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$kc" "$work/cert" >"$work/trust.log" 2>&1 || return 1
+    sign_test_bundle "$1" || outcome=$?
+    sudo security remove-trusted-cert -d "$work/cert" >>"$work/trust.log" 2>&1 || exit 1
+    return "$outcome"
+  }
+  build_sign "$work/probe"
+else
+  function build_sign { sign_test_bundle "$1"; }
+fi
+codesign --verify --strict "$work/probe"
+echo 'Signing preflight OK'
 export QA_ROOT="$work/profile"
 mkdir "$QA_ROOT"
 cat scripts/candidate38/mac-reopen.rs >> native-client/src/lib.rs
@@ -52,7 +90,7 @@ for n in 1 2 3;do
   QA_BUILD=$n cargo build --locked --release --manifest-path native-client/Cargo.toml --features desktop,github-manual-updates,experimental-enterprise-meeting,experimental-enterprise-files,experimental-macos-video --bin surreal-collaboration
   python3 scripts/native-client/bundle-workspace.py native-client/target/release/surreal-collaboration "$work/next.app"
   plutil -replace CFBundleVersion -string "$n" "$work/next.app/Contents/Info.plist"
-  codesign --force --keychain "$kc" --sign "$identity" --timestamp=none "$work/next.app" 2>"$work/sign.err" || { echo 'codesign failed';exit 1; }
+  build_sign "$work/next.app"
   codesign --verify --deep --strict "$work/next.app"
   codesign -dr - "$work/next.app" >"$work/dr$n" 2>&1
   test -s "$work/dr$n"
