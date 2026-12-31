@@ -13,24 +13,30 @@ pub fn details(ui: Presentation) -> impl IntoElement {
     let open = ui.intent_dispatch();
     let member = ui.intent_dispatch();
     let settings = ui.intent_dispatch();
+    let pin = ui.intent_dispatch();
+    let mute = ui.intent_dispatch();
     view()
         .gap(px(6.))
-        .child(
-            button()
-                .on_press(move || open(Intent::Open(PanelKind::Files)))
-                .flex_row()
-                .items_center()
-                .w_full()
-                .h(px(42.))
-                .p(px(10.))
-                .gap_3()
-                .rounded(px(9.))
-                .hover(|s| s.bg(rgb(SURFACE)))
-                .child(glyph(Icon::Folder, 18., "#202127"))
-                .child(text("会话文件").text_size(px(15.)))
-                .child(view().flex_1())
-                .child(glyph(Icon::Chevron, 17., "#202127")),
-        )
+        .child(when(
+            move || data.get().can_open_files,
+            move || {
+                let open = open.clone();
+                button()
+                    .on_press(move || open(Intent::Open(PanelKind::Files)))
+                    .flex_row()
+                    .items_center()
+                    .w_full()
+                    .h(px(42.))
+                    .p(px(10.))
+                    .gap_3()
+                    .rounded(px(9.))
+                    .hover(|s| s.bg(rgb(SURFACE)))
+                    .child(glyph(Icon::Folder, 18., "#202127"))
+                    .child(text("会话文件").text_size(px(15.)))
+                    .child(view().flex_1())
+                    .child(glyph(Icon::Chevron, 17., "#202127"))
+            },
+        ))
         .child(when(
             move || data.get().can_open_connection_settings,
             move || {
@@ -46,6 +52,49 @@ pub fn details(ui: Presentation) -> impl IntoElement {
                     .rounded(px(9.))
                     .bg(rgb(SURFACE))
                     .child(text("连接设置").text_size(px(15.)))
+            },
+        ))
+        .child(when(
+            move || data.get().pinned.is_some(),
+            move || {
+                let send = pin.clone();
+                preference(
+                    "置顶",
+                    move || data.get().pinned,
+                    move || data.get().activity_writable,
+                    move |value| send(Intent::Pin(value)),
+                )
+            },
+        ))
+        .child(when(
+            move || data.get().muted.is_some(),
+            move || {
+                let send = mute.clone();
+                preference(
+                    "免打扰",
+                    move || data.get().muted,
+                    move || data.get().activity_writable,
+                    move |value| send(Intent::Mute(value)),
+                )
+            },
+        ))
+        .child(when(
+            move || {
+                data.get().scope.provenance == crate::collaboration_message::model::Provenance::Live
+                    && (data.get().pinned.is_none() || data.get().muted.is_none())
+            },
+            || {
+                text("本机会话偏好尚未确认。")
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+            },
+        ))
+        .child(when(
+            move || data.get().connection_note.is_some(),
+            move || {
+                text(move || data.get().connection_note.unwrap_or_default())
+                    .text_size(px(13.))
+                    .text_color(rgb(MUTED))
             },
         ))
         .child(
@@ -123,4 +172,73 @@ pub fn details(ui: Presentation) -> impl IntoElement {
                     ))
             },
         ))
+}
+
+fn preference(
+    label: &'static str,
+    current: impl Fn() -> Option<bool> + Copy + 'static,
+    writable: impl Fn() -> bool + Copy + 'static,
+    change: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    button()
+        .accessibility_label(label)
+        .on_press(move || {
+            if writable()
+                && let Some(value) = current()
+            {
+                change(!value);
+            }
+        })
+        .disabled(move || current().is_none() || !writable())
+        .disabled_style(|s| s.opacity(0.65))
+        .w_full()
+        .h(px(44.))
+        .px_3()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .rounded(px(9.))
+        .hover(|s| s.bg(rgb(SURFACE)))
+        .child(text(label).text_size(px(15.)))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text(move || {
+                        if current() == Some(true) {
+                            "开启"
+                        } else {
+                            "关闭"
+                        }
+                    })
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED)),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .w(px(36.))
+                        .h(px(22.))
+                        .px(px(2.))
+                        .rounded_full()
+                        .style_when(move || current() == Some(true), |s| s.justify_end())
+                        .bg(move || {
+                            rgb(if current() == Some(true) {
+                                GOLD
+                            } else {
+                                0xd5d7db
+                            })
+                        })
+                        .child(
+                            view()
+                                .w(px(18.))
+                                .h(px(18.))
+                                .rounded_full()
+                                .bg(rgb(0xffffff)),
+                        ),
+                ),
+        )
 }

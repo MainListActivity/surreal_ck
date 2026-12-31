@@ -24,7 +24,7 @@ pub(crate) mod files;
 #[allow(dead_code)]
 pub(crate) enum ClearTarget {
     Conversation(super::ConversationId, String),
-    Device,
+    Account,
 }
 fn scope(owner: &str, local: &str) -> String {
     key(&[
@@ -92,6 +92,73 @@ fn lock(root: &Path) -> io::Result<fs::File> {
     f.lock()?;
     Ok(f)
 }
+// Scope names in previous candidates combine the subject and local member.
+// Bind a partition to its owner when we can recompute that name. Keep the
+// encrypted paths and AAD unchanged. Call only while holding .chat-lock.
+fn account_key(owner: &str) -> io::Result<String> {
+    if owner.is_empty() {
+        return Err(invalid());
+    }
+    Ok(key(&[
+        "account/1",
+        option_env!("SURREAL_CK_OIDC_ISSUER").unwrap_or_default(),
+        owner,
+    ]))
+}
+fn binding(account: &str, base: &Path) -> io::Result<String> {
+    let name = base
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(invalid)?;
+    Ok(key(&["binding/1", account, name]))
+}
+fn bind_scope(chat: &Path, owner: &str, local: &str) -> io::Result<PathBuf> {
+    let account = account_key(owner)?;
+    let base = chat.join(scope(owner, local));
+    private(&base)?;
+    let marker = base.join(".owner");
+    let expected = binding(&account, &base)?;
+    if marker.try_exists()? {
+        if fs::read(&marker)? != expected.as_bytes() {
+            return Err(invalid());
+        }
+    } else {
+        // An untouched legacy partition cannot be attributed until the user
+        // opens that workspace. Honor a previous clear before exposing rows.
+        if chat.join(format!(".cleared-{account}")).try_exists()? {
+            fs::remove_dir_all(&base)?;
+            private(&base)?;
+        }
+        let mut tmp = NamedTempFile::new_in(&base)?;
+        tmp.write_all(expected.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        tmp.persist_noclobber(marker)?;
+    }
+    Ok(base)
+}
+fn clear_account(chat: &Path, owner: &str) -> io::Result<()> {
+    let account = account_key(owner)?;
+    let mut targets = Vec::new();
+    for entry in fs::read_dir(chat)? {
+        let entry = entry?;
+        let base = entry.path();
+        if !entry.file_type()?.is_dir() || !digest(&base) {
+            continue;
+        }
+        let marker = base.join(".owner");
+        if marker.try_exists()? && fs::read(marker)? == binding(&account, &base)?.as_bytes() {
+            targets.push(base);
+        }
+    }
+    let flag = chat.join(format!(".cleared-{account}"));
+    if !flag.try_exists()? {
+        NamedTempFile::new_in(chat)?.persist_noclobber(flag)?;
+    }
+    for base in targets {
+        fs::remove_dir_all(base)?;
+    }
+    Ok(())
+}
 pub(crate) fn clear(root: &Path, owner: &str, target: ClearTarget) -> io::Result<()> {
     let _lock = lock(root)?;
     let chat = root.join("chat");
@@ -100,7 +167,7 @@ pub(crate) fn clear(root: &Path, owner: &str, target: ClearTarget) -> io::Result
     }
     private(&chat)?;
     let path = match target {
-        ClearTarget::Device => chat,
+        ClearTarget::Account => return clear_account(&chat, owner),
         ClearTarget::Conversation(id, local) => {
             let base = chat.join(scope(owner, &local));
             if !base.try_exists()? {
@@ -124,8 +191,31 @@ pub(crate) struct Archive {
     pub direct: Direct,
     dir: PathBuf,
     root: PathBuf,
+    owner: String,
     vault: Arc<OnceLock<Vault>>,
     generation: Arc<OnceLock<Vec<u8>>>,
+}
+
+// Wait outside the archive lock. Cancelling a connection drops the receiver,
+// so a later system response cannot start reading or migrating that history.
+#[cfg(target_os = "macos")]
+async fn authorize(root: &Path) -> io::Result<Option<(Vec<u8>, Vault)>> {
+    let chat = root.join("chat");
+    if !chat.try_exists()? {
+        return Ok(None);
+    }
+    if !fs::symlink_metadata(&chat)?.is_dir() {
+        return Err(invalid());
+    }
+    let (send, receive) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("chat-keychain".into())
+        .spawn(move || {
+            if !send.is_closed() {
+                let _ = send.send(Vault::authorize_existing(&chat));
+            }
+        })?;
+    receive.await.map_err(|_| vault::unavailable())?
 }
 
 fn invalid() -> io::Error {
@@ -142,6 +232,7 @@ impl Archive {
             direct,
             dir,
             root: root.to_owned(),
+            owner: owner.into(),
             vault: Arc::default(),
             generation: Arc::default(),
         }
@@ -165,11 +256,24 @@ impl Archive {
         mut add: impl FnMut(&mut T, Message) -> io::Result<()> + Send + 'static,
     ) -> io::Result<(T, Vec<u8>)> {
         let store = self.clone();
+        #[cfg(target_os = "macos")]
+        let authorized = if store.vault.get().is_none() {
+            authorize(&store.root).await?
+        } else {
+            None
+        };
         tokio::task::spawn_blocking(move || {
             let _lock = lock(&store.root)?;
             let chat = store.root.join("chat");
             private(&chat)?;
-            private(store.dir.parent().ok_or_else(invalid)?)?;
+            #[cfg(target_os = "macos")]
+            if let Some((reference, vault)) = authorized {
+                if fs::read(chat.join(".vault"))? != reference {
+                    return Err(vault::unavailable());
+                }
+                let _ = store.vault.set(vault);
+            }
+            bind_scope(&chat, &store.owner, &store.direct.local)?;
             private(&store.dir)?;
             if store.vault.get().is_none() {
                 let _ = store.vault.set(Vault::load(&chat)?);
@@ -447,8 +551,8 @@ mod tests {
         assert!(!path.exists());
         assert!(store.save(row).await.is_err());
         assert_eq!(other.restore().await.unwrap().len(), 1);
-        clear(dir.path(), "first", ClearTarget::Device).unwrap();
-        assert!(!dir.path().join("chat").exists());
+        clear(dir.path(), "first", ClearTarget::Account).unwrap();
+        assert!(!other.dir.exists());
     }
     fn message(direct: &Direct, seq: u64) -> Message {
         Message {

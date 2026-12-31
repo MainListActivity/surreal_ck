@@ -799,6 +799,106 @@ pub(crate) struct MessageNavigation<Visible, AllowSubmit, Navigate> {
     pub navigate: Navigate,
 }
 
+#[cfg(feature = "experimental-enterprise-meeting")]
+fn meeting_scope(
+    current: &IdentityViewState,
+    receipt: Option<(u64, u64)>,
+    actor: &crate::ui::meeting::MeetingView,
+) -> Option<crate::ui::meeting::MeetingUiScope> {
+    use crate::ui::meeting::{Capability, MeetingUiScope};
+    let (identity_epoch, actor_generation) = receipt?;
+    if identity_epoch != current.epoch
+        || !current.signed_in
+        || current.phase != Phase::Ready
+        || actor.capability != Capability::Available
+    {
+        return None;
+    }
+    Some(MeetingUiScope {
+        identity_epoch,
+        actor_generation,
+        workspace: current.directory.selected_slug.clone()?,
+        member_id: actor.local_member.clone().filter(|id| !id.is_empty())?,
+    })
+}
+
+#[cfg(feature = "experimental-enterprise-meeting")]
+fn apply_meeting_ui_event(
+    bridge: &crate::meeting_actor::Bridge,
+    receipt: Signal<Option<(u64, u64)>>,
+    entry: crate::ui::meeting::EntryContext,
+    epoch: u64,
+    generation: u64,
+    update: crate::ui::meeting::MeetingUpdate,
+) -> bool {
+    use crate::ui::meeting::{Capability, MeetingUpdate};
+    let available = matches!(&update, MeetingUpdate::Capability(Capability::Available));
+    let unavailable = matches!(
+        &update,
+        MeetingUpdate::Capability(Capability::Unavailable { .. })
+    );
+    let invitations = matches!(&update, MeetingUpdate::Invitations(_));
+    let snapshot = match &update {
+        MeetingUpdate::Snapshot(snapshot) => Some(snapshot.clone()),
+        _ => None,
+    };
+    // Reuse the Bridge's original acceptance decision. Neither an old
+    // generation's capability nor invitations may invalidate the current UI.
+    if !bridge.apply(generation, update) {
+        return false;
+    }
+    let current = (epoch, generation);
+    if receipt
+        .get_untracked()
+        .is_some_and(|previous| previous != current)
+    {
+        // LocalMember is the new actor's first reply, before Available. It
+        // must not temporarily pair an old receipt with the new identity.
+        entry.room_receipt.set(None);
+        entry.prejoin.set(None);
+        entry.pending.set(None);
+        entry.invites_ready.set(false);
+        receipt.set(None);
+    }
+    if available && receipt.get_untracked() != Some(current) {
+        bridge.state().0.update(|view| {
+            view.invitations.clear();
+            view.contacts.clear();
+            view.recently_ended.clear();
+            view.error = None;
+            view.notice = None;
+        });
+        // A still-cached old room must not be displayed or addressed by this
+        // new actor's scope. Leave the actual device/privacy state intact.
+        entry.room_receipt.set(None);
+        entry.prejoin.set(None);
+        entry.pending.set(None);
+        entry.invites_ready.set(false);
+        receipt.set(Some(current));
+    } else if unavailable {
+        entry.invites_ready.set(false);
+        entry.room_receipt.set(None);
+        entry.pending.set(None);
+        receipt.set(None);
+    } else if invitations && receipt.get_untracked() == Some(current) {
+        entry.invites_ready.set(true);
+    }
+    let actor = bridge.state().get();
+    if !actor.active() {
+        entry.room_receipt.set(None);
+    } else if receipt.get_untracked() == Some(current)
+        && let Some(snapshot) = snapshot.as_ref()
+        && actor.room.as_ref() == Some(snapshot)
+    {
+        entry
+            .room_receipt
+            .set(crate::ui::meeting::RoomReceipt::from_snapshot(
+                epoch, generation, snapshot, &actor,
+            ));
+    }
+    true
+}
+
 pub(crate) fn enterprise_identity(
     summary: Signal<crate::first_screen::IdentitySummary>,
     page: Signal<crate::first_screen::Page>,
@@ -810,9 +910,8 @@ pub(crate) fn enterprise_identity(
     >,
     files_visible: impl Fn() -> bool + Copy + 'static,
     #[cfg(feature = "experimental-enterprise-meeting")] meeting: &crate::meeting_actor::Bridge,
-    #[cfg(feature = "experimental-enterprise-meeting")] prejoin: Signal<
-        Option<crate::ui::meeting::MeetingCommand>,
-    >,
+    #[cfg(feature = "experimental-enterprise-meeting")]
+    meeting_entry: crate::ui::meeting::EntryContext,
     #[cfg(all(
         any(target_os = "linux", target_os = "android"),
         feature = "experimental-native-roster-sfu"
@@ -827,6 +926,21 @@ pub(crate) fn enterprise_identity(
     } = message_navigation;
     let available = identity_available();
     let state = signal(IdentityViewState::new(available));
+    #[cfg(feature = "experimental-enterprise-meeting")]
+    let meeting_receipt = signal(None::<(u64, u64)>);
+    #[cfg(feature = "experimental-enterprise-meeting")]
+    let meeting_view = meeting.state();
+    #[cfg(feature = "experimental-enterprise-meeting")]
+    effect(move || {
+        let next = meeting_scope(&state.get(), meeting_receipt.get(), &meeting_view.get());
+        if meeting_entry.scope.get_untracked() != next {
+            meeting_entry.scope.set(next);
+            // The existing actor is responsible for device cleanup. Only the
+            // old presentation request is discarded here.
+            meeting_entry.prejoin.set(None);
+            meeting_entry.pending.set(None);
+        }
+    });
     #[cfg(not(all(target_os = "android", feature = "android-native-oauth")))]
     let browser_url = signal(None::<String>);
     effect(move || {
@@ -863,7 +977,14 @@ pub(crate) fn enterprise_identity(
             #[cfg(feature = "experimental-enterprise-meeting")]
             if let Event::Meeting(generation, update) = event {
                 if state.get_untracked().epoch == id {
-                    meeting_bridge.apply(generation, update);
+                    apply_meeting_ui_event(
+                        &meeting_bridge,
+                        meeting_receipt,
+                        meeting_entry,
+                        id,
+                        generation,
+                        update,
+                    );
                 }
                 continue;
             }
@@ -1022,6 +1143,14 @@ pub(crate) fn enterprise_identity(
     });
     #[cfg(feature = "experimental-enterprise-signaling")]
     let contact_start = commands.clone();
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    let clear_controls =
+        enterprise_chat::local_clear::controls(state, account_open, commands.clone(), move || {
+            #[cfg(feature = "experimental-enterprise-files")]
+            files.invalidate();
+            #[cfg(feature = "experimental-enterprise-media")]
+            media.invalidate();
+        });
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_state = meeting.state();
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
@@ -1267,6 +1396,8 @@ pub(crate) fn enterprise_identity(
                 )
         },
     ));
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    let account = account.child(clear_controls);
     #[cfg(feature = "experimental-enterprise-meeting")]
     let member_meeting_allowed = move |member: &DirectoryMember| {
         let meeting = meeting_state.get();
@@ -1275,7 +1406,14 @@ pub(crate) fn enterprise_identity(
         };
         let local = local.strip_prefix("user:").unwrap_or(local);
         let target = member.id.strip_prefix("user:").unwrap_or(&member.id);
-        meeting.can_enter() && !member.pending && local != target
+        meeting_entry
+            .scope
+            .get()
+            .is_some_and(|scope| scope.matches(&meeting))
+            && meeting_entry.pending.get().is_none()
+            && meeting.can_enter()
+            && !member.pending
+            && local != target
     };
     #[cfg(not(feature = "experimental-enterprise-meeting"))]
     let member_meeting_allowed = |_: &DirectoryMember| false;
@@ -1323,11 +1461,24 @@ pub(crate) fn enterprise_identity(
             }
             #[cfg(feature = "experimental-enterprise-meeting")]
             Action::Meeting(id) if id == member.id && member_meeting_allowed(&member) => {
+                let Some(scope) = meeting_entry.scope.get_untracked().filter(|scope| {
+                    scope.identity_epoch == current.epoch
+                        && current.directory.selected_slug.as_ref() == Some(&scope.workspace)
+                        && scope.matches(&meeting_state.get())
+                }) else {
+                    return;
+                };
                 member_dialog.set(None);
                 page.set(crate::first_screen::Page::Meeting);
-                prejoin.set(Some(crate::ui::meeting::MeetingCommand::CreateFor {
-                    member_id: member.id,
-                }));
+                meeting_entry
+                    .prejoin
+                    .set(Some(crate::ui::meeting::PrejoinRequest::new(
+                        scope,
+                        &meeting_state.get(),
+                        crate::ui::meeting::MeetingCommand::CreateFor {
+                            member_id: member.id,
+                        },
+                    )));
             }
             _ => {}
         }
@@ -1415,6 +1566,16 @@ pub(crate) fn contacts_formal_fixture() -> impl IntoElement {
     feature = "desktop",
     feature = "experimental-enterprise-signaling"
 ))]
+pub(crate) fn activity_parallel_fixture() -> impl IntoElement {
+    enterprise_chat::activity_parallel_fixture(std::env::args().any(|a| a == "--parallel"))
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
 pub(crate) fn assistant_dialog_formal_fixture() -> impl IntoElement {
     enterprise_chat::assistant_dialog_formal_fixture()
 }
@@ -1427,6 +1588,18 @@ pub(crate) fn assistant_dialog_formal_fixture() -> impl IntoElement {
 ))]
 pub(crate) fn message_formal_fixture() -> impl IntoElement {
     enterprise_chat::formal_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+pub(crate) fn meeting_navigation_fixture(
+    page: Signal<crate::first_screen::Page>,
+) -> impl IntoElement {
+    enterprise_chat::meeting_navigation_fixture(page)
 }
 
 #[cfg(all(
@@ -1503,6 +1676,172 @@ mod tests {
         state.apply(id, Event::Ready(verified_view("old"), "已验证登录".into()));
         state
     }
+    #[cfg(feature = "experimental-enterprise-meeting")]
+    #[component]
+    fn MeetingReceiptFixture() -> impl IntoElement {
+        use crate::ui::meeting::{
+            Capability, Contact, DeviceState, EdgeStatus, EntryContext, Invitation, MeetingCommand,
+            MeetingUpdate, MemberView, PrejoinRequest, RoomSnapshot, RoomState, Source,
+            UnavailableReason,
+        };
+        let bridge = crate::meeting_actor::Bridge::new();
+        bridge.set_isolated_ui_test_generation(5);
+        let current = signed_in();
+        let epoch = current.epoch;
+        let receipt = signal(None);
+        let entry = EntryContext {
+            scope: signal(None),
+            prejoin: signal(None),
+            pending: signal(None),
+            room_receipt: signal(None),
+            invites_ready: signal(false),
+            marker: false,
+        };
+        let accept = |generation, update| {
+            apply_meeting_ui_event(&bridge, receipt, entry, epoch, generation, update)
+        };
+        assert!(accept(
+            5,
+            MeetingUpdate::LocalMember("fixture-current-member".into())
+        ));
+        assert!(accept(5, MeetingUpdate::Capability(Capability::Available)));
+        assert!(!entry.invites_ready.get());
+        // A stale invitation may not claim the current list is ready.
+        assert!(!accept(4, MeetingUpdate::Invitations(vec![])));
+        assert!(!entry.invites_ready.get());
+        let invitation = Invitation {
+            room_code: "TESTINV1".into(),
+            host_name: "fixture".into(),
+            invited_at: "fixture".into(),
+        };
+        let contact = Contact {
+            member_id: "fixture-contact".into(),
+            name: "fixture".into(),
+        };
+        assert!(accept(
+            5,
+            MeetingUpdate::Invitations(vec![invitation.clone()])
+        ));
+        assert!(accept(5, MeetingUpdate::Contacts(vec![contact.clone()])));
+        let scope = meeting_scope(&current, receipt.get(), &bridge.state().get()).unwrap();
+        entry.scope.set(Some(scope.clone()));
+        let pending =
+            PrejoinRequest::new(scope.clone(), &bridge.state().get(), MeetingCommand::Create);
+        entry.prejoin.set(Some(pending.clone()));
+        bridge
+            .state()
+            .0
+            .update(|view| view.recently_ended.push("TESTOLD1".into()));
+        let room = |room_id: &str, member_id: &str| RoomSnapshot {
+            room_id: room_id.into(),
+            room_code: "TESTROOM1".into(),
+            version: 1,
+            state: RoomState::Active,
+            host: member_id.into(),
+            local_join_id: Some("fixture-join".into()),
+            members: vec![MemberView {
+                member_id: member_id.into(),
+                display_name: "fixture".into(),
+                join_id: "fixture-join".into(),
+                is_host: true,
+                is_local: true,
+                mic: DeviceState::Off,
+                camera: DeviceState::Off,
+                sharing: false,
+                edge: EdgeStatus::Unknown,
+            }],
+        };
+        let old_room = room("old-room", "fixture-current-member");
+        assert!(accept(5, MeetingUpdate::Snapshot(old_room.clone())));
+        assert!(entry.active_room(&bridge.state().get()));
+        let before = bridge.state().get();
+        assert!(!accept(4, MeetingUpdate::Capability(Capability::Available)));
+        assert!(!accept(
+            4,
+            MeetingUpdate::Capability(Capability::Unavailable {
+                reason: UnavailableReason::SignedOut,
+            })
+        ));
+        assert!(!accept(4, MeetingUpdate::Invitations(vec![])));
+        assert!(!accept(
+            4,
+            MeetingUpdate::Snapshot(room("late-room", "fixture-current-member"))
+        ));
+        assert_eq!(bridge.state().get(), before);
+        assert_eq!(receipt.get(), Some((epoch, 5)));
+        assert!(entry.invites_ready.get());
+        assert_eq!(entry.scope.get(), Some(scope.clone()));
+        assert_eq!(entry.prejoin.get(), Some(pending));
+        assert_eq!(
+            meeting_scope(&current, receipt.get(), &bridge.state().get()),
+            Some(scope)
+        );
+        assert_eq!(bridge.state().get().invitations, vec![invitation]);
+        assert_eq!(bridge.state().get().contacts, vec![contact]);
+        let mut changed = current;
+        let next_epoch = changed.begin_switch("new").unwrap();
+        assert!(meeting_scope(&changed, receipt.get(), &bridge.state().get()).is_none());
+        entry.scope.set(None);
+        assert!(!entry.active_room(&bridge.state().get()));
+        changed.apply(
+            next_epoch,
+            Event::Ready(verified_view("new"), "已切换".into()),
+        );
+        // Do not send an Unavailable event: model the actual bounded old
+        // event being absent while the old RoomSnapshot is still cached.
+        bridge.set_isolated_ui_test_generation(6);
+        bridge.state().apply(MeetingUpdate::Device {
+            source: Source::Mic,
+            state: DeviceState::StopUnconfirmed,
+        });
+        let next = |generation, update| {
+            apply_meeting_ui_event(&bridge, receipt, entry, next_epoch, generation, update)
+        };
+        assert!(next(
+            6,
+            MeetingUpdate::LocalMember("fixture-new-member".into())
+        ));
+        assert_eq!(receipt.get(), None);
+        assert!(!entry.active_room(&bridge.state().get()));
+        assert!(next(6, MeetingUpdate::Capability(Capability::Available)));
+        entry.scope.set(meeting_scope(
+            &changed,
+            receipt.get(),
+            &bridge.state().get(),
+        ));
+        assert_eq!(bridge.state().get().room, Some(old_room.clone()));
+        assert!(!entry.active_room(&bridge.state().get()));
+        assert!(!bridge.state().get().can_enter());
+        assert_eq!(
+            bridge.state().get().device(Source::Mic),
+            DeviceState::StopUnconfirmed
+        );
+        assert!(!next(5, MeetingUpdate::Snapshot(old_room)));
+        assert!(!entry.active_room(&bridge.state().get()));
+        assert!(next(
+            6,
+            MeetingUpdate::Snapshot(room("wrong-member-room", "fixture-current-member"))
+        ));
+        assert!(!entry.active_room(&bridge.state().get()));
+        assert!(next(
+            6,
+            MeetingUpdate::Snapshot(room("new-room", "fixture-new-member"))
+        ));
+        assert!(entry.active_room(&bridge.state().get()));
+        text("meeting-generation-receipt-ok")
+    }
+
+    #[cfg(feature = "experimental-enterprise-meeting")]
+    #[test]
+    fn formal_meeting_current_generation_rejects_three_stale_receipts() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<MeetingReceiptFixture>()))
+                .map_err(|e| e.to_string())?;
+        app.wait_for("meeting-generation-receipt-ok")?;
+        Ok(())
+    }
+
     #[test]
     fn missing_configuration_has_no_fake_workspace_or_session() {
         let state = IdentityViewState::new(false);
@@ -1596,6 +1935,7 @@ mod enterprise_chat {
     use super::*;
     #[cfg(feature = "experimental-enterprise-files")]
     pub(super) mod files;
+    pub(super) mod local_clear;
     mod message_screen;
     use crate::collaboration::{
         Activity, Change, ConversationId, Direct,
@@ -1604,6 +1944,8 @@ mod enterprise_chat {
     use crate::enterprise_peer::{EnterprisePeer, LeaseObserver};
     use crate::first_screen::{self, Delivery, Message};
     use crate::reliable::{Effect, Link, MAGIC};
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::activity_parallel_fixture;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::assistant_dialog_formal_fixture;
     #[cfg(all(
@@ -1619,6 +1961,8 @@ mod enterprise_chat {
     pub(super) use message_screen::formal_panel_with_index;
     #[cfg(not(feature = "experimental-enterprise-files"))]
     pub(super) use message_screen::formal_panel_with_submit_guard;
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::meeting_navigation_fixture;
     #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
     pub(super) use message_screen::member_fixture_source;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
@@ -1643,9 +1987,7 @@ mod enterprise_chat {
         sender: String,
         name: String,
     }
-    // Constructed by the account settings UI once its confirmation dialog is wired.
     pub(super) enum Action {
-        #[allow(dead_code)]
         ClearLocal(history::ClearTarget),
         #[allow(dead_code)]
         Search(search::Query, search::Reply),
@@ -1755,7 +2097,6 @@ mod enterprise_chat {
                 ChatPhase::Off | ChatPhase::Stopping | ChatPhase::CloseFailed
             )
         }
-        #[allow(dead_code)]
         pub(super) fn clear_conversation_target(&self) -> Option<history::ClearTarget> {
             self.direct.as_ref().map(|d| {
                 history::ClearTarget::Conversation(d.conversation.clone(), d.local.clone())
@@ -2576,7 +2917,12 @@ mod enterprise_chat {
                                         let Some(direct) = Direct::new(inbox.database(), &member_id, &link.target, &invitation) else { break "无法核对会话成员".into() };
                                         let Some(root) = crate::startup::private_data_dir() else { break "本机聊天记录目录不可用".into() };
                                         let store = Archive::new(&root, session.subject(), direct.clone());
-                                        let rows=match store.restore().await{
+                                        let restored=tokio::select!{
+                                            biased;
+                                            _=&mut stop=>break "聊天停止请求已处理。".into(),
+                                            result=store.restore()=>result,
+                                        };
+                                        let rows=match restored{
                                             Ok(rows)=>rows,
                                             Err(e)=>break history::restore_error(&e),
                                         };
@@ -2895,8 +3241,15 @@ mod enterprise_chat {
         let accept = commands.clone();
         let reject = commands.clone();
         let typing = || crate::shell::narrow() && keyboard_height().0 > 0.;
-        ui::card()
-            .child(when(move || !typing(), || ui::page_title("团队会话")))
+        let card = ui::card();
+        #[cfg(target_os = "macos")]
+        let card = card.child(when(
+            move || state.get().directory.can_chat && state.get().chat.phase != ChatPhase::Connected,
+            || ui::note(|| {
+                "升级后，若 macOS 提示访问聊天密钥，请确认请求来自吉吉。仅在系统弹窗中输入这台 Mac 的登录密码，再点「始终允许」。选「拒绝」会保留记录，稍后可重新连接重试。".into()
+            }),
+        ));
+        card.child(when(move || !typing(), || ui::page_title("团队会话")))
             .child(ui::note(move || {
                 if !state.get().directory.can_chat {
                     "当前工作区暂不可用。".to_owned()

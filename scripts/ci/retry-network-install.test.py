@@ -80,14 +80,13 @@ class BoundedDownloadTests(unittest.TestCase):
         self.assertEqual(payload, PAYLOAD)
         print(f"ordinary: {count} attempt, {elapsed:.3f}s, exit={result.returncode}")
 
-    def test_ffmpeg_download_retries_but_install_does_not(self):
+    def test_ffmpeg_minimal_download_then_offline_install(self):
         # Normal dependency acquisition contract: replace only the OS installer
         # command with a local fixture, never run sudo or change this machine.
         script = RETRY.with_name("install-evidence-ffmpeg.sh")
         for scenario, expected, exit_code in (
             ("ordinary", ["index", "download", "install", "version"], 0),
-            ("download-once", ["index", "download", "download", "install", "version"], 0),
-            ("download-fails", ["index", "download", "download"], 42),
+            ("download-fails", ["index", "download"], 42),
             ("install-fails", ["index", "download", "install"], 42),
         ):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as root:
@@ -100,6 +99,7 @@ class BoundedDownloadTests(unittest.TestCase):
                     "apt-get": textwrap.dedent('''\
                         #!/usr/bin/env bash
                         set -euo pipefail
+                        [[ " $* " == *" --no-install-recommends "* ]] || exit 98
                         case " $* " in
                           *" update "*) stage=index ;;
                           *" --download-only install "*) stage=download ;;
@@ -109,7 +109,6 @@ class BoundedDownloadTests(unittest.TestCase):
                         echo "$stage" >> "$FIXTURE_LOG"
                         if [[ $stage == download ]]; then
                           [[ $FIXTURE_SCENARIO != download-fails ]] || exit 42
-                          if [[ $FIXTURE_SCENARIO == download-once ]] && [[ $(grep -c '^download$' "$FIXTURE_LOG") == 1 ]]; then exit 42; fi
                         fi
                         if [[ $stage == install && $FIXTURE_SCENARIO == install-fails ]]; then exit 42; fi
                         '''),

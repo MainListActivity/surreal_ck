@@ -95,6 +95,21 @@ impl Handle {
         recv.await.map_err(|_| CLOSED)?
     }
 }
+
+// Isolation-only receiver for UI fixtures. The actual Handle::request and
+// watch contract is exercised without starting identity, transport or devices.
+#[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
+impl Port {
+    pub(in crate::identity_ui) async fn isolated_ui_request(
+        &self,
+    ) -> Option<(Request, oneshot::Sender<Result<Response, String>>)> {
+        self.calls.recv().await.ok()
+    }
+
+    pub(in crate::identity_ui) fn isolated_ui_publish(&self, snapshot: Snapshot) {
+        self.updates.send_replace(snapshot);
+    }
+}
 #[derive(Serialize, Deserialize, Debug)]
 enum Wire {
     Join(Vec<String>),

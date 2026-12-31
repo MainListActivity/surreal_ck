@@ -14,7 +14,7 @@ use std::rc::Rc;
 use nsh_base::{button, input, theme};
 use nsh_core::{element::ImageSrc, prelude::*};
 
-use self::icons::{INK, Icon, MUTED, WARN};
+use self::icons::{Icon, MUTED, WARN};
 
 pub fn action(
     label: &'static str,
@@ -465,57 +465,6 @@ pub fn card_row(
             )
             .child(note(detail)),
     )
-}
-
-/// 带图标的大入口卡片：会议首页的「开始新会议」「加入会议」。
-pub fn entry_card(
-    icon: Icon,
-    highlighted: bool,
-    title: &'static str,
-    detail: impl Fn() -> String + 'static,
-) -> View {
-    view()
-        .flex_1()
-        .min_w(px(220.0))
-        .flex_row()
-        .gap_3()
-        .p_4()
-        .rounded(px(18.0))
-        .border_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().card)
-        .child(
-            view()
-                .w(px(44.0))
-                .h(px(44.0))
-                .rounded(px(12.0))
-                .items_center()
-                .justify_center()
-                .bg(move || {
-                    if highlighted {
-                        theme().primary
-                    } else {
-                        theme().muted
-                    }
-                })
-                .child(
-                    image(icon.src(if highlighted { INK } else { MUTED }))
-                        .w(px(22.0))
-                        .h(px(22.0)),
-                ),
-        )
-        .child(
-            view()
-                .flex_1()
-                .gap_1()
-                .child(
-                    text(title)
-                        .text_size(px(16.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().foreground),
-                )
-                .child(note(detail)),
-        )
 }
 
 /// 空状态：图标、标题和一句说明，居中放置。

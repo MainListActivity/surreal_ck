@@ -176,7 +176,14 @@ pub fn Collaboration() -> impl IntoElement {
     #[cfg(feature = "experimental-enterprise-meeting")]
     let minimized = signal(false);
     #[cfg(feature = "experimental-enterprise-meeting")]
-    let prejoin = signal(None::<ui::meeting::MeetingCommand>);
+    let meeting_entry = ui::meeting::EntryContext {
+        scope: signal(None),
+        prejoin: signal(None),
+        pending: signal(None),
+        room_receipt: signal(None),
+        invites_ready: signal(false),
+        marker: false,
+    };
     let messages = signal(Vec::<first_screen::Message>::new());
     let query = signal(String::new());
     let filter = signal(ConversationFilter::All);
@@ -598,52 +605,76 @@ pub fn Collaboration() -> impl IntoElement {
     let meeting_link =
         move || first_screen::meeting_url(&identity.get(), option_env!("SURREAL_CK_API_BASE_URL"));
     let failed_link = signal(None::<String>);
-    let web_entry = view()
-        .gap_2()
-        .child(ui::secondary(
-            "在浏览器打开工作区会议",
-            move || meeting_link().is_none(),
-            move || {
-                let Some(url) = meeting_link() else {
-                    return;
-                };
-                failed_link.set(None);
-                spawn(async move {
-                    if !open_url(url.clone()).await {
-                        failed_link.set(Some(url));
-                    }
-                });
-            },
-        ))
-        .child(ui::notice(move || {
-            if failed_link
-                .get()
-                .is_some_and(|failed| Some(failed) == meeting_link())
-            {
-                "无法打开浏览器，请检查默认浏览器后重试。".to_owned()
-            } else {
-                "网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。"
-                    .to_owned()
+    let formal_meeting_page = move || {
+        page.get() == Page::Meeting && ui::meeting::ready_shell(&identity.get(), guest_mode.get())
+    };
+    let web_open = move || {
+        let Some(url) = meeting_link() else {
+            return;
+        };
+        failed_link.set(None);
+        spawn(async move {
+            if !open_url(url.clone()).await {
+                failed_link.set(Some(url));
             }
-        }));
+        });
+    };
+    let web_notice = move || {
+        if failed_link
+            .get()
+            .is_some_and(|failed| Some(failed) == meeting_link())
+        {
+            "无法打开浏览器，请检查默认浏览器后重试。".to_owned()
+        } else if meeting_link().is_none() {
+            #[cfg(feature = "experimental-enterprise-meeting")]
+            {
+                "网页版会议入口暂不可用，请确认登录和工作区。".to_owned()
+            }
+            #[cfg(not(feature = "experimental-enterprise-meeting"))]
+            {
+                first_screen::meeting_unavailable(&identity.get()).to_owned()
+            }
+        } else {
+            "网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。".to_owned()
+        }
+    };
+    let web_entry = move || {
+        view()
+            .gap_2()
+            .child(ui::secondary(
+                "在浏览器打开工作区会议",
+                move || meeting_link().is_none(),
+                web_open,
+            ))
+            .child(ui::notice(web_notice))
+    };
+    #[cfg(feature = "experimental-enterprise-meeting")]
+    let native_meeting_available = {
+        let state = meeting_bridge.state();
+        move || state.get().capability == ui::meeting::Capability::Available
+    };
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_page = view()
         .gap_4()
-        .style_when(move || page.get() != Page::Meeting, |style| style.hidden())
-        .child(web_entry)
+        // Preserve the existing actionable Web fallback first when native
+        // meeting capability is not available.
+        .child(when(move || !native_meeting_available(), web_entry))
         .child(ui::meeting::meeting_page_in_shell(
             meeting_bridge.state(),
-            meeting_bridge.sender(),
+            meeting_bridge.scoped_sender(meeting_entry.scope),
             meeting_bridge.video(),
             minimized,
-            prejoin,
+            meeting_entry,
+            move || page.get() == Page::Meeting,
             move || page.set(Page::Messages),
-        ));
+        ))
+        .child(when(native_meeting_available, web_entry));
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_mini_bar = ui::meeting::mini_bar(
         meeting_bridge.state(),
-        meeting_bridge.sender(),
+        meeting_bridge.scoped_sender(meeting_entry.scope),
         minimized,
+        meeting_entry,
         move || page.set(Page::Meeting),
     );
     #[cfg(not(feature = "experimental-enterprise-meeting"))]
@@ -651,13 +682,16 @@ pub fn Collaboration() -> impl IntoElement {
     #[cfg(not(feature = "experimental-enterprise-meeting"))]
     let meeting_page = view()
         .gap_4()
-        .style_when(move || page.get() != Page::Meeting, |style| style.hidden())
-        .child(ui::page_header("会议", || "使用网页版会议".to_owned()))
-        .child(web_entry)
+        .child(when(formal_meeting_page, move || {
+            ui::meeting::web_only_entry(move || meeting_link().is_some(), web_open, web_notice)
+        }))
         .child(when(
-            move || meeting_link().is_none(),
+            move || !formal_meeting_page(),
             move || {
-                ui::notice(move || first_screen::meeting_unavailable(&identity.get()).to_owned())
+                view()
+                    .gap_4()
+                    .child(ui::page_header("会议", || "使用网页版会议".to_owned()))
+                    .child(web_entry())
             },
         ));
     // 设置：关于、更新与开发者诊断入口；诊断降到最后，不与普通设置同等显眼。
@@ -729,6 +763,36 @@ pub fn Collaboration() -> impl IntoElement {
         feature = "experimental-native-roster-sfu"
     ))]
     let meeting_page = meeting_page.child(roster_ui::panel(host_scope));
+    let meeting_page = scroll()
+        .keyboard_taps(KeyboardTaps::Handled)
+        .flex_1()
+        .style_when(move || page.get() != Page::Meeting, |style| style.hidden())
+        .child(
+            view()
+                .w_full()
+                .items_center()
+                .pt(move || {
+                    if formal_meeting_page() {
+                        ui::meeting::page_padding()
+                    } else {
+                        px(28.)
+                    }
+                })
+                .pb(px(28.))
+                .child(
+                    view()
+                        .w_full()
+                        .max_w(move || {
+                            if formal_meeting_page() {
+                                ui::meeting::page_width()
+                            } else {
+                                px((window().width.0 - if wide() { 84. } else { 0. } - 56.)
+                                    .clamp(0., ui::CONTENT_MAX - 56.))
+                            }
+                        })
+                        .child(meeting_page),
+                ),
+        );
     let identity_ui::IdentityPanels {
         account,
         directory,
@@ -759,7 +823,7 @@ pub fn Collaboration() -> impl IntoElement {
         #[cfg(feature = "experimental-enterprise-meeting")]
         &meeting_bridge,
         #[cfg(feature = "experimental-enterprise-meeting")]
-        prejoin,
+        meeting_entry,
         #[cfg(all(
             any(target_os = "linux", target_os = "android"),
             feature = "experimental-native-roster-sfu"
@@ -914,42 +978,48 @@ pub fn Collaboration() -> impl IntoElement {
         .child(call.view(call_commands, connected))
         .child(diagnostics);
     let team_message_page = move || page.get() == Page::Messages && team_messages();
+    let go = move |target| {
+        if target == "设置" {
+            open_settings();
+            return;
+        }
+        page.set(match target {
+            "会议" => {
+                #[cfg(feature = "experimental-enterprise-meeting")]
+                minimized.set(false);
+                Page::Meeting
+            }
+            "通讯录" => Page::Members,
+            "文件" => Page::Files,
+            _ => Page::Messages,
+        })
+    };
     let nav = move || {
-        shell::rail(
-            move || match page.get() {
-                Page::Messages => "消息",
-                Page::Meeting => "会议",
-                Page::Members => "通讯录",
-                Page::Files => "文件",
-                Page::Settings | Page::Diagnostics => "设置",
-            },
-            move |target| {
-                if target == "设置" {
-                    open_settings();
-                    return;
-                }
-                page.set(match target {
-                    "会议" => {
-                        #[cfg(feature = "experimental-enterprise-meeting")]
-                        minimized.set(false);
-                        Page::Meeting
-                    }
-                    "通讯录" => Page::Members,
-                    "文件" => Page::Files,
-                    _ => Page::Messages,
-                })
-            },
-            || 0,
-            when(
-                move || wide() && identity.get().signed_in,
-                move || {
-                    button()
-                        .accessibility_label("账号")
-                        .on_press(move || account_open.set(!account_open.get_untracked()))
-                        .child(ui::avatar(|| "我".to_owned(), 36.))
+        when(formal_meeting_page, move || {
+            ui::meeting::formal_rail(go, move || account_open.set(!account_open.get_untracked()))
+        })
+        .otherwise(move || {
+            shell::rail(
+                move || match page.get() {
+                    Page::Messages => "消息",
+                    Page::Meeting => "会议",
+                    Page::Members => "通讯录",
+                    Page::Files => "文件",
+                    Page::Settings | Page::Diagnostics => "设置",
                 },
-            ),
-        )
+                go,
+                || 0,
+                when(
+                    move || wide() && identity.get().signed_in,
+                    move || {
+                        button()
+                            .accessibility_label("账号")
+                            .on_press(move || account_open.set(!account_open.get_untracked()))
+                            .child(ui::avatar(|| "我".to_owned(), 36.))
+                    },
+                ),
+            )
+        })
     };
     let mic_commands = commands.clone();
     let camera_commands = commands.clone();
@@ -1208,7 +1278,7 @@ pub fn Collaboration() -> impl IntoElement {
                                 .keyboard_taps(KeyboardTaps::Handled)
                                 .flex_1()
                                 .style_when(
-                                    move || !page.get().uses_content_scroll() || contacts_page() || team_files_page(),
+                                    move || !page.get().uses_content_scroll() || page.get() == Page::Meeting || contacts_page() || team_files_page(),
                                     |style| style.hidden(),
                                 )
                                 .child(
@@ -1228,7 +1298,6 @@ pub fn Collaboration() -> impl IntoElement {
                                                 )
                                             },
                                         ))
-                                        .child(meeting_page)
                                         .child(
                                             view()
                                                 .gap_4()
@@ -1252,6 +1321,7 @@ pub fn Collaboration() -> impl IntoElement {
                                         .child(diagnostics_page),
                                 ),
                         )
+                        .child(meeting_page)
                         .child(members_page)
                         .child(enterprise_files_page)
                         .child(
@@ -1414,4 +1484,23 @@ pub fn CollaborationMemberDialogsFixture() -> impl IntoElement {
 pub fn CollaborationAssistantDialogFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::assistant_dialog_formal_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+#[component]
+pub fn CollaborationChatActivityFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::activity_parallel_fixture()
+}
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+#[component]
+pub fn CollaborationMeetingFixture() -> impl IntoElement {
+    apply_theme();
+    ui::meeting::formal_fixture()
 }

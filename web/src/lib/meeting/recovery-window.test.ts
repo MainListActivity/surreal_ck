@@ -38,3 +38,10 @@ test("不同成员的离开和重入不互相清除状态", () => {
   w.connected("b");
   expect(w.interval(21)).toBeUndefined();
 });
+
+test("崩溃或断电没有离会信号，席位到期后最多再提示重连 20 秒", () => {
+  const w = new RecoveryWindow();
+  w.missing("lost", true, 45_000);
+  expect(w.notices(64_999)[0]?.reconnecting).toBe(true);
+  expect(w.notices(65_000)[0]?.reconnecting).toBe(false);
+});

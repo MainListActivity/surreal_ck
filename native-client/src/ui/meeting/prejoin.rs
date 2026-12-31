@@ -126,7 +126,7 @@ impl PrejoinMedia {
         });
     }
 
-    pub(super) fn controls(self) -> impl IntoElement {
+    pub(super) fn controls(self, allow_capture: bool) -> impl IntoElement {
         view()
             .gap_2()
             .child(
@@ -134,20 +134,32 @@ impl PrejoinMedia {
                     .flex_row()
                     .flex_wrap()
                     .gap_2()
-                    .child(ui::secondary(
+                    .child(super::formal::outlined_action(
                         Test::Camera.label(),
-                        move || self.active() || !camera_available(),
-                        move || self.start(Test::Camera),
+                        move || !allow_capture || self.active() || !camera_available(),
+                        move || {
+                            if allow_capture {
+                                self.start(Test::Camera);
+                            }
+                        },
                     ))
-                    .child(ui::secondary(
+                    .child(super::formal::outlined_action(
                         Test::Microphone.label(),
-                        move || self.active() || cfg!(target_os = "windows"),
-                        move || self.start(Test::Microphone),
+                        move || !allow_capture || self.active() || cfg!(target_os = "windows"),
+                        move || {
+                            if allow_capture {
+                                self.start(Test::Microphone);
+                            }
+                        },
                     ))
-                    .child(ui::secondary(
+                    .child(super::formal::outlined_action(
                         Test::Speaker.label(),
-                        move || self.active(),
-                        move || self.start(Test::Speaker),
+                        move || !allow_capture || self.active(),
+                        move || {
+                            if allow_capture {
+                                self.start(Test::Speaker);
+                            }
+                        },
                     )),
             )
             .child(when(

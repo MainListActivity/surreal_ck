@@ -55,6 +55,8 @@ export const claimsPortalZh = {
   retrySessionRecovery: "重试恢复会话",
   caseAnnouncement: "案件公告",
   debtor: "债务人",
+  deadlineUnavailable: "暂时无法确认申报截止日期和案件时区。",
+  retryDeadline: "重新读取截止日期",
   filingDeadline: "申报截止日期（案件时区）",
   adminContact: "管理人联系方式",
   fullNotice: "查看完整公告",

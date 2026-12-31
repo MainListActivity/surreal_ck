@@ -15,6 +15,14 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
     let change = ui.intent_dispatch();
     let submit = ui.intent_dispatch();
     let key_submit = ui.intent_dispatch();
+    let mention_ui = ui.clone();
+    let emoji_ui = ui.clone();
+    let picture_ui = ui.clone();
+    let attachment_ui = ui.clone();
+    let ask = ui.intent_dispatch();
+    let full_tools = move || data.get().selected().is_none_or(|item| !item.text_only);
+    let menu_tools =
+        move || full_tools() || data.get().selected().is_some_and(|item| item.can_compose);
     let lens = conversation.clone();
     let change_target = conversation.clone();
     let key_target = conversation.clone();
@@ -82,6 +90,12 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                 })
                 .child(
                     input()
+                        .disabled(move || {
+                            !data
+                                .get()
+                                .selected()
+                                .is_some_and(|thread| thread.draft_writable)
+                        })
                         .multiline(true)
                         .submit_behavior(SubmitBehavior::Submit)
                         .placeholder("输入消息，Shift + Enter 换行")
@@ -124,41 +138,51 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                 .items_center()
                 .gap(move || px(if compact(data) { 0. } else { 6. }))
                 .ml(px(-5.))
-                .child(tool_button(
-                    "表情",
-                    Icon::Smile,
-                    ui,
-                    Intent::OpenTool(Tool::Emoji),
-                ))
-                .child(tool_button(
-                    "提及成员",
-                    Icon::Mention,
-                    ui,
-                    Intent::OpenTool(Tool::Mention),
-                ))
-                .child(tool_button(
-                    "发送图片",
-                    Icon::Picture,
-                    ui,
-                    Intent::OpenTool(Tool::Picture),
-                ))
-                .child(tool_button(
-                    "添加附件",
-                    Icon::Attach,
-                    ui,
-                    Intent::OpenTool(Tool::Attach),
-                ))
+                .child(when(menu_tools, move || {
+                    tool_button(
+                        "表情",
+                        Icon::Smile,
+                        &emoji_ui,
+                        Intent::OpenTool(Tool::Emoji),
+                    )
+                    .into_element()
+                }))
+                .child(when(full_tools, move || {
+                    tool_button(
+                        "提及成员",
+                        Icon::Mention,
+                        &mention_ui,
+                        Intent::OpenTool(Tool::Mention),
+                    )
+                    .into_element()
+                }))
+                .child(when(full_tools, move || {
+                    tool_button(
+                        "发送图片",
+                        Icon::Picture,
+                        &picture_ui,
+                        Intent::OpenTool(Tool::Picture),
+                    )
+                    .into_element()
+                }))
+                .child(when(full_tools, move || {
+                    tool_button(
+                        "添加附件",
+                        Icon::Attach,
+                        &attachment_ui,
+                        Intent::OpenTool(Tool::Attach),
+                    )
+                    .into_element()
+                }))
                 .child(when(
-                    || !narrow(),
+                    move || !narrow() && full_tools(),
                     || view().mx(px(6.)).w(px(1.)).h(px(19.)).bg(rgb(0xe4e5e9)),
                 ))
-                .child(
+                .child(when(full_tools, move || {
+                    let ask = ask.clone();
                     button()
                         .accessibility_label("问问吉吉")
-                        .on_press({
-                            let dispatch = ui.intent_dispatch();
-                            move || dispatch(Intent::OpenTool(Tool::Ask))
-                        })
+                        .on_press(move || ask(Intent::OpenTool(Tool::Ask)))
                         .flex_row()
                         .items_center()
                         .gap_1()
@@ -168,8 +192,8 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                         .py(|| px(if narrow() { 4. } else { 5. }))
                         .bg(rgb(0xfff8de))
                         .child(brand(21.))
-                        .child(text("问问吉吉").text_size(|| px(if narrow() { 11. } else { 13. }))),
-                )
+                        .child(text("问问吉吉").text_size(|| px(if narrow() { 11. } else { 13. })))
+                }))
                 .child(view().flex_1())
                 .child(
                     view()
@@ -218,6 +242,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                         .child(
                             button()
                                 .accessibility_label("发送方式")
+                                .disabled(move || !menu_tools())
                                 .on_press({
                                     let dispatch = ui.intent_dispatch();
                                     move || dispatch(Intent::OpenTool(Tool::SendMode))

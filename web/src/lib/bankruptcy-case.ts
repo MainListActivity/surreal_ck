@@ -1,3 +1,4 @@
+import { browserCaseZone, calendarConfirmation, caseZone, type CalendarConfirmation } from "./case-calendar";
 import { DateTime, StringRecordId } from "surrealdb";
 import type { EmployeeClaimPublicityStatus } from "@surreal-ck/shared/claims-portal";
 import { roundCents } from "@surreal-ck/shared/claims-interest";
@@ -32,6 +33,7 @@ export const COURT_RULING_LABELS = {
 export type CourtRulingType = keyof typeof COURT_RULING_LABELS;
 
 export type BankruptcyCaseInput = {
+  paper_zone?: string;
   case_name: string;
   case_number?: string;
   court_name?: string;
@@ -143,16 +145,23 @@ export async function loadBankruptcyCase(conn: Pick<SurrealConn, "query">): Prom
 }
 
 export async function loadLatestPublishedFilingAnnouncement(conn: Pick<SurrealConn, "query">) {
-  const [entry] = await conn.query<{ filing_deadline?: string }>(`SELECT filing_deadline, published_at, id
+  const [entry] = await conn.query<{ id: StringRecordId; filing_deadline?: string }>(`SELECT filing_deadline, published_at, id
     FROM creditor_announcement WHERE status = 'published' AND category INSIDE ['acceptance', 'correction']
     ORDER BY published_at DESC, id DESC LIMIT 1; /* redact */`);
   return entry ?? null;
 }
 
+// 门户还可能展示置顶公告的截止日。核对全部已公布日期，避免只覆盖最新更正。
+export async function publishedCalendarDates(conn: Pick<SurrealConn, "query">) {
+  return conn.query<{ notice: string; deadline: string }>(`SELECT <string>id AS notice, filing_deadline AS deadline
+    FROM creditor_announcement WHERE status = 'published' AND filing_deadline != NONE
+    ORDER BY notice; /* redact */`);
+}
+
 export async function saveBankruptcyCase(
   conn: SurrealConn,
   input: BankruptcyCaseInput,
-  options: { expectedUpdatedAt?: DateTime; convertedAt?: string; conversionRulingNo?: string } = {},
+  options: { confirmed?: CalendarConfirmation; expectedUpdatedAt?: DateTime; convertedAt?: string; conversionRulingNo?: string } = {},
 ): Promise<void> {
   const name = input.case_name.trim();
   if (!name || name.length > 256) throw new Error("请填写 1 至 256 字的案件名称");
@@ -187,6 +196,13 @@ export async function saveBankruptcyCase(
     if (current?.updated_at.toISOString() !== options.expectedUpdatedAt?.toISOString()) {
       throw new Error("案件主档已更新，请刷新后重新编辑");
     }
+    const zone = input.paper_zone ? caseZone(input.paper_zone) : current ? current.paper_zone : browserCaseZone();
+    const changed = zone && zone !== current?.paper_zone;
+    const confirmation = changed ? calendarConfirmation(current?.paper_zone, zone, await publishedCalendarDates(tx)) : undefined;
+    if (confirmation && (confirmation.previous !== options.confirmed?.previous || confirmation.zone !== options.confirmed.zone
+      || JSON.stringify(confirmation.notices) !== JSON.stringify(options.confirmed.notices))) {
+      throw new Error("请重新确认公告截止时间的变化");
+    }
     let conversion: ProcedureConversion | undefined;
     if (current && current.procedure_type !== input.procedure_type) {
       if (input.procedure_type === "liquidation" && liquidationConversionRuling(current.procedure_type)) {
@@ -203,7 +219,7 @@ export async function saveBankruptcyCase(
     const saved = await tx.query(
       "UPSERT $id MERGE $data RETURN id; /* redact */",
       { id: new StringRecordId(CASE_ID), data: {
-        ...data, ...(conversion && { procedure_conversions: [...(current?.procedure_conversions ?? []), conversion] }),
+        ...data, ...(changed && { paper_zone: zone, zone_confirmation: confirmation }), ...(conversion && { procedure_conversions: [...(current?.procedure_conversions ?? []), conversion] }),
       } },
     );
     if (saved.length !== 1) throw new Error("未能保存案件主档，请确认管理员权限");

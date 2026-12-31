@@ -1372,3 +1372,34 @@ for (const locale of ["zh", "en"] as const) {
     expect(await page.content()).not.toMatch(privateFields);
   });
 }
+
+test("公告先到时等待案件时区，状态失败后可重新读取截止日期", async ({ page, portal }) => {
+  await page.route(url => url.pathname.startsWith("/api/public/announcements/"), route => route.fulfill({
+    json: { announcement: { title: "测试公告", debtor_name: "测试主体", path: "/", filing_deadline: "2027-01-09" } },
+  }));
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let first = true;
+  await page.route(portal.apiPath + "/status", async route => {
+    if (first) {
+      first = false;
+      await held;
+      await route.abort("timedout");
+      return;
+    }
+    const response = await route.fetch();
+    await route.fulfill({ response, json: {
+      ...await response.json(), filingTimeZone: "America/Phoenix", effectiveFilingDeadline: "2027-01-09",
+    } });
+  });
+  const banner = page.locator(".case-banner");
+  try {
+    await page.goto(portal.portalPath, { waitUntil: "domcontentloaded" });
+    await expect(banner).toContainText("正在读取申报链接状态");
+    await expect(banner.locator("time")).toHaveCount(0);
+  } finally { release(); }
+  await expect(banner).toContainText("暂时无法确认");
+  await expect(banner).not.toContainText("Asia/Shanghai");
+  await banner.getByRole("button", { name: "重新读取截止日期" }).click();
+  await expect(banner).toContainText("2027-01-09 (America/Phoenix)");
+});

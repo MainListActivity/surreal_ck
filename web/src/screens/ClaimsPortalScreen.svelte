@@ -91,6 +91,16 @@
   let caseRecordName = $state<string | null>(null);
   let status = $state<ClaimPortalTokenStatus>();
   let checkingStatus = $state(true);
+  let retryingDeadline = $state(false);
+
+  async function retryDeadline() {
+    retryingDeadline = true;
+    try {
+      await refreshStatus();
+    } finally {
+      retryingDeadline = false;
+    }
+  }
   const earlyEntry = untrack(() => !claimsPortalTabSession(slug, token).read());
   const activeStatus = $derived(status?.tokenStatus === "active" ? status : undefined);
   const challengeSiteKey = $derived.by(() => {
@@ -175,7 +185,7 @@
     }
   });
   const filingZone = $derived(activeStatus?.filingTimeZone ?? "Asia/Shanghai");
-  const effectiveFilingDeadline = $derived(activeStatus ? activeStatus.effectiveFilingDeadline : announcement?.filing_deadline ?? null);
+  const effectiveFilingDeadline = $derived(activeStatus?.effectiveFilingDeadline ?? null);
   const effectiveIsPastFilingDeadline = $derived(!!effectiveFilingDeadline && (activeStatus?.isPastFilingDeadline === true
     || (bankruptcyCalendarDate(new Date(now), filingZone) ?? "") > effectiveFilingDeadline));
   let busy = $state(false);
@@ -1018,6 +1028,18 @@
         <div><dt>{portalCopy.debtor}</dt><dd>{announcement.debtor_name}</dd></div>
         {#if effectiveFilingDeadline}
           <div><dt>{portalCopy.filingDeadline}</dt><dd><time datetime={effectiveFilingDeadline}>{effectiveFilingDeadline}</time> ({filingZone})</dd></div>
+        {:else if !status && announcement.filing_deadline}
+          <div>
+            <dt>{portalCopy.filingDeadline}</dt>
+            <dd role="status">
+              {#if checkingStatus || retryingDeadline}
+                {portalCopy.checkingLink}
+              {:else}
+                {portalCopy.deadlineUnavailable}
+                <button type="button" class="secondary" onclick={() => void retryDeadline()}>{portalCopy.retryDeadline}</button>
+              {/if}
+            </dd>
+          </div>
         {/if}
         {#if announcement.contact_info}
           <div><dt>{portalCopy.adminContact}</dt><dd>{announcement.contact_info}</dd></div>

@@ -20,8 +20,9 @@ export class RecoveryWindow {
   missing(member: string, expired: boolean, now: number) {
     if (expired) this.interrupt(member, now);
     else this.#interruptions.delete(member);
-    // 失联后最多等 75 秒，明确离开的成员直接展示离开状态。
-    this.#absent.set(member, (this.#interruptions.get(member) ?? now) + (expired ? 75_000 : 0));
+    // 过期后立即减人数，仅保留重连提示，覆盖 40 秒断网及媒体恢复时间。
+    const until = Math.min(now + 20_000, (this.#interruptions.get(member) ?? now) + 50_000);
+    this.#absent.set(member, expired ? Math.max(now, until) : now);
   }
 
   present(member: string) {
