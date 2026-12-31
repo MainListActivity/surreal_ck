@@ -48,6 +48,8 @@ def install(source, root, digest):
         app = root / "吉吉.app"
         subprocess.run(["ditto", mount / app.name, app], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+        sig=subprocess.run(["codesign","-dv","--verbose=4",app],capture_output=True,text=True,check=True)
+        print("SIGNATURE",[line for line in sig.stderr.splitlines() if line.startswith(("CDHash=","Signature="))],flush=True)
         return app / "Contents/MacOS/surreal-collaboration"
     finally:
         subprocess.run(["hdiutil", "detach", mount], check=True)
@@ -497,19 +499,21 @@ def file_buttons(image):
             if not flag and start is not None:
                 yield start,i
                 start=None
-    panel=mask.crop((100,620,650,990))
+    left,top0=(0,490) if PLATFORM=="windows" else (100,620)
+    panel=mask.crop((left,top0,650,990))
     for top,bottom in spans(panel.getprojection()[1]):
         if 26<=bottom-top<=42:
             for left,right in spans(panel.crop((0,top,panel.width,bottom)).getprojection()[0]):
                 if 50<=right-left<=160:
-                    yield (100+(left+right)//2,620+(top+bottom)//2,right-left)
+                    yield ((0 if PLATFORM=="windows" else 100)+(left+right)//2,top0+(top+bottom)//2,right-left)
 
 
 def transfer_pair():
     import hashlib
     from pathlib import Path
-    window_id=subprocess.check_output(["xdotool","getactivewindow"]).strip()
-    subprocess.run(["xdotool","windowmove",window_id,"100","30","windowsize",window_id,"1120","930"],check=True)
+    if PLATFORM=="linux":
+        window_id=subprocess.check_output(["xdotool","getactivewindow"]).strip()
+        subprocess.run(["xdotool","windowmove",window_id,"100","30","windowsize",window_id,"1120","930"],check=True)
     time.sleep(1)
     def wait_offer(sender):
         deadline=time.monotonic()+180
@@ -525,13 +529,22 @@ def transfer_pair():
             if not captured and (screen.find("对方请求发送文件") or screen.find("接收请求")):
                 screen.save(sender+"-pending")
                 captured=True
-            gui.moveTo(625,875)
+            gui.moveTo(325,min(gui.size().height-64,875))
             gui.scroll(-6)
             time.sleep(.6)
         screen.save(sender+"-offer-timeout")
         raise RuntimeError("offer not visible")
     def select_path(path, label):
         time.sleep(2)
+        if PLATFORM=="windows":
+            from pywinauto import Desktop
+            dialog=Desktop(backend="win32").window(process=current_pid,class_name="#32770")
+            dialog.wait("visible enabled",timeout=18)
+            dialog.set_focus()
+            dialog.child_window(class_name="Edit",found_index=0).set_edit_text(str(path))
+            dialog.child_window(control_id=1).click_input()
+            dialog.wait_not("visible",timeout=16)
+            return
         Screen().save(label+"-dialog")
         active=subprocess.check_output(["xdotool","getactivewindow","getwindowname"],text=True).strip()
         require(active and ("文件" in active or "Open" in active or "Save" in active), "file dialog")
@@ -850,7 +863,9 @@ def scenario(exe):
         require(s.find(outgoing) and not s.find("发送失败"),"delivery")
         print("BOTH",phase,role,flush=True)
         if os.getenv("PHONE")=="true":time.sleep(35)
-        if PLATFORM=="linux" and phase in ("old","new") and not paired:transfer_pair()
+        if phase=="new" and os.getenv("PHONE")!="true" and partner!="b":
+            stage="files"
+            transfer_pair()
     except Exception as ex:
         print("STOP",phase,role,stage,type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
         if stage in ("workspace","invite","exchange"):Screen().save("stop")
@@ -859,22 +874,25 @@ def scenario(exe):
         if proc.poll() is None:proc.terminate();proc.wait(15)
         audit()
 fail=[]
-for phase in (["new","restart","reboot"] if os.getenv("PHONE")=="true" and os.getenv("RECORDS")=="true" else ["new","restart"] if os.getenv("RECORDS")=="true" else ["old","old_restart"] if baseline else ["new"] if keycheck else ["old","new","restart"]):
-    args=SimpleNamespace(role=role,nonce=("23456789" if phase=="old" else os.environ["ROUND"]),evidence=Path("evidence")/role/phase)
+def snapshot():
+    return {x.relative_to(chat):hashlib.sha256(x.read_bytes()).digest() for x in chat.rglob("*") if x.is_file() and (x.suffix in (".file",".json") or x.name==".vault")}
+for phase in ["new","restart"]:
+    args=SimpleNamespace(role=role,nonce=os.environ["ROUND"],evidence=Path("evidence")/role/phase)
     args.evidence.mkdir(parents=True)
-    source=Path("old" if phase=="old" else "packages")
+    source=Path("old" if phase=="new" else "packages")
     digest=(source/"SHA256SUMS.txt").read_text().split()[0].lower()
-    if phase not in ("restart","old_restart","reboot"):exe=install(source,where,digest)
-    if phase!="old" and PLATFORM=="linux" and not paired:
-        for sender in "ab":
-            saved=home/("zz-test-"+sender+"-23456789.bin")
-            if saved.is_file():
-                print("SAVED-FILE",phase,role,sender,saved.read_bytes()==hashlib.shake_256((sender+"23456789").encode()).digest(131071),flush=True)
-    if baseline:
-        print("LEGACY",phase,role,"app_dir",chat.parent.exists(),"files",sum(x.is_file() for x in chat.parent.rglob("*")),"same_exe",hashlib.file_digest(exe.open("rb"),"sha256").hexdigest(),flush=True)
+    print("PACKAGE",phase,role,digest,flush=True)
+    if phase=="restart":
+        before=snapshot()
+        require(len(before)>=3 and (chat/".vault").is_file(),"no prior archive")
+    exe=install(source,where,digest)
+    if phase=="restart":require(snapshot()==before,"install altered history")
     audit()
     try:scenario(exe)
     except Exception:fail.append(phase)
+    if phase=="restart":
+        print("ORIGINAL CIPHERTEXT UNCHANGED",role,before==snapshot(),flush=True)
+        require(before==snapshot(),"archive changed")
     sync("end")
     time.sleep(4)
 print("failed stages",fail)

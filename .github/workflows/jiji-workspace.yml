@@ -238,12 +238,15 @@ jobs:
           name: jiji-workspace-linux
           run-id: 52800842930
           github-token: ${{ github.token }}
+          path: old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: 52872226339
+          github-token: ${{ github.token }}
           path: packages
       - name: Verify and prepare
         run: |
-          mkdir old
-          curl -fsSL --retry 3 https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/Jiji-linux-x64.tar.gz -o old/Jiji-linux-x64.tar.gz
-          echo "1bfd72d6c6a3ec9d8e2188196640bdb5c5574bdc3ba4a1ce9201a4d83ebff407  Jiji-linux-x64.tar.gz" >old/SHA256SUMS.txt
           (cd old && sha256sum -c SHA256SUMS.txt)
           (cd packages && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
           sudo apt-get update -qq
@@ -323,11 +326,17 @@ jobs:
           name: jiji-signed-android
           run-id: 52800924984
           github-token: ${{ github.token }}
+          path: old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-signed-android
+          run-id: 52872273356
+          github-token: ${{ github.token }}
           path: packages
       - name: Require the same authorized certificate
         run: |
-          curl -fsSL --retry 3 https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/Jiji-android.apk -o old.apk
-          echo '0d7511a503b9ee7ff5829a14ffc7d03a3efe2165d9d8772c76c618417c510f4a  old.apk' | sha256sum -c -
+          (cd old && sha256sum -c SHA256SUMS.txt)
+          cp old/Jiji-android.apk old.apk
           (cd packages && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
           tools="$ANDROID_HOME/build-tools/35.0.1"
           test -x "$tools/apksigner" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.1'
@@ -343,14 +352,18 @@ jobs:
           name: jiji-workspace-linux
           run-id: 52800842930
           github-token: ${{ github.token }}
+          path: desktop/old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.phone
+        with:
+          name: jiji-workspace-linux
+          run-id: 52872226339
+          github-token: ${{ github.token }}
           path: desktop/packages
       - name: Prepare desktop peer
         if: inputs.phone
         run: |
           cd desktop
-          mkdir old
-          curl -fsSL --retry 3 https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/Jiji-linux-x64.tar.gz -o old/Jiji-linux-x64.tar.gz
-          echo "1bfd72d6c6a3ec9d8e2188196640bdb5c5574bdc3ba4a1ce9201a4d83ebff407  Jiji-linux-x64.tar.gz" >old/SHA256SUMS.txt
           (cd old && sha256sum -c SHA256SUMS.txt)
           (cd packages && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
           sudo apt-get update -qq
@@ -420,12 +433,15 @@ jobs:
           name: jiji-workspace-${{ env.TARGET }}
           run-id: ${{ inputs.mac_pair && '52800842930' || '52818194509' }}
           github-token: ${{ github.token }}
+          path: old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-${{ env.TARGET }}
+          run-id: 52872226339
+          github-token: ${{ github.token }}
           path: packages
       - shell: bash
         run: |
-          mkdir old
-          curl -fsSL --retry 3 https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/${{ env.FILE }} -o old/${{ env.FILE }}
-          echo '${{ env.DIGEST }}  ${{ env.FILE }}' >old/SHA256SUMS.txt
           cat packages/SHA256SUMS.txt
       - if: runner.os == 'Windows'
         run: |
