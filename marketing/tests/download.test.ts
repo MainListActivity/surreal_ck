@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assetUrl, detectDownload, desktopRelease, downloads, isAppleMobile } from "../src/data/desktop";
+import { assetUrl, detectDownload, desktopRelease, downloads, formatDesktopReleaseTime, isAppleMobile, upcomingDesktopRelease } from "../src/data/desktop";
 
 describe("客户端下载", () => {
   test("苹果移动设备只展示网页版，普通 Mac 保留下载", () => {
@@ -32,10 +32,34 @@ describe("客户端下载", () => {
   }
   test("四个平台直链均指向已验收的工作区版本", () => {
     expect(new Set(downloads.map((item) => item.id)).size).toBe(4);
+    expect(desktopRelease.version).toBe("v0.1.4");
+    expect(desktopRelease.publishedAt).toBe("2026-12-29T20:11:56Z");
     expect(desktopRelease.releaseUrl).toEndWith("/tag/v0.1.4");
     expect(desktopRelease.checksumUrl).toEndWith("/download/v0.1.4/SHA256SUMS.txt");
     for (const item of downloads) {
       expect(assetUrl(item)).toBe(`https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/${item.asset}`);
     }
+  });
+  test("下一版草稿没有发布数据，不参与现行下载", () => {
+    expect(upcomingDesktopRelease.version).toBeNull();
+    expect(upcomingDesktopRelease.publishedAt).toBeNull();
+    expect(Object.keys(upcomingDesktopRelease.assets).sort()).toEqual(downloads.map(({ id }) => id).sort());
+    for (const { sizeBytes, sha256 } of Object.values(upcomingDesktopRelease.assets)) {
+      expect(sizeBytes).toBeNull();
+      expect(sha256).toBeNull();
+    }
+    expect(formatDesktopReleaseTime(upcomingDesktopRelease.publishedAt, "zh", "America/Phoenix")).toBeUndefined();
+  });
+  test("已发布时刻按访客时区跨午夜显示，缺值和无时区值不显示", () => {
+    const phoenix = formatDesktopReleaseTime(desktopRelease.publishedAt, "en", "America/Phoenix");
+    const shanghai = formatDesktopReleaseTime(desktopRelease.publishedAt, "en", "Asia/Shanghai");
+    expect(phoenix).toContain("Dec 29, 2026");
+    expect(phoenix).toContain("13:11");
+    expect(phoenix).toEndWith("(America/Phoenix)");
+    expect(shanghai).toContain("Dec 30, 2026");
+    expect(shanghai).toContain("04:11");
+    expect(shanghai).toEndWith("(Asia/Shanghai)");
+    expect(formatDesktopReleaseTime("2026-12-29T20:11:56", "zh")).toBeUndefined();
+    expect(formatDesktopReleaseTime("not-a-date", "en")).toBeUndefined();
   });
 });

@@ -1,7 +1,8 @@
 ---
 import { ArrowUpRight, Download, Globe, MonitorDown } from "@lucide/astro";
-import { assetUrl, desktopRelease, downloads } from "../data/desktop";
+import { desktopRelease, downloads } from "../data/desktop";
 import { chromeCopy } from "../i18n/chrome";
+import { desktopReleaseCopy } from "../i18n/desktop-release";
 import type { Locale } from "../i18n/locales";
 
 interface Props {
@@ -12,48 +13,38 @@ interface Props {
 
 const { locale, webUrl, compact = false } = Astro.props;
 const t = chromeCopy[locale].download;
+const release = desktopReleaseCopy[locale];
 ---
-<template id="apple-mobile-web">
-  <div class="download-intro">
-    <h2 id="download-title">{locale === "zh" ? "在浏览器中使用吉吉" : "Use Jiji in your browser"}</h2>
-    <p>{locale === "zh" ? "iPhone 和 iPad 暂无客户端。请登录网页版进入工作区。" : "There is no app for iPhone or iPad yet. Sign in on the web to open your workspace."}</p>
-    <div class="download-actions">
-      <a class="button button-primary" data-web-only href={webUrl}><Globe size={15} /> {t.webButton}</a>
-    </div>
-  </div>
-</template>
-<section id="download" class:list={["desktop-download", {compact}]} aria-labelledby="download-title">
+<section id="download" class:list={["desktop-download", {compact}]} aria-labelledby="download-title" data-locale={locale}>
   <div class="container download-inner">
     <div class="download-intro">
       <p class="eyebrow">{t.eyebrow}</p>
-      <h2 id="download-title">{t.titlePrefix}</h2>
-      <p>{t.intro}</p>
+      <h2 id="download-title" data-web-title={release.unsupportedTitle}>{t.titlePrefix}</h2>
+      <p class="current-release"><span>{release.currentRelease}</span> <strong>{desktopRelease.version}</strong></p>
+      <p class="release-time">
+        <span data-current-time-fallback>{release.timePending}</span>
+        <time data-current-time datetime={desktopRelease.publishedAt} hidden></time>
+      </p>
+      <p data-client-intro>{t.intro}</p>
+      <p data-web-intro data-unsupported={release.unsupportedIntro} data-apple={release.appleIntro} hidden></p>
       <div class="download-actions">
         <a class="button button-primary" data-client-download hidden>
           <Download size={15} /> {t.downloadButton} <span></span>
         </a>
-        <a class="button button-secondary" data-login-trigger href={webUrl}><Globe size={15} /> {t.webButton}</a>
+        <a class="button button-primary" data-download-web data-login-trigger href={webUrl}><Globe size={15} /> {t.webButton}</a>
       </div>
-      <a class="download-history" href={desktopRelease.releaseUrl} target="_blank" rel="noopener noreferrer">
+      <a class="download-history" data-current-release-link href={desktopRelease.releaseUrl} target="_blank" rel="noopener noreferrer" hidden>
         {t.history} <ArrowUpRight size={13} />
       </a>
-      <a class="download-history" href={desktopRelease.checksumUrl}>SHA256SUMS.txt</a>
+      <a class="download-history" data-current-release-link href={desktopRelease.checksumUrl} hidden>SHA256SUMS.txt</a>
     </div>
     <div class="download-detail">
-      <ul class="platform-list" aria-label={t.platformsLabel}>
+      <ul class="platform-list" aria-label={locale === "zh" ? "当前版本支持的平台" : "Platforms supported by the current release"}>
         {downloads.map((item) => (
-          <li>
-            {assetUrl(item) ? <a href={assetUrl(item)} data-platform={item.id} data-name={item.name}>
-              <MonitorDown size={17} />
-              <span><strong>{item.name}</strong><small>{item.detail}</small></span>
-              <Download size={16} />
-            </a> : (
-              <div class="pending">
-                <MonitorDown size={17} />
-                <strong>{item.name}</strong>
-                <small>{locale === "zh" ? "即将推出" : "Coming soon"}</small>
-              </div>
-            )}
+          <li class="platform" data-platform={item.id}>
+            <MonitorDown size={17} />
+            <span><strong>{item.name}</strong><small>{item.detail}</small></span>
+            <small class="match-badge" data-match-badge hidden>{release.deviceMatch}</small>
           </li>
         ))}
       </ul>
@@ -63,23 +54,107 @@ const t = chromeCopy[locale].download;
         ))}
       </dl>
     </div>
+
+    <article class="release-notes" aria-labelledby="upcoming-release-title" data-upcoming-release>
+      <div class="release-heading">
+        <p class="release-badge">{release.upcoming}</p>
+        <h3 id="upcoming-release-title">{release.plannedHeading}</h3>
+        <p>{release.overview}</p>
+      </div>
+      <dl class="release-metadata">
+        <div><dt>{release.metadata[0]}</dt><dd data-draft-version>{release.pending}</dd></div>
+        <div><dt>{release.metadata[1]}</dt><dd data-draft-time>{release.pending}</dd></div>
+        <div><dt>{release.metadata[2]}</dt><dd data-draft-size>{release.pending}</dd></div>
+        <div><dt>{release.metadata[3]}</dt><dd data-draft-checksum>{release.pending}</dd></div>
+      </dl>
+      <div class="release-columns">
+        <div>
+          <h4>{release.featuresTitle}</h4>
+          <ul class="release-points">
+            {release.features.map((item) => (
+              <li><strong>{item.title}</strong><p>{item.description}</p></li>
+            ))}
+          </ul>
+        </div>
+        <div>
+          <h4>{release.limitsTitle}</h4>
+          <ul class="release-points">
+            {release.limits.map((item) => (
+              <li><strong>{item.title}</strong><p>{item.description}</p></li>
+            ))}
+          </ul>
+        </div>
+      </div>
+      <div class="install-guide">
+        <h4>{release.installTitle}</h4>
+        <p>{release.installIntro}</p>
+        <p>{release.macInstall} <a href={locale === "zh" ? "https://support.apple.com/zh-cn/102445" : "https://support.apple.com/en-us/102445"} target="_blank" rel="noopener noreferrer">{release.appleHelp} <ArrowUpRight size={12} /></a></p>
+        <p>{release.windowsInstall} <a href="https://support.microsoft.com/en-us/windows/security/windows-security/app-browser-control-in-the-windows-security-app" target="_blank" rel="noopener noreferrer">{release.microsoftHelp} <ArrowUpRight size={12} /></a></p>
+        <p>{release.androidInstall} <a href="https://support.google.com/android/answer/2812853" target="_blank" rel="noopener noreferrer">{release.androidHelp} <ArrowUpRight size={12} /></a></p>
+        <strong>{release.keychainTitle}</strong>
+        <p>{release.keychain}</p>
+      </div>
+    </article>
   </div>
 </section>
 <script>
-  import { detectDownload, isAppleMobile } from "../data/desktop";
-  const mobile = document.querySelector<HTMLTemplateElement>("#apple-mobile-web");
-  if (mobile && isAppleMobile(navigator.userAgent, navigator.maxTouchPoints, navigator.platform)) {
-    document.querySelector("#download .download-inner")?.replaceChildren(mobile.content.cloneNode(true));
-  }
-  const platform = detectDownload(navigator.userAgent, navigator.maxTouchPoints, navigator.platform);
-  const link = document.querySelector<HTMLAnchorElement>(`#download [data-platform="${platform}"]`);
-  const primary = document.querySelector<HTMLAnchorElement>("[data-client-download]");
-  const label = primary?.querySelector("span");
-  if (primary && label && link?.dataset.name) {
-    primary.href = link.href;
-    label.textContent = link.dataset.name;
-    primary.hidden = false;
-    link.classList.add("recommended");
+  import { assetUrl, desktopRelease, detectDownload, downloads, formatDesktopReleaseTime, isAppleMobile, upcomingDesktopRelease } from "../data/desktop";
+  const section = document.querySelector<HTMLElement>("#download");
+  if (section) {
+    const locale = section.dataset.locale === "zh" ? "zh" : "en";
+    const timestamp = section.querySelector<HTMLTimeElement>("[data-current-time]");
+    const localTime = formatDesktopReleaseTime(desktopRelease.publishedAt, locale);
+    if (timestamp && localTime) {
+      timestamp.textContent = localTime;
+      timestamp.hidden = false;
+      const fallback = section.querySelector<HTMLElement>("[data-current-time-fallback]");
+      if (fallback) fallback.hidden = true;
+    }
+    const platform = detectDownload(navigator.userAgent, navigator.maxTouchPoints, navigator.platform);
+    const match = downloads.find((item) => item.id === platform);
+    const url = match ? assetUrl(match) : undefined;
+    const primary = section.querySelector<HTMLAnchorElement>("[data-client-download]");
+    const web = section.querySelector<HTMLAnchorElement>("[data-download-web]");
+    const label = primary?.querySelector("span");
+    if (primary && label && match && url) {
+      primary.href = url;
+      label.textContent = `${match.name} · ${desktopRelease.version}`;
+      primary.hidden = false;
+      web?.classList.replace("button-primary", "button-secondary");
+      section.querySelectorAll<HTMLElement>("[data-current-release-link]").forEach((link) => { link.hidden = false; });
+      const row = section.querySelector<HTMLElement>(`[data-platform="${match.id}"]`);
+      row?.classList.add("recommended");
+      const badge = row?.querySelector<HTMLElement>("[data-match-badge]");
+      if (badge) badge.hidden = false;
+    } else {
+      const apple = isAppleMobile(navigator.userAgent, navigator.maxTouchPoints, navigator.platform);
+      const title = section.querySelector<HTMLElement>("#download-title");
+      const clientIntro = section.querySelector<HTMLElement>("[data-client-intro]");
+      const webIntro = section.querySelector<HTMLElement>("[data-web-intro]");
+      if (title?.dataset.webTitle) title.textContent = title.dataset.webTitle;
+      if (clientIntro) clientIntro.hidden = true;
+      if (webIntro) {
+        webIntro.textContent = (apple ? webIntro.dataset.apple : webIntro.dataset.unsupported) ?? "";
+        webIntro.hidden = false;
+      }
+      if (apple && web) {
+        web.removeAttribute("data-login-trigger");
+        web.setAttribute("data-web-only", "");
+      }
+    }
+
+    // 即使负责人补写下一版资料，也只展示数据；不会生成草稿的下载链接。
+    const setDraftText = (selector: string, value: string | null | undefined) => {
+      const node = section.querySelector<HTMLElement>(selector);
+      if (node && value) node.textContent = value;
+    };
+    setDraftText("[data-draft-version]", upcomingDesktopRelease.version);
+    setDraftText("[data-draft-time]", formatDesktopReleaseTime(upcomingDesktopRelease.publishedAt, locale));
+    if (match) {
+      const draftAsset = upcomingDesktopRelease.assets[match.id];
+      setDraftText("[data-draft-size]", draftAsset.sizeBytes === null ? null : `${new Intl.NumberFormat(locale === "zh" ? "zh-CN" : "en-US").format(draftAsset.sizeBytes)} B`);
+      setDraftText("[data-draft-checksum]", draftAsset.sha256);
+    }
   }
 </script>
 
@@ -142,11 +217,12 @@ const t = chromeCopy[locale].download;
     list-style: none;
   }
 
-  [data-client-download][hidden] { display: none; }
+  [hidden] { display: none !important; }
+  .download-intro .current-release { margin-top: 14px; }
+  .current-release strong { color: var(--text-1); margin-inline-start: 6px; }
+  .download-intro .release-time { margin-top: 4px; font-size: 12px; }
   .download-history + .download-history { margin-inline-start: 16px; }
-  .platform-list .pending,
-  .platform-list a {
-    text-decoration: none;
+  .platform-list .platform {
     display: grid;
     grid-template-columns: 22px 1fr auto;
     align-items: center;
@@ -158,7 +234,7 @@ const t = chromeCopy[locale].download;
     color: var(--text-3);
   }
 
-  .platform-list a:is(.recommended, :hover, :focus-visible) {
+  .platform-list .recommended {
     border-color: rgba(47, 122, 76, .35);
     background: var(--primary-light);
     color: var(--primary);
@@ -172,6 +248,7 @@ const t = chromeCopy[locale].download;
 
   .platform-list strong { font-size: 13px; }
   .platform-list small { color: var(--text-2); font-size: 11px; }
+  .platform-list .match-badge { font-weight: 700; color: var(--primary); }
 
   .download-notes {
     display: grid;
@@ -193,6 +270,117 @@ const t = chromeCopy[locale].download;
     line-height: 1.75;
   }
 
+  .release-notes {
+    grid-column: 1 / -1;
+    min-width: 0;
+    padding: clamp(22px, 4vw, 42px);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    background: var(--bg);
+  }
+
+  .release-heading h3 {
+    margin: 10px 0 0;
+    font-family: var(--font-serif);
+    font-size: clamp(25px, 3.2vw, 35px);
+    line-height: 1.25;
+    color: var(--text-1);
+  }
+
+  .release-badge {
+    display: inline-block;
+    margin: 0;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--primary-light);
+    color: var(--primary);
+  }
+
+  .release-heading > p:not(.release-badge),
+  .release-points p,
+  .install-guide p {
+    margin: 8px 0 0;
+    color: var(--text-2);
+    font-size: 13px;
+    line-height: 1.75;
+    overflow-wrap: anywhere;
+  }
+
+  .release-metadata {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    margin: 24px 0;
+    gap: 14px;
+    padding: 16px;
+    border-radius: 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+
+  .release-metadata dt {
+    font-size: 11px;
+    color: var(--text-2);
+    font-weight: 700;
+  }
+
+  .release-metadata dd {
+    margin: 6px 0 0;
+    font-size: 13px;
+    color: var(--text-1);
+    overflow-wrap: anywhere;
+  }
+
+  .release-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px 34px;
+  }
+
+  .release-notes h4 {
+    margin: 0 0 15px;
+    color: var(--text-1);
+    font-size: 17px;
+    font-weight: 700;
+  }
+
+  .release-points {
+    display: grid;
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    gap: 14px;
+  }
+
+  .release-points li {
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+
+  .release-points strong,
+  .install-guide strong { color: var(--text-1); font-size: 13px; }
+
+  .release-points p { margin-top: 5px; }
+
+  .install-guide {
+    margin-top: 28px;
+    padding: 20px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    border-radius: 12px;
+  }
+
+  .install-guide h4 { margin-bottom: 8px; }
+  .install-guide strong { display: block; margin-top: 16px; }
+  .install-guide a {
+    color: var(--primary);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    white-space: normal;
+  }
+  .install-guide a svg { vertical-align: middle; }
+
   .desktop-download.compact {
     padding: 64px 0;
   }
@@ -205,5 +393,7 @@ const t = chromeCopy[locale].download;
     .desktop-download { padding: 85px 0; }
     .download-notes { grid-template-columns: 1fr; }
     .download-actions { flex-direction: column; align-items: stretch; }
+    .release-columns { grid-template-columns: 1fr; }
+    .release-metadata { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>
