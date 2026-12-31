@@ -79,8 +79,16 @@ try:
                 assert trusted(page)
                 page.locator(selector).fill(acct[key])
             assert trusted(page)
-            try: page.locator('button[type=submit]:visible').click(timeout=12000)
-            except Exception: pass
+            def response_status(res):
+                if urlsplit(res.url).hostname=="auth.maplayer.top" and res.request.method=="POST":
+                    print("Form response",res.status,flush=True)
+            page.on("response", response_status)
+            btn=page.locator('button[type=submit]:visible')
+            print("Submit controls",btn.count(),flush=True)
+            if phase in ("restart","reboot"):
+                page.locator('input[type=password]:visible').press("Enter",timeout=10000)
+            else:
+                btn.click(timeout=12000)
             stage="return"
             for _ in range(30):
                 time.sleep(2)
@@ -91,6 +99,10 @@ try:
             if pkg in focused():
                 time.sleep(7)
                 snap("03-after-login")
+            if not seen and trusted(page):
+                labels=["验证码","频繁","请稍后","密码错误","验证失败","继续登录","已登录","登录失败","重新登录","安全验证","失效","会话","验证身份","登录受限","try again","verification","captcha","continue"]
+                body=page.locator("body").inner_text(timeout=3000).lower()
+                print("Form state",[v for v in labels if v in body],flush=True)
             if not seen:
                 print("After submit", "login",trusted(page),"chrome","com.android.chrome" in focused(),"callback path",urlsplit(page.url).path=="/native/android/callback",flush=True)
             assert seen and pkg in focused()
