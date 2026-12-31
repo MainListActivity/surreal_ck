@@ -105,6 +105,7 @@ type SfuParticipant = MeetingSfuParticipant & {
   leaseUntil: number;
   pendingRemoval: boolean;
   closeSignal?: () => void;
+  pauseSignal?: () => void;
   externalSession?: string;
   raisedAt?: number;
   handOrder?: number;
@@ -745,9 +746,15 @@ export class PrivateMeetingSfu {
 
   private async dropParticipant(room: Room, participant: SfuParticipant): Promise<void> {
     participant.pendingRemoval = true;
-    participant.closeSignal?.();
-    await this.ignoreNotFound(() => this.admin.removeParticipant(ROOM_PREFIX + room.id, participant.id));
-    participant.pendingRemoval = false;
+    // 先停止双向转发，但保留上游连接直到驱逐结束，避免断线清理与 RemoveParticipant 竞争。
+    const close = participant.closeSignal;
+    participant.pauseSignal?.();
+    try {
+      await this.ignoreNotFound(() => this.admin.removeParticipant(ROOM_PREFIX + room.id, participant.id));
+      participant.pendingRemoval = false;
+    } finally {
+      close?.();
+    }
   }
 
   private async closeRoom(room: Room): Promise<void> {
@@ -1512,14 +1519,18 @@ export class PrivateMeetingSfu {
     return participant;
   }
 
-  attachSignal(lease: SignalLease, close: () => void): (() => void) | undefined {
+  attachSignal(lease: SignalLease, close: () => void, pause?: () => void): (() => void) | undefined {
     const participant = this.findLease(lease);
     if (!participant) return;
     participant.entered = true;
     participant.closeSignal?.();
     participant.closeSignal = close;
+    participant.pauseSignal = pause;
     return () => {
-      if (participant.closeSignal === close) participant.closeSignal = undefined;
+      if (participant.closeSignal === close) {
+        participant.closeSignal = undefined;
+        participant.pauseSignal = undefined;
+      }
     };
   }
 

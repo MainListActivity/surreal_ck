@@ -63,7 +63,14 @@ timeout 5s xdotool windowactivate --sync "$window" || fail 'Actual window manage
 [[ "$(xdotool getwindowfocus)" == "$window" ]] || fail 'Actual X11 window does not have input focus'
 [[ "$(xdotool getactivewindow)" == "$window" ]] || fail 'Actual EWMH active window differs'
 click() { xdotool mousemove --window "$window" "$1" "$2" click 1; }
-key() { xdotool key --window "$window" --clearmodifiers "$1"; }
+key() {
+  require_active
+  printf 'Actual key request (active X11 focus): %s\n' "$1" >> "$profile/app.log"
+  # A normal XTEST key on the already verified foreground window; do not
+  # target a window with a possibly different synthetic event delivery.
+  xdotool key --clearmodifiers "$1"
+  printf 'Actual key command completed: %s\n' "$1" >> "$profile/app.log"
+}
 expect() {
   for _ in $(seq 1 100); do
     grep -Fq "$1" "$profile/app.log" && return
@@ -99,6 +106,12 @@ current() {
     sleep .1
   done
   fail "Current projected state missing: $1"
+}
+settings_current() {
+  local latest
+  latest=$(grep '^chat-activity-fixture:settings=' "$profile/app.log" | tail -1 || true)
+  [[ "$latest" == "chat-activity-fixture:settings=$1" ]] || fail "Actual connection settings state differs: expected=$1 observed=$latest"
+  printf 'Actual connection settings verified: %s\n' "$1" >> "$profile/app.log"
 }
 group_current() {
   for _ in $(seq 1 100); do
@@ -190,6 +203,7 @@ PY
 else
   expect 'chat-activity-fixture:group=false:1:None:0'
   current 'All:Ready:None:None:3:None'
+  settings_current true
   if [[ "$mode" == parallel ]]; then
     capture W01-parallel-connection-settings
     # Real wheel gestures inside the modal show its opaque footer and controls.
@@ -200,6 +214,7 @@ else
   fi
   key Escape
   sleep .8
+  settings_current false
   if [[ "$mode" == first-chat ]]; then
     capture W01-first-chat-all
     click "$group_x" "$((filter_y+63))"
@@ -212,6 +227,14 @@ else
     exit 0
   fi
   capture W01-conversation-list
+  # Do not count a still-open settings screenshot as the conversation list.
+  # Compare the two complete, original images, never re-capture or crop.
+  closed_diff=$(compare -metric AE "$output/${size}-W01-parallel-connection-settings-footer.png" "$output/${size}-W01-conversation-list.png" null: 2>&1 || true)
+  python3 - "$closed_diff" <<'PYCLOSE'
+import sys
+assert float(sys.argv[1].split()[0])>0,('settings footer and closed list still identical',sys.argv[1])
+PYCLOSE
+  printf 'Actual settings-to-list changed pixels: %s\n' "$closed_diff" >> "$profile/app.log"
   require_active
   click "$unread_x" "$filter_y"
   current 'Unread:Ready:None:None:2:None'

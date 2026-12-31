@@ -585,6 +585,7 @@ export function createMeetingSfuRoutes({
       const { lease, upstream } = signalRequests.get(c.req.raw)!;
       upstream.protocol = upstream.protocol === "https:" ? "wss:" : "ws:";
       let socket: WebSocket | undefined;
+      let paused = false;
       let detach: (() => void) | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let unregisterSignalRestart: (() => void) | undefined;
@@ -602,7 +603,7 @@ export function createMeetingSfuRoutes({
               if (downstream.readyState < WebSocket.CLOSING) downstream.close(code, "service-restart");
             } catch { /* 已关闭 */ }
           });
-          detach = sfu?.attachSignal(lease, close);
+          detach = sfu?.attachSignal(lease, close, () => { paused = true; });
           if (!detach) return close();
           try {
             socket = new WebSocket(upstream);
@@ -610,6 +611,7 @@ export function createMeetingSfuRoutes({
             timer = setTimeout(close, 3000);
             socket.onopen = () => { if (timer) clearTimeout(timer); };
             socket.onmessage = ({ data }) => {
+              if (paused) return;
               if (typeof data !== "string" && !(data instanceof ArrayBuffer)) return close();
               if ((typeof data === "string" ? data.length : data.byteLength) > MAX_SIGNAL_FRAME) return close();
               downstream.send(data);
@@ -625,6 +627,7 @@ export function createMeetingSfuRoutes({
           }
         },
         onMessage({ data }, downstream) {
+          if (paused) return;
           if (data instanceof Blob) return downstream.close(1008, "meeting-sfu-signal-type");
           const size = typeof data === "string" ? data.length : data.byteLength;
           if (size > MAX_SIGNAL_FRAME || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > MAX_SIGNAL_FRAME) {

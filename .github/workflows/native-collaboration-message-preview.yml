@@ -2497,11 +2497,21 @@ jobs:
               assert parallel.count('chat-activity-fixture:send=')==2
               assert parallel.count('chat-activity-fixture:join=')==1
               assert parallel.count('chat-activity-fixture:listen=')==1
+              assert 'Actual connection settings verified: true' in parallel
+              assert 'Actual key request (active X11 focus): Escape' in parallel
+              assert 'Actual key command completed: Escape' in parallel
+              assert 'Actual connection settings verified: false' in parallel
+              assert 'Actual settings-to-list changed pixels:' in parallel
               assert 'group=true:3:Some(Sending):1' in parallel
               assert 'group=true:3:Some(Sent):2' in parallel
               assert 'group=false:2:Some(Failed):0' in parallel
           assert 'chat-activity-fixture:send=' not in (root/'mobile-first-chat.log').read_text()
-          assert (root/'mobile-first-chat.log').read_text().count('chat-activity-fixture:listen=')==1
+          first=(root/'mobile-first-chat.log').read_text()
+          assert first.count('chat-activity-fixture:listen=')==1
+          assert 'Actual connection settings verified: true' in first
+          assert 'Actual key request (active X11 focus): Escape' in first
+          assert 'Actual key command completed: Escape' in first
+          assert 'Actual connection settings verified: false' in first
           print('Original isolated native activity screenshots and actual synthetic Handle receipts verified.')
           PY
       - name: Preserve original native images, synthetic receipts and manifest

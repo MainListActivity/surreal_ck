@@ -491,6 +491,14 @@ pub(in crate::identity_ui) fn fixture(is_parallel: bool) -> impl IntoElement {
         // separately exercise the existing production-facing switch button.
         let mut controller = Controller::new(state, commands);
         controller.fixture_witness = true;
+        // Independently observe the real modal state; never close it from
+        // this witness or bypass the actual Escape key.
+        effect(move || {
+            eprintln!(
+                "chat-activity-fixture:settings={}",
+                controller.settings.get()
+            )
+        });
         let started = signal(false);
         effect(move || {
             if !started.get_untracked() {
