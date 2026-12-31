@@ -9,7 +9,7 @@
   import type { WorkspaceListItem } from "@surreal-ck/shared/dto";
   import { freshSessionToken, handleCallback } from "../../lib/auth";
   import { localeTag } from "../../lib/i18n/locale";
-  import { shellCatalog, signInErrorText } from "../../lib/i18n/shell";
+  import { authShellCatalog, signInErrorText } from "../../lib/i18n/auth-shell";
   import { startupPickerCopy } from "../../lib/i18n/startup-picker";
   import { workspacePath } from "../../lib/route";
   import { createStartupSession, startupDestination, type InitialStartup, type StartupHandoff } from "../../lib/startup-workspace";
@@ -46,8 +46,8 @@
   let rows = $state<WorkspaceListItem[]>([]);
   let issue = $state<"forbidden" | "switchFailed" | "selectionUnknown" | "listFailed" | "sessionExpired" | "membershipInactive" | null>(null);
   let handingOff = false;
-  const copy = $derived($shellCatalog.messages);
-  const language = $derived($shellCatalog.language);
+  const copy = $derived($authShellCatalog.messages);
+  const language = $derived($authShellCatalog.language);
   const workspaceCopy = $derived(startupPickerCopy[language]);
 
   const path = () => window.location.pathname + window.location.search + window.location.hash;
