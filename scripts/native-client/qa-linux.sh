@@ -21,7 +21,7 @@ set -eu
 if [[ "$1" == https://o.maplayer.top/t/ck/logout ]]; then
   exec google-chrome --user-data-dir="$JIJI_TEST_PROFILE" --no-first-run --start-minimized "$1" >/dev/null 2>&1
 fi
-if [[ "${MEETING_PAIR:-}" == yes && "$1" == https://l.maplayer.top/w/jiji-real-1230r-a/meeting ]]; then
+if [[ "${MEETING_PAIR:-}" == yes && "$1" == https://l.maplayer.top/w/jiji-real-1230c-a/meeting ]]; then
   printf '%s\n' "$1" > "$HOME/meeting-url"
   exit 0
 fi

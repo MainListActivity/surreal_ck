@@ -199,7 +199,10 @@ def run(args,url,state,account):
             }""")
             assert re.fullmatch(r"/assets/main-[a-zA-Z0-9_-]+[.]js",entry)
             event("lobby",version=version,entry=entry,match=match,via="desktop" if role=="a" else "browser")
-            assert match and version=="405e978a37d1663140df687cc464b6d00384f8b4"
+            assert match and version in ['2b066d8c6e6c7084560f1670f0ba79d8f395f425', '38710b9e671a02f0aa7163a506eb15b9accd00a1', 'bb0fbe348141888203c5cfe2251934949c1d142f']
+            if os.environ['ROUTE']=='relay':
+                for exe in ("iptables","ip6tables"):
+                    subprocess.run(["sudo",exe,"-I","OUTPUT","-m","cgroup","--path","jiji-audio","!","-o","lo","-p","udp","--dport","10000:65535","-j","DROP"],check=True)
             if linux:
                 record("local-input","synthetic")
                 record("empty-speaker")
@@ -228,8 +231,8 @@ def run(args,url,state,account):
                 checkbox.first.wait_for()
                 page.wait_for_timeout(2500)
                 labels=page.locator('.invite-box label')
-                guest=labels.filter(has_text=re.compile(r"(合成.*[Bb]$|1230r-b@)",re.I))
-                host=labels.filter(has_text=re.compile(r"(合成.*[Aa]$|1230r-a@)",re.I))
+                guest=labels.filter(has_text=re.compile(r"(合成.*[Bb]$|1230c-b@)",re.I))
+                host=labels.filter(has_text=re.compile(r"(合成.*[Aa]$|1230c-a@)",re.I))
                 event("candidates",count=labels.count(),host=host.count(),guest=guest.count())
                 assert guest.count()==1
                 guest.locator("input").check()
@@ -249,18 +252,22 @@ def run(args,url,state,account):
             page.evaluate("""()=>{
               window.notices=[];
               let previous="";
-              setInterval(()=>{
+              const observe=()=>{
                 const msg=document.querySelector('[data-testid=meeting-reconnecting]');
                 const list=document.querySelector('[data-testid=meeting-members]');
-                const state={online:navigator.onLine, banner:msg?.innerText.includes('正在重新连接，对方暂时听不到你')??false, peer:list?.innerText.includes('正在重新连接')??false, count:list?.children.length??0};
+                const absent=document.querySelector('[data-testid=meeting-absent]')?.innerText??'';
+                const state={absent:!!absent,left:absent.includes('已离开'),online:navigator.onLine, banner:msg?.innerText.includes('正在重新连接，对方暂时听不到你')??false, peer:absent.includes('正在重新连接')||!!list?.innerText.includes('正在重新连接'), count:list?.children.length??0};
                 if(JSON.stringify(state)!==previous){previous=JSON.stringify(state);window.notices.push({time:Date.now(),...state})}
-              },100)
+              };
+              new MutationObserver(observe).observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true});
+              observe();
+              setInterval(observe,100);
             }""")
             for mode,sec in [('network',20)]:
                 until(sec)
                 roster('pre-'+mode)
-                if log and test('meeting-peer').first.get_attribute("data-status")!='direct':
-                    event("not-direct")
+                if test('meeting-peer').first.get_attribute("data-status")!=os.environ['ROUTE']:
+                    event("wrong-route")
                     break
                 try:
                     if role=='a':
@@ -268,12 +275,7 @@ def run(args,url,state,account):
                         if mode=='network':ctx.set_offline(True)
                     until(sec+14)
                     if test('meeting-reconnecting').is_visible():
-                        room=test('meeting-room')
-                        if '@' not in room.inner_text() and test('meeting-members').locator("li").count()==2:
-                            room.screenshot(path=str(out/"proof-reconnecting.png"),mask=[test("meeting-code")],mask_color="#555555",timeout=4000)
-                        else:
-                            test('meeting-reconnecting').screenshot(path=str(out/"proof-reconnecting.png"),timeout=4000)
-                            test('meeting-members').locator("small").first.screenshot(path=str(out/"proof-peer.png"),timeout=4000)
+                        test('meeting-reconnecting').screenshot(path=str(out/"proof-reconnecting.png"),timeout=3000)
                     until(sec+37)
                     with (out/(mode+".pcm")).open('wb') as stream:
                         monitor=subprocess.Popen(["parec","--device=speaker.monitor","--latency-msec=50","--raw","--channels=1","--rate=48000","--format=s16le"],stdout=stream)
@@ -290,7 +292,15 @@ def run(args,url,state,account):
                 event(mode,score=score(pcm[-7*rate:],role,args.nonce),states=page.evaluate("()=>window.mediaStates"),notices=page.evaluate("()=>window.notices"))
                 roster("post-"+mode)
                 assert test("meeting-code").inner_text().split()[-1]==code and members.count()==2
-            if not any(x["event"]=="not-direct" for x in log): until(130)
+            if os.environ["ROUTE"]=="relay" and not any(x["event"]=="wrong-route" for x in log):
+                until(130)
+                if role=='b':
+                    event("leave-click")
+                    test("room-leave").click()
+                else:
+                    until(146)
+                    event("departure",notices=page.evaluate("()=>window.notices"),count=members.count())
+            until(130)
             if role=="a": test("room-end").click()
             test("meeting-finished").wait_for(timeout=60000)
             event("capture-complete")
@@ -347,12 +357,12 @@ if __name__=="__main__":
     from types import SimpleNamespace
     assert linux and os.environ.get("JIJI_ISOLATED_RUNNER")=="1"
     account=json.loads(Path(os.environ.pop("JIJI_FIXTURE_FILE")).read_text())
-    assert account["email"]=="qa-jiji-real-1230r-b@qa.maplayer.top"
+    assert account["email"]=="qa-jiji-real-1230c-b@qa.maplayer.top"
     out=Path("evidence/b")
     out.mkdir(parents=True)
     args=SimpleNamespace(role="b",nonce=os.environ["ROUND"],evidence=out)
     try:
-        run(args,"https://l.maplayer.top/w/jiji-real-1230r-a/meeting",None,dict(email=account["email"],password=account["pass"]))
+        run(args,"https://l.maplayer.top/w/jiji-real-1230c-a/meeting",None,dict(email=account["email"],password=account["pass"]))
     except Exception as e:
         print("Browser stopped",type(e).__name__,flush=True)
         sys.exit(1)

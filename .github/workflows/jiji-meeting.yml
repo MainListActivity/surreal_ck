@@ -1,9 +1,10 @@
-name: Direct media restoration and bilateral reconnect notices
+name: 会议重连响应与提示连续性
 on:
   push:
     branches: [qa/jiji-gui-1227]
     paths: ['.github/workflows/jiji-meeting.yml']
 env:
+  ROUTE: direct
   OUTAGE: "yes"
   DIRECT_BROWSER: "yes"
   MEETING_PAIR: "yes"
@@ -27,8 +28,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {role: a, os: ubuntu-24.04, target: linux, key: JIJI_RETURN_A}
-          - {role: b, os: ubuntu-24.04, target: linux, key: JIJI_RETURN_B}
+          - {role: a, os: ubuntu-24.04, target: linux, key: JIJI_CONTINUITY_A}
+          - {role: b, os: ubuntu-24.04, target: linux, key: JIJI_CONTINUITY_B}
     needs: round
     if: ${{ success() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
     runs-on: ${{ matrix.os }}
