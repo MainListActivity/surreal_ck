@@ -785,6 +785,7 @@ fn summary_of(state: &IdentityViewState, available: bool) -> crate::first_screen
 
 pub(crate) struct IdentityPanels {
     pub account: AnyElement,
+    pub account_confirmation: AnyElement,
     pub directory: AnyElement,
     pub file_directory: AnyElement,
     pub chat: AnyElement,
@@ -897,6 +898,231 @@ fn apply_meeting_ui_event(
             ));
     }
     true
+}
+
+// Presentation of the existing account card. Its command callbacks and
+// verified state are identical for the App and the isolated layout fixture.
+fn account_content(
+    state: Signal<IdentityViewState>,
+    available: bool,
+    (login, logout, choose): (
+        async_channel::Sender<Command>,
+        async_channel::Sender<Command>,
+        async_channel::Sender<Command>,
+    ),
+    #[cfg(not(all(target_os = "android", feature = "android-native-oauth")))] browser_url: Signal<
+        Option<String>,
+    >,
+    #[cfg(feature = "experimental-enterprise-files")]
+    files: crate::enterprise_file_tools::FileTools,
+    #[cfg(feature = "experimental-enterprise-media")] media: crate::enterprise_tools::MediaTools,
+) -> View {
+    let account = ui::card()
+        .child(
+            text(move || {
+                if state.get().signed_in {
+                    "选择工作区"
+                } else {
+                    "使用企业账号登录"
+                }
+            })
+            .font_weight(FontWeight::BOLD),
+        )
+        .child(ui::note(move || state.get().status))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(ui::action(
+                    "在浏览器中登录",
+                    move || !available || state.get().busy() || state.get().signed_in,
+                    move || {
+                        let mut next = state.get_untracked();
+                        if !available || next.busy() {
+                            return;
+                        }
+                        #[cfg(feature = "experimental-enterprise-files")]
+                        files.invalidate();
+                        #[cfg(feature = "experimental-enterprise-media")]
+                        media.invalidate();
+                        let id = next.begin_login();
+                        #[cfg(not(all(target_os = "android", feature = "android-native-oauth")))]
+                        browser_url.set(None);
+                        if login.try_send(Command::Login(id)).is_err() {
+                            next.clear(id, "登录后台已关闭，请重新打开企业账号面板。".into());
+                        }
+                        state.set(next);
+                    },
+                ))
+                .child(when(
+                    move || state.get().phase == Phase::Login || state.get().signed_in,
+                    move || {
+                        let logout = logout.clone();
+                        ui::reactive_action(
+                            move || if state.get().signed_in {
+                                "退出登录"
+                            } else {
+                                "取消登录"
+                            },
+                            || false,
+                            move || {
+                                let mut next = state.get_untracked();
+                                let id = next.next_epoch();
+                                #[cfg(feature = "experimental-enterprise-files")]
+                                files.invalidate();
+                                #[cfg(feature = "experimental-enterprise-media")]
+                                media.invalidate();
+                                let reason = if next.signed_in {
+                                    #[cfg(not(target_os = "android"))]
+                                    if let Some(issuer) = option_env!("SURREAL_CK_OIDC_ISSUER")
+                                        .filter(|issuer| issuer.starts_with("https://"))
+                                    {
+                                        let url = format!("{}/logout", issuer.trim_end_matches('/'));
+                                        spawn(async move {
+                                            if !open_url(url).await {
+                                                let mut latest = state.get_untracked();
+                                                if latest.epoch == id {
+                                                    latest.status = "本机已退出，无法打开浏览器。请到认证中心退出。 / Signed out locally. Open the identity service to finish signing out.".into();
+                                                    state.set(latest);
+                                                }
+                                            }
+                                        });
+                                    }
+                                    #[cfg(not(target_os = "android"))]
+                                    let message = "本机已退出，请在浏览器确认退出认证中心。 / Signed out locally. Confirm sign-out in your browser.";
+                                    #[cfg(target_os = "android")]
+                                    let message = "已退出登录。";
+                                    message
+                                } else {
+                                    "登录已取消。"
+                                };
+                                next.clear(id, reason.into());
+                                #[cfg(not(all(
+                                    target_os = "android",
+                                    feature = "android-native-oauth"
+                                )))]
+                                browser_url.set(None);
+                                let _ = logout.try_send(Command::Logout(id, reason));
+                                state.set(next);
+                            },
+                        )
+                    },
+                )),
+        );
+    #[cfg(not(all(target_os = "android", feature = "android-native-oauth")))]
+    let account = account.child(when(
+        move || state.get().phase == Phase::Login && browser_url.get().is_some(),
+        move || {
+            ui::secondary(
+                "重新打开浏览器",
+                || false,
+                move || {
+                    if let Some(url) = browser_url.get_untracked() {
+                        spawn(async move {
+                            let _ = open_url(url).await;
+                        });
+                    }
+                },
+            )
+        },
+    ));
+    let account = account.child(when(
+        move || state.get().signed_in,
+        move || {
+            let choose = choose.clone();
+            view()
+                .gap_2()
+                .child(when(
+                    move || state.get().directory.workspaces.is_empty(),
+                    || text("暂无可访问的工作区。请联系团队管理员。"),
+                ))
+                .child(
+                    virtual_list(
+                        move || state.get().directory.workspaces.len(),
+                        move |at| {
+                            let choose = choose.clone();
+                            view()
+                                .flex_row()
+                                .gap_2()
+                                .child(
+                                    text(move || {
+                                        let current = state.get();
+                                        current
+                                            .directory
+                                            .workspaces
+                                            .get(at.index())
+                                            .map(|workspace| {
+                                                format!(
+                                                    "{} · {}{}",
+                                                    workspace.name,
+                                                    workspace.role,
+                                                    if workspace.pending {
+                                                        " · 待接受邀请"
+                                                    } else if current
+                                                        .directory
+                                                        .selected_slug
+                                                        .as_deref()
+                                                        == Some(workspace.slug.as_str())
+                                                    {
+                                                        " · 当前"
+                                                    } else {
+                                                        ""
+                                                    },
+                                                )
+                                            })
+                                            .unwrap_or_default()
+                                    })
+                                    .flex_1(),
+                                )
+                                .child(ui::reactive_action(
+                                    move || {
+                                        if state
+                                            .get()
+                                            .directory
+                                            .workspaces
+                                            .get(at.index())
+                                            .is_some_and(|w| w.pending)
+                                        {
+                                            "接受邀请并进入"
+                                        } else {
+                                            "进入此工作区"
+                                        }
+                                    },
+                                    move || state.get().phase != Phase::Ready,
+                                    move || {
+                                        let mut next = state.get_untracked();
+                                        let Some(target) =
+                                            next.directory.workspaces.get(at.index()).cloned()
+                                        else {
+                                            return;
+                                        };
+                                        let Some(id) = next.begin_switch(&target.slug) else {
+                                            return;
+                                        };
+                                        #[cfg(feature = "experimental-enterprise-files")]
+                                        files.invalidate();
+                                        #[cfg(feature = "experimental-enterprise-media")]
+                                        media.invalidate();
+                                        if choose
+                                            .try_send(Command::Switch(id, target.slug))
+                                            .is_err()
+                                        {
+                                            next.clear(
+                                                id,
+                                                "登录后台已关闭，请重新打开企业账号面板。".into(),
+                                            );
+                                        }
+                                        state.set(next);
+                                    },
+                                ))
+                        },
+                    )
+                    .estimated_item_size(px(54.0))
+                    .h(px(150.0)),
+                )
+        },
+    ));
+    account
 }
 
 pub(crate) fn enterprise_identity(
@@ -1191,213 +1417,22 @@ pub(crate) fn enterprise_identity(
     );
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
     let chat_panel = view();
-    let account = ui::card()
-        .child(
-            text(move || {
-                if state.get().signed_in {
-                    "选择工作区"
-                } else {
-                    "使用企业账号登录"
-                }
-            })
-            .font_weight(FontWeight::BOLD),
-        )
-        .child(ui::note(move || state.get().status))
-        .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .child(ui::action(
-                    "在浏览器中登录",
-                    move || !available || state.get().busy() || state.get().signed_in,
-                    move || {
-                        let mut next = state.get_untracked();
-                        if !available || next.busy() {
-                            return;
-                        }
-                        #[cfg(feature = "experimental-enterprise-files")]
-                        files.invalidate();
-                        #[cfg(feature = "experimental-enterprise-media")]
-                        media.invalidate();
-                        let id = next.begin_login();
-                        #[cfg(not(all(target_os = "android", feature = "android-native-oauth")))]
-                        browser_url.set(None);
-                        if login.try_send(Command::Login(id)).is_err() {
-                            next.clear(id, "登录后台已关闭，请重新打开企业账号面板。".into());
-                        }
-                        state.set(next);
-                    },
-                ))
-                .child(when(
-                    move || state.get().phase == Phase::Login || state.get().signed_in,
-                    move || {
-                        let logout = logout.clone();
-                        ui::reactive_action(
-                            move || if state.get().signed_in {
-                                "退出登录"
-                            } else {
-                                "取消登录"
-                            },
-                            || false,
-                            move || {
-                                let mut next = state.get_untracked();
-                                let id = next.next_epoch();
-                                #[cfg(feature = "experimental-enterprise-files")]
-                                files.invalidate();
-                                #[cfg(feature = "experimental-enterprise-media")]
-                                media.invalidate();
-                                let reason = if next.signed_in {
-                                    #[cfg(not(target_os = "android"))]
-                                    if let Some(issuer) = option_env!("SURREAL_CK_OIDC_ISSUER")
-                                        .filter(|issuer| issuer.starts_with("https://"))
-                                    {
-                                        let url = format!("{}/logout", issuer.trim_end_matches('/'));
-                                        spawn(async move {
-                                            if !open_url(url).await {
-                                                let mut latest = state.get_untracked();
-                                                if latest.epoch == id {
-                                                    latest.status = "本机已退出，无法打开浏览器。请到认证中心退出。 / Signed out locally. Open the identity service to finish signing out.".into();
-                                                    state.set(latest);
-                                                }
-                                            }
-                                        });
-                                    }
-                                    #[cfg(not(target_os = "android"))]
-                                    let message = "本机已退出，请在浏览器确认退出认证中心。 / Signed out locally. Confirm sign-out in your browser.";
-                                    #[cfg(target_os = "android")]
-                                    let message = "已退出登录。";
-                                    message
-                                } else {
-                                    "登录已取消。"
-                                };
-                                next.clear(id, reason.into());
-                                #[cfg(not(all(
-                                    target_os = "android",
-                                    feature = "android-native-oauth"
-                                )))]
-                                browser_url.set(None);
-                                let _ = logout.try_send(Command::Logout(id, reason));
-                                state.set(next);
-                            },
-                        )
-                    },
-                )),
-        );
-    #[cfg(not(all(target_os = "android", feature = "android-native-oauth")))]
-    let account = account.child(when(
-        move || state.get().phase == Phase::Login && browser_url.get().is_some(),
-        move || {
-            ui::secondary(
-                "重新打开浏览器",
-                || false,
-                move || {
-                    if let Some(url) = browser_url.get_untracked() {
-                        spawn(async move {
-                            let _ = open_url(url).await;
-                        });
-                    }
-                },
-            )
-        },
-    ));
-    let account = account.child(when(
-        move || state.get().signed_in,
-        move || {
-            let choose = choose.clone();
-            view()
-                .gap_2()
-                .child(when(
-                    move || state.get().directory.workspaces.is_empty(),
-                    || text("暂无可访问的工作区。请联系团队管理员。"),
-                ))
-                .child(
-                    virtual_list(
-                        move || state.get().directory.workspaces.len(),
-                        move |at| {
-                            let choose = choose.clone();
-                            view()
-                                .flex_row()
-                                .gap_2()
-                                .child(
-                                    text(move || {
-                                        let current = state.get();
-                                        current
-                                            .directory
-                                            .workspaces
-                                            .get(at.index())
-                                            .map(|workspace| {
-                                                format!(
-                                                    "{} · {}{}",
-                                                    workspace.name,
-                                                    workspace.role,
-                                                    if workspace.pending {
-                                                        " · 待接受邀请"
-                                                    } else if current
-                                                        .directory
-                                                        .selected_slug
-                                                        .as_deref()
-                                                        == Some(workspace.slug.as_str())
-                                                    {
-                                                        " · 当前"
-                                                    } else {
-                                                        ""
-                                                    },
-                                                )
-                                            })
-                                            .unwrap_or_default()
-                                    })
-                                    .flex_1(),
-                                )
-                                .child(ui::reactive_action(
-                                    move || {
-                                        if state
-                                            .get()
-                                            .directory
-                                            .workspaces
-                                            .get(at.index())
-                                            .is_some_and(|w| w.pending)
-                                        {
-                                            "接受邀请并进入"
-                                        } else {
-                                            "进入此工作区"
-                                        }
-                                    },
-                                    move || state.get().phase != Phase::Ready,
-                                    move || {
-                                        let mut next = state.get_untracked();
-                                        let Some(target) =
-                                            next.directory.workspaces.get(at.index()).cloned()
-                                        else {
-                                            return;
-                                        };
-                                        let Some(id) = next.begin_switch(&target.slug) else {
-                                            return;
-                                        };
-                                        #[cfg(feature = "experimental-enterprise-files")]
-                                        files.invalidate();
-                                        #[cfg(feature = "experimental-enterprise-media")]
-                                        media.invalidate();
-                                        if choose
-                                            .try_send(Command::Switch(id, target.slug))
-                                            .is_err()
-                                        {
-                                            next.clear(
-                                                id,
-                                                "登录后台已关闭，请重新打开企业账号面板。".into(),
-                                            );
-                                        }
-                                        state.set(next);
-                                    },
-                                ))
-                        },
-                    )
-                    .estimated_item_size(px(54.0))
-                    .h(px(150.0)),
-                )
-        },
-    ));
+    let account = account_content(
+        state,
+        available,
+        (login, logout, choose),
+        #[cfg(not(all(target_os = "android", feature = "android-native-oauth")))]
+        browser_url,
+        #[cfg(feature = "experimental-enterprise-files")]
+        files,
+        #[cfg(feature = "experimental-enterprise-media")]
+        media,
+    );
     #[cfg(feature = "experimental-enterprise-signaling")]
-    let account = account.child(clear_controls);
+    let (account, account_confirmation) =
+        (account.child(clear_controls.body), clear_controls.footer);
+    #[cfg(not(feature = "experimental-enterprise-signaling"))]
+    let account_confirmation = view().into_element();
     #[cfg(feature = "experimental-enterprise-meeting")]
     let member_meeting_allowed = move |member: &DirectoryMember| {
         let meeting = meeting_state.get();
@@ -1543,11 +1578,50 @@ pub(crate) fn enterprise_identity(
     );
     IdentityPanels {
         account: account.into_element(),
+        account_confirmation,
         directory: directory.into_element(),
         file_directory: file_directory.into_element(),
         chat: chat_panel.into_element(),
         diagnostics: diagnostics.into_element(),
     }
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+pub(crate) fn local_time_preview_fixture() -> impl IntoElement {
+    enterprise_chat::local_time_preview_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+pub(crate) fn account_layout_witness_enabled(label: &str) -> bool {
+    enterprise_chat::account_fixture::witness_enabled(label)
+}
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+pub(crate) fn account_layout_measure(label: &'static str, reference: ElementRef) {
+    enterprise_chat::account_fixture::measure(label, reference);
+}
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+pub(crate) fn account_layout_fixture() -> impl IntoElement {
+    enterprise_chat::account_fixture::fixture()
 }
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
@@ -1933,6 +2007,8 @@ mod enterprise_chat {
     #[allow(dead_code)] // Separate UI integration.
     pub(super) mod search;
     use super::*;
+    #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
+    pub(super) mod account_fixture;
     #[cfg(feature = "experimental-enterprise-files")]
     pub(super) mod files;
     pub(super) mod local_clear;
@@ -1961,6 +2037,13 @@ mod enterprise_chat {
     pub(super) use message_screen::formal_panel_with_index;
     #[cfg(not(feature = "experimental-enterprise-files"))]
     pub(super) use message_screen::formal_panel_with_submit_guard;
+    #[cfg(all(
+        debug_assertions,
+        target_os = "linux",
+        feature = "desktop",
+        feature = "experimental-enterprise-files"
+    ))]
+    pub(super) use message_screen::local_time_preview_fixture;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::meeting_navigation_fixture;
     #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]

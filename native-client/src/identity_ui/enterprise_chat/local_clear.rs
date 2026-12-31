@@ -44,12 +44,17 @@ impl Confirmation {
     }
 }
 
+pub(in crate::identity_ui) struct Controls {
+    pub(in crate::identity_ui) body: AnyElement,
+    pub(in crate::identity_ui) footer: AnyElement,
+}
+
 pub(in crate::identity_ui) fn controls(
     state: Signal<IdentityViewState>,
     open: Signal<bool>,
     commands: async_channel::Sender<Command>,
     stop_tools: impl Fn() + Copy + 'static,
-) -> impl IntoElement {
+) -> Controls {
     let pending = signal(None::<Confirmation>);
     effect(move || {
         let visible = open.get();
@@ -60,36 +65,63 @@ pub(in crate::identity_ui) fn controls(
             pending.set(None);
         }
     });
-    when(
-        move || state.get().signed_in && state.get().directory.can_chat,
+    let authorized = move || state.get().signed_in && state.get().directory.can_chat;
+    let body = when(authorized, move || {
+        view()
+            .gap_2()
+            .child(ui::note(move || state.get().chat.status))
+            .child(when(
+                move || pending.get().is_none(),
+                move || {
+                    view()
+                        .gap_2()
+                        .child(ui::secondary(
+                            "清除当前私聊记录",
+                            move || Confirmation::current(&state.get(), false).is_none(),
+                            move || {
+                                pending.set(Confirmation::current(&state.get_untracked(), false))
+                            },
+                        ))
+                        .child(ui::secondary(
+                            "清除当前账号全部本机记录",
+                            move || Confirmation::current(&state.get(), true).is_none(),
+                            move || {
+                                pending.set(Confirmation::current(&state.get_untracked(), true))
+                            },
+                        ))
+                },
+            ))
+    });
+    // The second-confirmation warning and both real controls are laid out by
+    // the account panel outside its scrolling content. This shares the exact
+    // pending authority above; there is no alternate clearing action.
+    let footer = when(
+        move || authorized() && pending.get().is_some(),
         move || {
             let commands = commands.clone();
-            view().gap_2()
-        .child(ui::note(move ||state.get().chat.status))
-        .child(when(move ||pending.get().is_none(),move ||{
-            view().gap_2()
-            .child(ui::secondary("清除当前私聊记录",move ||Confirmation::current(&state.get(),false).is_none(),move ||pending.set(Confirmation::current(&state.get_untracked(),false))))
-            .child(ui::secondary("清除当前账号全部本机记录",move ||Confirmation::current(&state.get(),true).is_none(),move ||pending.set(Confirmation::current(&state.get_untracked(),true))))
-        }))
-        .child(when(move ||pending.get().is_some(),move ||{
-            let commands=commands.clone();
-            view().gap_2()
-            .child(ui::note(move ||{
-                let scope=if pending.get().is_some_and(|c|c.conversation.is_none()) {"当前账号在本机所有工作区"} else {"当前私聊在本机"};
+            view().flex_shrink_0().w_full().p_3().gap_2()
+            .border_t_1().border_color(move || nsh_base::theme().border)
+            .bg(move || nsh_base::theme().background)
+            .child(ui::note(move || {
+                let scope = if pending.get().is_some_and(|c| c.conversation.is_none()) { "当前账号在本机所有工作区" } else { "当前私聊在本机" };
                 format!("将断开聊天并永久清除{scope}的聊天和文件收发记录。无法撤销，其他账号和已另存的文件不受影响。")
             }))
-            .child(ui::secondary("取消",||false,move ||pending.set(None)))
-            .child(ui::secondary("确认永久清除",||false,move ||{
-                let request=pending.get_untracked();
-                pending.set(None);
-                if open.get_untracked() && let Some(target)=request.and_then(|c|c.target(&state.get_untracked())) {
-                    stop_tools();
-                    send_action(state,&commands,Action::ClearLocal(target));
-                }
-            }))
-        }))
+            .child(view().flex_row().gap_2()
+                .child(ui::fixed_secondary("取消", || false, move || pending.set(None)))
+                .child(ui::fixed_secondary("确认永久清除", move || !open.get() || pending.get().and_then(|c| c.target(&state.get())).is_none(), move || {
+                    let request = pending.get_untracked();
+                    pending.set(None);
+                    if open.get_untracked() && let Some(target) = request.and_then(|c| c.target(&state.get_untracked())) {
+                        stop_tools();
+                        send_action(state, &commands, Action::ClearLocal(target));
+                    }
+                })))
         },
-    )
+    );
+    Controls {
+        body: body.into_element(),
+        footer: footer.into_element(),
+    }
 }
 
 #[cfg(test)]

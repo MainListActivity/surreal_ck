@@ -84,7 +84,8 @@ fn message(row: &Message, sender: vm::Person, delivery: vm::Delivery) -> vm::Mes
         id: message_id(row),
         sender,
         sequence: None,
-        time_label: row.time_label(),
+        time_label: String::new(),
+        time_at: Some(row.at),
         day_label: String::new(),
         body: row.text.clone(),
         attachment: None,
@@ -231,9 +232,8 @@ fn project(
                     members: vec![account.clone(), peer],
                     member_count: Some(2),
                     summary: rows.last().map_or_else(String::new, |r| r.body.clone()),
-                    time_label: rows
-                        .last()
-                        .map_or_else(String::new, |r| r.time_label.clone()),
+                    time_label: String::new(),
+                    time_at: rows.last().and_then(|r| r.time_at),
                     unread,
                     pinned,
                     muted,
@@ -341,9 +341,8 @@ fn project(
                         },
                         |r| r.body.clone(),
                     ),
-                    time_label: rows
-                        .last()
-                        .map_or_else(String::new, |r| r.time_label.clone()),
+                    time_label: String::new(),
+                    time_at: rows.last().and_then(|r| r.time_at),
                     unread,
                     pinned,
                     muted,

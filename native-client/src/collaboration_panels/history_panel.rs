@@ -112,7 +112,11 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                     .child(
                         text(move || {
                             let message = item.get();
-                            format!("{} · {}", message.sender.name, message.time_label)
+                            format!(
+                                "{} · {}",
+                                message.sender.name,
+                                crate::local_time::display(message.time_at, message.time_label)
+                            )
                         })
                         .text_size(px(13.))
                         .line_height(px(20.))

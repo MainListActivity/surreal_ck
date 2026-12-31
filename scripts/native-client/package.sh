@@ -37,6 +37,7 @@ elif [[ "$target" == linux ]]; then
 #!/usr/bin/env bash
 set -euo pipefail
 python "$root/scripts/native-client/enable-official-linux-enterprise-features.py"
+export SURREAL_CK_CUSTOMER_PACKAGE=1
 exec "$real_cargo" "\$@"
 EOF
   chmod +x "$wrap/cargo"

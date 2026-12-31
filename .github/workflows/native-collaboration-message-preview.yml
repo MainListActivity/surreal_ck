@@ -40,6 +40,16 @@ on:
       - 'native-client/examples/collaboration_chat_activity_preview.rs'
       - 'native-client/src/identity_ui/enterprise_chat/parallel.rs'
       - 'scripts/native-client/capture-chat-activity-preview.sh'
+      - 'native-client/src/local_time.rs'
+      - 'native-client/src/identity_ui/enterprise_chat/local_clear.rs'
+      - 'native-client/src/identity_ui/enterprise_chat/account_fixture.rs'
+      - 'native-client/examples/collaboration_account_layout_preview.rs'
+      - 'native-client/examples/collaboration_local_time_preview.rs'
+      - 'scripts/native-client/capture-account-layout-fix.sh'
+      - 'scripts/native-client/capture-local-time-preview.sh'
+      - 'scripts/native-client/test-live-device-timezone.sh'
+      - 'scripts/native-client/prepare-account-layout-baseline.py'
+      - 'scripts/native-client/package_features.py'
       - 'web/src/collaboration/**'
 
 permissions:
@@ -2525,3 +2535,156 @@ jobs:
             ${{ runner.temp }}/native-chat-activity-preview/manifest.jsonl
           if-no-files-found: warn
           retention-days: 7
+
+  linux-client-local-time-and-account-layout:
+    name: Linux NSH device time and account confirmation (synthetic only)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 3505ce9e4ce00605011e04203c1e2570c4ac47f2
+          path: .jiji-build5-baseline
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - name: Verify checked-out source and native host
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C .jiji-build5-baseline rev-parse HEAD)" = '3505ce9e4ce00605011e04203c1e2570c4ac47f2'
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-client-015-fix-target" >> "$GITHUB_ENV"
+      - name: Install bounded Linux native and virtual display dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+      - name: Fetch only locked candidate and confirmed build-5 dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh candidate-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+          scripts/ci/retry-network-install.sh baseline-rust-preview 2 300 -- cargo fetch --locked --manifest-path .jiji-build5-baseline/native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Build original build-5 renderer with only isolated fixture callers
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-client-015-fix"
+          mkdir -p "$root" "$RUNNER_TEMP/native-account-before"
+          python scripts/native-client/prepare-account-layout-baseline.py --baseline .jiji-build5-baseline --candidate . | tee "$root/baseline-source.txt"
+          cargo build --locked --offline --manifest-path .jiji-build5-baseline/native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting,experimental-enterprise-files --example collaboration_account_layout_preview --example collaboration_local_time_preview
+          cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_account_layout_preview" "$RUNNER_TEMP/native-account-before/account"
+          cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_local_time_preview" "$RUNNER_TEMP/native-account-before/time"
+      - name: Build real candidate fixture, verify confirmation scopes and timezone offsets
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-client-015-fix"
+          features=desktop,experimental-enterprise-media,experimental-enterprise-files
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features "$features" --example collaboration_account_layout_preview --example collaboration_local_time_preview
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features "$features" --lib account_fixture::tests -- --nocapture | tee "$root/confirmation-tests.log"
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features "$features" --lib instant_conversion_never_changes_original_or_pure_dates
+          for zone in America/Phoenix Asia/Shanghai America/New_York UTC; do
+            TZ="$zone" JIJI_TEST_DEVICE_ZONE="$zone" cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features "$features" --lib system_timezone_cases -- --ignored --nocapture 2>&1 | tee -a "$root/timezone-offsets.log"
+          done
+          test "$(grep -c 'local-time-witness:' "$root/timezone-offsets.log")" = 13
+      - name: Enforce actual customer-package feature graph without making an installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-client-015-fix"
+          python scripts/native-client/test_package_features.py
+          python scripts/native-client/test_enable_official_linux_enterprise_features.py
+          SURREAL_CK_CUSTOMER_PACKAGE=1 cargo check --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,customer-collaboration --lib 2>&1 | tee "$root/package-web-only.log"
+          grep -Fq 'customer-package-meeting-policy:linux:web-only' "$root/package-web-only.log"
+          if SURREAL_CK_CUSTOMER_PACKAGE=1 cargo check --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,customer-collaboration,experimental-enterprise-meeting --lib > "$root/package-forbidden-meeting.log" 2>&1; then
+            echo 'Non-Mac actual customer Cargo native meeting was incorrectly accepted' >&2; exit 1
+          fi
+          grep -Fq 'customer package native meeting feature does not match target OS' "$root/package-forbidden-meeting.log"
+          if SURREAL_CK_CUSTOMER_PACKAGE=1 cargo check --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib > "$root/package-unmarked.log" 2>&1; then
+            echo 'Actual customer build without marker was incorrectly accepted' >&2; exit 1
+          fi
+          grep -Fq 'customer package is missing the mandatory customer-collaboration Cargo feature' "$root/package-unmarked.log"
+      - name: Prove mounted real time labels follow actual isolated OS timezone changes
+        shell: bash
+        run: |
+          bash scripts/native-client/test-live-device-timezone.sh "$RUNNER_TEMP/native-client-015-fix/live-zone"
+      - name: Capture original and repaired native account and local-time windows (DPR 1)
+        id: screenshots
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-client-015-fix"
+          mkdir -p "$root/account" "$root/time"
+          for version in before after; do
+            if [[ "$version" == before ]]; then
+              account="$RUNNER_TEMP/native-account-before/account"
+              clock="$RUNNER_TEMP/native-account-before/time"
+              revision=3505ce9e4ce00605011e04203c1e2570c4ac47f2
+            else
+              account="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_account_layout_preview"
+              clock="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_local_time_preview"
+              revision="$EXPECTED_HEAD"
+            fi
+            for viewport in 'desktop-default 900 510' 'compact-acceptance 480 360' 'mobile 360 800'; do
+              read -r name width height <<< "$viewport"
+              timeout --kill-after=5s 65s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96 -noreset' bash scripts/native-client/capture-account-layout-fix.sh "$account" "$root/account" "$version-$name" "$width" "$height" "$version" "$revision"
+            done
+            for zone in America/Phoenix Asia/Shanghai; do
+              for surface in message history main side; do
+                timeout --kill-after=5s 35s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96 -noreset' bash scripts/native-client/capture-local-time-preview.sh "$clock" "$root/time" "$version-${zone##*/}-$surface" "$surface" "$zone" "$revision" "$version"
+              done
+            done
+          done
+          python3 - "$root" "$EXPECTED_HEAD" <<'PY'
+          import hashlib,json,pathlib,sys
+          root=pathlib.Path(sys.argv[1]); head=sys.argv[2]; base='3505ce9e4ce00605011e04203c1e2570c4ac47f2'
+          account=[json.loads(l) for l in (root/'account/manifest.jsonl').read_text().splitlines()]
+          clock=[json.loads(l) for l in (root/'time/manifest.jsonl').read_text().splitlines()]
+          assert len(account)==6 and len(clock)==16
+          assert {(r['version'],r['width'],r['height']) for r in account}=={(v,w,h) for v in ('before','after') for w,h in ((900,510),(480,360),(360,800))}
+          assert {(r['version'],r['timezone'],r['surface']) for r in clock}=={(v,z,s) for v in ('before','after') for z in ('America/Phoenix','Asia/Shanghai') for s in ('message','history','main','side')}
+          for directory,rows in [('account',account),('time',clock)]:
+              for r in rows:
+                  assert r['synthetic'] and not r['production'] and r['deviceScaleFactor']==1
+                  assert r['sourceCommit']==(base if r['version']=='before' else head)
+                  p=root/directory/r['file']; assert hashlib.sha256(p.read_bytes()).hexdigest()==r['sha256']
+                  if directory=='account':
+                      assert r['unexpectedCommands']==0
+                      for key in ['scrolled','scrollUp']:
+                          q=root/directory/r[key]['file']; assert hashlib.sha256(q.read_bytes()).hexdigest()==r[key]['sha256']
+                      if r['version']=='after':
+                          assert r['entryRoute']=='direct-target-viewport' and r['cancel']['fullyVisible'] and r['confirm']['fullyVisible'] and r['cancel']['height']>=44 and r['confirm']['height']>=44
+                          assert r['cancelIssuedNoCommand'] and r['footerFixed'] and r['syntheticAccountClearCommands']==1
+                          if r['width']==480: assert r['bodyActuallyMoved']
+                      else:
+                          assert r['syntheticAccountClearCommands'] in (0,1)
+                          assert r['oldPhysicalConfirmationAttempted'] or r['syntheticAccountClearCommands']==0
+                          for key in ['entry']+(['entryUnreachable'] if 'entryUnreachable' in r else []):
+                              q=root/directory/r[key]['file']; assert hashlib.sha256(q.read_bytes()).hexdigest()==r[key]['sha256']
+          print('Three real original/candidate account viewports and two-zone four-surface native time before/after originals verified.')
+          PY
+      - name: Preserve original isolated windows and test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-client-015-local-time-account-originals
+          path: ${{ runner.temp }}/native-client-015-fix/
+          if-no-files-found: warn

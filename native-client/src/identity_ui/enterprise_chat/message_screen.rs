@@ -8,8 +8,23 @@ use crate::collaboration_message::{
 };
 use crate::collaboration_panels::{self as panels_ui, model as pane};
 use crate::identity_ui::member_dialog_screen;
+#[cfg(all(
+    feature = "experimental-enterprise-files",
+    any(test, all(debug_assertions, target_os = "linux", feature = "desktop"))
+))]
+mod local_time_fixture;
 mod parallel_screen;
 mod side_panels;
+#[cfg(all(
+    feature = "experimental-enterprise-files",
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop"
+))]
+pub(in crate::identity_ui) fn local_time_preview_fixture() -> impl IntoElement {
+    local_time_fixture::fixture()
+}
+
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 pub(in crate::identity_ui) fn activity_parallel_fixture(is_parallel: bool) -> impl IntoElement {
     parallel_screen::isolated_fixture(is_parallel)
@@ -116,7 +131,8 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
                     other.clone()
                 },
                 sequence: None,
-                time_label: row.time_label(),
+                time_label: String::new(),
+                time_at: Some(row.at),
                 day_label: String::new(), // retain the current time-display contract
                 body: row.text.clone(),
                 attachment: None, // current file transport is separate; no file history index
@@ -146,9 +162,8 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
             summary: messages
                 .last()
                 .map_or_else(String::new, |row| row.body.clone()),
-            time_label: messages
-                .last()
-                .map_or_else(String::new, |row| row.time_label.clone()),
+            time_label: String::new(),
+            time_at: messages.last().and_then(|row| row.time_at),
             unread: chat.activity().and_then(|a| u32::try_from(a.unread).ok()),
             pinned: chat.activity().map(|a| a.pinned),
             muted: chat.activity().map(|a| a.muted),
