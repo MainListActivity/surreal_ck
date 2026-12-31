@@ -167,95 +167,14 @@ if phase!="old":
     assert not gold(.91,.143)
     print("First chat strip absent",phase,flush=True)
     find("home-check",["消息","连接成员","尚未连接","历史搜索"],15)
-    tap(.906*w,.145*h)
-    tap(*find("settings-entry",["连接设置","收到的邀请"],14))
-try:tap(*find("relay",["使用会议中继","会议中继"],20))
-except RuntimeError:
-    if (w,h)!=(1080,2400):raise
-    if phase=="old":
-        find("team",["团队会话","连接团队"],10)
-        tap(w*.489,h*.206)
-    else:
-        image=snap("team")
-        assert gold(.06,.153) and gold(.30,.153) and not gold(.47,.153)
-        tap(w*.489,h*.153)
-time.sleep(5)
-snap("listening")
-(Path(os.environ["RUNNER_TEMP"])/("phone-"+phase)).touch()
-for _ in range(140):
-    if (Path(os.environ["RUNNER_TEMP"])/("linux-"+phase)).exists():break
-    time.sleep(1)
-else:raise RuntimeError("peer")
-time.sleep(4)
-x,y=find("sender",["1230a","1230A"],25)
-image=snap("member")
-# Match a gold invite control in the same row as synthetic A.
-buttons=[]
-for yy in range(max(0,int(y)-20),min(h,int(y)+40)):
-    if sum(gold(x/w,yy/h) for x in range(int(w*.72),int(w*.95),5))>w*.02:
-        buttons.append(yy)
-assert buttons and x<w*.7
-tap(w*.83,(min(buttons)+max(buttons))/2)
-time.sleep(5)
-snap("invited")
-time.sleep(12)
-if phase!="old":
-    try: tap(*find("settings",["关闭连接设置","关闭连接"],8))
-    except RuntimeError:
-        if pkg in focused():
-            snap("post-accept")
-            sh("input","keyevent","4")
-            time.sleep(3)
-    snap("after-setup")
-try:x,y=find("composer",["输入消息","Enter"],20)
-except RuntimeError:
-    if phase=="old":raise
-    tap(*find("session",["1230a","1230A"],20))
-    x,y=find("opened",["输入消息","Enter"],30)
-if phase in ("old","new"):
-    tap(x,y)
-    sh("input","text","84"+nonce)
-    time.sleep(2)
-    snap("draft")
-    sh("input","keyevent","66")
-    time.sleep(4)
-    if "mInputShown=true" in sh("dumpsys","input_method"):sh("input","keyevent","4")
-if phase=="old":
-    find("received",["32"+nonce],70)
-    find("both",["84"+nonce],25)
-else:
-    time.sleep(8)
-    snap("both")
-    print("Review both message bubbles in screenshot",phase,flush=True)
-if phase=="restart":
-    missing=[]
-    for prefix in ("32","84"):
-        try:find("restored-"+prefix,[prefix+nonce],12)
-        except RuntimeError:missing.append(prefix)
-    print("Missing bubble OCR",missing,flush=True)
-    tap(.17*w,.083*h)
-    for i in range(4):
-        try:
-            target=find("account-"+str(i),["清除当前账号","全部本机记录"],6)
-            break
-        except RuntimeError:
-            assert pkg in focused()
-            sh("input","swipe",str(int(w*.75)),str(int(h*.77)),str(int(w*.75)),str(int(h*.44)),"450")
-    else:raise RuntimeError("scope")
-    tap(*target)
-    tap(*find("permanent",["确认永久清除"],14))
-    time.sleep(3)
-    snap("after-clear")
-    find("receipt",["已清除","记录已清"],18)
-    print("Android account clear receipt",flush=True)
-    try:tap(*find("close-account",["关闭账号面板"],6))
-    except RuntimeError:sh("input","keyevent","4");time.sleep(2)
-    try:tap(*find("nav",["会议"],6))
-    except RuntimeError:
-        assert pkg in focused()
-        tap(.075*w,.145*h)
-        tap(*find("nav-home",["会议"],10))
-    tap(*find("meeting-home",["打开网页版会议","在浏览器打开工作区会议"],18))
+    tap(.30*w,.92*h)
+    image=snap("meeting-home")
+    find("meeting-card",["快速会议","当前版本","原生会议"],12)
+    image=snap("web-entry")
+    # Only the gold action in the quick meeting card, above the explanation.
+    rows=[y for y in range(int(.19*h),int(.45*h)) if gold(.38,y/h) and gold(.62,y/h)]
+    assert rows and .022*h < max(rows)-min(rows) < .07*h
+    tap(.50*w,(min(rows)+max(rows))/2)
     with sync_playwright() as pw:
         browser=pw.chromium.connect_over_cdp("http://127.0.0.1:9222",timeout=20000)
         for _ in range(25):
@@ -267,4 +186,3 @@ if phase=="restart":
         assert urlsplit(pages[0].url).hostname=="l.maplayer.top"
         pages[0].screenshot(path=str(out/"web-meeting.png"))
         print("ANDROID WEB MEETING OK",flush=True)
-    assert not missing

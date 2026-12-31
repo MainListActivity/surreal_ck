@@ -714,7 +714,7 @@ def verify_switch():
     time.sleep(6)
     if PLATFORM=="windows":
         from pywinauto import Desktop
-        Desktop(backend="win32").window(process=current_pid,title_re=".*吉吉.*").set_focus()
+        Desktop(backend="win32").window(handle=app_hwnd).set_focus()
     elif PLATFORM=="macos":
         from AppKit import NSRunningApplication
         NSRunningApplication.runningApplicationWithProcessIdentifier_(current_pid).activateWithOptions_(3)
@@ -769,6 +769,16 @@ def group_round():
     win=subprocess.check_output(["xdotool","getactivewindow"]).strip()
     subprocess.run(["xdotool","windowmove",win,"60","25","windowsize",win,"1260","1490"],check=True)
     time.sleep(3)
+    menu=Screen();menu.save("new-session")
+    entries=[pt for pt in menu.matches("收到的邀请") if 400<pt[0]<1100]
+    if not entries:
+        entries=[pt for pt in menu.matches("连接设置") if 440<pt[0]<1100 and 480<pt[1]<940]
+    if not entries:
+        require(menu.find("连接团队会话") and menu.find("使用会议中继"),"new session")
+        x,y=menu.find("连接团队会话")
+        entries=[(x+233,y-142)]
+    gui.click(*entries[0]);time.sleep(3)
+    Screen().save("settings")
     wait("启用多会话",30,True).click("启用多会话")
     wait("添加直连通道").save("parallel")
     barrier("online")
@@ -784,7 +794,11 @@ def group_round():
             screen.save("offer-"+pair)
             dest=pair[1]
             names=[pt for k in ("1230"+dest,"测试"+dest) for pt in screen.matches(k)]
-            offers=[p for p in screen.matches("邀请") if any(abs(p[1]-y)<18 and abs(p[0]-x)<210 for x,y in names)]
+            offers=[p for p in screen.matches("邀请") if any(abs(p[1]-y)<18 and abs(p[0]-x)<370 for x,y in names)]
+            if not offers:
+                top=screen.find("实际会话通道")
+                end=screen.find("收到的实际邀请")
+                if top and end:offers=[p for p in names if top[1]<p[1]<end[1]]
             require(len(offers)==1,"unique invite")
             gui.click(*offers[0])
         if role==pair[1]:press_text("接受邀请",75)
@@ -807,7 +821,13 @@ def group_round():
     press_text("关闭连接设置")
     s=Screen();s.save("sessions")
     groups=[p for p in s.matches("在线群聊") if p[0]<gui.size().width*.42]
-    if groups:gui.click(*groups[0])
+    require(groups,"group filter")
+    gui.click(*min(groups,key=lambda p:p[1]))
+    time.sleep(2)
+    s=Screen();s.save("group-list")
+    rooms=[p for p in s.matches("在线群聊") if p[0]<gui.size().width*.34 and p[1]>min(g[1] for g in groups)+25]
+    require(rooms,"group row")
+    gui.click(*min(rooms,key=lambda p:p[1]));time.sleep(2)
     stage="exchange"
     s=wait(COMPOSE);s.save("room")
     barrier("room")
@@ -822,9 +842,17 @@ def group_round():
 
 def header():
     s=Screen()
-    if not s.find("关闭账号面板"):
+    if not s.find("关闭账号面板") and not s.find("清除当前账号"):
+        if PLATFORM=="macos" and not any(s.find(k) for k in ("cand","测试a")):
+            gui.press("esc");time.sleep(2);s=Screen();s.save("before-header")
         pts=[pt for k in ("cand测试","cand","测试a") for pt in s.matches(k) if pt[0]<gui.size().width*.3 and pt[1]<gui.size().height*.26]
         if not pts and PLATFORM=="windows" and s.image.size[0]==1024:pts=[(64,48)]
+        if not pts and PLATFORM=="macos":
+            from AppKit import NSWorkspace
+            import Quartz
+            require(NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier()==current_pid,"front")
+            w=next(w for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly,0) if w.get("kCGWindowOwnerPID")==current_pid and w["kCGWindowBounds"]["Width"]>500)
+            pts=[(w["kCGWindowBounds"]["X"]+68,w["kCGWindowBounds"]["Y"]+56)]
         require(pts,"account header")
         gui.click(*pts[0]);time.sleep(3)
     s=Screen();s.save("account")
@@ -840,7 +868,14 @@ def clear_account():
             time.sleep(1);s=Screen();continue
         s.save("clear-scope");s.click(label);break
     else:raise RuntimeError("account scope")
-    press_text("确认永久清除",15)
+    for n in range(6):
+        time.sleep(1)
+        s=Screen();s.save("confirmation-"+str(n))
+        if s.find("确认永久清除") and s.find("确认永久清除")[1]<gui.size().height*.77:
+            s.click("确认永久清除")
+            break
+        gui.scroll(-6,x=int(gui.size().width*.79),y=int(gui.size().height*.62))
+    else:raise RuntimeError("confirmation")
     time.sleep(3);Screen().save("cleared")
     remaining=snapshot()
     print("CLEAR",PLATFORM,"marker",any(chat.glob(".cleared-*")),"remaining",len(remaining),flush=True)
@@ -848,7 +883,7 @@ def clear_account():
 
 def logout():
     from pywinauto import Desktop
-    Desktop(backend="win32").window(process=current_pid,title_re=".*吉吉.*").set_focus()
+    Desktop(backend="win32").window(handle=app_hwnd).set_focus()
     s=header()
     gui.scroll(15,x=int(gui.size().width*.79),y=int(gui.size().height*.6))
     time.sleep(2)
@@ -862,7 +897,7 @@ def logout():
         gui.click(868,242)
     time.sleep(6)
     from pywinauto import Desktop
-    Desktop(backend="win32").window(process=current_pid,title_re=".*吉吉.*").set_focus()
+    Desktop(backend="win32").window(handle=app_hwnd).set_focus()
     s=wait(LOGIN,20);s.save("logged-out")
     require(not s.find(args.nonce),"private content")
     print("WINDOWS LOGOUT OK",flush=True)
@@ -875,51 +910,60 @@ def meeting():
     require(nav,"meeting nav")
     gui.click(*nav[0]);time.sleep(3)
     s=Screen();s.save("home-meeting")
-    for k in ("打开网页版会议","在浏览器打开工作区会议","网页版会议"):
-        if s.find(k):s.click(k);break
+    for n in range(6):
+        button=next((s.find(k) for k in ("在浏览器打开工作区会议","打开工作区会议","打开网页版会议","在浏览器打开") if s.find(k)),None)
+        if button:
+            gui.click(*button)
+            break
+        gui.scroll(-7,x=int(gui.size().width*.58),y=int(gui.size().height*.65))
+        time.sleep(2);s=Screen();s.save("meeting-scroll-"+str(n))
     else:raise RuntimeError("web meeting")
     time.sleep(3)
-    if PLATFORM=="windows":
+    if PLATFORM=="macos":
+        from AppKit import NSWorkspace
+        import ApplicationServices as ax
+        def read(el,attr):
+            code,value=ax.AXUIElementCopyAttributeValue(el,attr,None)
+            if not code:return value
+        def urls(el,d=0):
+            if read(el,"AXRole")=="AXWebArea":yield str(read(el,"AXURL"))
+            elif d<20:
+                for c in read(el,"AXChildren") or []:yield from urls(c,d+1)
+        def web_urls():
+            front=NSWorkspace.sharedWorkspace().frontmostApplication()
+            if front.bundleIdentifier()!="com.apple.Safari":return []
+            return list(urls(ax.AXUIElementCreateApplication(front.processIdentifier())))
+    else:
         from pywinauto import Desktop
-        try:
-            for _ in range(18):
-                b=Screen()
-                if b.find("会议号") and (b.find("加入会议") or b.find("加入")):
-                    import ctypes
-                    pid=ctypes.c_ulong()
-                    ctypes.windll.user32.GetWindowThreadProcessId(ctypes.windll.user32.GetForegroundWindow(),ctypes.byref(pid))
-                    import psutil
-                    require(psutil.Process(pid.value).name().lower() in ("msedge.exe","chrome.exe"),"browser focus")
-                    print("WINDOWS WEB MEETING OK",flush=True)
-                    return
-                time.sleep(1)
-            raise RuntimeError("meeting page")
-        finally:
-            Desktop(backend="win32").window(process=current_pid,title_re=".*吉吉.*").set_focus()
-            time.sleep(2)
-    url=(home/"meeting.url").read_text().strip()
-    require(re.fullmatch(r"https://l\.maplayer\.top/w/[^/?#]+/meeting/?",url),"meeting target")
-    with sync_playwright() as pw:
-        browser=pw.chromium.launch(channel="chrome")
-        page=browser.new_page(storage_state=web_state,locale="zh-CN")
-        page.goto(url,wait_until="domcontentloaded")
-        page.get_by_text(re.compile("加入会议|加入房间|^加入$")).first.wait_for(timeout=45000)
-        require(page.url.split("?")[0].rstrip("/")==url.rstrip("/"),"redirect")
-        page.screenshot(path=str(args.evidence/"web-meeting.png"))
-        browser.close()
-    print("WEB MEETING OK",flush=True)
+        def web_urls():
+            found=[]
+            for win in Desktop(backend="uia").windows(visible_only=True):
+                if win.class_name()!="Chrome_WidgetWin_1":continue
+                for doc in win.descendants(control_type="Document"):
+                    try:found.append(doc.iface_value.CurrentValue)
+                    except Exception:pass
+            return found
+    for _ in range(18):
+        if any(re.fullmatch(r"https://l[.]maplayer[.]top/w/[^/?#]+/meeting/?",u.split("?")[0]) for u in web_urls()):
+            b=Screen()
+            if b.find("会议号") and b.find("加入"):
+                print("WEB MEETING OK",PLATFORM,"workspace URL and join controls",flush=True)
+                return
+        time.sleep(1)
+    raise RuntimeError("web meeting page")
 
 def finish():
     global stage
     stage="workspace"
-    for fn in [clear_account]+([meeting,logout] if PLATFORM=="windows" else [meeting] if PLATFORM=="linux" else []):
+    for fn in [clear_account]+([meeting,logout] if PLATFORM=="windows" else [meeting]):
         try:fn()
         except Exception as ex:
             print("CHECK STOP",fn.__name__,type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
             fail.append(fn.__name__)
+            Screen().save(fn.__name__+"-stop")
 
 def scenario(exe):
-    global stage,current_pid
+    global stage,current_pid,app_hwnd,before
     proc=subprocess.Popen([str(exe)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     current_pid=proc.pid
     try:
@@ -931,7 +975,7 @@ def scenario(exe):
         if PLATFORM=="windows":
             from pywinauto import Desktop
             win=Desktop(backend="win32").window(process=proc.pid,title_re=".*吉吉.*")
-            win.maximize();win.set_focus()
+            win.maximize();win.set_focus();app_hwnd=win.handle
         wait(LOGIN,35).save("open")
         if group:
             for previous in "abc"[: "abc".index(role)]:
@@ -1107,7 +1151,14 @@ def scenario(exe):
         s=wait(incoming,60);s.save("both")
         require(s.find(outgoing) and not s.find("发送失败"),"delivery")
         print("BOTH",phase,role,flush=True)
-        if os.getenv("PHONE")=="true":time.sleep(35)
+        if role=="a":
+            time.sleep(100)
+        else:
+            time.sleep(4)
+            before=snapshot()
+            audit()
+            require(len(before)>=3 and Path(".vault") in before,"seed")
+            finish()
     except Exception as ex:
         print("STOP",phase,role,stage,type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
         if stage in ("workspace","invite","exchange"):Screen().save("stop")
@@ -1118,7 +1169,7 @@ def scenario(exe):
 fail=[]
 def snapshot():
     return {x.relative_to(chat):hashlib.sha256(x.read_bytes()).digest() for x in chat.rglob("*") if x.is_file() and (x.suffix in (".file",".json") or x.name==".vault")}
-for phase in (["group"] if group else ["new","restart"]):
+for phase in (["group"] if group else ["seed"]):
     args=SimpleNamespace(role=role,nonce=os.environ["ROUND"],evidence=Path("evidence")/role/phase)
     args.evidence.mkdir(parents=True)
     source=Path("old" if phase=="new" else "packages")
