@@ -9,7 +9,7 @@ export function createMeetingV1Connection() {
     onReconnect(_callback: () => void) {},
     async query(sql: string, bindings: Record<string, unknown> = {}) {
       if (sql.includes("meeting_capability")) return "local";
-      if (["meeting_create", "meeting_join", "meeting_snapshot", "meeting_renew"].some((op) => sql.includes(op))) {
+      if (["meeting_create", "meeting_join", "meeting_snapshot", "meeting_renew"].some((op) => sql.includes(op)) || sql.includes("fn::meeting_call('renew',")) {
         const now = Math.floor(Date.now() / 1000);
         const joinId = String(bindings.join_id ?? bindings.nonce);
         return {
