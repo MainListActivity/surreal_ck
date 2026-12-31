@@ -52,12 +52,65 @@ fn platform_error(error: io::Error) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, reason)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug)]
+enum KeychainFailure {
+    Authorization,
+    Missing,
+    Timeout,
+    Unavailable,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl KeychainFailure {
+    fn from_status(status: i32) -> Self {
+        match status {
+            // userCanceledErr, errSecAuthFailed, errSecInteractionNotAllowed
+            -128 | -25293 | -25308 => Self::Authorization,
+            -25300 => Self::Missing, // errSecItemNotFound
+            _ => Self::Unavailable,
+        }
+    }
+    fn error(self) -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, self)
+    }
+}
+#[cfg(any(target_os = "macos", test))]
+impl std::fmt::Display for KeychainFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Authorization=>"未获得 macOS 钥匙串访问权限。请解锁登录钥匙串，重新连接并在系统弹窗中核对应用后授权。原记录已保留。",
+            Self::Missing=>"在 macOS 钥匙串中未找到原聊天密钥。请恢复原登录钥匙串后重新连接。原记录已保留。",
+            Self::Timeout=>"等待 macOS 钥匙串超时。请检查系统授权弹窗，处理后重新连接。原记录已保留。",
+            Self::Unavailable=>"无法访问 macOS 钥匙串。请检查登录钥匙串是否可用后重新连接。原记录已保留。",
+        })
+    }
+}
+#[cfg(any(target_os = "macos", test))]
+impl std::error::Error for KeychainFailure {}
+
+#[cfg(target_os = "macos")]
+fn platform_error(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::TimedOut {
+        KeychainFailure::Timeout.error()
+    } else {
+        error
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn platform_error(_: io::Error) -> io::Error {
     unavailable()
 }
 
 pub(crate) fn restore_error(error: &io::Error) -> String {
+    #[cfg(any(target_os = "macos", test))]
+    if let Some(reason) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<KeychainFailure>())
+    {
+        return reason.to_string();
+    }
     #[cfg(target_os = "linux")]
     if let Some(reason) = error
         .get_ref()
@@ -94,6 +147,9 @@ impl Vault {
         ))
     }
     pub(super) fn load(root: &Path) -> io::Result<Self> {
+        Self::load_with(root, platform)
+    }
+    fn load_with(root: &Path, access: fn(Option<&[u8]>) -> Material) -> io::Result<Self> {
         let path = root.join(".vault");
         let reference = match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() && meta.len() > 0 && meta.len() <= 4096 => {
@@ -113,7 +169,7 @@ impl Vault {
         std::thread::Builder::new()
             .name("chat-vault".into())
             .spawn(move || {
-                let _ = send.send(platform(reference.as_deref()));
+                let _ = send.send(access(reference.as_deref()));
             })?;
         let (secret, wrapped) = receive
             .recv_timeout(std::time::Duration::from_secs(20))
@@ -198,11 +254,13 @@ fn platform(data: Option<&[u8]>) -> Material {
     use security_framework::passwords::{get_generic_password, set_generic_password};
     const SERVICE: &str = "top.maplayer.collaboration.history";
     let id = reference_id(data)?;
+    let failure =
+        |e: security_framework::base::Error| KeychainFailure::from_status(e.code()).error();
     if data.is_none() {
-        set_generic_password(SERVICE, &id, &random()?).map_err(|_| unavailable())?
+        set_generic_password(SERVICE, &id, &random()?).map_err(failure)?
     }
     Ok((
-        Zeroizing::new(get_generic_password(SERVICE, &id).map_err(|_| unavailable())?),
+        Zeroizing::new(get_generic_password(SERVICE, &id).map_err(failure)?),
         id.into_bytes(),
     ))
 }
@@ -382,4 +440,36 @@ fn platform(data: Option<&[u8]>) -> Material {
 )))]
 fn platform(_: Option<&[u8]>) -> Material {
     Err(unavailable())
+}
+
+#[cfg(test)]
+#[test]
+fn mac_keychain_failure_preserves_reference_and_rows() {
+    for (reason, expected) in [
+        (KeychainFailure::from_status(-128), "授权"),
+        (KeychainFailure::from_status(-25300), "未找到"),
+        (KeychainFailure::Timeout, "超时"),
+        (KeychainFailure::from_status(-1), "无法访问"),
+    ] {
+        let message = restore_error(&reason.error());
+        assert!(
+            message.contains(expected) && message.contains("保留") && !message.contains("清除")
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let reference = dir.path().join(".vault");
+    let row = dir.path().join("test.json");
+    fs::write(&reference, b"existing").unwrap();
+    fs::write(&row, b"JJH2fixture").unwrap();
+    let denied = Vault::load_with(dir.path(), |reference| {
+        assert_eq!(reference, Some(b"existing".as_slice()));
+        Err(KeychainFailure::from_status(-25293).error())
+    })
+    .err()
+    .unwrap();
+    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+    #[cfg(target_os = "macos")]
+    assert!(restore_error(&denied).contains("授权"));
+    assert_eq!(fs::read(reference).unwrap(), b"existing");
+    assert_eq!(fs::read(row).unwrap(), b"JJH2fixture");
 }
