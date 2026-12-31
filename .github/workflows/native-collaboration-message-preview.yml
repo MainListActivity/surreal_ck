@@ -33,6 +33,10 @@ on:
       - 'native-client/src/collaboration_input_menus/**'
       - 'native-client/src/collaboration_assistant_dialog/**'
       - 'native-client/examples/collaboration_assistant_dialog_preview.rs'
+      - 'native-client/src/ui/meeting/**'
+      - 'native-client/examples/collaboration_meeting_formal_preview.rs'
+      - 'scripts/native-client/capture-meeting-formal-preview.sh'
+      - 'scripts/native-client/capture-first-chat-meeting-navigation.sh'
       - 'native-client/examples/collaboration_chat_activity_preview.rs'
       - 'native-client/src/identity_ui/enterprise_chat/parallel.rs'
       - 'scripts/native-client/capture-chat-activity-preview.sh'
@@ -1369,7 +1373,7 @@ jobs:
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/native-member-dialogs-formal-preview"
-          mkdir -p "$root/before" "$root/after"
+          mkdir -p "$root/before" "$root/after" "$root/pointer"
           binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_member_dialogs_formal_preview"
           export SCREENSHOT_REVISION="$EXPECTED_HEAD"
           export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
@@ -1386,11 +1390,31 @@ jobs:
           [[ "$mode" != failed ]] || flags+=(--failed)
           app_home="$(mktemp -d "$RUNNER_TEMP/member-preview-home.XXXXXX")"
           mkdir -m 700 "$app_home/runtime"
+          pointer_log="$root/pointer/$scene.log"
+          fail() { echo "$1" | tee -a "$pointer_log" >&2; if [[ -f "$app_home/app.log" ]]; then cat "$app_home/app.log" >&2; fi; exit 1; }
+          pointer() {
+            xdotool getmouselocation --shell | awk -F= '/^X=/{x=$2}/^Y=/{y=$2} END{print x,y}'
+          }
+          move_absolute() {
+            local stage=$1 x=$2 y=$3 observed
+            observed=$(pointer)
+            if [[ "$observed" != "$x $y" ]]; then
+              timeout 5s xdotool mousemove --sync "$x" "$y" || fail "Actual pointer move failed ($scene/$stage)"
+            fi
+            observed=$(pointer)
+            printf '%s requested=%s,%s observed=%s\n' "$stage" "$x" "$y" "$observed" >> "$pointer_log"
+            [[ "$observed" == "$x $y" ]] || fail "Actual pointer position differs ($scene/$stage)"
+          }
+          # An X server can reset the pointer when its last client closes.
+          # This display is started with -noreset. Park and read back the
+          # pointer before launching the real fixture, not after it maps.
+          root_height=$(xwininfo -root | awk '/Height:/{print $2}')
+          outside_x=2; outside_y=$((root_height-3))
+          move_absolute prelaunch "$outside_x" "$outside_y"
           env -i HOME="$app_home" PATH="$PATH" DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" XDG_RUNTIME_DIR="$app_home/runtime" LANG=C.UTF-8 GDK_BACKEND=x11 GDK_SCALE=1 GDK_DPI_SCALE=1 GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 "$binary" --size "${width}x${content_height}" "${flags[@]}" > "$app_home/app.log" 2>&1 &
           pid=$!
           cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
           trap cleanup EXIT
-          fail() { echo "$1" >&2; cat "$app_home/app.log" >&2; exit 1; }
           window=''
           for _ in $(seq 1 100); do
             kill -0 "$pid" 2>/dev/null || fail "Native fixture exited ($scene)"
@@ -1407,6 +1431,34 @@ jobs:
             sleep 0.2
           done
           [[ "$observed" == "$width $height" ]] || fail "Wrong native window size ($scene)"
+          read -r ox oy <<< "$(xwininfo -id "$window" | awk '/Absolute upper-left X:/{x=$NF}/Absolute upper-left Y:/{y=$NF} END{print x,y}')"
+          (( outside_x < ox || outside_x >= ox+width || outside_y < oy || outside_y >= oy+height )) || fail "Prelaunch pointer was not outside the actual fixture ($scene)"
+          observed=$(pointer)
+          printf 'mapped origin=%s,%s size=%s,%s outside=%s,%s observed=%s\n' "$ox" "$oy" "$width" "$height" "$outside_x" "$outside_y" "$observed" >> "$pointer_log"
+          [[ "$observed" == "$outside_x $outside_y" ]] || fail "Prelaunch pointer not retained through mapping ($scene)"
+          neutral_x=$((ox+2)); neutral_y=$((oy+2))
+          park_at_neutral() {
+            local stage=$1 delay=$2
+            # Real pointer exit precedes moving into the noninteractive
+            # 22px marker; leave events get a fixed interval to dispatch.
+            # Keep the original settling interval.
+            move_absolute "$stage-outside" "$outside_x" "$outside_y"
+            sleep .3
+            move_absolute "$stage-marker" "$neutral_x" "$neutral_y"
+            sleep "$delay"
+          }
+          snapshot_at_neutral() {
+            local stage=$1 png=$2 observed
+            observed=$(pointer)
+            printf '%s-capture expected=%s,%s observed=%s\n' "$stage" "$neutral_x" "$neutral_y" "$observed" >> "$pointer_log"
+            [[ "$observed" == "$neutral_x $neutral_y" ]] || fail "Pointer moved before actual capture ($scene/$stage)"
+            import -silent -window "$window" "$png"
+          }
+          capture_at_neutral() {
+            local stage=$1 delay=$2 png=$3
+            park_at_neutral "$stage" "$delay"
+            snapshot_at_neutral "$stage" "$png"
+          }
           check_image() {
             local png=$1 dimensions top left right content_right
             dimensions=$(identify -format '%w %h' "$png")
@@ -1418,10 +1470,8 @@ jobs:
             [[ "$content_right" != FFE7A2* ]] || fail "Content starts at wrong offset ($scene)"
           }
           xdotool windowfocus --sync "$window"
-          xdotool mousemove --window "$window" 2 2
-          sleep 1
           before="$root/before/$scene.png"; after="$root/after/$scene.png"; main="$root/$scene.png"
-          import -silent -window "$window" "$before"; check_image "$before"
+          capture_at_neutral before 1 "$before"; check_image "$before"
           case "$width" in
             1440) first_y=248; plus_x=392; plus_y=61 ;;
             1024) first_y=227; plus_x=334; plus_y=55 ;;
@@ -1452,13 +1502,12 @@ jobs:
           if [[ -n "$query_witness" ]]; then
             grep -Fxq "$query_witness" "$app_home/app.log" || fail "Exact directory state not observed ($scene)"
           fi
-          xdotool mousemove --window "$window" 2 2
-          sleep 1
+          park_at_neutral opened 1
           if [[ "$mode" == empty ]]; then
             # Measure the actual open white card in its original window to
             # target the real search field, not an injected or prefilled model.
             initial="$app_home/open.png"
-            import -silent -window "$window" "$initial"
+            snapshot_at_neutral search-open "$initial"
             search_y=$(python3 - "$initial" "$width" "$height" <<'PY'
           import subprocess,sys
           name,w,h=sys.argv[1],int(sys.argv[2]),int(sys.argv[3]); card=min(440,int(w*.94)); x=(w-card)//2+12
@@ -1485,16 +1534,12 @@ jobs:
             grep -Fxq 'member-dialog-fixture:search=no-match:0' "$app_home/app.log" || fail "Real empty search edit not observed ($scene)"
             query_witness='member-dialog-fixture:search=no-match:0'
           fi
-          xdotool mousemove --window "$window" 2 2
-          sleep 1
-          import -silent -window "$window" "$main"; check_image "$main"
+          capture_at_neutral open 1 "$main"; check_image "$main"
           before_edge=$(identify -format "%[hex:p{$((width-1)),22}]" "$before")
           open_edge=$(identify -format "%[hex:p{$((width-1)),22}]" "$main")
           [[ "$open_edge" != "$before_edge" ]] || fail "No modal overlay visible ($scene)"
           xdotool key Escape
-          xdotool mousemove --window "$window" 2 2
-          sleep 1
-          import -silent -window "$window" "$after"; check_image "$after"
+          capture_at_neutral after 1 "$after"; check_image "$after"
           after_edge=$(identify -format "%[hex:p{$((width-1)),22}]" "$after")
           [[ "$after_edge" == "$before_edge" ]] || fail "Modal did not close ($scene)"
           difference=$(compare -metric AE "$before" "$after" null: 2>&1 || true)
@@ -1539,10 +1584,8 @@ jobs:
               done
               [[ "$actual" == "$header_hits" ]] || fail "Real connection header edge $dy not activated ($scene)"
               xdotool key Escape
-              xdotool mousemove --window "$window" 2 2
-              sleep 0.5
               check="$app_home/route-closed.png"
-              import -silent -window "$window" "$check"
+              capture_at_neutral "route-$dy-closed" 0.5 "$check"
               [[ "$(identify -format "%[hex:p{$((width-1)),22}]" "$check")" == "$before_edge" ]] || fail "Original connection setting modal did not close ($scene)"
             done
           fi
@@ -1565,7 +1608,7 @@ jobs:
             for pair in 'D06-member-profile other' 'D06-self-profile self' 'D06-pending-profile pending' 'D07-new-chat new' 'D07-search-empty empty' 'D07-identity-unknown unknown' 'D07-read-failed failed'; do
               read -r label mode <<< "$pair"
               scene="$group-$label-${width}x${height}"
-              timeout --kill-after=5s 40s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' "$RUNNER_TEMP/capture-native-member-dialog.sh" "$binary" "$root" "$scene" "$width" "$height" "$mode"
+              timeout --kill-after=5s 40s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96 -noreset' "$RUNNER_TEMP/capture-native-member-dialog.sh" "$binary" "$root" "$scene" "$width" "$height" "$mode"
             done
           done
           python3 - "$root/manifest.jsonl" <<'PY'
@@ -1578,7 +1621,7 @@ jobs:
           assert sum(r.get('headerAction',{}).get('confirmedPresses',0) for r in rows)==6
           print('21 actual isolated member dialog windows and six header action edge hits verified.')
           PY
-      - name: Preserve original synthetic images and manifest
+      - name: Preserve original synthetic images, manifest and actual pointer coordinates
         if: always() && steps.screenshots.outcome != 'skipped'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -1588,6 +1631,7 @@ jobs:
             ${{ runner.temp }}/native-member-dialogs-formal-preview/before/*.png
             ${{ runner.temp }}/native-member-dialogs-formal-preview/after/*.png
             ${{ runner.temp }}/native-member-dialogs-formal-preview/manifest.jsonl
+            ${{ runner.temp }}/native-member-dialogs-formal-preview/pointer/*.log
           if-no-files-found: warn
           retention-days: 7
 
@@ -2071,6 +2115,237 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  linux-meeting-formal-preview:
+    name: Linux NSH formal meeting entry and checks (isolated)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify native host and checked-out revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-meeting-formal-preview-target" >> "$GITHUB_ENV"
+      - name: Install bounded Linux native and virtual display dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends             clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev             xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+      - name: Fetch locked Rust dependencies (bounded)
+        shell: bash
+        run: |
+          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 --             cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Test actual meeting presentation and build feature-on/off fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib ui::meeting::
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib formal_meeting_current_generation_rejects_three_stale_receipts
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib formal_meeting_sender_rejects_old_ui_generation_before_new_event
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --example collaboration_meeting_formal_preview
+          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_meeting_formal_preview"
+          cp "$binary" "$RUNNER_TEMP/native-meeting-feature-on"
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop --example collaboration_meeting_formal_preview
+          cp "$binary" "$RUNNER_TEMP/native-meeting-feature-off"
+      - name: Capture actual feature-on presentation and feature-off browser fallback
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/native-meeting-formal-preview"
+          mkdir -p "$output"
+          export SCREENSHOT_REVISION="$EXPECTED_HEAD"
+          export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
+          for size in 'desktop 1440 900' 'compact 1024 768' 'mobile 360 800'; do
+            read -r label width height <<< "$size"
+            for mode in on off; do
+              timeout --kill-after=5s 120s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' bash scripts/native-client/capture-meeting-formal-preview.sh "$RUNNER_TEMP/native-meeting-feature-$mode" "$output" "$label-${width}x$height-$mode" "$width" "$height" "$mode"
+            done
+          done
+          test "$(wc -l < "$output/manifest.jsonl")" -eq 51
+      - name: Upload original native meeting fixture evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-collaboration-meeting-formal-preview
+          path: |
+            ${{ runner.temp }}/native-meeting-formal-preview/*.png
+            ${{ runner.temp }}/native-meeting-formal-preview/*.log
+            ${{ runner.temp }}/native-meeting-formal-preview/manifest.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+
+  linux-first-chat-reference-regression:
+    name: Linux NSH first-chat reference comparison (isolated)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      # #1432's accepted source is the current main baseline. Its original
+      # same-runner 360px proof lives on a public, separate QA commit; do not
+      # modify or approximate its test script or the nine existing jobs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 405e978a37d1663140df687cc464b6d00384f8b4
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 8c52ea708f64a9d9965e8208244e6105d76d4646
+          path: first-chat-qa
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify pinned first-chat source and original QA script
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C baseline rev-parse HEAD)" = 405e978a37d1663140df687cc464b6d00384f8b4
+          test "$(git -C first-chat-qa rev-parse HEAD)" = 8c52ea708f64a9d9965e8208244e6105d76d4646
+          test "$(git hash-object first-chat-qa/scripts/candidate38/layout.py)" = 825cba58fe8f32c36dc33484666ef3140a2113f5
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+      - name: Install bounded dependencies of original native 360 comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk python3-pil
+          cmp native-client/Cargo.lock baseline/native-client/Cargo.lock
+          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Original first-chat test and same-runner native 360 comparison
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/first-chat-360-target"
+          mkdir -p views
+          printf 'candidate=%s\nbaseline=405e978a37d1663140df687cc464b6d00384f8b4\nqa_script_commit=8c52ea708f64a9d9965e8208244e6105d76d4646\nqa_script_blob=825cba58fe8f32c36dc33484666ef3140a2113f5\n' "$EXPECTED_HEAD" > views/provenance.txt
+          for dir in baseline .; do
+            args=(--locked --offline --manifest-path "$dir/native-client/Cargo.toml" --features desktop,experimental-enterprise-files)
+            cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview --example collaboration_assistant_dialog_preview --example collaboration_file_index_preview
+            if [[ "$dir" == baseline ]]; then
+              phase=base
+            else
+              cargo test "${args[@]}" --lib first_chat::tests
+              phase=compare
+            fi
+            xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 first-chat-qa/scripts/candidate38/layout.py "$phase"
+          done
+          sha256sum views/*.png > views/sha256.txt
+      - name: Upload original separate first-chat 360 evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-first-chat-reference-360
+          path: views/
+          if-no-files-found: warn
+          retention-days: 7
+
+  linux-first-chat-meeting-navigation:
+    name: Linux NSH first-chat to meeting navigation (isolated)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify native host and checked-out revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/first-chat-meeting-target" >> "$GITHUB_ENV"
+      - name: Install bounded Linux native and virtual display dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Build actual Live chat and native or web-only meeting fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          for mode in on off; do
+            features=desktop,experimental-enterprise-signaling
+            if [[ "$mode" == on ]]; then features+=,experimental-enterprise-meeting; fi
+            cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features "$features" --example collaboration_meeting_formal_preview
+            # Match #1432's existing development-only profile detection. Its
+            # --first-chat argument creates an independent temporary profile.
+            dest="$RUNNER_TEMP/first-chat-meeting-$mode/examples"
+            mkdir -p "$dest"
+            cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_meeting_formal_preview" "$dest/"
+          done
+      - name: Click the actual meeting rail while the first-chat notice is visible
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/first-chat-meeting-navigation"
+          mkdir -p "$output"
+          export SCREENSHOT_REVISION="$EXPECTED_HEAD"
+          export SCREENSHOT_TOOLCHAIN="$(rustc --version)"
+          for size in 'desktop 1440 900' 'compact 1024 768' 'mobile 360 800'; do
+            read -r label width height <<< "$size"
+            for mode in on off; do
+              timeout --kill-after=5s 120s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' bash scripts/native-client/capture-first-chat-meeting-navigation.sh "$RUNNER_TEMP/first-chat-meeting-$mode/examples/collaboration_meeting_formal_preview" "$output" "$label-${width}x$height-$mode" "$width" "$height" "$mode"
+            done
+          done
+          test "$(wc -l < "$output/manifest.jsonl")" -eq 20
+      - name: Upload original first-chat meeting navigation evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-first-chat-meeting-navigation
+          path: ${{ runner.temp }}/first-chat-meeting-navigation/
+          if-no-files-found: warn
+          retention-days: 7
+
   linux-chat-activity-parallel-preview:
     name: Linux NSH formal conversation activity and online groups (isolated)
     if: github.event.pull_request.head.repo.full_name == github.repository
@@ -2104,7 +2379,7 @@ jobs:
         run: |
           set -euo pipefail
           scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
-          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk openbox
       - name: Fetch locked Rust dependencies (bounded)
         shell: bash
         run: |
@@ -2147,10 +2422,16 @@ jobs:
           assert len({r['scene'] for r in rows})==59
           assert len(list(root.glob('*.png')))==59
           assert len(list(root.glob('*.log')))==7
+          assert sum(line.startswith('Actual active capture: ') for path in root.glob('*.log')
+                     for line in path.read_text().splitlines())==59
           for row in rows:
               path=root/(row['scene']+'.png')
               assert row['synthetic'] is True and row['production'] is False
               assert row['deviceScaleFactor']==1 and row['markerColorVerified'] is True
+              assert row['windowActiveVerified'] is True
+              size,scene=row['scene'].split('-',1)
+              activity_log=(root/(size+'-'+row['mode']+'.log')).read_text().splitlines()
+              assert activity_log.count('Actual active capture: '+scene)==1
               assert row['contentRect']==[0,22,*row['content']]
               assert row['size']==[row['content'][0],row['content'][1]+22]
               if row['mode']=='first-chat':

@@ -209,9 +209,7 @@ impl ScreenData {
             if entry.muted == Some(true) || entry.unread == Some(0) {
                 Some(total)
             } else {
-                if entry.muted.is_none() {
-                    return None;
-                }
+                entry.muted?;
                 total.checked_add(entry.unread?)
             }
         })

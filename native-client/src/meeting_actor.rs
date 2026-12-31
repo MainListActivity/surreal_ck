@@ -183,7 +183,7 @@ impl Bridge {
     pub fn state(&self) -> meeting::MeetingState {
         self.state
     }
-    /// 给 ui::meeting::meeting_page 的命令入口；actor 未运行时丢弃。
+    /// 保留原隐私停止入口；actor 未运行时丢弃。
     pub fn sender(&self) -> impl Fn(MeetingCommand) + Clone + 'static {
         let commands = self.commands.clone();
         let shared = self.shared.clone();
@@ -193,11 +193,57 @@ impl Bridge {
             }
         }
     }
+    /// Formal presentation commands carry the UI's accepted actor generation.
+    /// Hold the existing generation mutex through local preparation and the
+    /// original unbounded command enqueue. A newly started actor must not
+    /// receive a stale room intent while its new UI event is still queued.
+    pub fn scoped_sender(
+        &self,
+        scope: Signal<Option<meeting::MeetingUiScope>>,
+    ) -> impl Fn(MeetingCommand) -> bool + Clone + 'static {
+        let state = self.state;
+        let commands = self.commands.clone();
+        let shared = self.shared.clone();
+        move |command| {
+            if matches!(
+                &command,
+                MeetingCommand::SetDevice { on: false, .. }
+                    | MeetingCommand::StopShare
+                    | MeetingCommand::DismissError
+            ) {
+                // Do not weaken the existing privacy-stop path or pretend
+                // a local dismissal must receive an actor response.
+                let dismiss = matches!(&command, MeetingCommand::DismissError);
+                state.prepare(&command);
+                let sent = shared.running.load(std::sync::atomic::Ordering::SeqCst)
+                    && commands.send_blocking(command).is_ok();
+                return dismiss || sent;
+            }
+            let expected = scope.get_untracked().map(|scope| scope.actor_generation);
+            let generation = match shared.generation.try_lock() {
+                Ok(generation) => generation,
+                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+                // Do not suspend the UI or re-enter its own preparation lock.
+                // An unconfirmed dispatch may be retried explicitly later.
+                Err(std::sync::TryLockError::WouldBlock) => return false,
+            };
+            if expected != Some(*generation)
+                || !shared.running.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return false;
+            }
+            state.prepare(&command);
+            let accepted = commands.send_blocking(command).is_ok();
+            drop(generation);
+            accepted
+        }
+    }
     pub fn video(&self) -> VideoSlot {
         self.hub.video()
     }
     /// 仅由主线程事件泵调用；代际不符的迟到更新被丢弃。
-    pub fn apply(&self, generation: u64, update: MeetingUpdate) {
+    /// 返回原有代际检查是否接受，界面附属状态必须沿用这同一次准入。
+    pub fn apply(&self, generation: u64, update: MeetingUpdate) -> bool {
         let current = *self
             .shared
             .generation
@@ -205,7 +251,25 @@ impl Bridge {
             .unwrap_or_else(|p| p.into_inner());
         if generation == current {
             self.state.apply(update);
+            true
+        } else {
+            false
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn set_isolated_ui_test_generation(&self, generation: u64) {
+        // No actor, network or device is started by this test-only seam.
+        assert!(
+            !self
+                .shared
+                .running
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+        *self
+            .shared
+            .generation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = generation;
     }
 }
 
@@ -1393,6 +1457,119 @@ fn default_input(source: CallSource) -> Option<CaptureInput> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn ScopedUiDispatchFixture() -> impl IntoElement {
+        let bridge = Bridge::new();
+        // The actual shared gate and queue; no actor, device or network is
+        // started. Keep the UI projection old while advancing the gate just
+        // as start() does before it can emit the new LocalMember event.
+        let scope = signal(Some(meeting::MeetingUiScope {
+            identity_epoch: 1,
+            actor_generation: 5,
+            workspace: "fixture-old".into(),
+            member_id: "fixture-member".into(),
+        }));
+        bridge.set_isolated_ui_test_generation(5);
+        bridge
+            .shared
+            .running
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let send = bridge.scoped_sender(scope);
+        assert!(send(MeetingCommand::Create));
+        assert_eq!(
+            bridge.shared.commands.try_recv().unwrap(),
+            MeetingCommand::Create
+        );
+        bridge
+            .state()
+            .apply(MeetingUpdate::Error(MeetingError::Retryable {
+                msg: "fixture".into(),
+            }));
+        let before = bridge.state().get();
+        *bridge
+            .shared
+            .generation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = 6;
+        for command in [
+            MeetingCommand::Create,
+            MeetingCommand::CreateFor {
+                member_id: "fixture-target".into(),
+            },
+            MeetingCommand::Join {
+                room_code: "TESTROOM1".into(),
+            },
+            MeetingCommand::Invite {
+                room_id: "fixture-room".into(),
+                member_ids: vec!["fixture-target".into()],
+            },
+            MeetingCommand::RetryEdge {
+                member_id: "fixture-target".into(),
+                join_id: "fixture-join".into(),
+            },
+            MeetingCommand::StartShare,
+            MeetingCommand::SetDevice {
+                source: Source::Mic,
+                on: true,
+            },
+            MeetingCommand::Leave,
+            MeetingCommand::End,
+        ] {
+            assert!(!send(command));
+            assert!(bridge.shared.commands.try_recv().is_err());
+            assert_eq!(bridge.state().get(), before);
+        }
+        let stop = MeetingCommand::SetDevice {
+            source: Source::Mic,
+            on: false,
+        };
+        assert!(send(stop.clone()));
+        assert_eq!(bridge.shared.commands.try_recv().unwrap(), stop);
+        assert!(send(MeetingCommand::StopShare));
+        assert_eq!(
+            bridge.shared.commands.try_recv().unwrap(),
+            MeetingCommand::StopShare
+        );
+        scope.set(Some(meeting::MeetingUiScope {
+            identity_epoch: 2,
+            actor_generation: 6,
+            workspace: "fixture-new".into(),
+            member_id: "fixture-member".into(),
+        }));
+        let contention = bridge
+            .shared
+            .generation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let before_contention = bridge.state().get();
+        assert!(!send(MeetingCommand::Create));
+        assert_eq!(bridge.state().get(), before_contention);
+        assert!(bridge.shared.commands.try_recv().is_err());
+        drop(contention);
+        assert!(send(MeetingCommand::Create));
+        assert_eq!(
+            bridge.shared.commands.try_recv().unwrap(),
+            MeetingCommand::Create
+        );
+        bridge
+            .shared
+            .running
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!send(MeetingCommand::Create));
+        assert!(bridge.shared.commands.try_recv().is_err());
+        text("meeting-scoped-dispatch-ok")
+    }
+
+    #[test]
+    fn formal_meeting_sender_rejects_old_ui_generation_before_new_event() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<ScopedUiDispatchFixture>()))
+                .map_err(|error| error.to_string())?;
+        app.wait_for("meeting-scoped-dispatch-ok")?;
+        Ok(())
+    }
 
     #[test]
     fn managed_ice_refreshes_at_or_below_sixty_seconds() {

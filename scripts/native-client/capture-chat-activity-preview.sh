@@ -4,6 +4,36 @@ binary=$1; output=$2; size=$3; width=$4; content_height=$5; mode=$6
 offset=22; height=$((content_height+offset))
 profile=$(mktemp -d "${RUNNER_TEMP:?}/activity-profile.XXXXXX")
 mkdir -m 700 "$profile/runtime"
+# Only this isolated screenshot fixture uses the official Ubuntu Openbox
+# package. Start a real WM on this fresh Xvfb, never set fake active state.
+pid=''; wm_pid=''
+touch "$profile/app.log" "$profile/wm.log"
+cleanup() {
+  if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  if [[ -n "$wm_pid" ]]; then kill "$wm_pid" 2>/dev/null || true; wait "$wm_pid" 2>/dev/null || true; fi
+  cp "$profile/app.log" "$output/${size}-${mode}.log"
+  printf '\nIsolated window manager log:\n' >> "$output/${size}-${mode}.log"
+  cat "$profile/wm.log" >> "$output/${size}-${mode}.log"
+}
+trap cleanup EXIT
+fail() { echo "$*" >&2; cat "$profile/app.log" "$profile/wm.log" >&2; exit 1; }
+env -i HOME="$profile" PATH="$PATH" DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" \
+  XDG_RUNTIME_DIR="$profile/runtime" LANG=C.UTF-8 openbox --sm-disable >> "$profile/wm.log" 2>&1 &
+wm_pid=$!
+openbox --version >> "$profile/app.log"
+wm_window=''
+for _ in $(seq 1 50); do
+  kill -0 "$wm_pid" 2>/dev/null || fail 'Isolated Openbox exited'
+  wm_window=$(xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | awk '/window id #/{print $NF}' || true)
+  if [[ "$wm_window" =~ ^0x[0-9a-fA-F]+$ ]] && xprop -id "$wm_window" _NET_WM_NAME 2>/dev/null | grep -Fq 'Openbox'; then
+    break
+  fi
+  wm_window=''
+  sleep .1
+done
+[[ -n "$wm_window" ]] || fail 'Actual isolated Openbox EWMH identity missing'
+xprop -root _NET_SUPPORTING_WM_CHECK >> "$profile/app.log"
+xprop -id "$wm_window" _NET_WM_NAME >> "$profile/app.log"
 args=()
 if [[ "$mode" != direct ]]; then args+=(--parallel --visual-parallel); fi
 if [[ "$mode" == first-chat ]]; then args+=(--first-chat); fi
@@ -12,13 +42,6 @@ env -i HOME="$profile" PATH="$PATH" DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" 
   GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 RUST_LOG=nsh::input=debug "$binary" \
   --size "${width}x${content_height}" "${args[@]}" >> "$profile/app.log" 2>&1 &
 pid=$!
-cleanup() {
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  cp "$profile/app.log" "$output/${size}-${mode}.log"
-}
-trap cleanup EXIT
-fail() { echo "$*" >&2; cat "$profile/app.log" >&2; exit 1; }
 window=''
 for _ in $(seq 1 100); do
   kill -0 "$pid" 2>/dev/null || fail "Fixture exited"
@@ -36,8 +59,9 @@ for _ in $(seq 1 40); do
 done
 [[ "$geometry" == "$width $height" ]] || fail "Wrong window geometry: $geometry"
 xdotool windowraise "$window"
-xdotool windowfocus --sync "$window"
+timeout 5s xdotool windowactivate --sync "$window" || fail 'Actual window manager activation failed'
 [[ "$(xdotool getwindowfocus)" == "$window" ]] || fail 'Actual X11 window does not have input focus'
+[[ "$(xdotool getactivewindow)" == "$window" ]] || fail 'Actual EWMH active window differs'
 click() { xdotool mousemove --window "$window" "$1" "$2" click 1; }
 key() { xdotool key --window "$window" --clearmodifiers "$1"; }
 expect() {
@@ -54,8 +78,10 @@ require_active() {
   for _ in $(seq 1 50); do
     local latest
     latest=$(grep '^chat-activity-fixture:lifecycle=' "$profile/app.log" | tail -1 || true)
-    if [[ "$latest" == 'chat-activity-fixture:lifecycle=active' && "$(xdotool getwindowfocus)" == "$window" ]]; then
-      echo "Actual isolated foreground: $latest; X11 input focus matches the window" >> "$profile/app.log"
+    if [[ "$latest" == 'chat-activity-fixture:lifecycle=active' && "$(xdotool getwindowfocus)" == "$window" && "$(xdotool getactivewindow)" == "$window" ]]; then
+      echo "Actual isolated foreground: $latest; X11 input focus and EWMH active window match" >> "$profile/app.log"
+      xprop -root _NET_ACTIVE_WINDOW >> "$profile/app.log"
+      xprop -id "$window" _NET_WM_STATE >> "$profile/app.log"
       return
     fi
     sleep .1
@@ -87,6 +113,8 @@ capture() {
   xdotool mousemove --window "$window" 2 2
   sleep .7
   local png="$output/${size}-$1.png"
+  require_active
+  printf 'Actual active capture: %s\n' "$1" >> "$profile/app.log"
   import -silent -window "$window" "$png"
   [[ "$(identify -format '%w %h' "$png")" == "$width $height" ]] || fail "PNG geometry"
   for p in "0,0" "0,21" "$((width-1)),21"; do
@@ -110,6 +138,7 @@ with open(manifest,'a') as fp:
     fp.write(json.dumps(dict(scene=pathlib.Path(png).stem,mode=mode,source=os.environ['SCREENSHOT_REVISION'],
       toolchain=os.environ['SCREENSHOT_TOOLCHAIN'],size=[int(w),int(h)+22],content=[int(w),int(h)],
       synthetic=True,production=False,contentRect=[0,22,int(w),int(h)],deviceScaleFactor=1,markerColorVerified=True,
+      windowActiveVerified=True,
       firstChatBannerHeight=(63 if mode=='first-chat' else None),
       firstChatProfile=('first' if mode=='first-chat' else 'preclosed'),
       bytes=len(b),sha256=hashlib.sha256(b).hexdigest()),ensure_ascii=False)+'\n')

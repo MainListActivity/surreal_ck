@@ -17,7 +17,7 @@ pub const DIAGNOSTICS_TITLE: &str = "开发者诊断";
 pub const DIAGNOSTICS_NOTICE: &str = "仅供开发与排障：手动 P2P 连接码、STUN/TURN、连接指纹、媒体与文件调试。这不是默认产品路径；连接码含网络地址，仅交给可信对方。";
 pub const MEETING_START: &str = "立即开会";
 pub const MEETING_JOIN: &str = "加入会议";
-pub const NO_LIVE_MEETINGS: &str = "当前没有进行中的会议";
+pub const NO_LIVE_MEETINGS: &str = "本机当前未加入会议；工作区进行中会议列表暂未开放。";
 
 /// 当前构建是否为手动更新的实验预览（GitHub 预览渠道）。
 pub const fn is_preview() -> bool {
