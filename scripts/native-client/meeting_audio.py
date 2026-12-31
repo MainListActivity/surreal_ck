@@ -82,16 +82,29 @@ def run(args,url,state,account):
             opts.pop('channel')
             opts['executable_path']=str(wrapper)
         browser=pw.chromium.launch(**opts)
-        ctx=browser.new_context(locale="zh-CN",storage_state=state,service_workers="block",viewport={"width":1420,"height":950})
+        ctx=browser.new_context(locale="zh-CN",storage_state=state,service_workers="allow",viewport={"width":1420,"height":950})
         ctx.grant_permissions(["microphone"],origin="https://l.maplayer.top")
         ctx.add_init_script(path=Path(__file__).with_name("speech-taps.js"))
+        anchor=ctx.new_page()
+        def leave_request(req):
+            return req.url.split("?")[0]=="https://data.maplayer.top/rpc" and req.method=="POST" and "fn::meeting_leave" in (req.post_data_buffer or b"").decode("utf8","ignore")
+        def completed(req):
+            if not leave_request(req): return
+            try:
+                r=req.response()
+                event("leave-complete",status=r.status,ok=r.json()["result"][0]["status"]=="OK",worker=bool(req.service_worker))
+            except Exception:
+                event("leave-transport-finished")
+        ctx.on("request",lambda r:event("leave-start",worker=bool(r.service_worker)) if leave_request(r) else None)
+        ctx.on("requestfinished",completed)
+        ctx.on("requestfailed",lambda r:event("leave-failed") if leave_request(r) else None)
         page=ctx.new_page()
         def track(ws):
             event("ws-open")
             ws.on("close",lambda *_:event("ws-close"))
             def sent(data):
                 if isinstance(data,str): data=data.encode()
-                for action in ("snapshot","renew","join","poll_offers","poll_answers","post_offer","post_answer"):
+                for action in ("snapshot","renew","join","leave","poll_offers","poll_answers","post_offer","post_answer"):
                     if ("fn::meeting_"+action+"(").encode() in data:
                         event("wire",op=action)
             ws.on("framesent",sent)
@@ -178,18 +191,20 @@ def run(args,url,state,account):
             page.on("response",response)
             event("open",platform=sys.platform,device="pulse-speaker-monitor" if linux else "chromium-virtual-input-and-remote-track")
             page.goto(url,wait_until="domcontentloaded",timeout=90000)
-            for _ in range(105):
-                if page.url==url and test("meeting-code-input").is_visible(): break
-                if urlsplit(page.url).netloc=="l.maplayer.top":
-                    login=page.get_by_role("button",name="登录",exact=True)
-                    if login.count()==1 and login.is_visible(): login.click()
-                if urlsplit(page.url).scheme=="https" and urlsplit(page.url).netloc=="auth.maplayer.top" and urlsplit(page.url).path=="/login/ck":
-                    for sel,key in [('input[autocomplete="username"]','email'),('input[type=password]','password')]:
-                        assert urlsplit(page.url).scheme=="https" and urlsplit(page.url).netloc=="auth.maplayer.top"
-                        page.locator(sel+':visible').fill(account[key])
-                    page.locator('button[type=submit]:visible').click()
-                page.wait_for_timeout(1000)
-            assert page.url==url and test("meeting-code-input").is_visible()
+            def ensure_lobby():
+                for _ in range(105):
+                    if page.url==url and test("meeting-code-input").is_visible(): break
+                    if urlsplit(page.url).netloc=="l.maplayer.top":
+                        login=page.get_by_role("button",name="登录",exact=True)
+                        if login.count()==1 and login.is_visible(): login.click()
+                    if urlsplit(page.url).scheme=="https" and urlsplit(page.url).netloc=="auth.maplayer.top" and urlsplit(page.url).path=="/login/ck":
+                        for sel,key in [('input[autocomplete="username"]','email'),('input[type=password]','password')]:
+                            assert urlsplit(page.url).scheme=="https" and urlsplit(page.url).netloc=="auth.maplayer.top"
+                            page.locator(sel+':visible').fill(account[key])
+                        page.locator('button[type=submit]:visible').click()
+                    page.wait_for_timeout(1000)
+                assert page.url==url and test("meeting-code-input").is_visible()
+            ensure_lobby()
             version=page.evaluate("async()=> (await (await fetch('/runtime-version.json',{cache:'no-store'})).json()).sha")
             assert re.fullmatch("[a-f0-9]{40}",version)
             entry,match=page.evaluate("""async()=>{
@@ -199,10 +214,7 @@ def run(args,url,state,account):
             }""")
             assert re.fullmatch(r"/assets/main-[a-zA-Z0-9_-]+[.]js",entry)
             event("lobby",version=version,entry=entry,match=match,via="desktop" if role=="a" else "browser")
-            assert match and version in ['2b066d8c6e6c7084560f1670f0ba79d8f395f425', '38710b9e671a02f0aa7163a506eb15b9accd00a1', 'bb0fbe348141888203c5cfe2251934949c1d142f']
-            if os.environ['ROUTE']=='relay':
-                for exe in ("iptables","ip6tables"):
-                    subprocess.run(["sudo",exe,"-I","OUTPUT","-m","cgroup","--path","jiji-audio","!","-o","lo","-p","udp","--dport","10000:65535","-j","DROP"],check=True)
+            assert match and version=="d53346ed4e5da5307c05f256eb21ad09e51fd81e"
             if linux:
                 record("local-input","synthetic")
                 record("empty-speaker")
@@ -231,8 +243,8 @@ def run(args,url,state,account):
                 checkbox.first.wait_for()
                 page.wait_for_timeout(2500)
                 labels=page.locator('.invite-box label')
-                guest=labels.filter(has_text=re.compile(r"(合成.*[Bb]$|1230c-b@)",re.I))
-                host=labels.filter(has_text=re.compile(r"(合成.*[Aa]$|1230c-a@)",re.I))
+                guest=labels.filter(has_text=re.compile(r"(合成.*[Bb]$|1230e-b@)",re.I))
+                host=labels.filter(has_text=re.compile(r"(合成.*[Aa]$|1230e-a@)",re.I))
                 event("candidates",count=labels.count(),host=host.count(),guest=guest.count())
                 assert guest.count()==1
                 guest.locator("input").check()
@@ -263,12 +275,23 @@ def run(args,url,state,account):
               observe();
               setInterval(observe,100);
             }""")
+            if role=="a":
+                proc=args.desktop
+                assert proc.poll() is None
+                windows=subprocess.run(["xdotool","search","--onlyvisible","--pid",str(proc.pid)],capture_output=True,text=True).stdout.splitlines()
+                if windows:
+                    subprocess.run(["xdotool","windowactivate",windows[-1],"key","alt+F4"],timeout=5,check=False)
+                    page.wait_for_timeout(2000)
+                method="window" if proc.poll() is not None else "terminate"
+                if proc.poll() is None: proc.terminate()
+                event("desktop-exit",method=method,result=proc.wait(timeout=8))
+                page.bring_to_front()
+            until(9)
+            roster("after-desktop")
+            record("desktop-audio")
             for mode,sec in [('network',20)]:
                 until(sec)
                 roster('pre-'+mode)
-                if test('meeting-peer').first.get_attribute("data-status")!=os.environ['ROUTE']:
-                    event("wrong-route")
-                    break
                 try:
                     if role=='a':
                         net(True)
@@ -292,19 +315,67 @@ def run(args,url,state,account):
                 event(mode,score=score(pcm[-7*rate:],role,args.nonce),states=page.evaluate("()=>window.mediaStates"),notices=page.evaluate("()=>window.notices"))
                 roster("post-"+mode)
                 assert test("meeting-code").inner_text().split()[-1]==code and members.count()==2
-            if os.environ["ROUTE"]=="relay" and not any(x["event"]=="wrong-route" for x in log):
-                until(130)
-                if role=='b':
-                    event("leave-click")
-                    test("room-leave").click()
+            def same():
+                assert page.url==url and test("meeting-code").inner_text().split()[-1]==code
+            def enter_again(refresh):
+                test("meeting-code-input").wait_for(timeout=40000)
+                if refresh: page.wait_for_timeout(900)
+                if refresh and test("meeting-restore-join").is_visible():
+                    test("meeting-restore-join").click()
                 else:
-                    until(146)
+                    test("meeting-code-input").fill(code)
+                    test("meeting-join").click()
+                test("prejoin-enter").wait_for()
+                if not is_on("prejoin-mic"): test("prejoin-mic").click()
+                page.wait_for_timeout(1400)
+                test("prejoin-enter").click()
+                test("meeting-room").wait_for(timeout=30000)
+                same()
+                mic(True)
+                roster("reloaded" if refresh else "rejoined")
+            if role=="b":
+                until(130)
+                event("refresh")
+                page.reload(wait_until="domcontentloaded")
+                event("refresh-key",stored=page.evaluate("()=>!!sessionStorage.getItem('ck.meeting-refresh')"))
+                enter_again(True)
+            until(180)
+            same()
+            roster("after-refresh")
+            record("refresh-audio")
+            if role=="b":
+                until(195)
+                event("click-leave")
+                test("room-leave").click(no_wait_after=True)
+                page.close()
+                event("click-closed")
+                anchor.wait_for_timeout(max(1,int(1000*(epoch+255-time.time()))))
+                page=ctx.new_page()
+                page.on("websocket",track)
+                page.set_default_timeout(25000)
+                test=page.get_by_test_id
+                members=test("meeting-members").locator("li")
+                page.goto(url,wait_until="domcontentloaded")
+                ensure_lobby()
+                enter_again(False)
+                until(308)
+                roster("before-tab-close")
+                event("tab-close",worker=page.evaluate("async()=> (await navigator.serviceWorker.getRegistrations()).some(r=>r.active?.state==='activated')"))
+                page.close()
+                event("tab-closed")
+                anchor.wait_for_timeout(16000)
+            else:
+                for at in [210,245,295,320,370,390]:
+                    until(at)
+                    roster("observer-"+str(at))
                     event("departure",notices=page.evaluate("()=>window.notices"),count=members.count())
-            until(130)
-            if role=="a": test("room-end").click()
-            test("meeting-finished").wait_for(timeout=60000)
+                test("room-end").click()
+                test("meeting-finished").wait_for(timeout=60000)
             event("capture-complete")
         except Exception as exc:
+            if page.is_closed():
+                event("failure",error=type(exc).__name__,line=traceback.extract_tb(exc.__traceback__)[0].lineno)
+                raise
             if test('meeting-finished').is_visible():
                 event("finished",reason=re.sub("[^一-龥 ]","",test('meeting-finished').locator('h2').inner_text())[:40])
             event("page-state",site=urlsplit(page.url).hostname in ("l.maplayer.top","auth.maplayer.top"),visible=[k for k in ["meeting-screen","meeting-code-input","meeting-finished","meeting-room","meeting-create","prejoin-enter","room-mic","meeting-chat-input"] if test(k).is_visible()])
@@ -312,8 +383,8 @@ def run(args,url,state,account):
             snap('failure')
             raise
         finally:
-            if role=='a' and test('room-end').is_visible(): test('room-end').click();page.wait_for_timeout(1800)
-            elif test('room-leave').is_visible(): test('room-leave').click()
+            if not page.is_closed() and role=='a' and test('room-end').is_visible(): test('room-end').click();page.wait_for_timeout(1800)
+            elif not page.is_closed() and test('room-leave').is_visible(): test('room-leave').click()
             browser.close()
             if player: player.terminate()
 
@@ -357,12 +428,12 @@ if __name__=="__main__":
     from types import SimpleNamespace
     assert linux and os.environ.get("JIJI_ISOLATED_RUNNER")=="1"
     account=json.loads(Path(os.environ.pop("JIJI_FIXTURE_FILE")).read_text())
-    assert account["email"]=="qa-jiji-real-1230c-b@qa.maplayer.top"
+    assert account["email"]=="qa-jiji-real-1230e-b@qa.maplayer.top"
     out=Path("evidence/b")
     out.mkdir(parents=True)
     args=SimpleNamespace(role="b",nonce=os.environ["ROUND"],evidence=out)
     try:
-        run(args,"https://l.maplayer.top/w/jiji-real-1230c-a/meeting",None,dict(email=account["email"],password=account["pass"]))
+        run(args,"https://l.maplayer.top/w/jiji-real-1230e-a/meeting",None,dict(email=account["email"],password=account["pass"]))
     except Exception as e:
         print("Browser stopped",type(e).__name__,flush=True)
         sys.exit(1)

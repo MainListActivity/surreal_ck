@@ -1,14 +1,14 @@
-name: 会议重连响应与提示连续性
+name: 离开会议后及时更新参会人
 on:
   push:
     branches: [qa/jiji-gui-1227]
     paths: ['.github/workflows/jiji-meeting.yml']
 env:
-  ROUTE: relay
+  ROUTE: any
   OUTAGE: "yes"
   DIRECT_BROWSER: "yes"
   MEETING_PAIR: "yes"
-  USE_RELAY: "1"
+  USE_RELAY: "0"
 permissions:
   actions: read
   contents: read
@@ -28,8 +28,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {role: a, os: ubuntu-24.04, target: linux, key: JIJI_CONTINUITY_A}
-          - {role: b, os: ubuntu-24.04, target: linux, key: JIJI_CONTINUITY_B}
+          - {role: a, os: ubuntu-24.04, target: linux, key: JIJI_EXIT_A}
+          - {role: b, os: ubuntu-24.04, target: linux, key: JIJI_EXIT_B}
     needs: round
     if: ${{ success() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
     runs-on: ${{ matrix.os }}

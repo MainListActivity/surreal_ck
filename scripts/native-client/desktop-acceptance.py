@@ -703,10 +703,14 @@ def scenario(exe, account, profile):
             screen.save("02-signed-in")
             return
         deadline = time.monotonic() + 80
-        target = "吉吉客户端合成测试a"
+        target = "合成会议"
         while time.monotonic() < deadline:
             time.sleep(1)
             screen = Screen()
+            if args.role=="a" and os.getenv("MEETING_PAIR")=="yes" and screen.find("进入此工作区") and not screen.find(target) and len(list(screen.matches("进入此工作区")))==1:
+                screen.click("进入此工作区")
+                time.sleep(4)
+                break
             if screen.find("进入此工作区") and screen.find(target):
                 screen.save("02-choose")
                 if args.role=="b" and os.getenv("MEETING_PAIR")=="yes":
@@ -757,7 +761,7 @@ def scenario(exe, account, profile):
             screen.save("04-meeting-entry")
             screen.click("打开工作区会议")
             stage="conference-handoff"
-            expected="https://l.maplayer.top/w/jiji-real-1230c-a/meeting"
+            expected="https://l.maplayer.top/w/jiji-real-1230e-a/meeting"
             if PLATFORM=="linux":
                 link=pathlib.Path.home()/"meeting-url"
                 for _ in range(20):
@@ -771,6 +775,7 @@ def scenario(exe, account, profile):
             print("Verified system browser handoff for selected workspace",args.role,flush=True)
             stage="conference"
             import meeting_audio
+            args.desktop=proc
             meeting_audio.run(args,url,qa_session if PLATFORM=="linux" else None,account)
             return
         if os.getenv("ONLY_LOGOUT")=="1":
