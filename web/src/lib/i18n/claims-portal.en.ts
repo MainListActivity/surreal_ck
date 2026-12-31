@@ -57,6 +57,8 @@ export const claimsPortalEn = {
   retrySessionRecovery: "Retry session recovery",
   caseAnnouncement: "Case notice",
   debtor: "Debtor",
+  deadlineUnavailable: "The filing deadline and case time zone are temporarily unavailable.",
+  retryDeadline: "Retry deadline lookup",
   filingDeadline: "Filing deadline (case time zone)",
   adminContact: "Administrator contact",
   fullNotice: "Read the full notice",
