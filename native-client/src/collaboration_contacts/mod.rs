@@ -13,6 +13,11 @@ use parts::*;
 
 pub type AssetResolver = fn(&str) -> Option<String>;
 
+// Explicitly installed only by the isolated Linux D06 diagnostic root.
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+#[derive(Clone, Copy)]
+pub(crate) struct D06HoverDiagnostic;
+
 #[derive(Clone)]
 pub struct Presentation {
     pub data: Signal<ScreenData>,

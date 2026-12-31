@@ -36,6 +36,7 @@ on:
       - 'native-client/src/ui/meeting/**'
       - 'native-client/examples/collaboration_meeting_formal_preview.rs'
       - 'scripts/native-client/capture-meeting-formal-preview.sh'
+      - 'scripts/native-client/capture-d06-hover-diagnostic.sh'
       - 'scripts/native-client/capture-first-chat-meeting-navigation.sh'
       - 'web/src/collaboration/**'
 
@@ -1589,6 +1590,58 @@ jobs:
             ${{ runner.temp }}/native-member-dialogs-formal-preview/before/*.png
             ${{ runner.temp }}/native-member-dialogs-formal-preview/after/*.png
             ${{ runner.temp }}/native-member-dialogs-formal-preview/manifest.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Diagnose D06 hover using actual startup pointer and controlled motion
+        id: hover_diagnostic
+        if: always() && steps.screenshots.outcome != 'skipped'
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-d06-hover-diagnostic"
+          mkdir -p "$root"
+          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_member_dialogs_formal_preview"
+          test -x "$binary"
+          export SCREENSHOT_REVISION="$EXPECTED_HEAD"
+          status=0
+          for scenario in default initial-hover initial-outside; do
+            if ! timeout --kill-after=5s 75s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' bash scripts/native-client/capture-d06-hover-diagnostic.sh "$binary" "$root" "$scenario"; then
+              status=1
+            fi
+          done
+          # The optional observation envelope must not change the target's
+          # pixels relative to the normal, uninstrumented real fixture.
+          if ! python3 - "$root" <<'PY'
+          import hashlib,json,pathlib,subprocess,sys
+          root=pathlib.Path(sys.argv[1]); w,h=1440,922
+          def raw(scenario):
+              return subprocess.check_output(['convert',str(root/scenario/'verified-neutral.png'),'-alpha','off','-colorspace','sRGB','-depth','8','rgb:-'])
+          baseline=raw('default'); assert len(baseline)==w*h*3
+          rows={}
+          def card(b):
+              return b''.join(b[3*(y*w+402):3*(y*w+1122)] for y in range(713,775))
+          for scenario in ('initial-hover','initial-outside'):
+              observed=raw(scenario); assert len(observed)==len(baseline)
+              rows[scenario]={'full_changed_pixels':sum(baseline[i:i+3]!=observed[i:i+3] for i in range(0,len(baseline),3)),
+                  'target_card_byte_identical':card(observed)==card(baseline),
+                  'target_card_sha256':hashlib.sha256(card(observed)).hexdigest()}
+          (root/'cross-scenario.json').write_text(json.dumps(rows,indent=2)+'\n')
+          print(rows)
+          assert all(row['target_card_byte_identical'] for row in rows.values()), rows
+          PY
+          then
+            status=1
+          fi
+          exit "$status"
+      - name: Preserve controlled D06 diagnostic originals and pointer events
+        if: always() && steps.hover_diagnostic.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-d06-hover-diagnostic
+          path: ${{ runner.temp }}/native-d06-hover-diagnostic
           if-no-files-found: warn
           retention-days: 7
 

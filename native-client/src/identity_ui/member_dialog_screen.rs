@@ -294,6 +294,9 @@ pub(super) fn new_data(
 ))]
 pub(super) fn formal_fixture() -> impl IntoElement {
     use super::{directory_screen, enterprise_chat};
+    if std::env::args().any(|arg| arg == "--hover-diagnostic") {
+        provide_context(crate::collaboration_contacts::D06HoverDiagnostic);
+    }
     let state = signal(enterprise_chat::member_fixture_source(true));
     let selected = signal(None::<Selection>);
     let account = signal(false);
