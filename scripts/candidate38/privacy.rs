@@ -15,7 +15,13 @@ mod candidate_privacy {
         };
         let primary = open("one", "first", "peer");
         let sibling = open("one", "first", "second");
-        for archive in [&primary, &sibling] {
+        let other = open("two", "first", "peer");
+        let second_workspace = Archive::new(
+            base,
+            "one",
+            Direct::new("second", "remote-local", "peer", "inv").unwrap(),
+        );
+        for archive in [&primary, &sibling, &other, &second_workspace] {
             assert!(archive.restore().await.unwrap().is_empty());
             archive
                 .save(Message {
@@ -39,13 +45,14 @@ mod candidate_privacy {
                 .unwrap();
         }
         for (stage, owner, db, peer, expected, total) in [
-            ("account", "two", "first", "peer", 0, 0),
+            ("different", "three", "first", "peer", 0, 0),
             ("workspace", "one", "other", "peer", 0, 0),
             ("return", "one", "first", "peer", 1, 2),
             ("single", "one", "first", "peer", 0, 1),
             ("sibling", "one", "first", "second", 1, 1),
             ("all", "one", "first", "second", 0, 0),
             ("reopen", "one", "first", "peer", 0, 0),
+            ("preserved", "two", "first", "peer", 1, 1),
         ] {
             if stage == "single" {
                 clear(
@@ -56,8 +63,14 @@ mod candidate_privacy {
                 .unwrap();
             }
             if stage == "all" {
-                clear(base, owner, ClearTarget::Device).unwrap();
-                assert!(!base.join("chat").exists());
+                let reference = base.join("chat/.vault");
+                let prior = fs::read(&reference).unwrap();
+                clear(base, owner, ClearTarget::Account).unwrap();
+                assert!(fs::read(reference).unwrap() == prior);
+                assert!(
+                    !second_workspace.dir.exists() && !sibling.dir.exists() && other.dir.exists()
+                );
+                println!("PASS second workspace removed, key reference unchanged");
             }
             let opened = open(owner, db, peer);
             assert_eq!(opened.restore().await.unwrap().len(), expected);
@@ -86,7 +99,9 @@ mod candidate_privacy {
             .await
             .unwrap();
             assert_eq!(page.rows.len(), total);
-            if total == 1 {
+            if stage == "preserved" {
+                assert_eq!(page.rows[0].peer, "peer");
+            } else if total == 1 {
                 assert_eq!(page.rows[0].peer, "second");
             }
             assert_eq!(fs::read(&saved).unwrap(), b"synthetic file");

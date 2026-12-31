@@ -537,7 +537,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ matrix.check == 'privacy' && '536dd5ab0a207cf177f1dc622ef58f207def1774' || 'f152ea7522d1e57e8dc381e027e63e4502a39b1c' }}
+          ref: ${{ matrix.check == 'privacy' && '9f5a36f73cba80c5fd9fd4378afb3f44d18c020f' || 'f152ea7522d1e57e8dc381e027e63e4502a39b1c' }}
           path: tested
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
@@ -565,10 +565,10 @@ jobs:
               sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq libsecret-tools
               dbus-run-session -- bash -ec '
                 openssl rand -hex 32 | tr -d "\n" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-                bash probe.sh privacy_matrix confirmation_expires logout_expiry stale_identity enterprise_chat_stop successful_switch
+                bash probe.sh privacy_matrix account_clear_preserves confirmation_expires migrate_protect_clear confirmed_files_are_private
               '
             else
-              bash probe.sh privacy_matrix confirmation_expires logout_expiry stale_identity enterprise_chat_stop successful_switch
+              bash probe.sh privacy_matrix account_clear_preserves confirmation_expires migrate_protect_clear confirmed_files_are_private
             fi
           fi
 
