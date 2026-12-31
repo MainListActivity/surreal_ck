@@ -514,7 +514,7 @@ jobs:
           retention-days: 1
 
   layout:
-    if: inputs.layout && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    if: inputs.layout && !inputs.baseline && github.ref == 'refs/heads/qa/jiji-015-candidate38'
     strategy:
       fail-fast: false
       matrix:
@@ -580,3 +580,41 @@ jobs:
         with:
           persist-credentials: false
       - run: python scripts/candidate38/wincheck.py
+
+  mac-grant:
+    if: inputs.layout && inputs.baseline && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: 4bebca7c58c40f586dcdb2d8fd49c46313e029ba
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - name: Real Keychain round trip around an injected authorization failure
+        run: |
+          cat >>native-client/src/collaboration/history/vault.rs <<'RS'
+          #[test]
+          fn mac_keychain_reopen_after_injected_denial() {
+              let dir=tempfile::tempdir().unwrap();
+              let root=dir.path();
+              let sealed=Vault::load(root).unwrap().seal("probe",b"synthetic".to_vec()).unwrap();
+              fs::write(root.join("probe.json"),&sealed).unwrap();
+              let prior=fs::read(root.join(".vault")).unwrap();
+              let error=Vault::load_with(root,|r|{
+                  assert!(r.is_some());
+                  Err(KeychainFailure::from_status(-25293).error())
+              }).err().unwrap();
+              assert!(restore_error(&error).contains("授权"));
+              assert!(fs::read(root.join(".vault")).unwrap()==prior);
+              let mut bytes=fs::read(root.join("probe.json")).unwrap();
+              assert!(bytes==sealed);
+              assert!(Vault::load(root).unwrap().open("probe",&mut bytes).unwrap()==b"synthetic");
+          }
+          RS
+          cargo test --locked --manifest-path native-client/Cargo.toml --features desktop,experimental-enterprise-files --lib mac_keychain_ -- --test-threads=1
