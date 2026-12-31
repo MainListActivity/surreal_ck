@@ -860,29 +860,34 @@ fn formal_panel_impl(
         .child(when(
             move || visible() && setup_open.get() && Mount::current(&state.get()).is_some(),
             move || {
+                let availability = if file_index_enabled {
+                    "多会话、群聊、置顶、免打扰和跨会话历史搜索暂未开通。"
+                } else {
+                    "多会话、群聊、置顶、免打扰、历史搜索和文件汇总暂未开通。"
+                };
                 nsh_base::dialog()
                     .on_cancel(move || setup_open.set(false))
                     .child(
                         scroll()
                             .test_id("team-chat-scroll")
+                            .bg(rgb(0xffffff))
                             .keyboard_taps(KeyboardTaps::Handled)
                             .max_h(
                                 || px((window().height.0 - keyboard_height().0 - 100.).max(140.)),
                             )
                             .child(panel(state, setup_commands.clone(), stop_tools))
-                            .child(ui::note(move || {
-                                if file_index_enabled {
-                                    "多会话、群聊、置顶、免打扰和跨会话历史搜索暂未开通。"
-                                } else {
-                                    "多会话、群聊、置顶、免打扰、历史搜索和文件汇总暂未开通。"
-                                }
-                                .to_owned()
-                            }))
-                            .child(ui::secondary(
-                                "关闭连接设置",
-                                || false,
-                                move || setup_open.set(false),
-                            )),
+                            .child(
+                                view()
+                                    .p(px(12.))
+                                    .gap_2()
+                                    .bg(rgb(0xffffff))
+                                    .child(ui::note(move || availability.to_owned()))
+                                    .child(ui::secondary(
+                                        "关闭连接设置",
+                                        || false,
+                                        move || setup_open.set(false),
+                                    )),
+                            ),
                     )
             },
         ))
@@ -2595,6 +2600,26 @@ mod tests {
                 || {},
             ))
             .child(text(move || receipt.get()))
+    }
+
+    #[test]
+    fn connection_settings_open_and_close_at_phone_widths() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<NewMemberDialogFixture>()))
+                .map_err(|error| error.to_string())?;
+        for width in [360., 390.] {
+            app.set_viewport(Size::new(px(width), px(800.)))?;
+            app.wait_for("新建会话")?;
+            app.press("新建会话")?;
+            app.wait_for("连接设置")?;
+            app.press("连接设置")?;
+            app.wait_for("关闭连接设置")?;
+            assert!(!app.shows("id:member-dialog-search"));
+            app.press("关闭连接设置")?;
+            app.wait_for("新建会话")?;
+        }
+        Ok(())
     }
 
     #[test]
