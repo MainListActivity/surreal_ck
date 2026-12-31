@@ -227,3 +227,44 @@ else:
     time.sleep(8)
     snap("both")
     print("Review both message bubbles in screenshot",phase,flush=True)
+if phase=="restart":
+    missing=[]
+    for prefix in ("32","84"):
+        try:find("restored-"+prefix,[prefix+nonce],12)
+        except RuntimeError:missing.append(prefix)
+    print("Missing bubble OCR",missing,flush=True)
+    tap(.17*w,.083*h)
+    for i in range(4):
+        try:
+            target=find("account-"+str(i),["清除当前账号","全部本机记录"],6)
+            break
+        except RuntimeError:
+            assert pkg in focused()
+            sh("input","swipe",str(int(w*.75)),str(int(h*.77)),str(int(w*.75)),str(int(h*.44)),"450")
+    else:raise RuntimeError("scope")
+    tap(*target)
+    tap(*find("permanent",["确认永久清除"],14))
+    time.sleep(3)
+    snap("after-clear")
+    find("receipt",["已清除","记录已清"],18)
+    print("Android account clear receipt",flush=True)
+    try:tap(*find("close-account",["关闭账号面板"],6))
+    except RuntimeError:sh("input","keyevent","4");time.sleep(2)
+    try:tap(*find("nav",["会议"],6))
+    except RuntimeError:
+        assert pkg in focused()
+        tap(.075*w,.145*h)
+        tap(*find("nav-home",["会议"],10))
+    tap(*find("meeting-home",["打开网页版会议","在浏览器打开工作区会议"],18))
+    with sync_playwright() as pw:
+        browser=pw.chromium.connect_over_cdp("http://127.0.0.1:9222",timeout=20000)
+        for _ in range(25):
+            pages=[p for c in browser.contexts for p in c.pages if re.fullmatch(r"https://l[.]maplayer[.]top/w/[^/?#]+/meeting/?",p.url.split("?")[0]) and p.evaluate("document.visibilityState")=="visible"]
+            if len(pages)==1:break
+            time.sleep(1)
+        assert len(pages)==1
+        pages[0].get_by_text(re.compile("加入会议|加入房间|^加入$")).first.wait_for(timeout=45000)
+        assert urlsplit(pages[0].url).hostname=="l.maplayer.top"
+        pages[0].screenshot(path=str(out/"web-meeting.png"))
+        print("ANDROID WEB MEETING OK",flush=True)
+    assert not missing

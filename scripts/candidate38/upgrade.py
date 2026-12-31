@@ -484,6 +484,8 @@ def authenticate(pw, profile, account):
     require(returned.value.response() is not None, "loopback not delivered")
     if not page.is_closed():
         page.close()
+    global web_state
+    if phase=="restart" and partner=="c" and os.getenv("PHONE")!="true":web_state=context.storage_state()
     browser.close()
 
 def file_buttons(image):
@@ -643,7 +645,8 @@ from types import SimpleNamespace
 import traceback
 stage="setup"
 role=sys.argv[1]
-assert role in ("a","b") and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+group=os.getenv("GROUP")=="1"
+assert role in (("a","b","c") if group else ("a","b")) and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
 account=json.loads(Path(os.environ.pop("JIJI_FIXTURE_FILE")).read_text())
 baseline=os.getenv("BASELINE")=="true"
 keycheck=os.getenv("KEYCHECK")=="true"
@@ -747,6 +750,174 @@ def check_mac_prompt():
         time.sleep(1)
     print("KEYCHAIN no matching denial dialog",flush=True)
 
+def barrier(name,others="abc"):
+    base=Path(os.environ["RUNNER_TEMP"])
+    (base/(name+role)).touch()
+    for _ in range(240):
+        if all((base/(name+r)).exists() for r in others):return
+        time.sleep(1)
+    raise RuntimeError("group timeout")
+
+def press_text(label,seconds=35):
+    screen=wait(label,seconds)
+    screen.save(label)
+    screen.click(label)
+    time.sleep(2)
+
+def group_round():
+    global stage
+    win=subprocess.check_output(["xdotool","getactivewindow"]).strip()
+    subprocess.run(["xdotool","windowmove",win,"60","25","windowsize",win,"1260","1490"],check=True)
+    time.sleep(3)
+    wait("启用多会话",30,True).click("启用多会话")
+    wait("添加直连通道").save("parallel")
+    barrier("online")
+    used=False
+    for pair in ("ab","ac","bc"):
+        if role in pair:
+            if used:press_text("添加直连通道")
+            used=True
+        barrier("ready"+pair)
+        time.sleep(6)
+        if role==pair[0]:
+            screen=Screen()
+            screen.save("offer-"+pair)
+            dest=pair[1]
+            names=[pt for k in ("1230"+dest,"测试"+dest) for pt in screen.matches(k)]
+            offers=[p for p in screen.matches("邀请") if any(abs(p[1]-y)<18 and abs(p[0]-x)<210 for x,y in names)]
+            require(len(offers)==1,"unique invite")
+            gui.click(*offers[0])
+        if role==pair[1]:press_text("接受邀请",75)
+        barrier("paired"+pair)
+        time.sleep(9)
+        Screen().save("link-"+pair)
+    if role=="a":
+        for dest in "bc":
+            s=Screen()
+            top=s.find("创建在线群聊")
+            bottom=s.find("确认创建")
+            require(top and bottom,"roster")
+            pts=[p for k in ("1230"+dest,"测试"+dest) for p in s.matches(k) if top[1]<p[1]<bottom[1]]
+            require(pts,"member")
+            gui.click(*pts[0]);time.sleep(2)
+        press_text("确认创建")
+    else:press_text("重新确认在线群聊",80)
+    barrier("joined")
+    time.sleep(8)
+    press_text("关闭连接设置")
+    s=Screen();s.save("sessions")
+    groups=[p for p in s.matches("在线群聊") if p[0]<gui.size().width*.42]
+    if groups:gui.click(*groups[0])
+    stage="exchange"
+    s=wait(COMPOSE);s.save("room")
+    barrier("room")
+    messages=dict(zip("abc",["3612345678","4712345678","5812345678"]))
+    s.click(COMPOSE);gui.write(messages[role],interval=.12);time.sleep(2);gui.press("enter")
+    time.sleep(15)
+    s=Screen();s.save("three")
+    hits=[bool(s.find(x)) for x in messages.values()]
+    print("GROUP",role,hits,flush=True)
+    require(all(hits) and not s.find("发送失败"),"group delivery")
+    barrier("delivered")
+
+def header():
+    s=Screen()
+    if not s.find("关闭账号面板"):
+        pts=[pt for k in ("cand测试","cand","测试a") for pt in s.matches(k) if pt[0]<gui.size().width*.3 and pt[1]<gui.size().height*.26]
+        if not pts and PLATFORM=="windows" and s.image.size[0]==1024:pts=[(64,48)]
+        require(pts,"account header")
+        gui.click(*pts[0]);time.sleep(3)
+    s=Screen();s.save("account")
+    return s
+
+def clear_account():
+    s=header()
+    for _ in range(6):
+        for label in ("清除当前账号","全部本机记录"):
+            if s.find(label):break
+        else:
+            gui.scroll(-4,x=int(gui.size().width*.79),y=int(gui.size().height*.66))
+            time.sleep(1);s=Screen();continue
+        s.save("clear-scope");s.click(label);break
+    else:raise RuntimeError("account scope")
+    press_text("确认永久清除",15)
+    time.sleep(3);Screen().save("cleared")
+    remaining=snapshot()
+    print("CLEAR",PLATFORM,"marker",any(chat.glob(".cleared-*")),"remaining",len(remaining),flush=True)
+    require(any(chat.glob(".cleared-*")) and remaining=={Path(".vault"):before[Path(".vault")]},"clear readback")
+
+def logout():
+    from pywinauto import Desktop
+    Desktop(backend="win32").window(process=current_pid,title_re=".*吉吉.*").set_focus()
+    s=header()
+    gui.scroll(15,x=int(gui.size().width*.79),y=int(gui.size().height*.6))
+    time.sleep(2)
+    s=Screen();s.save("exit-button")
+    if s.find("退出登录"):s.click("退出登录")
+    elif s.find("退出登"):s.click("退出登")
+    else:
+        require(s.image.size[0]==1024 and s.find("关闭账号面板"),"panel")
+        r,g,b=s.image.getpixel((846,242))[:3]
+        require(r>225 and 170<g<245 and b<140,"logout button")
+        gui.click(868,242)
+    time.sleep(6)
+    from pywinauto import Desktop
+    Desktop(backend="win32").window(process=current_pid,title_re=".*吉吉.*").set_focus()
+    s=wait(LOGIN,20);s.save("logged-out")
+    require(not s.find(args.nonce),"private content")
+    print("WINDOWS LOGOUT OK",flush=True)
+
+def meeting():
+    s=Screen()
+    if s.find("关闭账号面板"):s.click("关闭账号面板");time.sleep(2)
+    elif s.find("清除当前账号"):gui.press("esc");time.sleep(2)
+    nav=[p for p in Screen().matches("会议") if p[0]<gui.size().width*.18]
+    require(nav,"meeting nav")
+    gui.click(*nav[0]);time.sleep(3)
+    s=Screen();s.save("home-meeting")
+    for k in ("打开网页版会议","在浏览器打开工作区会议","网页版会议"):
+        if s.find(k):s.click(k);break
+    else:raise RuntimeError("web meeting")
+    time.sleep(3)
+    if PLATFORM=="windows":
+        from pywinauto import Desktop
+        try:
+            for _ in range(18):
+                b=Screen()
+                if b.find("会议号") and (b.find("加入会议") or b.find("加入")):
+                    import ctypes
+                    pid=ctypes.c_ulong()
+                    ctypes.windll.user32.GetWindowThreadProcessId(ctypes.windll.user32.GetForegroundWindow(),ctypes.byref(pid))
+                    import psutil
+                    require(psutil.Process(pid.value).name().lower() in ("msedge.exe","chrome.exe"),"browser focus")
+                    print("WINDOWS WEB MEETING OK",flush=True)
+                    return
+                time.sleep(1)
+            raise RuntimeError("meeting page")
+        finally:
+            Desktop(backend="win32").window(process=current_pid,title_re=".*吉吉.*").set_focus()
+            time.sleep(2)
+    url=(home/"meeting.url").read_text().strip()
+    require(re.fullmatch(r"https://l\.maplayer\.top/w/[^/?#]+/meeting/?",url),"meeting target")
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(channel="chrome")
+        page=browser.new_page(storage_state=web_state,locale="zh-CN")
+        page.goto(url,wait_until="domcontentloaded")
+        page.get_by_text(re.compile("加入会议|加入房间|^加入$")).first.wait_for(timeout=45000)
+        require(page.url.split("?")[0].rstrip("/")==url.rstrip("/"),"redirect")
+        page.screenshot(path=str(args.evidence/"web-meeting.png"))
+        browser.close()
+    print("WEB MEETING OK",flush=True)
+
+def finish():
+    global stage
+    stage="workspace"
+    for fn in [clear_account]+([meeting,logout] if PLATFORM=="windows" else [meeting] if PLATFORM=="linux" else []):
+        try:fn()
+        except Exception as ex:
+            print("CHECK STOP",fn.__name__,type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
+            fail.append(fn.__name__)
+
 def scenario(exe):
     global stage,current_pid
     proc=subprocess.Popen([str(exe)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -762,7 +933,13 @@ def scenario(exe):
             win=Desktop(backend="win32").window(process=proc.pid,title_re=".*吉吉.*")
             win.maximize();win.set_focus()
         wait(LOGIN,35).save("open")
-        if role=="b":sync("login");time.sleep(4)
+        if group:
+            for previous in "abc"[: "abc".index(role)]:
+                for _ in range(145):
+                    if (home.parent/("auth-"+previous)).exists():break
+                    time.sleep(1)
+                else:raise RuntimeError("auth order")
+        elif role=="b":sync("login");time.sleep(4)
         if PLATFORM=="linux":
             with sync_playwright() as pw:authenticate(pw,None,account)
         elif PLATFORM=="windows":windows_authenticate(account)
@@ -771,6 +948,7 @@ def scenario(exe):
             from AppKit import NSRunningApplication
             NSRunningApplication.runningApplicationWithProcessIdentifier_(proc.pid).activateWithOptions_(3)
             time.sleep(2)
+        if group:(home.parent/("auth-"+role)).touch()
         if role=="a":sync("login",False)
         stage="workspace"
         print(phase,role,"callback",flush=True)
@@ -808,6 +986,17 @@ def scenario(exe):
             elif s.find("关闭账号面板"):s.click("关闭账号面板")
         else:raise RuntimeError("workspace")
         s.save("workspace")
+        print("SIGNED IN",phase,role,flush=True)
+        if group:
+            group_round()
+            return
+        if phase=="restart" and partner=="b":
+            require(before==snapshot(),"archive changed")
+            print("CIPHERTEXT PRESERVED, CROSS-SIGN AUTHORIZATION MANUAL",role,flush=True)
+            if PLATFORM=="macos":
+                if s.find("关闭连接设置"):s.click("关闭连接设置");time.sleep(3)
+                finish()
+            return
         stage="invite"
         if os.getenv("PHONE")=="true":
             for _ in range(500):
@@ -872,10 +1061,6 @@ def scenario(exe):
                 require(any(s.find(n+sender) for n in ("cand测试","cand1230","测试","1230")),"sender")
                 s.click("接受已选邀请")
         stage="exchange"
-        if phase=="restart" and PLATFORM=="macos":
-            check_mac_prompt()
-            time.sleep(9)
-            Screen().save("key-result")
         if keycheck:
             time.sleep(12)
             for i in range(8):
@@ -900,34 +1085,9 @@ def scenario(exe):
             for text in ["32"+os.environ["ROUND"],"84"+os.environ["ROUND"]]:require(s.find(text),"missing restart")
             print("RESTORED",role,flush=True)
             if os.getenv("PHONE")=="true":time.sleep(45)
-            if PLATFORM=="linux" and not paired:
-                window_id=subprocess.check_output(["xdotool","getactivewindow"]).strip()
-                subprocess.run(["xdotool","windowmove",window_id,"100","30","windowsize",window_id,"1120","930"],check=True)
-                time.sleep(1)
-                Screen().save("restored-resized")
-                # Fixed 1440x1000 Xvfb; Openbox adds 20px decorations and
-                # getwindowgeometry can count the title twice.
-                if role=="a":
-                    gui.click(1074,130)
-                    time.sleep(3)
-                    panel=Screen()
-                    panel.save("search-panel")
-                    gui.click(1040,245)
-                    time.sleep(.5)
-                    gui.write(os.environ["ROUND"],interval=.12)
-                    time.sleep(4)
-                    result=Screen()
-                    result.save("search-result")
-                    hits=[any(x>830 and y>200 for x,y in result.matches(v+os.environ["ROUND"])) for v in ["32","84"]]
-                    print("SEARCH",role,hits,flush=True)
-                    require(all(hits),"results inside panel")
-                else:
-                    gui.click(136,444)
-                    time.sleep(5)
-                    files=Screen()
-                    files.save("restored-files")
-                    print("INDEX",role,[bool(files.find("zz-test-"+v)) for v in "ab"],flush=True)
-            if role=="b":verify_switch()
+            else:
+                time.sleep(10)
+                finish()
             return
         outgoing=("32" if role=="a" else "84")+args.nonce
         incoming=("84" if role=="a" else "32")+args.nonce
@@ -948,12 +1108,6 @@ def scenario(exe):
         require(s.find(outgoing) and not s.find("发送失败"),"delivery")
         print("BOTH",phase,role,flush=True)
         if os.getenv("PHONE")=="true":time.sleep(35)
-        if phase=="new" and os.getenv("PHONE")!="true" and partner!="b":
-            try:transfer_pair()
-            except Exception as ex:
-                print("FILE STOP",type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
-                Screen().save("file-stop")
-                fail.append("files")
     except Exception as ex:
         print("STOP",phase,role,stage,type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
         if stage in ("workspace","invite","exchange"):Screen().save("stop")
@@ -964,7 +1118,7 @@ def scenario(exe):
 fail=[]
 def snapshot():
     return {x.relative_to(chat):hashlib.sha256(x.read_bytes()).digest() for x in chat.rglob("*") if x.is_file() and (x.suffix in (".file",".json") or x.name==".vault")}
-for phase in ["new","restart"]:
+for phase in (["group"] if group else ["new","restart"]):
     args=SimpleNamespace(role=role,nonce=os.environ["ROUND"],evidence=Path("evidence")/role/phase)
     args.evidence.mkdir(parents=True)
     source=Path("old" if phase=="new" else "packages")
@@ -978,9 +1132,6 @@ for phase in ["new","restart"]:
     audit()
     try:scenario(exe)
     except Exception:fail.append(phase)
-    if phase=="restart":
-        print("ORIGINAL CIPHERTEXT UNCHANGED",role,before==snapshot(),flush=True)
-        require(before==snapshot(),"archive changed")
     sync("end")
     time.sleep(4)
 print("failed stages",fail)

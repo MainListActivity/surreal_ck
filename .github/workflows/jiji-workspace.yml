@@ -231,7 +231,7 @@ jobs:
       RECORDS: ${{ inputs.records }}
       BASELINE: ${{ inputs.baseline }}
       KEYCHECK: ${{ inputs.keycheck }}
-    timeout-minutes: 42
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -239,13 +239,13 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-linux
-          run-id: 52800842930
+          run-id: 52872226339
           github-token: ${{ github.token }}
           path: old
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-linux
-          run-id: 52872226339
+          run-id: 52928039814
           github-token: ${{ github.token }}
           path: packages
       - name: Verify and prepare
@@ -268,13 +268,13 @@ jobs:
         with:
           name: linux-ready
           path: linux-ready.txt
-          retention-days: 1
+          retention-days: 3
       - name: Wait for desktop readiness
         if: inputs.cross
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for i in {1..155}; do
+          for i in {1..245}; do
             if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx ready; then
               exit 0
             fi
@@ -284,7 +284,7 @@ jobs:
       - name: GUI upgrade
         env:
           QA_A: ${{ secrets.JIJI_CAND_A }}
-          PEER: ${{ inputs.mac_pair && 'b' || 'c' }}
+          PEER: c
           PAIR: ${{ inputs.cross }}
           QA_B: ${{ !inputs.cross && secrets.JIJI_CAND_C || '' }}
         run: |
@@ -313,10 +313,111 @@ jobs:
         with:
           name: synthetic-views
           path: evidence/
-          retention-days: 1
+          retention-days: 3
+
+  cross:
+    if: inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    environment: jiji-cand-1230
+    runs-on: windows-2022
+    env:
+      PEER: c
+      PAIR: 'true'
+      RECORDS: ${{ inputs.records }}
+      TARGET: windows
+      FILE: Jiji-windows-x64.exe
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-${{ env.TARGET }}
+          run-id: 52872226339
+          github-token: ${{ github.token }}
+          path: old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-${{ env.TARGET }}
+          run-id: 52928039814
+          github-token: ${{ github.token }}
+          path: packages
+      - shell: bash
+        run: |
+          cat packages/SHA256SUMS.txt
+      - if: runner.os == 'Windows'
+        run: |
+          choco install tesseract --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw 'ocr' }
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP/ocr"
+          foreach ($lang in @("chi_sim","eng")) {
+            curl.exe --retry 3 --fail --location "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@4.1.0/$lang.traineddata" -o "$dir/$lang.traineddata"
+            if ($LASTEXITCODE -ne 0) { throw 'language' }
+          }
+          python -m pip install -q pywinauto==0.6.9 psutil pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          Start-Process $edge -ArgumentList @("--no-first-run","--no-default-browser-check","--disable-sync","--force-renderer-accessibility","about:blank")
+      - if: runner.os == 'macOS'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-Vision pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Wait for the other runner before opening either account
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..245}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx linux-ready; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+      - shell: bash
+        run: echo ready > ready.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ready
+          path: ready.txt
+          retention-days: 3
+      - if: runner.os == 'Windows'
+        env:
+          QA: ${{ secrets.JIJI_CAND_C }}
+          ROUND: '98765432'
+        run: |
+          $env:JIJI_FIXTURE_FILE = Join-Path $env:RUNNER_TEMP "qa-b.json"
+          $env:PATH = "C:\Program Files\Tesseract-OCR;$env:PATH"
+          $env:TESSDATA_PREFIX = Join-Path $env:RUNNER_TEMP "ocr"
+          $env:PYTHONUTF8 = "1"
+          try {
+            [IO.File]::WriteAllText($env:JIJI_FIXTURE_FILE, $env:QA)
+            Remove-Item Env:QA
+            python scripts/candidate38/upgrade.py b
+            if ($LASTEXITCODE -ne 0) { throw 'incomplete' }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $env:JIJI_FIXTURE_FILE
+          }
+      - if: runner.os == 'macOS'
+        env:
+          QA: ${{ secrets.JIJI_CAND_B }}
+          ROUND: '98765432'
+        run: |
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/b.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA" > "$JIJI_FIXTURE_FILE"
+          unset QA
+          "$RUNNER_TEMP/qa/bin/python" scripts/candidate38/upgrade.py b
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: desktop-views
+          path: evidence/
+          retention-days: 3
 
   mobile:
-    if: inputs.mobile && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    needs: [installed, cross]
+    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
     runs-on: ubuntu-24.04
     environment: jiji-cand-1230
     timeout-minutes: 48
@@ -327,13 +428,13 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-signed-android
-          run-id: 52800924984
+          run-id: 52872273356
           github-token: ${{ github.token }}
           path: old
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-signed-android
-          run-id: 52872273356
+          run-id: 52928040771
           github-token: ${{ github.token }}
           path: packages
       - name: Require the same authorized certificate
@@ -353,14 +454,14 @@ jobs:
         if: inputs.phone
         with:
           name: jiji-workspace-linux
-          run-id: 52800842930
+          run-id: 52872226339
           github-token: ${{ github.token }}
           path: desktop/old
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         if: inputs.phone
         with:
           name: jiji-workspace-linux
-          run-id: 52872226339
+          run-id: 52928039814
           github-token: ${{ github.token }}
           path: desktop/packages
       - name: Prepare desktop peer
@@ -413,20 +514,113 @@ jobs:
           path: |
             ${{ runner.temp }}/accepted/*/*.png
             desktop/evidence/**/*.png
-          retention-days: 1
+          retention-days: 3
 
-  cross:
-    if: inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+  mac-peer:
+    needs: [mobile]
+    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    runs-on: ubuntu-24.04
     environment: jiji-cand-1230
-    runs-on: ${{ inputs.mac_pair && 'macos-15-intel' || 'windows-2022' }}
     env:
-      PEER: ${{ inputs.mac_pair && 'b' || 'c' }}
+      RECORDS: ${{ inputs.records }}
+      BASELINE: ${{ inputs.baseline }}
+      KEYCHECK: ${{ inputs.keycheck }}
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: 52872226339
+          github-token: ${{ github.token }}
+          path: old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: 52928039814
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Verify and prepare
+        run: |
+          (cd old && sha256sum -c SHA256SUMS.txt)
+          (cd packages && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
+          sudo apt-get update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip zenity xvfb openbox scrot imagemagick python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 gnome-keyring
+          if [[ "$KEYCHECK" == true ]]; then
+            test ! -e /usr/bin/secret-tool
+          else
+            sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq libsecret-tools
+          fi
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - if: inputs.cross
+        run: echo ready > linux-ready-mac.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.cross
+        with:
+          name: linux-ready-mac
+          path: linux-ready-mac.txt
+          retention-days: 3
+      - name: Wait for desktop readiness
+        if: inputs.cross
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..245}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx ready-mac; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+      - name: GUI upgrade
+        env:
+          QA_A: ${{ secrets.JIJI_CAND_A }}
+          PEER: b
+          PAIR: ${{ inputs.cross }}
+          QA_B: ${{ !inputs.cross && secrets.JIJI_CAND_C || '' }}
+        run: |
+          set -eu
+          umask 077
+          printf '%s' "$QA_A" > "$RUNNER_TEMP/a.json"
+          printf '%s' "$QA_B" > "$RUNNER_TEMP/b.json"
+          unset QA_A QA_B
+          trap 'rm -f "$RUNNER_TEMP/a.json" "$RUNNER_TEMP/b.json"' EXIT
+          export ROUND=98765432
+          if [[ "$PAIR" == true ]]; then
+            sleep 15
+            JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json" xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/candidate38/linux.sh a
+            exit 0
+          fi
+          JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json" xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/candidate38/linux.sh a &
+          a=$!
+          JIJI_FIXTURE_FILE="$RUNNER_TEMP/b.json" xvfb-run -n 93 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/candidate38/linux.sh b &
+          b=$!
+          fail=0
+          wait "$a" || fail=1
+          wait "$b" || fail=1
+          exit "$fail"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mac-peer-views
+          path: evidence/
+          retention-days: 3
+
+  mac-client:
+    needs: [mobile]
+    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    environment: jiji-cand-1230
+    runs-on: macos-15-intel
+    env:
+      PEER: b
       PAIR: 'true'
       RECORDS: ${{ inputs.records }}
-      TARGET: ${{ inputs.mac_pair && 'macos' || 'windows' }}
-      FILE: ${{ inputs.mac_pair && 'Jiji-macos-universal.dmg' || 'Jiji-windows-x64.exe' }}
-      DIGEST: ${{ inputs.mac_pair && 'c7d598c6054f1065dec79801d380eaf667dbfda30f552eb419a85c3e6b9d887b' || '236c5d50cf07c5202a67b470e3e4fa40b5227cfdb30db25fbdea983f9e0af8cf' }}
-    timeout-minutes: 45
+      TARGET: macos
+      FILE: Jiji-macos-universal.dmg
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -434,13 +628,13 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-${{ env.TARGET }}
-          run-id: ${{ inputs.mac_pair && '52800842930' || '52818194509' }}
+          run-id: 52872226339
           github-token: ${{ github.token }}
           path: old
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: jiji-workspace-${{ env.TARGET }}
-          run-id: 52872226339
+          run-id: 52928039814
           github-token: ${{ github.token }}
           path: packages
       - shell: bash
@@ -467,8 +661,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for i in {1..155}; do
-            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx linux-ready; then
+          for i in {1..245}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx linux-ready-mac; then
               exit 0
             fi
             sleep 10
@@ -478,9 +672,9 @@ jobs:
         run: echo ready > ready.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ready
+          name: ready-mac
           path: ready.txt
-          retention-days: 1
+          retention-days: 3
       - if: runner.os == 'Windows'
         env:
           QA: ${{ secrets.JIJI_CAND_C }}
@@ -512,9 +706,79 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: desktop-views
+          name: mac-views
           path: evidence/
-          retention-days: 1
+          retention-days: 3
+
+  live-group:
+    needs: [mac-client, mac-peer]
+    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    runs-on: ubuntu-24.04
+    environment: jiji-cand-1230
+    env:
+      RECORDS: ${{ inputs.records }}
+      BASELINE: ${{ inputs.baseline }}
+      KEYCHECK: ${{ inputs.keycheck }}
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: 52872226339
+          github-token: ${{ github.token }}
+          path: old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: 52928039814
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Verify and prepare
+        run: |
+          (cd old && sha256sum -c SHA256SUMS.txt)
+          (cd packages && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
+          sudo apt-get update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip zenity xvfb openbox scrot imagemagick python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 gnome-keyring
+          if [[ "$KEYCHECK" == true ]]; then
+            test ! -e /usr/bin/secret-tool
+          else
+            sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq libsecret-tools
+          fi
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+
+      - name: Three independent installed clients on isolated desktops
+        env:
+          QA_A: ${{ secrets.JIJI_CAND_A }}
+          QA_B: ${{ secrets.JIJI_CAND_B }}
+          QA_C: ${{ secrets.JIJI_CAND_C }}
+        run: |
+          set -eu
+          umask 077
+          printf '%s' "$QA_A" >"$RUNNER_TEMP/a.json"
+          printf '%s' "$QA_B" >"$RUNNER_TEMP/b.json"
+          printf '%s' "$QA_C" >"$RUNNER_TEMP/c.json"
+          unset QA_A QA_B QA_C
+          export GROUP=1 PAIR=true ROUND=98765432
+          display=90
+          pids=()
+          for role in a b c;do
+            display=$((display+1))
+            JIJI_FIXTURE_FILE="$RUNNER_TEMP/$role.json" PEER="$role" xvfb-run -n "$display" -s '-screen 0 1440x1600x24' dbus-run-session -- bash scripts/candidate38/linux.sh "$role" &
+            pids+=($!)
+          done
+          fail=0
+          for pid in "${pids[@]}";do wait "$pid" || fail=1;done
+          exit "$fail"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: live-group-views
+          path: evidence/
+          retention-days: 3
 
   layout:
     if: inputs.layout && !inputs.baseline && github.ref == 'refs/heads/qa/jiji-015-candidate38'

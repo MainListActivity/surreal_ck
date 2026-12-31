@@ -12,12 +12,14 @@ bounded 10 "$adb" -s "$serial" shell pidof top.maplayer.collaboration
 bounded 30 "$adb" -s "$serial" shell dumpsys package top.maplayer.collaboration > "$evidence/old-meta"
 grep -E 'versionName=|versionCode=|firstInstallTime=|userId=' "$evidence/old-meta"
 grep -q 'versionName=0.1.5' "$evidence/old-meta"
+grep -q 'versionCode=4 ' "$evidence/old-meta"
 bounded 15 "$adb" -s "$serial" exec-out screencap -p > "$evidence/old.png"
 bounded 300 "$adb" -s "$serial" install -r --no-streaming "$apk"''')
 anchor='capture package.txt 20 "$adb" -s "$serial" shell dumpsys package top.maplayer.collaboration'
 s=s.replace(anchor,anchor+'''
 grep -E 'versionName=|versionCode=|firstInstallTime=|userId=' "$evidence/package.txt"
 grep -q 'versionName=0.1.5' "$evidence/package.txt"
+grep -q 'versionCode=5 ' "$evidence/package.txt"
 grep -q 'firstInstallTime=' "$evidence/old-meta"
 diff <(grep -E 'firstInstallTime=|userId=' "$evidence/old-meta") <(grep -E 'firstInstallTime=|userId=' "$evidence/package.txt")
 echo "Preserved firstInstallTime"''')
