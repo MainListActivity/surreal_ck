@@ -107,11 +107,20 @@ pub(crate) async fn list(
     peers: Vec<String>,
     query: Query,
 ) -> io::Result<Page> {
+    #[cfg(target_os = "macos")]
+    let authorized = authorize(&root).await?;
     tokio::task::spawn_blocking(move || {
         let _lock = lock(&root)?;
         let chat = root.join("chat");
         let vault = if chat.try_exists()? {
             private(&chat)?;
+            #[cfg(target_os = "macos")]
+            if let Some((reference, vault)) = authorized {
+                if fs::read(chat.join(".vault"))? != reference {
+                    return Err(vault::unavailable());
+                }
+                return collect(&chat, &owner, &local, &db, peers, query, Some(&vault));
+            }
             Some(Vault::load(&chat)?)
         } else {
             None

@@ -2905,7 +2905,12 @@ mod enterprise_chat {
                                         let Some(direct) = Direct::new(inbox.database(), &member_id, &link.target, &invitation) else { break "无法核对会话成员".into() };
                                         let Some(root) = crate::startup::private_data_dir() else { break "本机聊天记录目录不可用".into() };
                                         let store = Archive::new(&root, session.subject(), direct.clone());
-                                        let rows=match store.restore().await{
+                                        let restored=tokio::select!{
+                                            biased;
+                                            _=&mut stop=>break "聊天停止请求已处理。".into(),
+                                            result=store.restore()=>result,
+                                        };
+                                        let rows=match restored{
                                             Ok(rows)=>rows,
                                             Err(e)=>break history::restore_error(&e),
                                         };
@@ -3224,8 +3229,15 @@ mod enterprise_chat {
         let accept = commands.clone();
         let reject = commands.clone();
         let typing = || crate::shell::narrow() && keyboard_height().0 > 0.;
-        ui::card()
-            .child(when(move || !typing(), || ui::page_title("团队会话")))
+        let card = ui::card();
+        #[cfg(target_os = "macos")]
+        let card = card.child(when(
+            move || state.get().directory.can_chat && state.get().chat.phase != ChatPhase::Connected,
+            || ui::note(|| {
+                "升级后，macOS 可能要求吉吉访问钥匙串中的聊天密钥。核对应用后选「允许」，当前会话会自动恢复。选「拒绝」会保留记录，稍后可重新连接重试。".into()
+            }),
+        ));
+        card.child(when(move || !typing(), || ui::page_title("团队会话")))
             .child(ui::note(move || {
                 if !state.get().directory.can_chat {
                     "当前工作区暂不可用。".to_owned()

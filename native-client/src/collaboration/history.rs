@@ -196,6 +196,28 @@ pub(crate) struct Archive {
     generation: Arc<OnceLock<Vec<u8>>>,
 }
 
+// Wait outside the archive lock. Cancelling a connection drops the receiver,
+// so a later system response cannot start reading or migrating that history.
+#[cfg(target_os = "macos")]
+async fn authorize(root: &Path) -> io::Result<Option<(Vec<u8>, Vault)>> {
+    let chat = root.join("chat");
+    if !chat.try_exists()? {
+        return Ok(None);
+    }
+    if !fs::symlink_metadata(&chat)?.is_dir() {
+        return Err(invalid());
+    }
+    let (send, receive) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("chat-keychain".into())
+        .spawn(move || {
+            if !send.is_closed() {
+                let _ = send.send(Vault::authorize_existing(&chat));
+            }
+        })?;
+    receive.await.map_err(|_| vault::unavailable())?
+}
+
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
@@ -234,10 +256,23 @@ impl Archive {
         mut add: impl FnMut(&mut T, Message) -> io::Result<()> + Send + 'static,
     ) -> io::Result<(T, Vec<u8>)> {
         let store = self.clone();
+        #[cfg(target_os = "macos")]
+        let authorized = if store.vault.get().is_none() {
+            authorize(&store.root).await?
+        } else {
+            None
+        };
         tokio::task::spawn_blocking(move || {
             let _lock = lock(&store.root)?;
             let chat = store.root.join("chat");
             private(&chat)?;
+            #[cfg(target_os = "macos")]
+            if let Some((reference, vault)) = authorized {
+                if fs::read(chat.join(".vault"))? != reference {
+                    return Err(vault::unavailable());
+                }
+                let _ = store.vault.set(vault);
+            }
             bind_scope(&chat, &store.owner, &store.direct.local)?;
             private(&store.dir)?;
             if store.vault.get().is_none() {
