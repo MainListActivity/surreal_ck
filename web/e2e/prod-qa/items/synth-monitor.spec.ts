@@ -9,6 +9,11 @@ import { hasLoginCredentials, qaEnv } from "../helpers/env";
 import { test } from "../helpers/session";
 import { gotoConfiguredWorkspace } from "../helpers/workspace";
 import {
+  type GridCounts,
+  remainingGridMs,
+  waitForGridCount,
+} from "../helpers/synth-grid-readiness";
+import {
   matchExactWorkbookIndex,
   resolveSynthWorkbookName,
 } from "../helpers/synth-workbook";
@@ -173,15 +178,34 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
   // 写一行：底部「添加新记录」追加空行，然后在首行数据单元格写入标记值
   const marker = `QA_SYNTH_${Date.now()}`;
   const rowNumLocator = page.locator(".grid-row-head__num");
-  const rowsBefore = await rowNumLocator.count();
-  await addRow.click();
-
-  // 新行追加在末尾（草稿行渲染有延迟，条件等待而非固定 sleep）
   const writeStart = Date.now();
+  const countStart = performance.now();
+  // 基数就绪、单次点击、追加后严格 +1 共用原有 15 秒，不增加等待预算。
+  const countDeadline = countStart + 15_000;
+  const countTrace = testInfo.outputPath("synth-grid-readiness.jsonl");
+  let lastObservation = "";
+  const reportCount = (phase: "before-append" | "after-append", expectedRows?: number) =>
+    (counts: GridCounts) => {
+      const observation = { locale: LOCALE, phase, expectedRows: expectedRows ?? null, ...counts };
+      const key = JSON.stringify(observation);
+      if (key === lastObservation) return;
+      lastObservation = key;
+      appendFileSync(countTrace, `${JSON.stringify({
+        ...observation,
+        at: new Date().toISOString(),
+        elapsedMs: Math.round(performance.now() - countStart),
+      })}
+`, "utf8");
+    };
+  const rowsBefore = await waitForGridCount(gridShell, countDeadline, reportCount("before-append"));
+  await addRow.click({ timeout: remainingGridMs(countDeadline) });
+
+  // 不再误把异步行号模板尚未绘制当作 0 行；真实源与 DOM 都必须严格 +1。
+  await waitForGridCount(gridShell, countDeadline, reportCount("after-append", rowsBefore + 1), rowsBefore + 1);
   await expect(
     rowNumLocator,
     `追加后行数应从 ${rowsBefore} 增加`,
-  ).toHaveCount(rowsBefore + 1, { timeout: 15_000 });
+  ).toHaveCount(rowsBefore + 1, { timeout: remainingGridMs(countDeadline) });
   const dataRows = page.locator('.rgRow:has(.rgCell:not(.disabled))');
   const newRowCell = dataRows.last().locator('.rgCell:not(.disabled)').first();
   await newRowCell.dblclick();
