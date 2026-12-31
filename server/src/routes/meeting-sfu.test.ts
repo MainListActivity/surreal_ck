@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { ParticipantInfo, Room, SignalRequest, SignalResponse, TrackSource, TrackType } from "@livekit/protocol";
 import type { MeetingSfuCredentials, MeetingSfuParticipant, MeetingSfuRoom } from "@surreal-ck/shared";
 import { Hono } from "hono";
+import { RoomServiceClient, TwirpError } from "livekit-server-sdk";
 import type { SurrealSession } from "surrealdb";
 import { websocketProbe } from "../../test/websocket-probe";
 import { websocket } from "../websocket";
@@ -860,8 +861,9 @@ class SignalProbe {
   close() { this.socket.close(); }
 }
 
-// 只观察这次合法的停止发布请求；不触发额外 RPC，也不记录凭据、路径、请求/响应体或异常原文。
-async function observeStopPublishing(signal: SignalProbe, operation: () => Promise<Response>): Promise<Response> {
+// 只观察当前合法控制请求；不触发额外 RPC，也不记录凭据、路径、请求/响应体或异常原文。
+async function observeParticipantControl(action: "stop-publishing" | "remove-participant", signal: SignalProbe,
+  operation: () => Promise<Response>, trial?: number): Promise<Response> {
   const started = performance.now();
   type Rpc = "update-participant" | "remove-participant";
   type Phase = "signal-confirmed" | "signal-close-observed" | "control-request" | "control-response" | "control-no-response"
@@ -893,7 +895,7 @@ async function observeStopPublishing(signal: SignalProbe, operation: () => Promi
   try {
     // 与现有测试的短作用域 fetch 观察方式一致；不用 mock 留存请求参数。
     globalThis.fetch = Object.assign(observedFetch, { preconnect: originalFetch.preconnect });
-    record("signal-confirmed"); // 调用点已通过原有的 join / trackPublished 断言。
+    record("signal-confirmed"); // 调用点已通过实际 join 断言；停止发布前还通过 trackPublished。
     record("control-request");
     const response = await operation();
     record("control-response", response.status);
@@ -904,7 +906,7 @@ async function observeStopPublishing(signal: SignalProbe, operation: () => Promi
   } finally {
     signal.socket.removeEventListener("close", closed);
     globalThis.fetch = originalFetch;
-    console.info("[livekit-stop-publishing] " + JSON.stringify(entries));
+    console.info(`[livekit-${action}] ` + JSON.stringify(trial === undefined ? entries : { trial, entries }));
   }
 }
 
@@ -1062,6 +1064,107 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
     } finally { await media.endRoster(host.workspace, room.id); }
   }, 10_000);
 
+  test("正常授权的停止发布及实际移除：连续二十个独立合成会议", async () => {
+    const host = "host|workspace1";
+    const listener = "normal-lifecycle-listener|workspace1";
+    const speaker = "normal-lifecycle-speaker|workspace1";
+    const admin = new RoomServiceClient(privateAddress, key, secret, { requestTimeout: 3 });
+    for (let trial = 1; trial <= 20; trial++) {
+      const started = performance.now();
+      type Phase = "create-room" | "invite-listener" | "invite-speaker" | "listener-credentials" | "speaker-credentials"
+        | "listener-joined" | "published-confirmed" | "speaker-closed" | "speaker-rejoin-credentials" | "speaker-rejoined"
+        | "presence-read-failed" | "present-before-removal" | "listener-closed" | "absent-after-removal"
+        | "cleanup-room" | "room-closed" | "completed";
+      let sequence = 0;
+      const note = (phase: Phase, status: number | null = null) => {
+        console.info("[livekit-participant-lifecycle] " + JSON.stringify({
+          trial, sequence: ++sequence, phase, elapsedMs: Math.round((performance.now() - started) * 1000) / 1000, status,
+        }));
+      };
+      const created = await control("/rooms", host, "POST", { seats: 3, large: true });
+      note("create-room", created.status);
+      expect(created.status).toBe(201);
+      const { id } = await created.json() as MeetingSfuRoom;
+      const path = `/rooms/${id}`;
+      let publishing: SignalProbe | undefined;
+      let listening: SignalProbe | undefined;
+      let rejoined: SignalProbe | undefined;
+      let endRequested = false;
+      const presence = async (identity: string) => {
+        try {
+          return (await admin.listParticipants(`ck-meeting-${id}`)).some((participant) => participant.identity === identity);
+        } catch (error) {
+          note("presence-read-failed", error instanceof TwirpError ? error.status : null);
+          throw new Error("本机 LiveKit 参与者在场列表读取失败");
+        }
+      };
+      try {
+        const invitedListener = await control(`${path}/participants`, host, "POST", { subject: "normal-lifecycle-listener", role: "listener" });
+        note("invite-listener", invitedListener.status);
+        expect(invitedListener.status).toBe(201);
+        const member = await invitedListener.json() as MeetingSfuParticipant;
+        const invitedSpeaker = await control(`${path}/participants`, host, "POST", { subject: "normal-lifecycle-speaker", role: "speaker" });
+        note("invite-speaker", invitedSpeaker.status);
+        expect(invitedSpeaker.status).toBe(201);
+        const publisher = await invitedSpeaker.json() as MeetingSfuParticipant;
+        const listenerCredentials = await control(`${path}/credentials`, listener, "POST");
+        note("listener-credentials", listenerCredentials.status);
+        expect(listenerCredentials.status).toBe(200);
+        const speakerCredentials = await control(`${path}/credentials`, speaker, "POST");
+        note("speaker-credentials", speakerCredentials.status);
+        expect(speakerCredentials.status).toBe(200);
+        listening = new SignalProbe(await listenerCredentials.json() as MeetingSfuCredentials);
+        publishing = new SignalProbe(await speakerCredentials.json() as MeetingSfuCredentials);
+        expect(await listening.find("join")).toBeDefined();
+        note("listener-joined");
+        expect(await publishing.find("join")).toBeDefined();
+        publishing.addTrack();
+        expect(await publishing.find("trackPublished")).toBeDefined();
+        note("published-confirmed");
+
+        expect((await observeParticipantControl("stop-publishing", publishing,
+          () => control(`${path}/participants/${publisher.id}/stop-publishing`, host, "POST"), trial)).status).toBe(204);
+        await publishing.closed;
+        note("speaker-closed");
+
+        const demotedCredentials = await control(`${path}/credentials`, speaker, "POST");
+        note("speaker-rejoin-credentials", demotedCredentials.status);
+        expect(demotedCredentials.status).toBe(200);
+        const demoted = await demotedCredentials.json() as MeetingSfuCredentials;
+        expect(demoted.role).toBe("listener");
+        rejoined = new SignalProbe(demoted);
+        expect(await rejoined.find("join")).toBeDefined();
+        note("speaker-rejoined");
+        expect(await presence(member.id)).toBe(true);
+        note("present-before-removal");
+
+        expect((await observeParticipantControl("remove-participant", listening,
+          () => control(`${path}/participants/${member.id}`, host, "DELETE"), trial)).status).toBe(204);
+        await listening.closed;
+        note("listener-closed");
+        expect(await presence(member.id)).toBe(false);
+        note("absent-after-removal");
+
+        endRequested = true;
+        const ended = await control(path, host, "DELETE");
+        note("cleanup-room", ended.status);
+        expect(ended.status).toBe(204);
+        await rejoined.closed;
+        note("room-closed");
+      } finally {
+        publishing?.close();
+        listening?.close();
+        rejoined?.close();
+        // 首个失败保持原断言；只尽力结束自己的房，不重做任何失败请求。
+        if (!endRequested) {
+          const ended = await control(path, host, "DELETE").catch(() => undefined);
+          note("cleanup-room", ended?.status ?? null);
+        }
+      }
+      note("completed");
+    }
+  }, 15_000);
+
   test("rejects forged/cross-workspace grants, enforces listener permission, and revokes active signals", async () => {
     const host = "host|workspace1";
     const listener = "listener|workspace1";
@@ -1116,7 +1219,7 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
       speakerSignal.addTrack();
       expect(await speakerSignal.find("trackPublished")).toBeDefined();
       expect(await listenerSignal.find("trackPublished", 250)).toBeUndefined();
-      expect((await observeStopPublishing(speakerSignal,
+      expect((await observeParticipantControl("stop-publishing", speakerSignal,
         () => control(`${path}/participants/${invitedSpeaker.id}/stop-publishing`, host, "POST"))).status).toBe(204);
       expect((await fetch(signalEndpoint(speakerGrant, true))).status).toBe(403);
       const demoted = await (await control(`${path}/credentials`, speaker, "POST")).json() as MeetingSfuCredentials;
