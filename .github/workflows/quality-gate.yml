@@ -401,9 +401,9 @@ jobs:
         with:
           name: website-download-preview-${{ github.event.pull_request.head.sha }}
           path: |
-            web/test-results/a11y-gate/**/download-*.png
-            web/test-results/a11y-gate/**/download-*.json
-          if-no-files-found: warn
+            web/e2e/prod-qa/test-results/a11y-gate/**/download-*.png
+            web/e2e/prod-qa/test-results/a11y-gate/**/download-*.json
+          if-no-files-found: error
 
       - name: Build deployable server image
         # Bound the composite build (not a test retry); the Dockerfile remains unchanged.
