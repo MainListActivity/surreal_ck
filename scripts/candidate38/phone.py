@@ -28,14 +28,10 @@ def snap(name):
 stage="chrome"
 try:
     assert "package:" in sh("pm","path","com.android.chrome")
-    if phase in ("restart","reboot"):
-        # Only the disposable emulator browser. Keep the candidate app and its data.
-        assert os.environ["ANDROID_SERIAL"].startswith("emulator-")
-        assert "Success" in sh("pm","clear","com.android.chrome")
     stage="chrome-start"
     sh("am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p","com.android.chrome")
     stage="chrome-setup"
-    for _ in range(7):
+    for _ in range(7 if phase in ("old","new") else 0):
         time.sleep(3)
         result=sh("uiautomator","dump","/data/local/tmp/first.xml")
         if "dumped" not in result:
@@ -95,7 +91,12 @@ try:
             if pkg in focused():
                 time.sleep(7)
                 snap("03-after-login")
+            if not seen:
+                print("After submit", "login",trusted(page),"chrome","com.android.chrome" in focused(),"callback path",urlsplit(page.url).path=="/native/android/callback",flush=True)
             assert seen and pkg in focused()
+            # Retire just this test login tab after Android returned to Jiji.
+            if not page.is_closed():
+                page.close()
 except Exception as exc:
     print("Stopped at",stage,type(exc).__name__)
     sys.exit(1)

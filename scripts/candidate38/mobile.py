@@ -42,6 +42,7 @@ adb shell am force-stop top.maplayer.collaboration
 if adb shell pidof top.maplayer.collaboration; then exit 1; fi
 echo "Confirmed process stopped"
 sleep 5
+bash "$script_dir/verify-app-link.sh" > "$evidence/restart-link"
 python scripts/candidate38/phone.py restart
 before=$(adb shell cat /proc/sys/kernel/random/boot_id)
 adb reboot
