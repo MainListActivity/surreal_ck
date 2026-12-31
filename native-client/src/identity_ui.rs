@@ -1143,6 +1143,14 @@ pub(crate) fn enterprise_identity(
     });
     #[cfg(feature = "experimental-enterprise-signaling")]
     let contact_start = commands.clone();
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    let clear_controls =
+        enterprise_chat::local_clear::controls(state, account_open, commands.clone(), move || {
+            #[cfg(feature = "experimental-enterprise-files")]
+            files.invalidate();
+            #[cfg(feature = "experimental-enterprise-media")]
+            media.invalidate();
+        });
     #[cfg(feature = "experimental-enterprise-meeting")]
     let meeting_state = meeting.state();
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
@@ -1388,6 +1396,8 @@ pub(crate) fn enterprise_identity(
                 )
         },
     ));
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    let account = account.child(clear_controls);
     #[cfg(feature = "experimental-enterprise-meeting")]
     let member_meeting_allowed = move |member: &DirectoryMember| {
         let meeting = meeting_state.get();
@@ -1915,6 +1925,7 @@ mod enterprise_chat {
     use super::*;
     #[cfg(feature = "experimental-enterprise-files")]
     pub(super) mod files;
+    pub(super) mod local_clear;
     mod message_screen;
     use crate::collaboration::{
         Activity, Change, ConversationId, Direct,
@@ -1964,9 +1975,7 @@ mod enterprise_chat {
         sender: String,
         name: String,
     }
-    // Constructed by the account settings UI once its confirmation dialog is wired.
     pub(super) enum Action {
-        #[allow(dead_code)]
         ClearLocal(history::ClearTarget),
         #[allow(dead_code)]
         Search(search::Query, search::Reply),
@@ -2076,7 +2085,6 @@ mod enterprise_chat {
                 ChatPhase::Off | ChatPhase::Stopping | ChatPhase::CloseFailed
             )
         }
-        #[allow(dead_code)]
         pub(super) fn clear_conversation_target(&self) -> Option<history::ClearTarget> {
             self.direct.as_ref().map(|d| {
                 history::ClearTarget::Conversation(d.conversation.clone(), d.local.clone())

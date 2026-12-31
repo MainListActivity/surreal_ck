@@ -157,7 +157,7 @@ fn collect(
     let mut hits = BTreeMap::new();
     let base = chat.join(scope);
     if base.try_exists()? {
-        private(&base)?;
+        bind_scope(chat, owner, local)?;
         let vault = vault.ok_or_else(invalid)?;
         for (cid, peer) in allowed {
             if q.conversation.as_ref().is_some_and(|c| c != &cid) {
@@ -237,6 +237,88 @@ impl Archive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn account_clear_preserves_other_accounts_and_exported_files() {
+        let root = tempfile::tempdir().unwrap();
+        let saved = root.path().join("export.pdf");
+        fs::write(&saved, b"kept").unwrap();
+        let key = Arc::new(OnceLock::new());
+        assert!(key.set(Vault::fixture()).is_ok());
+        let open = |owner: &str, local: &str| {
+            let mut archive = Archive::new(
+                root.path(),
+                owner,
+                Direct::new(local, local, "peer", "inv").unwrap(),
+            );
+            archive.vault = key.clone();
+            archive
+        };
+        let cases = [
+            ("one", "first"),
+            ("one", "second"),
+            ("one", "legacy"),
+            ("two", "first"),
+        ];
+        for (owner, local) in cases {
+            let store = open(owner, local);
+            store.restore().await.unwrap();
+            store
+                .save(Message {
+                    id: store.direct.message_id(false, 1),
+                    mine: false,
+                    delivery: Delivery::Sent,
+                    text: "keep".into(),
+                    at: SystemTime::now(),
+                })
+                .await
+                .unwrap();
+            store
+                .index(vec![TransferReceipt {
+                    id: "a".repeat(32),
+                    name: "export.pdf".into(),
+                    size: 4,
+                    sent: false,
+                    at: SystemTime::now(),
+                }])
+                .await
+                .unwrap();
+            if local == "legacy" {
+                fs::remove_file(store.dir.parent().unwrap().join(".owner")).unwrap();
+            }
+        }
+        clear(root.path(), "one", ClearTarget::Account).unwrap();
+        for (owner, local) in cases {
+            let store = open(owner, local);
+            let expected = usize::from(owner == "two");
+            let page = store
+                .isolated_ui_file_page(
+                    owner,
+                    local,
+                    local,
+                    vec!["peer".into()],
+                    Query {
+                        conversation: None,
+                        text: "pdf".into(),
+                        before: None,
+                        limit: 10,
+                    },
+                )
+                .unwrap();
+            assert_eq!(page.rows.len(), expected);
+            assert_eq!(store.restore().await.unwrap().len(), expected);
+            assert_eq!(
+                store
+                    .search(None, "keep".into(), None, 10)
+                    .await
+                    .unwrap()
+                    .hits
+                    .len(),
+                expected
+            );
+        }
+        assert_eq!(fs::read(saved).unwrap(), b"kept");
+    }
 
     #[tokio::test]
     async fn confirmed_files_are_private_scoped_idempotent_and_clearable() {
@@ -343,7 +425,7 @@ mod tests {
             list("owner", "db", query(None, None)).unwrap().rows[0].peer,
             "c"
         );
-        clear(root.path(), "owner", ClearTarget::Device).unwrap();
+        clear(root.path(), "owner", ClearTarget::Account).unwrap();
         assert!(
             list("owner", "db", query(None, None))
                 .unwrap()
