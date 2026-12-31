@@ -7,7 +7,6 @@ pub enum Icon {
     Video,
     People,
     Search,
-    Link,
     Warning,
 }
 
@@ -27,9 +26,6 @@ impl Icon {
             Icon::Search => {
                 return include_str!("../../assets/icons/search.svg").replace("#484c55", stroke);
             }
-            Icon::Link => {
-                r#"<path d="M10.5 13.5a3.6 3.6 0 0 0 5.2.3l2.6-2.6a3.6 3.6 0 0 0-5.1-5.1l-1.2 1.2"/><path d="M13.5 10.5a3.6 3.6 0 0 0-5.2-.3l-2.6 2.6a3.6 3.6 0 0 0 5.1 5.1l1.2-1.2"/>"#
-            }
             Icon::Warning => {
                 r#"<path d="M12 5.2 20.2 19H3.8L12 5.2Z"/><path d="M12 10v4.2M12 16.6h.1"/>"#
             }
@@ -48,8 +44,6 @@ impl Icon {
     }
 }
 
-/// 深色线条：用于金色底或浅色卡片上的图标。
-pub const INK: &str = "#161513";
 /// 中性灰线条：未选中的导航与说明图标，在明暗背景上都可辨认。
 pub const MUTED: &str = "#8F8A82";
 /// 警示金线条：在浅色 accent 与深色 accent 底上都清晰。
