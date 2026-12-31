@@ -97,3 +97,8 @@ test("调 Vertex：带系统提示、结构约束与令牌；跳过思考片段�
     .rejects.toThrow("模型没有返回纪要（SAFETY）");
   await expect(generateMinutes({ ...input, utterances: [] }, config, reply(200, {}))).rejects.toThrow("还没有发言记录");
 });
+
+test("按发起人的当地日期生成新纪要", () => {
+  const prompt = buildMinutesPrompt({ ...input, timeZone: "America/Phoenix" });
+  expect(prompt).toContain("2026年12月1日 星期二 19:00 开始，约 2 分钟（America/Phoenix）");
+});

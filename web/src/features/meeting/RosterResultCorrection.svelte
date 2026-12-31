@@ -1,7 +1,6 @@
 <script lang="ts">
-  import { withBeijingZone } from "../../lib/beijing-time-display";
+  import { localTimestamp } from "../../lib/local-time";
   import { untrack } from "svelte";
-  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import type { ManagedCreditorAnnouncement } from "@surreal-ck/shared/creditor-announcements";
   import { formatVotingAmount, REORG_VOTING_GROUP_KEYS, RESOLUTION_THRESHOLD_KINDS } from "@surreal-ck/shared/roster-polls";
   import type { ArchivedTallyBasis, FrozenVotingBasis, RosterMeetingTally } from "@surreal-ck/shared/roster-meeting-tally";
@@ -333,7 +332,7 @@
     <p class="hint">{copy.firstVersion}</p>
     {#each [...versions].reverse() as entry (entry.version)}
       <details>
-        <summary>{copy.version(entry.version, withBeijingZone(formatBeijingTime(entry.correctedAt)), entry.correctedByName)}</summary>
+        <summary>{copy.version(entry.version, localTimestamp(entry.correctedAt), entry.correctedByName)}</summary>
         <p><strong>{copy.reasonLabel}</strong><span class="reason">{entry.reason}</span></p>
         {@render outcomeTables(entry)}
         {#if entry.evidence?.deletion}<p class="hint" role={entry.evidence.deletion === "incomplete" ? "alert" : undefined}>{copy.recordDeleted[entry.evidence.deletion]}</p>

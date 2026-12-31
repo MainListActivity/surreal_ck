@@ -10,7 +10,7 @@ import { isImportWriteUnconfirmed } from "./import-write-ack";
 type ResourceIssueCode = "record-limit" | "field-limit" | "table-limit";
 type FixedIssueCode =
   | "quota-limit" | "quota-changed" | "quota-unavailable"
-  | "add-field-denied" | "structure-denied" | "write-denied"
+  | "add-field-lapsed" | "add-field-denied" | "structure-denied" | "write-denied"
   | "cell-conflict" | "stale" | "schema"
   | "network" | "preflight-connection" | "checking" | "unconfirmed" | "delete-unconfirmed"
   | "session" | "missing" | "maintenance" | "workbook-archived" | "not-submitted" | "field-in-use" | "confirm-removal" | "field-missing" | "rejected" | "unknown";
@@ -118,6 +118,7 @@ const zh = {
   "quota-limit": "没有保存：已达到工作区用量上限。请减少数据，或请管理员检查套餐。",
   "quota-changed": "没有保存：用量规则已变化。请刷新用量后再试。",
   "quota-unavailable": "暂时无法核对用量。请稍后刷新，不要重复提交。",
+  "add-field-lapsed": "工作区已到期，当前为只读，无法新增列。",
   "add-field-denied": "只有管理员能加公式列。更改其他表结构也需要管理员权限，请联系工作区管理员。",
   "structure-denied": "没有保存：只有管理员能改表结构。请联系工作区管理员。",
   "write-denied": "没有保存：你没有权限做这项更改。请联系工作区管理员。",
@@ -145,6 +146,7 @@ const en = {
   "quota-limit": "Not saved: the workspace reached a usage limit. Reduce usage or ask an admin to check the plan.",
   "quota-changed": "Not saved: the usage policy changed. Refresh usage before trying again.",
   "quota-unavailable": "Usage could not be verified. Refresh later, without resubmitting.",
+  "add-field-lapsed": "This workspace has expired and is read-only. You cannot add columns.",
   "add-field-denied": "Only workspace admins can add formula columns or change table structure. Ask a workspace admin.",
   "structure-denied": "Not saved: only workspace admins can change table structure. Ask a workspace admin.",
   "write-denied": "Not saved: you do not have permission to make this change. Ask a workspace admin.",

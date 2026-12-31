@@ -179,6 +179,7 @@ export async function rosterRequest(path: string, options: {
   method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; token?: string; fetcher?: typeof fetch;
   credentials?: RequestCredentials; streaming?: boolean; meetingId?: string; slot?: string; signal?: AbortSignal;
   language?: "zh" | "en";
+  displayZone?: string;
 } = {}): Promise<Response> {
   options.signal?.throwIfAborted();
   const { method = "GET", body, token, fetcher = fetch, credentials = "same-origin", meetingId, slot } = options;
@@ -189,6 +190,7 @@ export async function rosterRequest(path: string, options: {
     method, credentials: token ? "omit" : credentials, cache: "no-store",
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.displayZone ? { "X-Display-Time-Zone": options.displayZone } : {}),
       ...(options.language ? { "Accept-Language": options.language } : {}),
       ...(meetingId ? { "X-Roster-Meeting": encodeURIComponent(meetingId) } : {}),
       ...(slot ? { "X-Roster-Pass-Slot": slot } : {}),
@@ -261,6 +263,7 @@ export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?:
     receipt: async (poll: string, language: Locale = "zh") =>
       (await rosterRequest(`${publicBase}/${pollPath(poll)}/receipt.pdf${language === "en" ? "?lang=en" : ""}`, {
         fetcher, credentials: "include", meetingId: requireMeetingId(), slot,
+        displayZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       })).blob(),
     statements: async () =>
       (await request<{ readonly meetingId: string; statements: RosterStatement[] }>("statements")).statements,

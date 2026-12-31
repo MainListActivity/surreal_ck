@@ -1,3 +1,4 @@
+import { bankruptcyCalendarDate } from "@surreal-ck/shared/bankruptcy-deadlines";
 import { paperProgress } from "./paper-additions";
 import { isWorkbookWriteArchived, isWriteOutcomeUnconfirmed, WORKBOOK_WRITE_ARCHIVED, WORKBOOK_WRITE_UNCONFIRMED } from "@surreal-ck/shared/workbook-entity-lifecycle";
 import { paperIntake } from "./paper";
@@ -12,7 +13,6 @@ import {
   claimReceiptNo,
   CLAIM_NATURE_LABELS,
   CLAIM_PROGRESS_LABELS,
-  formatClaimPortalTime,
   isClaimAttachmentType,
   isClaimNature,
   publicClaimStage,
@@ -109,7 +109,7 @@ const tokenStatusMessages = {
   revoked: "该专属申报链接已作废或已被新链接替换，请使用最新签发的专属链接",
 } as const;
 
-type CaseRow = { case_name?: string; acceptance_date?: string; filing_deadline?: string; supplement_fee_standard?: unknown; currency_code?: string };
+type CaseRow = { paper_zone?: string; case_name?: string; acceptance_date?: string; filing_deadline?: string; supplement_fee_standard?: unknown; currency_code?: string };
 type FilingAnnouncement = Pick<CaseRow, "case_name" | "filing_deadline">;
 
 type RosterRow = {
@@ -310,8 +310,8 @@ async function readFilingAnnouncement(db: ClaimsQueryable): Promise<FilingAnnoun
   `));
 }
 
-function isPastFilingDeadline(deadline: string | null, now: number): boolean {
-  return deadline !== null && formatClaimPortalTime(toIso(now)).slice(0, 10) > deadline;
+function isPastFilingDeadline(deadline: string | null, now: number, zone?: string): boolean {
+  return deadline !== null && (bankruptcyCalendarDate(new Date(now), zone) ?? "") > deadline;
 }
 
 async function inactiveTokenStatus(db: ClaimsQueryable, token: TokenRow): Promise<"transferred" | "revoked"> {
@@ -635,8 +635,9 @@ export class ClaimsPortalService {
       caseName: caseName ? redactClaimPortalLinks(caseName) : null,
       ...(caseRow?.currency_code && { currencyCode: caseCurrency(caseRow.currency_code) }),
       acceptanceDate: caseRow?.acceptance_date ?? null,
+      ...(caseRow?.paper_zone ? { filingTimeZone: caseRow.paper_zone } : {}),
       effectiveFilingDeadline,
-      isPastFilingDeadline: isPastFilingDeadline(effectiveFilingDeadline, this.now()),
+      isPastFilingDeadline: isPastFilingDeadline(effectiveFilingDeadline, this.now(), caseRow?.paper_zone),
       supplementFeeStandard: typeof caseRow?.supplement_fee_standard === "string"
         ? redactClaimPortalLinks(caseRow.supplement_fee_standard) : null,
     };
@@ -1269,7 +1270,7 @@ export class ClaimsPortalService {
       throw new HttpError(400, "claims-submit-needs-attachment", "请至少上传一份申报附件后再提交");
     }
     const filingDeadline = firstSubmit ? caseRow?.filing_deadline ?? (await readFilingAnnouncement(db))?.filing_deadline ?? null : null;
-    const lateSupplement = filingDeadline ? isPastFilingDeadline(filingDeadline, this.now()) : undefined;
+    const lateSupplement = filingDeadline ? isPastFilingDeadline(filingDeadline, this.now(), caseRow?.paper_zone) : undefined;
     if (lateSupplement && input.lateSupplementAcknowledged !== true) {
       throw new HttpError(400, "claims-late-supplement-acknowledgment-required", "请阅读并确认第 56 条逾期补充申报及审查费用承担规则");
     }

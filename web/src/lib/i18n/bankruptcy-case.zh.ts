@@ -26,7 +26,7 @@ export const bankruptcyCaseZh = {
   conversionHistory: "重整程序历史表决与转换快照",
   converted: "转清算",
   frozenAt: "冻结时间",
-  beijingTime: "（北京时间）",
+  beijingTime: "（本地时间）",
   rosterVoting: "名册表决组与职工债权",
   groupCount: "户 ·",
   publishedClaims: "已公示职工债权",

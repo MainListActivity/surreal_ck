@@ -1,7 +1,7 @@
+import { localTimestamp } from "../local-time";
 import { ballotChoiceText, rosterIdentityHintText } from "../i18n/meeting";
 import { meetingZh } from "../i18n/meeting.zh";
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
-import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import {
   assembleCaseClaims, MAX_VOTING_ROSTER, ROSTER_REORG_SUMMARY_FIELD, rosterVotingSettingsSchema,
   type CaseClaimDecisionRow, type CaseClaimSubmissionRow, type RosterCaseClaimRecord,
@@ -108,7 +108,7 @@ export function buildRosterBallotsCsv(
     const annotation = ballotAnnotations?.[ballot.subject];
     const label = ballotChoiceText(ballot.label, annotation?.ineligibleReason, copy);
     const weight = annotation ? String(annotation.effectiveWeight) : ballot.weight;
-    lines.push([ballot.name, label, weight, ballot.note, formatBeijingTime(ballot.at),
+    lines.push([ballot.name, label, weight, ballot.note, localTimestamp(ballot.at),
       ballot.version, ballot.revision, ballot.receiptNo].map(claimCsvCell).join(","));
   }
   return "\uFEFF" + lines.join("\r\n") + "\r\n";
@@ -132,7 +132,7 @@ export function buildRosterStatementsCsv(statements: readonly RosterStatement[],
       item.attendee_name,
       item.identity_hint && rosterIdentityHintText(item.identity_hint, copy),
       item.content,
-      formatBeijingTime(item.created_at),
+      localTimestamp(item.created_at),
     ].map(claimCsvCell).join(","));
   }
   return "\uFEFF" + lines.join("\r\n") + "\r\n";

@@ -1,3 +1,4 @@
+import { localTimestamp } from "./local-time";
 import {
   BANKRUPTCY_DEADLINE_STATUS_LABELS, bankruptcyCalendarDate, evaluateBankruptcyDeadlines, loadBankruptcyDeadlineFacts,
 } from "@surreal-ck/shared/bankruptcy-deadlines";
@@ -7,7 +8,6 @@ import {
   SUPPLEMENT_FEE_STATUS_LABELS, claimReceiptNo, publicClaimStage,
   type PaperCheckOutcome, type ClaimObjectionKind, type ClaimObjectionStatus, type ClaimProgressStage, type SupplementFeeStatus,
 } from "@surreal-ck/shared/claims-portal";
-import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import { REORG_VOTING_GROUP_LABELS } from "@surreal-ck/shared/roster-polls";
 import type { DateTime, RecordId } from "surrealdb";
 import {
@@ -105,7 +105,7 @@ function table(headers: readonly string[], rows: readonly (readonly Cell[])[]): 
 
 const currency = (value?: number) => value === undefined ? "待登记" : `¥${value.toFixed(2)}`;
 const money = (value?: number, digits = 2) => value === undefined ? "—" : { amount: value, digits };
-const timestamp = (value?: DateTime) => formatBeijingTime(value?.toISOString());
+const timestamp = (value?: DateTime) => localTimestamp(value?.toISOString());
 
 function hasIndependentApproval(decision?: DossierApproval): boolean {
   return Boolean(decision?.drafted_by && decision.approved_by && decision.drafted_by !== decision.approved_by
@@ -202,7 +202,7 @@ function conversionSnapshotSections(conversions: readonly ProcedureConversion[])
     const { group_summaries: groups, investor_deposits: deposits } = snapshot;
     return [
       "#### 重整程序历史表决与转换快照", "",
-      ...table(["转换日期", "裁定文号", "冻结时间（北京时间）"], [[converted_at, ruling_number, formatBeijingTime(snapshot.captured_at)]]),
+      ...table(["转换日期", "裁定文号", "冻结时间"], [[converted_at, ruling_number, localTimestamp(snapshot.captured_at)]]),
       ...table(["表决组", "名册户数", "金额"], groups.groups.map((row) =>
         [REORG_VOTING_GROUP_LABELS[row.group], row.creditor_count, money(row.total_amount, 4)])),
       ...table(["已公示职工债权笔数", "已公示职工债权金额"], [[groups.publicized_employee_claim_count, money(groups.publicized_employee_claim_amount)]]),
@@ -210,7 +210,7 @@ function conversionSnapshotSections(conversions: readonly ProcedureConversion[])
         snapshot.offline_employee_votes.map((row) => [row.meeting_title, row.poll_id, row.reference,
           row.approveCount, money(row.approveAmount), row.nonApproveCount, money(row.nonApproveAmount)])),
       ...table(["重整会议", "计划时间", "会议状态", "实际结束"], snapshot.meetings_summary.map((row) =>
-        [row.title, formatBeijingTime(row.scheduled_at), row.status === "closed" ? "已闭会" : "未闭会", formatBeijingTime(row.ended_at)])),
+        [row.title, localTimestamp(row.scheduled_at), row.status === "closed" ? "已闭会" : "未闭会", localTimestamp(row.ended_at)])),
       ...table(["投资人总家数", "保证金总额", "已登记罚没", "履约状态分布"], [[
         deposits.count, money(deposits.total_amount), money(deposits.forfeited_amount),
         Object.entries(deposits.status_counts).map(([status, count]) =>
@@ -281,7 +281,7 @@ export async function buildCaseDossier(conn: Pick<SurrealConn, "query">, referen
       judgment_note, updated_at FROM distribution_batch_item ORDER BY batch_name, line_no; /* redact */`),
   ]);
   if (!caseRecord) throw new Error("请先建立案件主档");
-  const day = bankruptcyCalendarDate(referenceDate);
+  const day = bankruptcyCalendarDate(referenceDate, facts?.timeZone);
   if (!day) throw new Error("请核对归档日期");
   const deadlines = facts ? evaluateBankruptcyDeadlines({ ...facts, referenceDate: day }) : [];
   const reorgTotals = summarizeReorgExecution(reorg.investors, reorg.milestones, day);
@@ -305,13 +305,13 @@ export async function buildCaseDossier(conn: Pick<SurrealConn, "query">, referen
   const closedLawsuits = lawsuits.filter((row) => !isOpenObjection(row));
   const lines = [
     "# 破产程序全案工作报告及电子卷宗归档目录", "",
-    `归档日期（北京时间） ${day}`, "",
+    `归档时间 ${localTimestamp(referenceDate)} · 案件计算日期 ${day} (${facts?.timeZone ?? "Asia/Shanghai"})`, "",
     "## 一、案件主档", "",
     ...table(["事项", "登记内容"], [
       ["案件名称", caseRecord.case_name], ["法院案号", caseRecord.case_number], ["受理法院", caseRecord.court_name],
       ["债务人", caseRecord.debtor_name], ["管理人", caseRecord.administrator_name],
       ["当前程序", CASE_PROCEDURE_LABELS[caseRecord.procedure_type]], ["裁定受理日", caseRecord.acceptance_date],
-      ["宣告破产日", caseRecord.bankruptcy_declared_at], ["终结裁定日期", bankruptcyCalendarDate(facts?.closureDate)],
+      ["宣告破产日", caseRecord.bankruptcy_declared_at], ["终结裁定日期", bankruptcyCalendarDate(facts?.closureDate, facts?.timeZone)],
       ["法院核定管理人报酬", money(caseRecord.court_approved_remuneration)], ["逾期补充申报审查费标准（第 56 条）", caseRecord.supplement_fee_standard],
     ]),
     "### 程序转换", "",

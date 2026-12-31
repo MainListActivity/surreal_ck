@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { localInputDate, localMinute } from "../../lib/local-time";
   import { onMount, untrack } from "svelte";
   import { getConnectionState, getCurrentWorkspace } from "../../lib/workspace-store.svelte";
   import {
-    OBSERVER_ROLES, OBSERVER_TIME_ZONE, observerPortalPath, type ObserverPublishResult, type ObserverRole,
+    OBSERVER_ROLES, observerPortalPath, type ObserverPublishResult, type ObserverRole,
   } from "@surreal-ck/shared/observer-portal";
   import { formatFor } from "../../lib/i18n/format";
   import { localeTag } from "../../lib/i18n/locale";
@@ -38,7 +39,7 @@
   let publishStatus = $state<ObserverPublishResult["status"] | null>(null);
   let label = $state("");
   let role = $state<ObserverRole>("committee");
-  let expires = $state(new Date(Date.now() + 7 * 86_400_000 + 8 * 3_600_000).toISOString().slice(0, 16));
+  let expires = $state(localMinute(new Date(Date.now() + 7 * 86_400_000)));
   let issued = $state<{ link: string; code: string } | null>(null);
   let copyStatus = $state<"copied" | "copyFailed" | null>(null);
 
@@ -98,7 +99,7 @@
   async function issue() {
     if (action || issued) return;
     actionError = null;
-    const expiry = new Date(`${expires}:00+08:00`);
+    const expiry = localInputDate(expires);
     if (!(expiry.getTime() > Date.now())) {
       actionError = "invalidExpiry";
       return;
@@ -165,7 +166,7 @@
       <h3>{copy.management}</h3>
       <p>{copy.publishHelp}</p>
       {#if generatedAt}
-        <p>{copy.generatedAt} <time datetime={generatedAt}>{format.datetime(generatedAt, OBSERVER_TIME_ZONE)}</time></p>
+        <p>{copy.generatedAt} <time datetime={generatedAt}>{format.datetime(generatedAt)}</time></p>
       {:else if !loading && !loadError}
         <p>{copy.noSnapshot}</p>
       {/if}
@@ -219,8 +220,8 @@
             {@const status = row.status === "revoked" ? "revoked" : Date.parse(row.expires_at) <= asOf ? "expired" : "active"}
             <tr>
               <th scope="row">{row.label}</th><td>{copy.roles[row.role]}</td><td>{copy.linkStatus[status]}</td>
-              <td><time datetime={row.expires_at}>{format.datetime(row.expires_at, OBSERVER_TIME_ZONE)}</time></td>
-              <td>{row.last_access_at ? format.datetime(row.last_access_at, OBSERVER_TIME_ZONE) : "—"}</td>
+              <td><time datetime={row.expires_at}>{format.datetime(row.expires_at)}</time></td>
+              <td>{row.last_access_at ? format.datetime(row.last_access_at) : "—"}</td>
               <td>{format.number(row.access_count)}</td>
               <td>
                 <div class="actions">
@@ -253,7 +254,7 @@
           <tbody>
             {#each audit as event}
               <tr>
-                <td><time datetime={event.occurred_at}>{format.datetime(event.occurred_at, OBSERVER_TIME_ZONE)}</time></td>
+                <td><time datetime={event.occurred_at}>{format.datetime(event.occurred_at)}</time></td>
                 <td>{copy.auditActions[event.action]}</td>
                 <td><code>{event.token_id}</code></td>
                 <td>{event.role ? copy.roles[event.role] : "—"}</td>

@@ -68,7 +68,7 @@ export const claimsPortalCaseZh = {
   bank: "开户行",
   accountNumber: "银行账号",
   bankCode: "联行号",
-  confirmedAt: "确认时间（北京时间）",
+  confirmedAt: "确认时间（本地时间）",
   branch: "开户行（含支行）",
   accountHint: "请输入 5 至 32 位数字银行账号",
   optionalBankCode: "联行号（选填）",

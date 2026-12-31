@@ -1,3 +1,4 @@
+import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { homedir } from "node:os";
 import { Workflow } from "@mastra/core/workflows";
@@ -21,11 +22,11 @@ import { createEmployeeTriggerRuntime, type TriggerSessionManager } from "./empl
  */
 
 const opened: Surreal[] = [];
-const fixtureCleanup: Array<() => void> = [];
+const fixtureCleanup: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
   // 先结束测试库进程，再有界关闭会话：服务端已断开的连接不会再挂起关闭，关闭超时也不拖垮 afterEach 钩子。
-  for (const cleanup of fixtureCleanup.splice(0)) cleanup();
+  await Promise.allSettled(fixtureCleanup.splice(0).map(cleanup => cleanup()));
   await closeWithin(opened.splice(0), 3_000);
 });
 
@@ -41,37 +42,22 @@ async function closeWithin(dbs: Surreal[], ms: number): Promise<void> {
 type Fixture = {
   url: string;
   namespace: string;
-  password: string;
+  authentication: { username: string; password: string };
   root: Surreal;
   database: string;
 };
 
 async function setupFixture(): Promise<Fixture> {
-  const port = 24000 + Math.floor(Math.random() * 10000);
-  const password = crypto.randomUUID();
   const binary = process.env.SURREAL_BINARY ?? `${homedir()}/.surrealdb/surreal`;
-  const proc = Bun.spawn(
-    [binary, "start", "--allow-all", "--bind", `127.0.0.1:${port}`, "--user", "test", "--pass", password, "memory"],
-    { stdout: "ignore", stderr: "ignore" },
-  );
+  const fork = startMemorySurrealFork(binary, { allowAll: true });
+  fixtureCleanup.push(() => fork.close());
+  await fork.ready();
+  const { url, authentication } = fork;
   const namespace = "main";
   const database = "ws_ver06_gate";
   const root = new Surreal();
   opened.push(root);
-  fixtureCleanup.push(() => {
-    proc.kill();
-  });
-  for (let i = 0; i < 50; i++) {
-    try {
-      if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) break;
-    } catch {
-      /* startup */
-    }
-    await Bun.sleep(50);
-  }
-  const url = `ws://127.0.0.1:${port}/rpc`;
-  await root.connect(url);
-  await root.signin({ username: "test", password });
+  await root.connect(url, { authentication, reconnect: false });
   const scripts = await loadTemplateScripts({ oidcJwksUrl: "https://idp.example.test/jwks" });
   await root.query(`USE NS ${namespace}; DEFINE DATABASE IF NOT EXISTS ${database};`).collect();
   await root.use({ namespace, database });
@@ -87,14 +73,13 @@ async function setupFixture(): Promise<Fixture> {
       employee: user:ve_slow, secret: "ver06-pass", created_at: time::now()
     };
   `).collect();
-  return { url, namespace, password, root, database };
+  return { url, namespace, authentication, root, database };
 }
 
 async function rootSession(fixture: Fixture, database: string) {
   const session = new Surreal();
   opened.push(session);
-  await session.connect(fixture.url);
-  await session.signin({ username: "test", password: fixture.password });
+  await session.connect(fixture.url, { authentication: fixture.authentication, reconnect: false });
   await session.use({ namespace: fixture.namespace, database });
   return {
     query<R extends unknown[] = unknown[]>(sql: string, params?: Record<string, unknown>) {

@@ -44,6 +44,7 @@
 
   let { slug, embedded = false, billingTrial = null }: { slug: string; embedded?: boolean; billingTrial?: TrialStatus | null } = $props();
   function subscriptionLabel(status: string | null): string {
+    if (status === "trialing" && (trialEnded || getWorkspaceWriteStatus() === "lapsed")) return copy.trialEnded;
     const labels: Record<string, string> = ($locale === "zh" ? billingZh : billingEn).subscriptionStatuses;
     return status && Object.hasOwn(labels, status) ? labels[status] : copy.unknownStatus;
   }
@@ -85,9 +86,12 @@
       : null,
   );
   const highlights = $derived(customerQuotaHighlights(detailed?.resources ?? []));
+  const currentTrial = $derived(embedded ? billingTrial : trial);
+  const trialEnded = $derived(currentTrial?.state === "ended"
+    || (currentTrial?.state === "active" && currentTrial.remainingSeconds === 0));
   const cards = $derived(detailed ? statusCards(detailed.statuses, $locale, {
     writeStatus: getWorkspaceWriteStatus(),
-    trialEnded: (embedded ? billingTrial : trial)?.state === "ended",
+    trialEnded,
     subscriptionStatus: detailed.billing_account?.subscription.status ?? null,
   }) : []);
   const pendingChange = $derived(

@@ -57,7 +57,7 @@ export const billingZh = {
   },
   unbound: "此工作区尚未绑定付费订阅",
   planDescription: "Team 和 Business 是按席位计费的托管套餐。可在价格页比较套餐和计费周期。",
-  directPlanDescription: "Team 和 Business 按席位计费。请选择当前工作区的套餐和计费周期；付款前 Paddle 会显示最终金额。",
+  directPlanDescription: "Team 和 Business 按席位计费，3 席起。请选择当前工作区的套餐和计费周期；付款前 Paddle 会显示最终金额。",
   upgrade: "比较套餐",
   transactions: "账单历史",
   receipts: "在客户门户查看收据",
@@ -145,6 +145,8 @@ export const billingZh = {
     eta: "资料齐全后，预计 1 个工作日内回复。运营核实付款和工作区权限后会完成认领。",
   },
   plans: {
+    team_cny_annual_once: "Team（一次性购买一年）",
+    business_cny_annual_once: "Business（一次性购买一年）",
     team_usd_monthly: "Team（月付）",
     team_usd_annual: "Team（年付）",
     business_usd_monthly: "Business（月付）",

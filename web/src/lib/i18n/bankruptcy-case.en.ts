@@ -24,7 +24,7 @@ export const bankruptcyCaseEn = {
   conversionHistory: "Votes and conversion snapshots from reorganization",
   converted: "Converted to liquidation",
   frozenAt: "Snapshot time",
-  beijingTime: "(Beijing time)",
+  beijingTime: "(local time)",
   rosterVoting: "Roster voting classes and employee claims",
   groupCount: "creditors ·",
   publishedClaims: "Published employee claims",

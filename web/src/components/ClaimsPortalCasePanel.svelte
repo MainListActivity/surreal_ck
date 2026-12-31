@@ -1,6 +1,6 @@
 <script lang="ts">
+  import { localTimestamp } from "../lib/local-time";
   import { onDestroy } from "svelte";
-  import { withBeijingZone } from "../lib/beijing-time-display";
   import { caseMoney } from "../lib/i18n/case-money";
   import { claimLabels, publicScheduleStage } from "../lib/i18n/claim-labels";
   import { claimsPortalErrorText, type ClaimsPortalHttpError } from "../lib/i18n/claims-portal-errors";
@@ -10,7 +10,6 @@
     claimCsvCell,
     claimObjectionReceiptNo,
     claimReceiptNo,
-    formatClaimPortalTime,
     type ClaimPortalObjection,
     type ClaimPortalTransferProvenance,
     type ClaimProgressStage,
@@ -320,7 +319,7 @@
     {#each objections as objection (objection.id)}
       <article class="reply">
         <strong><code>{objection.receiptNo ?? claimObjectionReceiptNo(objection.id)}</code> · {objection.submittedByMe ? portalCaseCopy.submittedByMe : portalCaseCopy.againstMine} · {labels.objection[objection.status]}</strong>
-        <small>{portalCaseCopy.relatedFiling} {claimReceiptNo(objection.targetSubmissionId, objection.targetSubmissionId !== ownSubmissionId)} · {withBeijingZone(formatClaimPortalTime(objection.createdAt))}</small>
+        <small>{portalCaseCopy.relatedFiling} {claimReceiptNo(objection.targetSubmissionId, objection.targetSubmissionId !== ownSubmissionId)} · {localTimestamp(objection.createdAt)}</small>
         {#if objection.grounds}<p>{portalCaseCopy.writtenGrounds} {objection.grounds}</p>{/if}
         {#if objection.requestedAmount !== null}<p>{portalCaseCopy.disputedAmount} {money.format(objection.requestedAmount)}</p>{/if}
         {#if objection.managerReply}<p>{portalCaseCopy.administratorReply} {objection.managerReply}</p>{/if}
@@ -340,7 +339,7 @@
       <div><dt>{portalCaseCopy.bank}</dt><dd>{payoutAccount.bankName}</dd></div>
       <div><dt>{portalCaseCopy.accountNumber}</dt><dd>{payoutAccount.accountNumberHint}</dd></div>
       {#if payoutAccount.bankCode}<div><dt>{portalCaseCopy.bankCode}</dt><dd>{payoutAccount.bankCode}</dd></div>{/if}
-      <div><dt>{portalCaseCopy.confirmedAt}</dt><dd>{formatClaimPortalTime(payoutAccount.confirmedAt)}</dd></div>
+      <div><dt>{portalCaseCopy.confirmedAt}</dt><dd>{localTimestamp(payoutAccount.confirmedAt)}</dd></div>
     </dl>
   {/if}
   {#if editPayout}
