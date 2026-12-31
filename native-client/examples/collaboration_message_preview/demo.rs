@@ -65,6 +65,11 @@ fn conversation(
         unread: Some(unread),
         pinned: Some(index < 2),
         muted: Some(matches!(index, 4 | 6)),
+        activity_writable: false,
+        text_only: false,
+        draft_writable: true,
+        latest_received: None,
+        connection_note: None,
         announcement: None,
         messages: Vec::new(),
         thread_phase: ReadPhase::Ready,
@@ -199,6 +204,8 @@ pub fn data(mobile_thread: bool) -> ScreenData {
         selected_id: Some(conversations[0].id.clone()),
         conversations,
         list_phase: ReadPhase::Ready,
+        parallel_mode: false,
+        list_status: None,
         query: String::new(),
         filter: Filter::All,
         mobile_thread,
@@ -258,6 +265,7 @@ pub fn handle(data: &mut ScreenData, intent: ScopedIntent) {
         Intent::OpenTool(tool) => {
             let label = match tool {
                 Tool::NewConversation => "新建会话",
+                Tool::ParallelMode => "在线群聊",
                 Tool::SearchHistory => "查找历史记录",
                 Tool::Phone | Tool::Video => "会议邀请",
                 Tool::Details => "会话详情",
@@ -279,6 +287,7 @@ pub fn handle(data: &mut ScreenData, intent: ScopedIntent) {
             data.notice = Some("示例附件卡，未下载、读取用户文件或传输文件。".into());
         }
         Intent::RetryMessage { .. } => data.notice = Some("示例不重发真实消息。".into()),
+        Intent::ReadThrough { .. } => {}
         Intent::RetryRead(_) => data.notice = Some("示例只在本地运行，未发起读取请求。".into()),
         Intent::DismissNotice => data.notice = None,
     }

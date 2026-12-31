@@ -241,6 +241,7 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
     let live = data.get_untracked().scope.provenance == Provenance::Live;
     let dispatch = ui.intent_dispatch();
     let resend_dispatch = ui.intent_dispatch();
+    let read_dispatch = ui.intent_dispatch();
     let mine = move || data.with(|snapshot| snapshot.own_message(&entry.get().1));
     let clip = move || entry.get().1.attachment;
     let open_file = button()
@@ -511,6 +512,41 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                     .rounded(px(8.))
                                     .bg(rgb(SURFACE))
                                     .child(text("核对后重发").text_size(px(12.)))
+                            },
+                        ))
+                        .child(when(
+                            move || {
+                                let row = entry.get();
+                                live && !mine()
+                                    && row.1.delivery == Delivery::Received
+                                    && data.get().selected().is_some_and(|selected| {
+                                        selected.id == row.0
+                                            && selected.activity_writable
+                                            && selected.unread.is_some_and(|n| n > 0)
+                                            && selected.latest_received.as_ref() == Some(&row.1.id)
+                                    })
+                            },
+                            move || {
+                                let send = read_dispatch.clone();
+                                button()
+                                    .accessibility_label("标为已读")
+                                    .on_press(move || {
+                                        let (conversation, row, _) = entry.get_untracked();
+                                        if lifecycle().name() == "active" {
+                                            send(Intent::ReadThrough {
+                                                conversation,
+                                                id: row.id,
+                                            });
+                                        }
+                                    })
+                                    .disabled(|| lifecycle().name() != "active")
+                                    .h(px(44.))
+                                    .px_3()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(8.))
+                                    .bg(rgb(SURFACE))
+                                    .child(text("标为已读").text_size(px(13.)))
                             },
                         ))
                         .child(when(

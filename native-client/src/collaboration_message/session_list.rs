@@ -11,9 +11,16 @@ fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl 
     let data = ui.data;
     let dispatch = ui.intent_dispatch();
     button()
+        .accessibility_label(move || {
+            Some(SharedString::from(
+                if value == Filter::Group && data.get().scope.provenance == Provenance::Live {
+                    "在线群聊"
+                } else {
+                    title
+                },
+            ))
+        })
         .on_press(move || dispatch(Intent::SelectFilter(value)))
-        .disabled(move || data.get().scope.provenance == Provenance::Live && value != Filter::All)
-        .disabled_style(|s| s.opacity(0.55))
         .rounded(px(9.))
         .min_w(px(53.))
         .px_3()
@@ -28,16 +35,27 @@ fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl 
             }
         })
         .child(
-            text(title)
-                .text_size(px(13.))
-                .text_color(rgb(0x686c75))
-                .style_when(
-                    move || data.get().filter == value,
-                    |s| {
-                        s.text_color(rgb(0x2e291f))
-                            .font_weight(FontWeight::SEMIBOLD)
-                    },
-                ),
+            text(move || {
+                let state = data.get();
+                if value == Filter::Group && state.scope.provenance == Provenance::Live {
+                    "在线群聊".to_owned()
+                } else if value == Filter::Unread && state.scope.provenance == Provenance::Live {
+                    state
+                        .unread_total()
+                        .map_or_else(|| title.to_owned(), |count| format!("{title} {count}"))
+                } else {
+                    title.to_owned()
+                }
+            })
+            .text_size(px(13.))
+            .text_color(rgb(0x686c75))
+            .style_when(
+                move || data.get().filter == value,
+                |s| {
+                    s.text_color(rgb(0x2e291f))
+                        .font_weight(FontWeight::SEMIBOLD)
+                },
+            ),
         )
 }
 
@@ -47,6 +65,8 @@ pub fn list(ui: Presentation) -> impl IntoElement {
     let dispatch = ui.intent_dispatch();
     let row_dispatch = ui.intent_dispatch();
     let new_dispatch = ui.intent_dispatch();
+    let parallel_dispatch = ui.intent_dispatch();
+    let failure_dispatch = ui.intent_dispatch();
     let retry_dispatch = ui.intent_dispatch();
     view()
         .flex_1()
@@ -91,7 +111,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     when(
                         move || data.get().scope.provenance == Provenance::Live,
                         || {
-                            text("历史搜索暂未开通")
+                            text("跨会话历史搜索未开通")
                                 .flex_1()
                                 .text_size(px(14.))
                                 .text_color(rgb(MUTED))
@@ -123,16 +143,6 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 .child(filter_button(&ui, Filter::Group, "群聊")),
         )
         .child(when(
-            move || data.get().scope.provenance == Provenance::Live,
-            || {
-                text("仅当前连接会话 · 多会话、群聊、未读暂未开通")
-                    .mx(px(19.))
-                    .mb(px(8.))
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
-            },
-        ))
-        .child(when(
             move || data.get().list_phase != ReadPhase::Ready && !data.get().visible().is_empty(),
             move || {
                 let retry_dispatch = retry_dispatch.clone();
@@ -149,7 +159,10 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                             .text_color(rgb(MUTED)),
                     )
                     .child(when(
-                        move || data.get().list_phase == ReadPhase::Failed,
+                        move || {
+                            let s = data.get();
+                            s.list_phase == ReadPhase::Failed && !s.parallel_mode
+                        },
                         move || {
                             let send = retry_dispatch.clone();
                             button()
@@ -170,10 +183,52 @@ pub fn list(ui: Presentation) -> impl IntoElement {
             move || {
                 empty_state::message(
                     move || data.get().list_empty_label().to_owned(),
-                    move || data.get().list_phase == ReadPhase::Failed,
+                    move || {
+                        let s = data.get();
+                        s.list_phase == ReadPhase::Failed && !s.parallel_mode
+                    },
                     ReadTarget::Conversations,
                     ui.clone(),
                 )
+            },
+        ))
+        .child(when(
+            move || {
+                let s = data.get();
+                s.parallel_mode && s.list_phase == ReadPhase::Failed
+            },
+            move || {
+                let send = failure_dispatch.clone();
+                button()
+                    .on_press(move || send(Intent::OpenTool(Tool::ParallelMode)))
+                    .h(px(44.))
+                    .mx(px(19.))
+                    .rounded(px(9.))
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(TINT))
+                    .child(text("检查连接设置").text_size(px(13.)))
+            },
+        ))
+        .child(when(
+            move || {
+                let state = data.get();
+                state.scope.provenance == Provenance::Live
+                    && state.filter == Filter::Group
+                    && state.visible().is_empty()
+                    && !(state.parallel_mode && state.list_phase == ReadPhase::Failed)
+            },
+            move || {
+                let send = parallel_dispatch.clone();
+                button()
+                    .on_press(move || send(Intent::OpenTool(Tool::ParallelMode)))
+                    .h(px(44.))
+                    .mx(px(19.))
+                    .rounded(px(9.))
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(TINT))
+                    .child(text("在线群聊连接设置").text_size(px(13.)))
             },
         ))
         .child(scroll().flex_1().px(px(11.)).child(each(
@@ -182,6 +237,12 @@ pub fn list(ui: Presentation) -> impl IntoElement {
             move |entry, _| {
                 let send = row_dispatch.clone();
                 button()
+                    .accessibility_label(move || {
+                        Some(SharedString::from(format!(
+                            "打开会话 {}",
+                            entry.get().title
+                        )))
+                    })
                     .on_press(move || send(Intent::OpenConversation(entry.get_untracked().id)))
                     .flex_row()
                     .items_center()
@@ -219,6 +280,8 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                                     .gap_1()
                                     .child(
                                         text(move || entry.get().title)
+                                            .min_w(px(0.))
+                                            .truncate()
                                             .text_size(px(15.))
                                             .font_weight(FontWeight::SEMIBOLD),
                                     )
@@ -257,6 +320,23 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                                     .child(when(
                                         move || entry.get().muted == Some(true),
                                         || glyph_tint(Icon::Mute, 14., "#888c95"),
+                                    ))
+                                    .child(when(
+                                        move || {
+                                            data.get().scope.provenance == Provenance::Live
+                                                && entry.get().muted == Some(true)
+                                                && entry.get().unread.is_some_and(|n| n > 0)
+                                        },
+                                        move || {
+                                            text(move || {
+                                                format!(
+                                                    "{}未读",
+                                                    entry.get().unread.unwrap_or_default()
+                                                )
+                                            })
+                                            .text_size(px(11.))
+                                            .text_color(rgb(MUTED))
+                                        },
                                     ))
                                     .child(when(
                                         move || {

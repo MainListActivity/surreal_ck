@@ -32,6 +32,8 @@ pub enum Delivery {
     HandedToChannel,
     Failed,
     Unknown,
+    GroupConfirmed,
+    GroupUnconfirmed,
     ExampleHistory,
     ExampleOnly,
 }
@@ -45,6 +47,8 @@ impl Delivery {
             Self::HandedToChannel => Some("已送出"),
             Self::Failed => Some("发送失败"),
             Self::Unknown => Some("结果未确认"),
+            Self::GroupConfirmed => Some("全部成员已确认送达"),
+            Self::GroupUnconfirmed => Some("未能确认全部送达"),
             Self::ExampleOnly => Some("示例 · 未实际发送"),
         }
     }
@@ -110,6 +114,15 @@ pub struct Conversation {
     pub unread: Option<u32>,
     pub pinned: Option<bool>,
     pub muted: Option<bool>,
+    pub activity_writable: bool,
+    /// The currently selected transport exposes text only, not file/media or
+    /// history-query handles. Do not render unavailable action controls.
+    pub text_only: bool,
+    pub draft_writable: bool,
+    /// Actual latest received stable ID from the local activity archive.
+    pub latest_received: Option<MessageId>,
+    /// An observed connection state, not workspace-wide presence.
+    pub connection_note: Option<String>,
     pub announcement: Option<String>,
     pub messages: Vec<Message>,
     pub thread_phase: ReadPhase,
@@ -141,6 +154,9 @@ pub struct ScreenData {
     pub conversations: Vec<Conversation>,
     pub selected_id: Option<String>,
     pub list_phase: ReadPhase,
+    /// Parallel Hub publishes snapshots but has no list-query retry command.
+    pub parallel_mode: bool,
+    pub list_status: Option<String>,
     pub query: String,
     pub filter: Filter,
     pub mobile_thread: bool,
@@ -174,9 +190,7 @@ impl ScreenData {
     }
 
     pub fn unread_total(&self) -> Option<u32> {
-        if self.list_phase != ReadPhase::Ready
-            || self.scope.provenance == Provenance::Live && self.conversations.is_empty()
-        {
+        if self.list_phase != ReadPhase::Ready {
             return None;
         }
         self.conversations
@@ -184,13 +198,31 @@ impl ScreenData {
             .try_fold(0u32, |total, entry| total.checked_add(entry.unread?))
     }
 
+    pub fn badge_total(&self) -> Option<u32> {
+        if self.scope.provenance == Provenance::Example {
+            return self.unread_total();
+        }
+        if self.list_phase != ReadPhase::Ready {
+            return None;
+        }
+        self.conversations.iter().try_fold(0u32, |total, entry| {
+            if entry.muted == Some(true) || entry.unread == Some(0) {
+                Some(total)
+            } else {
+                entry.muted?;
+                total.checked_add(entry.unread?)
+            }
+        })
+    }
+
     pub fn list_empty_label(&self) -> &'static str {
         match self.list_phase {
             ReadPhase::Loading => "正在读取会话…",
+            ReadPhase::Failed if self.parallel_mode => "会话状态未确认，请检查连接设置。",
             ReadPhase::Failed => "读取失败，请重试。",
             ReadPhase::Offline => "连接已断开，等待恢复。",
             ReadPhase::Unavailable if self.scope.provenance == Provenance::Live => {
-                "尚未连接会话。点击 + 连接成员。其他会话暂未开通。"
+                "尚未连接会话。点击 + 连接成员或进入连接设置。"
             }
             ReadPhase::Unavailable => "会话功能尚未可用。",
             ReadPhase::Ready if !self.query.trim().is_empty() => "未找到相关消息",
@@ -203,6 +235,13 @@ impl ScreenData {
             {
                 "部分未读数量尚未确认"
             }
+            ReadPhase::Ready if self.filter == Filter::Group => "当前列表没有在线群聊",
+            ReadPhase::Ready
+                if self.scope.provenance == Provenance::Live && self.filter == Filter::Unread =>
+            {
+                "没有未读会话"
+            }
+            ReadPhase::Ready if self.scope.provenance == Provenance::Live => "当前没有已确认会话",
             ReadPhase::Ready => "没有更多会话",
         }
     }
@@ -215,6 +254,7 @@ impl ScreenData {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     NewConversation,
+    ParallelMode,
     SearchHistory,
     Phone,
     Video,
@@ -254,6 +294,7 @@ pub enum Intent {
     ChangeDraft { conversation: String, text: String },
     SubmitDraft { conversation: String },
     RetryMessage { conversation: String, id: MessageId },
+    ReadThrough { conversation: String, id: MessageId },
     ToggleComposer,
     OpenTool(Tool),
     OpenAttachment { conversation: String, id: String },

@@ -10,6 +10,10 @@ use super::{
 pub fn header(ui: &Presentation) -> impl IntoElement {
     let data = ui.data;
     let members_ui = ui.clone();
+    let history_ui = ui.clone();
+    let phone_ui = ui.clone();
+    let video_ui = ui.clone();
+    let full_tools = move || data.get().selected().is_none_or(|item| !item.text_only);
     let open = ui.intent_dispatch();
     view()
         .flex_row()
@@ -43,6 +47,7 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
         .child(
             button()
                 .on_press(move || open(Intent::OpenTool(Tool::Details)))
+                .min_w(px(0.))
                 .flex_row()
                 .items_center()
                 .gap_2()
@@ -53,6 +58,8 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                             .map(|item| item.title.clone())
                             .unwrap_or_else(|| "消息".into())
                     })
+                    .min_w(px(0.))
+                    .truncate()
                     .text_size(|| px(if narrow() { 16. } else { 19. }))
                     .font_weight(FontWeight::SEMIBOLD),
                 )
@@ -122,27 +129,34 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                                 ))
                         },
                     ))
-                    .child(
-                        view()
-                            .w(px(32.))
-                            .h(px(32.))
-                            .ml(px(-7.))
-                            .rounded_full()
-                            .bg(rgb(SURFACE))
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                text(move || {
-                                    data.get()
-                                        .selected()
-                                        .and_then(|item| item.member_count)
-                                        .map(|n| format!("+{}", n.saturating_sub(3)))
-                                        .unwrap_or_default()
-                                })
-                                .text_color(rgb(MUTED))
-                                .text_size(px(12.)),
-                            ),
-                    )
+                    .child(when(
+                        move || {
+                            data.get()
+                                .selected()
+                                .is_some_and(|item| item.member_count.is_some_and(|n| n > 3))
+                        },
+                        move || {
+                            view()
+                                .w(px(32.))
+                                .h(px(32.))
+                                .ml(px(-7.))
+                                .rounded_full()
+                                .bg(rgb(SURFACE))
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    text(move || {
+                                        data.get()
+                                            .selected()
+                                            .and_then(|item| item.member_count)
+                                            .map(|n| format!("+{}", n.saturating_sub(3)))
+                                            .unwrap_or_default()
+                                    })
+                                    .text_color(rgb(MUTED))
+                                    .text_size(px(12.)),
+                                )
+                        },
+                    ))
             },
         ))
         .child(when(
@@ -155,24 +169,32 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
             },
             || view().w(px(1.)).h(px(19.)).bg(rgb(LINE)),
         ))
-        .child(icon_button(
-            "查找聊天记录",
-            Icon::Search,
-            ui,
-            Intent::OpenTool(Tool::SearchHistory),
-        ))
-        .child(view().style_when(narrow, |s| s.hidden()).child(icon_button(
-            "发起语音通话",
-            Icon::Phone,
-            ui,
-            Intent::OpenTool(Tool::Phone),
-        )))
-        .child(icon_button(
-            "发起视频会议",
-            Icon::Video,
-            ui,
-            Intent::OpenTool(Tool::Video),
-        ))
+        .child(when(full_tools, move || {
+            icon_button(
+                "查找聊天记录",
+                Icon::Search,
+                &history_ui,
+                Intent::OpenTool(Tool::SearchHistory),
+            )
+            .into_element()
+        }))
+        .child(when(full_tools, move || {
+            view().style_when(narrow, |s| s.hidden()).child(icon_button(
+                "发起语音通话",
+                Icon::Phone,
+                &phone_ui,
+                Intent::OpenTool(Tool::Phone),
+            ))
+        }))
+        .child(when(full_tools, move || {
+            icon_button(
+                "发起视频会议",
+                Icon::Video,
+                &video_ui,
+                Intent::OpenTool(Tool::Video),
+            )
+            .into_element()
+        }))
         .child(view().mr(px(-6.)).child(icon_button(
             "会话详情",
             Icon::More,
