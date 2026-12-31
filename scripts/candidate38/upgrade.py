@@ -797,6 +797,9 @@ def scenario(exe):
                     continue
             if s.find("打开连接设置"):s.click("打开连接设置");continue
             if s.find("进入此工作区"):
+                if s.find("正在切换") or s.find("完成前保留"):continue
+                if role=="a" and len(list(s.matches("进入此工作区")))==1:
+                    s.click("进入此工作区");time.sleep(5);continue
                 for target in ("吉吉cand测试a","cand测试a","cand1230a"):
                     if s.find(target):
                         s.click("进入此工作区",target);time.sleep(3);break
