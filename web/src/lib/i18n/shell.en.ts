@@ -1,4 +1,4 @@
-import { serviceUnavailableCopy } from "./service-unavailable";
+import { serviceUnavailableEn } from "./service-unavailable.en";
 import { authShellEn } from "./auth-shell.en";
 import { supportEn } from "./support.en";
 import type { ShellMessages } from "./shell.zh";
@@ -54,7 +54,7 @@ export const shellEn = {
   loadingPage: "Loading…",
   pageLoadFailed: "This page couldn’t load. Check your connection and reload.",
   reloadPage: "Reload",
-  serviceUnavailable: serviceUnavailableCopy.en,
+  serviceUnavailable: serviceUnavailableEn,
   connectingWorkspace: "Connecting to your workspace…",
   enteringWorkspace: "Opening your workspace…",
   checkingSession: "Checking your sign-in status.",
