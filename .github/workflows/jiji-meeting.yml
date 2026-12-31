@@ -3,148 +3,37 @@ on:
   push:
     branches: [qa/jiji-gui-1227]
     paths: ['.github/workflows/jiji-meeting.yml']
-env:
-  ROUTE: any
-  OUTAGE: "yes"
-  DIRECT_BROWSER: "yes"
-  MEETING_PAIR: "yes"
-  USE_RELAY: "0"
 permissions:
-  actions: read
   contents: read
 concurrency: jiji-meeting
 jobs:
-  round:
+  linux:
     environment: jiji-gui-1227
     if: github.repository == 'MainListActivity/surreal_ck' && github.ref == 'refs/heads/qa/jiji-gui-1227'
     runs-on: ubuntu-24.04
-    outputs:
-      nonce: ${{ steps.nonce.outputs.id }}
+    timeout-minutes: 25
     steps:
-      - id: nonce
-        run: echo "id=35473566" >> "$GITHUB_OUTPUT"
-  linux:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {role: a, os: ubuntu-24.04, target: linux, key: JIJI_EXIT_A}
-          - {role: b, os: ubuntu-24.04, target: linux, key: JIJI_EXIT_B}
-    needs: round
-    if: ${{ success() && github.repository == 'MainListActivity/surreal_ck' && github.event_name == 'push' && github.ref == 'refs/heads/qa/jiji-gui-1227' }}
-    runs-on: ${{ matrix.os }}
-    env:
-      TARGET: ${{ matrix.target }}
-    environment: jiji-gui-1227
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Release record
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.1.4" > public-release.json
-      - name: Prepare Linux
-        timeout-minutes: 13
-        if: matrix.target == 'linux'
-        run: |
-          apt_opts=(-o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o DPkg::Lock::Timeout=90)
-          sudo timeout -k 10 150 apt-get "${apt_opts[@]}" update -q || sudo timeout -k 10 150 apt-get "${apt_opts[@]}" update -q
-          sudo apt-get "${apt_opts[@]}" install -y -q xdotool zenity xvfb openbox scrot python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 pulseaudio pulseaudio-utils espeak-ng flite
-          python3 -m venv "$RUNNER_TEMP/qa"
-          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0 numpy==2.2.6
-          "$RUNNER_TEMP/qa/bin/python" scripts/native-client/qa-release-download.py
-      - name: Prepare Windows test desktop
-        if: matrix.target == 'windows'
-        run: |
-          choco install tesseract --no-progress -y
-          if ($LASTEXITCODE -ne 0) { throw 'ocr' }
-          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP/ocr"
-          foreach ($lang in @("chi_sim", "eng")) {
-            curl.exe --retry 3 --fail --location "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@4.1.0/$lang.traineddata" -o "$dir/$lang.traineddata"
-            if ($LASTEXITCODE -ne 0) { throw 'Missing language data' }
-          }
-          python -m pip install -q pywinauto==0.6.9 psutil pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0 numpy
-          python scripts/native-client/qa-release-download.py
-          if ($LASTEXITCODE -ne 0) { throw 'download' }
-      - name: Prepare isolated Apple desktop
-        if: matrix.target == 'macos'
-        run: |
-          brew install tesseract tesseract-lang
-          python3 -m venv "$RUNNER_TEMP/qa"
-          "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0 numpy
-          "$RUNNER_TEMP/qa/bin/python" scripts/native-client/qa-release-download.py
-      - name: Prepare disposable desktops
-        shell: bash
-        run: test -s packages/SHA256SUMS.txt
-      - name: Synchronize runners after dependency installation
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for _ in {1..30}; do
-            ready=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|.steps[]|select(.name=="Prepare disposable desktops" and .conclusion=="success")]|length')
-            if [[ "$ready" == "2" ]]; then
-              start=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|.steps[]|select(.name=="Prepare disposable desktops")|.completed_at|fromdateiso8601]|max')
-              echo "SAMPLE_TIME=$((start+245))" >> "$GITHUB_ENV"
-              sleep "$((start+60-$(date +%s)))"
-              exit 0
-            fi
-            sleep 30
-          done
-          exit 1
-      - name: Run paired synthetic desktops
-        if: matrix.target == 'linux'
-        env:
-          ROUND: ${{ needs.round.outputs.nonce }}
-          ROLE: ${{ matrix.role }}
-          QA_B: ${{ secrets[matrix.key] }}
+      - name: Prepare
         run: |
           set -eu
-          umask 077
-          echo "machine $RUNNER_NAME"
-          sha256sum packages/Jiji-linux-x64.tar.gz
-          (cd packages && sha256sum -c SHA256SUMS.txt)
-          sudo mkdir /sys/fs/cgroup/jiji-test /sys/fs/cgroup/jiji-audio
-          if [[ "$ROLE" == a ]]; then sleep 20; fi
-          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/peer.json"
-          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
-          printf '%s' "$QA_B" > "$JIJI_FIXTURE_FILE"
-          unset QA_B
-          xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/native-client/qa-linux.sh "$ROLE"
-      - name: Exercise universal DMG
-        if: matrix.target == 'macos'
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q playwright==1.56.0
+          google-chrome --version
+          command -v xvfb-run
+      - name: 离开会议后及时更新参会人
         env:
-          QA_A: ${{ secrets[matrix.key] }}
-          ROUND: ${{ needs.round.outputs.nonce }}
-          JIJI_ISOLATED_RUNNER: '1'
+          JIJI_CLOSE_A: ${{ secrets.JIJI_CLOSE_A }}
+          JIJI_CLOSE_B: ${{ secrets.JIJI_CLOSE_B }}
+          EXPECTED_SHA: 5c9b66c9488e024cef7db4d0c6f8a78a2bcf1a8c
         run: |
-          set -eu
           umask 077
-          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json"
-          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
-          printf '%s' "$QA_A" > "$JIJI_FIXTURE_FILE"
-          unset QA_A
-          export JIJI_TEST_PROFILE="$RUNNER_TEMP/qa-browser"
-          "$RUNNER_TEMP/qa/bin/python" scripts/native-client/desktop-acceptance.py --source packages --role b --nonce "$ROUND" --sha256 "$(cut -d' ' -f1 packages/SHA256SUMS.txt)" --evidence evidence/b
-
-      - name: Run Windows synthetic meeting
-        if: matrix.target == 'windows'
-        env:
-          QA_B: ${{ secrets[matrix.key] }}
-          ROUND: ${{ needs.round.outputs.nonce }}
-        run: ./scripts/native-client/qa-meeting-windows.ps1
+          xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/native-client/close_probe.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: meeting-${{ matrix.role }}
+          name: meeting-close
           retention-days: 1
-          path: |
-            evidence/*/events.json
-            evidence/*/result.json
-            evidence/*/*.wav
-            evidence/*/proof-*.png
-            download-evidence/checks.json
-
+          path: close-events.json
