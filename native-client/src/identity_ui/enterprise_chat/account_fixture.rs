@@ -211,76 +211,139 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
 mod tests {
     use super::*;
     use nsh_engine::{EngineConfig, Root};
-    #[component]
-    fn Fixture() -> impl IntoElement {
-        crate::apply_theme();
-        fixture()
+    use std::{io::Write, time::Instant};
+
+    struct Trace {
+        case: &'static str,
+        viewport: (f32, f32),
+        started: Instant,
     }
 
-    fn open(width: f32, height: f32) -> Result<nsh_testing::Headless, String> {
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<Fixture>()))
-            .map_err(|e| e.to_string())?;
-        app.set_viewport(Size::new(px(width), px(height)))?;
+    impl Trace {
+        fn new(case: &'static str, width: f32, height: f32) -> Self {
+            Self {
+                case,
+                viewport: (width, height),
+                started: Instant::now(),
+            }
+        }
+        fn at(&self, phase: &'static str) {
+            // Rust's test output capture may lose buffered logs on SIGKILL.
+            // Emit fixed synthetic stages, not DOM, identities or user data.
+            let _ = writeln!(
+                std::io::stderr(),
+                "account-fixture-stage:{}:{:.0}x{:.0}:{}:{}ms",
+                self.case,
+                self.viewport.0,
+                self.viewport.1,
+                phase,
+                self.started.elapsed().as_millis(),
+            );
+        }
+    }
+
+    // Use a distinct component constructor and an explicit parent path:
+    // the #[component] macro's own lowercase constructor must not
+    // shadow the actual isolated renderer and recursively mount itself.
+    #[component]
+    fn AccountLayoutHeadlessRoot() -> impl IntoElement {
+        crate::apply_theme();
+        super::fixture()
+    }
+
+    fn open(trace: &Trace) -> Result<nsh_testing::Headless, String> {
+        trace.at("engine-start");
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<
+            AccountLayoutHeadlessRoot,
+        >()))
+        .map_err(|e| e.to_string())?;
+        trace.at("engine-started");
+        app.set_viewport(Size::new(px(trace.viewport.0), px(trace.viewport.1)))?;
+        trace.at("viewport-set");
         app.wait_for("关闭账号面板")?;
+        trace.at("account-open");
         Ok(app)
     }
-    fn begin(app: &mut nsh_testing::Headless, account: bool) -> Result<(), String> {
+    fn begin(app: &mut nsh_testing::Headless, account: bool, trace: &Trace) -> Result<(), String> {
+        trace.at("scroll-to-entry");
         if let Err(error) = app.scroll("id:account-body-scroll", px(520.)) {
             if !error.contains("cannot scroll by") {
                 return Err(error);
             }
         }
+        trace.at("entry-scroll-done");
         app.press(if account {
             "清除当前账号全部本机记录"
         } else {
             "清除当前私聊记录"
         })?;
+        trace.at("clear-request-pressed");
         app.wait_for("确认永久清除")?;
         app.wait_for("取消")?;
+        trace.at("both-confirmation-controls-visible");
         Ok(())
     }
 
     #[test]
     fn fixed_second_confirmation_works_at_three_window_sizes() -> Result<(), String> {
         for (width, height) in [(900., 510.), (480., 360.), (360., 800.)] {
-            let mut app = open(width, height)?;
-            begin(&mut app, true)?;
+            let trace = Trace::new("account-scope", width, height);
+            let mut app = open(&trace)?;
+            begin(&mut app, true, &trace)?;
+            trace.at("scroll-body-with-pending-confirmation");
             if let Err(error) = app.scroll("id:account-body-scroll", px(-420.)) {
                 if !error.contains("cannot scroll by") {
                     return Err(error);
                 }
             }
+            trace.at("pending-body-scroll-done");
             app.wait_for("确认永久清除")?;
             app.wait_for("取消")?;
             app.press("取消")?;
+            trace.at("cancel-pressed");
             app.wait_for_gone("确认永久清除", std::time::Duration::from_secs(5))?;
             app.wait_for("text:合成清除:0:0:0:0")?;
-            begin(&mut app, true)?;
+            trace.at("cancel-zero-command-confirmed");
+            begin(&mut app, true, &trace)?;
             app.press("确认永久清除")?;
+            trace.at("confirm-pressed");
             app.wait_for("text:合成清除:1:0:0:1")?;
+            trace.at("account-command-confirmed");
+            drop(app);
+            trace.at("renderer-dropped");
         }
-        let mut app = open(900., 510.)?;
-        begin(&mut app, false)?;
+        let trace = Trace::new("private-scope", 900., 510.);
+        let mut app = open(&trace)?;
+        begin(&mut app, false, &trace)?;
         app.press("确认永久清除")?;
+        trace.at("confirm-pressed");
         app.wait_for("text:合成清除:0:1:0:1")?;
+        trace.at("private-command-confirmed");
+        drop(app);
+        trace.at("renderer-dropped");
         Ok(())
     }
 
     #[test]
     fn fixed_confirmation_cannot_survive_identity_or_scope_change() -> Result<(), String> {
-        for action in [
-            "隔离关闭面板",
-            "隔离切换身份",
-            "隔离切换工作区",
-            "隔离切换会话",
-            "隔离权限失效",
+        for (action, case) in [
+            ("隔离关闭面板", "close"),
+            ("隔离切换身份", "identity"),
+            ("隔离切换工作区", "workspace"),
+            ("隔离切换会话", "conversation"),
+            ("隔离权限失效", "permission"),
         ] {
-            let mut app = open(900., 510.)?;
-            begin(&mut app, false)?;
+            let trace = Trace::new(case, 900., 510.);
+            let mut app = open(&trace)?;
+            begin(&mut app, false, &trace)?;
             app.press(action)?;
+            trace.at("invalidator-pressed");
             app.wait_for_gone("确认永久清除", std::time::Duration::from_secs(5))?;
             assert!(app.press("确认永久清除").is_err());
             app.wait_for("text:合成清除:0:0:0:0")?;
+            trace.at("invalidated-zero-command-confirmed");
+            drop(app);
+            trace.at("renderer-dropped");
         }
         Ok(())
     }

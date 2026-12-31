@@ -2251,7 +2251,22 @@ jobs:
           set -euo pipefail
           scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
           scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk python3-pil
-          cmp native-client/Cargo.lock baseline/native-client/Cargo.lock
+          # The candidate adds exactly two direct references to already
+          # locked timezone crates. Retain the historical lock untouched and
+          # require every other byte (including the entire transitive graph,
+          # sources, checksums, versions and ordering) to remain identical.
+          python3 - <<'PYLOCK'
+          from pathlib import Path
+          historical = Path('baseline/native-client/Cargo.lock').read_bytes()
+          candidate = Path('native-client/Cargo.lock').read_bytes()
+          root = (b'[[package]]\nname = "nsh-app-native-client"\nversion = "0.1.4"\n'
+                  b'dependencies = [\n "async-channel",\n "bytes",\n "env_logger",\n "futures-util",\n')
+          assert historical.count(root) == 1
+          expected = root.replace(b' "bytes",\n', b' "bytes",\n "chrono",\n').replace(
+              b' "futures-util",\n', b' "futures-util",\n "iana-time-zone",\n')
+          assert historical.replace(root, expected) == candidate, 'unexpected native-client lock difference'
+          print('first-chat lock witness: exact bytes except two direct references to already locked timezone crates')
+          PYLOCK
           scripts/ci/retry-network-install.sh locked-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
       - name: Original first-chat test and same-runner native 360 comparison
         env:

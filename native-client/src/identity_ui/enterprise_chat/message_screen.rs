@@ -175,9 +175,9 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
                 .and_then(|a| a.latest.as_ref())
                 .map(|id| vm::MessageId::Stable(id.as_str().to_owned())),
             connection_note: if chat.phase == ChatPhase::Connected && chat.status.is_empty() {
-                Some("本机会话连接已建立；成员全局在线状态未提供。".into())
+                Some("已与对方连接；这里只显示本机连接情况。".into())
             } else {
-                Some("本机连通状态未确认；成员全局在线状态未提供。".into())
+                Some("尚未连接对方；无法确认成员是否在线。".into())
             },
             announcement: None,
             messages,

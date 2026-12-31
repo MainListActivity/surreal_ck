@@ -1026,7 +1026,7 @@ fn account_content(
             )
         },
     ));
-    let account = account.child(when(
+    account.child(when(
         move || state.get().signed_in,
         move || {
             let choose = choose.clone();
@@ -1121,8 +1121,7 @@ fn account_content(
                     .h(px(150.0)),
                 )
         },
-    ));
-    account
+    ))
 }
 
 pub(crate) fn enterprise_identity(

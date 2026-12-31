@@ -141,10 +141,13 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    // Use a distinct component constructor and an explicit parent path:
+    // the #[component] macro's own lowercase constructor must not
+    // shadow the actual isolated renderer and recursively mount itself.
     #[component]
-    fn Fixture() -> impl IntoElement {
+    fn DeviceTimezoneHeadlessRoot() -> impl IntoElement {
         crate::apply_theme();
-        fixture()
+        super::fixture()
     }
 
     fn zone_change(root: &Path, stage: &str) -> Result<(), String> {
@@ -171,8 +174,10 @@ mod tests {
     fn live_mounted_time_labels_follow_device_timezone_without_new_reads() -> Result<(), String> {
         let root = std::env::var("JIJI_LIVE_TIMEZONE_FIXTURE").map_err(|e| e.to_string())?;
         let root = Path::new(&root);
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<Fixture>()))
-            .map_err(|e| e.to_string())?;
+        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<
+            DeviceTimezoneHeadlessRoot,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.wait_for("text:01:58")?;
         assert!(

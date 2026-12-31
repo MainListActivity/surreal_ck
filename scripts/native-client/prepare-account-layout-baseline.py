@@ -116,7 +116,13 @@ def main():
     block = region(message_new, 'mod side_panels;', 'pub(in crate::identity_ui) fn activity_parallel_fixture')
     # The latter function's cfg belongs to the old source, so exclude it.
     block = block[:block.rindex('#[cfg(')].rstrip() + '\n'
-    (old / message).write_text(replace_once(message_before, 'mod side_panels;\n', block), encoding='utf-8')
+    # rustfmt orders the module declaration before the original anchor.
+    # Extract its full cfg separately: copying the wrapper alone does not
+    # declare the real test-only module in the frozen checkout.
+    module_end = message_new.index('mod local_time_fixture;') + len('mod local_time_fixture;')
+    module_start = message_new.rindex('#[cfg(', 0, module_end)
+    module_declaration = message_new[module_start:module_end] + '\n'
+    (old / message).write_text(replace_once(message_before, 'mod side_panels;\n', module_declaration + block), encoding='utf-8')
     time_fixture = 'native-client/src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs'
     shutil.copyfile(new / time_fixture, old / time_fixture)
     time_example = 'native-client/examples/collaboration_local_time_preview.rs'
