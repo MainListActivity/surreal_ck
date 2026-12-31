@@ -860,6 +860,54 @@ class SignalProbe {
   close() { this.socket.close(); }
 }
 
+// 只观察这次合法的停止发布请求；不触发额外 RPC，也不记录凭据、路径、请求/响应体或异常原文。
+async function observeStopPublishing(signal: SignalProbe, operation: () => Promise<Response>): Promise<Response> {
+  const started = performance.now();
+  type Rpc = "update-participant" | "remove-participant";
+  type Phase = "signal-confirmed" | "signal-close-observed" | "control-request" | "control-response" | "control-no-response"
+    | `${Rpc}-request` | `${Rpc}-response` | `${Rpc}-no-response`;
+  const entries: { sequence: number; phase: Phase; elapsedMs: number; status: number | null }[] = [];
+  const record = (phase: Phase, status: number | null = null) => {
+    entries.push({ sequence: entries.length + 1, phase, elapsedMs: Math.round((performance.now() - started) * 1000) / 1000, status });
+  };
+  const originalFetch = globalThis.fetch;
+  const observedFetch = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const rpc: Rpc | undefined = input instanceof URL && input.origin === privateAddress
+      ? input.pathname === "/twirp/livekit.RoomService/UpdateParticipant" ? "update-participant"
+        : input.pathname === "/twirp/livekit.RoomService/RemoveParticipant" ? "remove-participant" : undefined
+      : undefined;
+    if (!rpc) return originalFetch(input, init);
+    record(`${rpc}-request`);
+    try {
+      const pending = originalFetch(input, init);
+      // 旁路观察状态；返回原 Promise，不读取 body 或改变 SDK 的响应处理。
+      void pending.then((response) => record(`${rpc}-response`, response.status), () => record(`${rpc}-no-response`));
+      return pending;
+    } catch (error) {
+      record(`${rpc}-no-response`);
+      throw error;
+    }
+  };
+  const closed = (event: CloseEvent) => record("signal-close-observed", event.code);
+  signal.socket.addEventListener("close", closed);
+  try {
+    // 与现有测试的短作用域 fetch 观察方式一致；不用 mock 留存请求参数。
+    globalThis.fetch = Object.assign(observedFetch, { preconnect: originalFetch.preconnect });
+    record("signal-confirmed"); // 调用点已通过原有的 join / trackPublished 断言。
+    record("control-request");
+    const response = await operation();
+    record("control-response", response.status);
+    return response;
+  } catch (error) {
+    record("control-no-response");
+    throw error;
+  } finally {
+    signal.socket.removeEventListener("close", closed);
+    globalThis.fetch = originalFetch;
+    console.info("[livekit-stop-publishing] " + JSON.stringify(entries));
+  }
+}
+
 describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
   let livekit: ReturnType<typeof Bun.spawn>;
   let server: ReturnType<typeof Bun.serve>;
@@ -1068,7 +1116,8 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
       speakerSignal.addTrack();
       expect(await speakerSignal.find("trackPublished")).toBeDefined();
       expect(await listenerSignal.find("trackPublished", 250)).toBeUndefined();
-      expect((await control(`${path}/participants/${invitedSpeaker.id}/stop-publishing`, host, "POST")).status).toBe(204);
+      expect((await observeStopPublishing(speakerSignal,
+        () => control(`${path}/participants/${invitedSpeaker.id}/stop-publishing`, host, "POST"))).status).toBe(204);
       expect((await fetch(signalEndpoint(speakerGrant, true))).status).toBe(403);
       const demoted = await (await control(`${path}/credentials`, speaker, "POST")).json() as MeetingSfuCredentials;
       expect(decodeJwt(demoted.token).video).toMatchObject({ canPublish: false });
