@@ -1,3 +1,4 @@
+import type { ExitRequest } from "./exit-request";
 import { getWebRuntimeConfig } from "../../runtime-config";
 import { createApiClient } from "../api";
 import { getToken, isAuthenticated, parseUserFromToken } from "../auth";
@@ -15,7 +16,7 @@ type SessionDeps = {
   connect(dbName: string, token: string): Promise<MemberConn>;
 };
 
-type PendingConnection = { source: string; expiresAt: number; conn: Promise<MemberConn> };
+type PendingConnection = { participant?: string; source: string; expiresAt: number; conn: Promise<MemberConn> };
 
 const defaults: SessionDeps = {
   currentToken: () => isAuthenticated() ? getToken() : null,
@@ -66,6 +67,13 @@ export function createMeetingV1Connection(dbName: string, workspaceConn: QueryCo
   }
 
   return {
+    exitRequest(room: string, join: string, endpoint = getWebRuntimeConfig()?.surrealUrl): ExitRequest | undefined {
+      const source = deps.currentToken();
+      if (!endpoint || closed || !source || !subject || parseUserFromToken(source)?.subject !== subject) return;
+      const token = tokenMatchesWorkspaceScope(source, { dbName, role: "participant" }) ? source
+        : pending?.source === source && pending.expiresAt > Date.now() ? pending.participant : undefined;
+      if (token) return { endpoint, db: dbName, token, room, join };
+    },
     onReconnect(callback: () => void) {
       onReady = callback;
     },
@@ -97,6 +105,7 @@ export function createMeetingV1Connection(dbName: string, workspaceConn: QueryCo
               throw new MeetingRpcError("denied");
             }
             if (expiresIn !== null) entry.expiresAt = Date.now() + expiresIn * 1000;
+            entry.participant = accessToken;
             return deps.connect(dbName, accessToken);
           }),
         };

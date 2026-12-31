@@ -213,6 +213,10 @@ export class BrowserMeetingEdge implements MeetingEdgeLike {
     this.#chat = channel;
     channel.binaryType = "arraybuffer";
     channel.addEventListener("open", () => this.#options.events.onChatOpen());
+    // 关窗可能来不及送达最后一帧。对端主动关闭通道也只请求核对，不据此删除成员。
+    channel.addEventListener("closing", () => {
+      if (this.state === "connected" && channel === this.#chat) this.#options.events.onLeave?.();
+    });
     channel.addEventListener("message", (event: MessageEvent) => {
       if (event.data instanceof ArrayBuffer && event.data.byteLength === 1 && new Uint8Array(event.data)[0] === 1) {
         this.#options.events.onLeave?.();
