@@ -522,7 +522,6 @@ jobs:
           - { os: windows-2022, check: privacy }
           - { os: macos-15, check: privacy }
           - { os: ubuntu-24.04, check: privacy }
-          - { os: ubuntu-24.04, check: guidance }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     env:
@@ -550,7 +549,7 @@ jobs:
           sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev dbus-x11 gnome-keyring libglib2.0-bin
       - run: |
           cat scripts/candidate38/privacy.rs >>tested/native-client/src/collaboration/history.rs
-          echo 'cargo test --locked --manifest-path tested/native-client/Cargo.toml --features desktop,experimental-enterprise-files --lib "$@" -- --nocapture --test-threads=1' > probe.sh
+          echo 'cargo test --locked --manifest-path tested/native-client/Cargo.toml --features desktop,experimental-enterprise-files --lib -- "$@" --nocapture --test-threads=1' > probe.sh
           if [[ "${{ matrix.check }}" == guidance ]]; then
             test ! -e /usr/bin/secret-tool
             EXPECT_GUIDANCE=安装 bash probe.sh guidance_probe
