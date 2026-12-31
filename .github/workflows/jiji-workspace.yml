@@ -54,13 +54,13 @@ jobs:
         run: |
           target='${{ matrix.target }}'
           python scripts/native-client/check-public-inputs.py --platform "$target"
-          features=desktop,github-manual-updates,experimental-enterprise-meeting,experimental-enterprise-files
-          case "$target" in
-            macos) features+=,experimental-macos-video ;;
-            windows) features+=,experimental-windows-video ;;
-          esac
+          features=$(python scripts/native-client/package_features.py --platform "$target" --candidate)
           build_client() {
-            cargo build --release --locked --manifest-path native-client/Cargo.toml --bin surreal-collaboration --features "$features" "$@"
+            local events
+            events=$(mktemp)
+            SURREAL_CK_CUSTOMER_PACKAGE=1 cargo build --release --locked --manifest-path native-client/Cargo.toml --bin surreal-collaboration --features "$features" --message-format=json-render-diagnostics "$@" | tee "$events"
+            python scripts/native-client/package_features.py --platform "$target" --candidate --cargo-events "$events"
+            rm -f "$events"
           }
           case "$target" in
             linux)

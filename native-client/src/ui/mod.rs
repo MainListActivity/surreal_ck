@@ -355,10 +355,52 @@ pub fn secondary(
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    button()
+    secondary_control(label, disabled, press, false)
+}
+
+#[cfg(feature = "experimental-enterprise-signaling")]
+pub(crate) fn fixed_secondary(
+    label: &'static str,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    secondary_control(label, disabled, press, true)
+}
+
+fn secondary_control(
+    label: &'static str,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+    fixed: bool,
+) -> impl IntoElement {
+    let control = button();
+    #[cfg(all(
+        debug_assertions,
+        target_os = "linux",
+        feature = "desktop",
+        feature = "experimental-enterprise-signaling"
+    ))]
+    let control = if crate::identity_ui::account_layout_witness_enabled(label) {
+        let reference = element_ref();
+        crate::identity_ui::account_layout_measure(label, reference);
+        control.element_ref(&reference)
+    } else {
+        control
+    };
+    control
         .disabled(disabled)
         .on_press(press)
         .self_start()
+        .style_when(
+            move || fixed,
+            |s| {
+                s.flex_1()
+                    .min_h(px(44.))
+                    .self_stretch()
+                    .items_center()
+                    .justify_center()
+            },
+        )
         .px_4()
         .py_2()
         .rounded(px(8.0))

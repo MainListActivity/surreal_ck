@@ -284,10 +284,20 @@ fn update_gate_can_scroll_and_retry_in_a_small_window() -> Result<(), String> {
 fn folding_enterprise_settings_keeps_unconfigured_login_offline() -> Result<(), String> {
     let mut app = collaboration(480.0, 800.0)?;
     app.press("设置")?;
-    for _ in 0..2 {
+    eprintln!("account-fold-fixture:settings-pressed");
+    for cycle in 1..=2 {
+        // A press may return before the native page's next mount batch.
+        // Require the actual settings entry rather than retrying navigation.
+        app.wait_for("管理账号与工作区")?;
+        eprintln!("account-fold-fixture:{cycle}:settings-entry-visible");
         app.press("管理账号与工作区")?;
         app.wait_for("此版本暂不支持企业登录。")?;
+        app.wait_for("关闭账号面板")?;
+        eprintln!("account-fold-fixture:{cycle}:unconfigured-account-open");
         app.press_key("escape")?;
+        app.wait_for_gone("关闭账号面板", std::time::Duration::from_secs(5))?;
+        app.wait_for("管理账号与工作区")?;
+        eprintln!("account-fold-fixture:{cycle}:account-closed-settings-visible");
     }
     assert!(!app.shows("已验证登录"));
     assert!(!app.shows("采集已启动，向当前对端发送已启用"));

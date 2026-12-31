@@ -86,8 +86,9 @@ pub struct Message {
     pub sender: Person,
     /// Authority-provided conversation order; absent while unconfirmed.
     pub sequence: Option<u64>,
-    /// Presentation label supplied by the host; no timezone conversion here.
+    /// Literal preview label; live rows retain their original instant.
     pub time_label: String,
+    pub time_at: Option<std::time::SystemTime>,
     pub day_label: String,
     pub body: String,
     pub attachment: Option<Attachment>,
@@ -111,6 +112,7 @@ pub struct Conversation {
     pub member_count: Option<usize>,
     pub summary: String,
     pub time_label: String,
+    pub time_at: Option<std::time::SystemTime>,
     pub unread: Option<u32>,
     pub pinned: Option<bool>,
     pub muted: Option<bool>,

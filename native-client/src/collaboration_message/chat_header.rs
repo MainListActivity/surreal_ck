@@ -65,6 +65,20 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                 )
                 .child(when(
                     move || {
+                        data.get().scope.provenance == super::model::Provenance::Live
+                            && data.get().selected().is_some_and(|item| {
+                                item.kind == super::model::ConversationKind::Group
+                            })
+                    },
+                    || {
+                        text("实验功能")
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .flex_shrink_0()
+                    },
+                ))
+                .child(when(
+                    move || {
                         !narrow()
                             && data
                                 .get()

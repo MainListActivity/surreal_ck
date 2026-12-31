@@ -620,7 +620,7 @@ where
                             .py(px(8.))
                             .gap_1()
                             .bg(rgb(TINT))
-                            .child(text("在线群聊：所有成员须同时在线，并与其他每位成员建立连接。离线期间不能收消息。仅支持文字。")
+                            .child(text("所有成员要同时在线，离线期间收不到消息。所有成员须互相连接，仅支持文字。")
                                 .text_size(px(12.)))
                             .child(text(move || data.get().selected().and_then(|c| c.connection_note.clone()).unwrap_or_else(|| "连接尚未确认。".into()))
                                 .text_size(px(12.)))
