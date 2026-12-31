@@ -1,3 +1,4 @@
+import { RecoveryWindow } from "./recovery-window";
 import { meetingRuntime } from "../i18n/meeting-runtime";
 import type { EdgeOptions, EdgeState, MeetingEdgeLike } from "./edge";
 import type { MeetingIce } from "./ice";
@@ -53,6 +54,7 @@ export type ChatEntry = {
 };
 
 export type MeetingView = {
+  absent?: { member: string; reconnecting: boolean }[];
   media?: MeetingSnapshot["media"];
   handoffReady?: boolean;
   phase: MeetingPhase;
@@ -107,6 +109,7 @@ type PeerEntry = {
   edge: EdgeEntry | null;
   failed: boolean;
   recoveringRelay: boolean;
+  leaving?: boolean;
 };
 
 const RENEW_INTERRUPTED = Symbol();
@@ -122,6 +125,7 @@ export class MeetingController {
   #lastWake = 0;
   #localJoin: string | null = null;
   #peers = new Map<string, PeerEntry>();
+  #recovery = new RecoveryWindow();
   #recentMedia = new Map<string, number>();
   #wakePending = false;
   #interruptRenew?: () => void;
@@ -150,6 +154,7 @@ export class MeetingController {
     const localMember = this.#localMember();
     return {
       phase: this.#phase,
+      absent: this.#recovery.notices(this.#now()),
       room: snapshot?.room ?? null,
       media: snapshot?.media,
       handoffReady: this.#handoff?.acknowledged,
@@ -221,6 +226,9 @@ export class MeetingController {
   async leave(): Promise<void> {
     const room = this.#snapshot?.room;
     const joinId = this.#localJoin;
+    if (this.#deps.recoverV1Seat && this.#phase === "live") {
+      for (const peer of this.#peers.values()) peer.edge?.edge.notifyLeave?.();
+    }
     if (!this.#terminate("left")) return;
     if (room && joinId) await this.#deps.rpc.leave(room.id, joinId).catch(() => undefined);
   }
@@ -248,7 +256,7 @@ export class MeetingController {
   }
 
   #recovering(peer: PeerEntry): boolean {
-    return !!this.#deps.recoverV1Seat && peer.edge?.edge.state !== "connected" &&
+    return !!this.#deps.recoverV1Seat && !peer.leaving && peer.edge?.edge.state !== "connected" &&
       (peer.failed || this.#recentMedia.has(peer.member));
   }
 
@@ -348,9 +356,9 @@ export class MeetingController {
   #scheduleTick(): void {
     if (this.#deps.autoTick === false || this.#phase !== "live") return;
     if (this.#timer) clearTimeout(this.#timer);
-    const delay = this.#signalingActive()
+    const delay = this.#recovery.interval(this.#now()) ?? (this.#signalingActive()
       ? (this.#deps.intervals?.fastMs ?? TICK_MS)
-      : (this.#deps.intervals?.steadyMs ?? STEADY_TICK_MS);
+      : (this.#deps.intervals?.steadyMs ?? STEADY_TICK_MS));
     this.#timer = setTimeout(() => {
       this.#timer = null;
       void this.tick().finally(() => this.#scheduleTick());
@@ -420,6 +428,7 @@ export class MeetingController {
       this.#terminate("removed");
       return;
     }
+    const previousMembers = this.#snapshot?.members ?? [];
     const previous = this.#snapshot?.media;
     // 撤销与终态优先；过期的媒体快照不能把已升级的房间退回网状连接。
     if (previous && (!snapshot.media || snapshot.media.generation < previous.generation ||
@@ -464,10 +473,20 @@ export class MeetingController {
         this.#recentRelay.set(peer.member, now);
       }
       if (!keep.has(joinId)) {
-        peer.edge?.edge.close();
+        if (this.#deps.recoverV1Seat && !others.some((m) => m.member === peer.member)) {
+          const prior = previousMembers.find((m) => m.join_id === joinId);
+          const expired = !peer.leaving && !!prior && prior.lease_expires_unix > 0 &&
+            prior.lease_expires_unix <= snapshot.server_unix && this.#recentMedia.has(peer.member);
+          this.#recovery.missing(peer.member, expired, now);
+          if (!expired) this.#recentMedia.delete(peer.member);
+        }
+        const old = peer.edge;
+        peer.edge = null;
+        old?.edge.close();
         this.#peers.delete(joinId);
       }
     }
+    for (const member of others) this.#recovery.present(member.member);
     for (const member of visible) {
       if (!this.#peers.has(member.join_id)) {
         this.#peers.set(member.join_id, {
@@ -521,9 +540,14 @@ export class MeetingController {
       events: {
         onState: (state: EdgeState) => {
           if (peer.edge !== entry) return;
+          if (this.#deps.recoverV1Seat && !peer.leaving && this.#recentMedia.has(peer.member) &&
+              (state === "connecting" || state === "failed")) {
+            if (this.#recovery.interrupt(peer.member, this.#now())) this.#scheduleTick();
+          }
           if (state === "failed") this.#failEdge(peer);
           if (state === "connected") {
             if (this.#deps.recoverV1Seat) this.#recentMedia.set(peer.member, this.#now());
+            this.#recovery.connected(peer.member);
             peer.recoveringRelay = false;
             if (route === "relay" && this.#deps.recoverV1Seat) this.#recentRelay.set(peer.member, this.#now());
             else this.#recentRelay.delete(peer.member);
@@ -538,6 +562,12 @@ export class MeetingController {
             if (entry.tracks[source] === track) delete entry.tracks[source];
             this.#emit();
           });
+          this.#emit();
+        },
+        onLeave: () => {
+          if (peer.edge !== entry || !this.#deps.recoverV1Seat || peer.leaving) return;
+          peer.leaving = true;
+          this.#recovery.connected(peer.member);
           this.#emit();
         },
         onChatOpen: () => {
@@ -724,6 +754,7 @@ export class MeetingController {
     this.#leaseTimer = null;
     for (const peer of this.#peers.values()) peer.edge?.edge.close();
     this.#peers.clear();
+    this.#recovery = new RecoveryWindow();
     this.#recentMedia.clear();
     this.#recentRelay.clear();
     this.#deps.onTerminated?.(this.#phase);

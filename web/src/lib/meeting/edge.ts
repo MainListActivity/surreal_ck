@@ -23,6 +23,7 @@ export type EdgeEvents = {
   onTrack(source: MeetingSource, track: MediaStreamTrack): void;
   onChat(text: string): void;
   onChatOpen(): void;
+  onLeave?(): void;
 };
 
 export type EdgeOptions = {
@@ -44,6 +45,7 @@ export type MeetingEdgeLike = {
   acceptAnswer(raw: string): Promise<void>;
   setTrack(source: MeetingSource, track: MediaStreamTrack | null): Promise<void>;
   sendChat(text: string): boolean;
+  notifyLeave?(): void;
   close(): void;
 };
 
@@ -170,6 +172,13 @@ export class BrowserMeetingEdge implements MeetingEdgeLike {
     return true;
   }
 
+  // 聊天始终为文本。二进制提示仅标记发送方离开意图，席位仍以服务端快照为准。
+  notifyLeave(): void {
+    try {
+      if (this.#chat?.readyState === "open") this.#chat.send(new Uint8Array([1]));
+    } catch { /* 连接已断开，仍须继续正式离会 */ }
+  }
+
   close(): void {
     if (this.state === "closed") return;
     this.state = "closed";
@@ -202,8 +211,13 @@ export class BrowserMeetingEdge implements MeetingEdgeLike {
 
   #bindChat(channel: RTCDataChannel): void {
     this.#chat = channel;
+    channel.binaryType = "arraybuffer";
     channel.addEventListener("open", () => this.#options.events.onChatOpen());
     channel.addEventListener("message", (event: MessageEvent) => {
+      if (event.data instanceof ArrayBuffer && event.data.byteLength === 1 && new Uint8Array(event.data)[0] === 1) {
+        this.#options.events.onLeave?.();
+        return;
+      }
       if (typeof event.data !== "string") return;
       if (event.data.length === 0 || new TextEncoder().encode(event.data).length > MAX_CHAT_BYTES) return;
       this.#options.events.onChat(event.data);
