@@ -184,6 +184,22 @@ impl Vault {
         }
         Ok(Self(aead::LessSafeKey::new(key)))
     }
+    // macOS may require an interactive decision after replacing the app.
+    // Never wait for it under .chat-lock, and never create a replacement here.
+    #[cfg(target_os = "macos")]
+    pub(super) fn authorize_existing(chat: &Path) -> io::Result<Option<(Vec<u8>, Self)>> {
+        let path = chat.join(".vault");
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Ok(meta) if meta.is_file() && meta.len() == 64 => {}
+            _ => return Err(unavailable()),
+        }
+        let reference = fs::read(path)?;
+        let (secret, _) = platform(Some(&reference)).map_err(platform_error)?;
+        let key = aead::UnboundKey::new(&aead::AES_256_GCM, &secret).map_err(|_| unavailable())?;
+        Ok(Some((reference, Self(aead::LessSafeKey::new(key)))))
+    }
+
     pub(super) fn seal(&self, aad: &str, mut value: Vec<u8>) -> io::Result<Vec<u8>> {
         let mut nonce = [0; 12];
         SystemRandom::new()
