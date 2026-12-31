@@ -47,11 +47,28 @@ origin() {
 pointer() {
   xdotool getmouselocation --shell | awk -F= '/^X=/{x=$2}/^Y=/{y=$2}END{print x,y}'
 }
+settle_capture() {
+  local ox oy x y geometry
+  # The window can report its layout before its pixels reach the X11 backing
+  # surface. Use the same fixed renderer settling / actual neutral-pointer
+  # precondition that already passed for the initial message frame. There is
+  # no pixel polling, repeated capture, click retry or choice of a good frame.
+  xdotool mousemove 2 1097; sleep .3
+  read -r ox oy <<< "$(origin)"
+  xdotool mousemove "$((ox+2))" "$((oy+2))"; sleep 1
+  read -r x y <<< "$(pointer)"
+  [[ "$x $y" == "$((ox+2)) $((oy+2))" ]] || fail 'Actual neutral pointer not reached'
+  [[ "$(xdotool getwindowfocus)" == "$window" ]] || fail 'Actual fixture focus changed before capture'
+  geometry=$(xwininfo -id "$window" | awk '/Width:/{w=$2}/Height:/{h=$2}END{print w,h}')
+  [[ "$geometry" == "$width $height" ]] || fail 'Actual window geometry changed before capture'
+  printf 'time-capture-settled:%sx%s:origin=%s,%s:pointer=%s,%s\n' "$width" "$height" "$ox" "$oy" "$x" "$y" >> "$log"
+}
 capture_raw() {
-  local png=$1
+  local png=$1 top edge corner color
   import -silent -window "$window" "$png"
   [[ "$(identify -format '%w %h' "$png")" == "$width $height" ]] || fail 'Actual PNG geometry differs'
   read -r top edge corner <<< "$(identify -format '%[hex:p{0,0}] %[hex:p{0,21}] %[hex:p{1439,21}]' "$png")"
+  printf 'time-capture-marker:%s:%s:%s:%s\n' "${png##*/}" "$top" "$edge" "$corner" >> "$log"
   for color in "$top" "$edge" "$corner"; do [[ "$color" == FFE7A2* ]] || fail 'Synthetic marker missing'; done
 }
 await_bounds() {
@@ -91,17 +108,21 @@ case "$surface" in
   main) expected='local-time-fixture:queries:0:0:1:0' ;;
   side)
     await_bounds '会话详情' >/dev/null
+    settle_capture
     capture_raw "$output/$scene-before-click.png"
     click_control '会话详情'
     await_bounds '会话文件' >/dev/null
+    settle_capture
     capture_raw "$output/$scene-details-open.png"
     click_control '会话文件'
     expected='local-time-fixture:queries:0:1:0:0' ;;
   history)
     await_bounds '查找聊天记录' >/dev/null
+    settle_capture
     capture_raw "$output/$scene-before-click.png"
     click_control '查找聊天记录'
     await_bounds '输入关键词' >/dev/null
+    settle_capture
     capture_raw "$output/$scene-history-open.png"
     click_control '输入关键词'
     xdotool type --clearmodifiers zone
@@ -114,11 +135,7 @@ for _ in $(seq 1 50); do
   sleep .2
 done
 [[ "$(grep '^local-time-fixture:queries:' "$log" | tail -1 || true)" == "$expected" ]] || fail 'Expected scoped synthetic query witness not reached'
-xdotool mousemove 2 1097; sleep .3
-read -r ox oy <<< "$(origin)"
-xdotool mousemove "$((ox+2))" "$((oy+2))"; sleep 1
-read -r x y <<< "$(pointer)"
-[[ "$x $y" == "$((ox+2)) $((oy+2))" ]] || fail 'Actual neutral pointer not reached'
+settle_capture
 # Verify the exact count still holds after actual renderer settling.
 [[ "$(grep '^local-time-fixture:queries:' "$log" | tail -1 || true)" == "$expected" ]] || fail 'Unexpected scoped synthetic query after render'
 png="$output/$scene.png"; capture_raw "$png"

@@ -2625,6 +2625,10 @@ jobs:
           set -euo pipefail
           root="$RUNNER_TEMP/native-client-015-fix"
           mkdir -p "$root/account" "$root/time"
+          # Each distinct, prescribed view runs exactly once. Keep evidence
+          # from the other independent targets even if one fails, and fail
+          # the whole step if any target or final complete manifest fails.
+          failures=()
           for version in before after; do
             if [[ "$version" == before ]]; then
               account="$RUNNER_TEMP/native-account-before/account"
@@ -2637,14 +2641,25 @@ jobs:
             fi
             for viewport in 'desktop-default 900 510' 'compact-acceptance 480 360' 'mobile 360 800'; do
               read -r name width height <<< "$viewport"
-              timeout --kill-after=5s 65s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96 -noreset' bash scripts/native-client/capture-account-layout-fix.sh "$account" "$root/account" "$version-$name" "$width" "$height" "$version" "$revision"
+              if timeout --kill-after=5s 65s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96 -noreset' bash scripts/native-client/capture-account-layout-fix.sh "$account" "$root/account" "$version-$name" "$width" "$height" "$version" "$revision"; then
+                printf 'actual-account-capture-completed:%s:%s\n' "$version" "$name"
+              else
+                failures+=("account:$version:$name")
+                printf 'actual-account-capture-failed:%s:%s\n' "$version" "$name" >&2
+              fi
             done
             for zone in America/Phoenix Asia/Shanghai; do
               for surface in message history main side; do
-                timeout --kill-after=5s 35s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96 -noreset' bash scripts/native-client/capture-local-time-preview.sh "$clock" "$root/time" "$version-${zone##*/}-$surface" "$surface" "$zone" "$revision" "$version"
+                if timeout --kill-after=5s 35s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96 -noreset' bash scripts/native-client/capture-local-time-preview.sh "$clock" "$root/time" "$version-${zone##*/}-$surface" "$surface" "$zone" "$revision" "$version"; then
+                  printf 'actual-time-capture-completed:%s:%s:%s\n' "$version" "$zone" "$surface"
+                else
+                  failures+=("time:$version:$zone:$surface")
+                  printf 'actual-time-capture-failed:%s:%s:%s\n' "$version" "$zone" "$surface" >&2
+                fi
               done
             done
           done
+          printf '%s\n' "${failures[@]}" > "$root/capture-failures.log"
           python3 - "$root" "$EXPECTED_HEAD" <<'PY'
           import hashlib,json,pathlib,sys
           root=pathlib.Path(sys.argv[1]); head=sys.argv[2]; base='3505ce9e4ce00605011e04203c1e2570c4ac47f2'
@@ -2673,6 +2688,10 @@ jobs:
                               q=root/directory/r[key]['file']; assert hashlib.sha256(q.read_bytes()).hexdigest()==r[key]['sha256']
           print('Three real original/candidate account viewports and two-zone four-surface native time before/after originals verified.')
           PY
+          if (( ${#failures[@]} != 0 )); then
+            printf 'One or more distinct native captures failed: %s\n' "${failures[@]}" >&2
+            exit 1
+          fi
       - name: Preserve original isolated windows and test evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
