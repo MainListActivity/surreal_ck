@@ -21,16 +21,19 @@ const TOOL: &str = "/usr/bin/secret-tool";
 #[derive(Debug)]
 enum LinuxKeyringError {
     ToolMissing,
+    Locked,
+    ServiceDown,
     Unavailable,
 }
 
 #[cfg(target_os = "linux")]
 impl std::fmt::Display for LinuxKeyringError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if matches!(self, Self::ToolMissing) {
-            "未找到 /usr/bin/secret-tool。请安装 libsecret-tools（Ubuntu/Debian）和系统密钥环，解锁后重新连接。原记录已保留。"
-        } else {
-            "无法访问聊天密钥。请启动系统密钥环（Secret Service），解锁登录密钥环后重新连接。若密钥已丢失，请恢复原密钥。原记录已保留。"
+        f.write_str(match self {
+            Self::ToolMissing => "未找到 /usr/bin/secret-tool。请安装 libsecret-tools（Ubuntu/Debian）和系统密钥环，解锁后重新连接。原记录已保留。",
+            Self::ServiceDown => "系统密钥环服务（Secret Service）不可用。请在桌面会话中启动密钥环服务后重新连接。原记录已保留。",
+            Self::Locked => "系统密钥环已锁定。请在密码和密钥管理器中解锁默认密钥环后重新连接。原记录已保留。",
+            Self::Unavailable => "无法访问聊天密钥。请检查 Secret Service、解锁密钥环或恢复原密钥，再重新连接。原记录已保留。"
         })
     }
 }
@@ -39,6 +42,9 @@ impl std::error::Error for LinuxKeyringError {}
 
 #[cfg(target_os = "linux")]
 fn platform_error(error: io::Error) -> io::Error {
+    if error.get_ref().is_some_and(|e| e.is::<LinuxKeyringError>()) {
+        return error;
+    }
     let reason = match error.kind() {
         io::ErrorKind::NotFound => LinuxKeyringError::ToolMissing,
         _ => LinuxKeyringError::Unavailable,
@@ -200,10 +206,85 @@ fn platform(data: Option<&[u8]>) -> Material {
         id.into_bytes(),
     ))
 }
+// Only inspect public collection metadata inside the existing timeout.
+// Missing gdbus or an unknown alias must not prevent first-time provisioning.
+#[cfg(target_os = "linux")]
+fn check_collection() -> io::Result<()> {
+    use std::process::Command;
+    std::fs::metadata(TOOL)?;
+    let call = |args: &[&str]| {
+        Command::new("/usr/bin/gdbus")
+            .args([
+                "call",
+                "--session",
+                "--timeout",
+                "3",
+                "--dest",
+                "org.freedesktop.secrets",
+                "--object-path",
+            ])
+            .args(args)
+            .output()
+    };
+    let Ok(alias) = call(&[
+        "/org/freedesktop/secrets",
+        "--method",
+        "org.freedesktop.Secret.Service.ReadAlias",
+        "default",
+    ]) else {
+        return Ok(());
+    };
+    if !alias.status.success() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            LinuxKeyringError::ServiceDown,
+        ));
+    }
+    let Ok(value) = std::str::from_utf8(&alias.stdout) else {
+        return Ok(());
+    };
+    let Some(path) = value
+        .split('\'')
+        .nth(1)
+        .filter(|v| v.starts_with('/') && *v != "/")
+    else {
+        return Ok(());
+    };
+    if let Ok(result) = call(&[
+        path,
+        "--method",
+        "org.freedesktop.DBus.Properties.Get",
+        "org.freedesktop.Secret.Collection",
+        "Locked",
+    ]) && result.status.success()
+        && result.stdout.starts_with(b"(<true>,)")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            LinuxKeyringError::Locked,
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn distinct_keyring_guidance() {
+    for (reason, expected) in [
+        (LinuxKeyringError::ServiceDown, "启动"),
+        (LinuxKeyringError::Locked, "已锁定"),
+    ] {
+        let error = io::Error::new(io::ErrorKind::PermissionDenied, reason);
+        let text = restore_error(&platform_error(error));
+        assert!(text.contains(expected) && text.contains("已保留"));
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn platform(data: Option<&[u8]>) -> Material {
     use std::process::{Command, Stdio};
     let id = reference_id(data)?;
+    check_collection()?;
     let args = ["application", "top.maplayer.collaboration", "vault", &id];
     if data.is_none() {
         let mut child = Command::new(TOOL)
