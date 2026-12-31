@@ -161,7 +161,18 @@ fn icon_control(
     mobile_width: f32,
 ) -> impl IntoElement {
     let send = ui.intent_dispatch();
-    button()
+    // Time visual probe control.
+    let control = button();
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    let control = if crate::local_time::visual_measure_enabled(label) {
+        let reference = element_ref();
+        crate::local_time::visual_measure(label, reference);
+        control.element_ref(&reference)
+    } else {
+        control
+    };
+    // End time visual probe control.
+    control
         .accessibility_label(label)
         .on_press(move || send(intent.clone()))
         .items_center()

@@ -90,6 +90,47 @@ pub fn confirmed_label(at: SystemTime) -> String {
     format(at, "%Y-%m-%d %H:%M").unwrap_or_else(|| UNCONFIRMED.into())
 }
 
+// Time visual probe: compile only for the explicitly labelled Linux demo,
+// and measure only the four fixed real controls used by the X11 capture.
+// No layout changes, user text, model mutations or service operations.
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub fn visual_measure_enabled(label: &str) -> bool {
+    std::env::args().any(|arg| arg == "--time-visual-fixture")
+        && matches!(
+            label,
+            "查找聊天记录" | "会话详情" | "输入关键词" | "会话文件"
+        )
+}
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub fn visual_measure(label: &'static str, reference: ElementRef) {
+    spawn(async move {
+        let mut last = None;
+        loop {
+            timer(Duration::from_millis(250)).await;
+            if let Some(found) = reference.measure().await {
+                let viewport = window();
+                let bounds = (
+                    viewport.width.0,
+                    viewport.height.0,
+                    found.page.x.0,
+                    found.page.y.0,
+                    found.frame.size.width.0,
+                    found.frame.size.height.0,
+                );
+                if last != Some(bounds) {
+                    eprintln!(
+                        "time-layout:bounds:{label}:{:.0}x{:.0}:{:.2},{:.2},{:.2},{:.2}",
+                        bounds.0, bounds.1, bounds.2, bounds.3, bounds.4, bounds.5
+                    );
+                    last = Some(bounds);
+                }
+            }
+        }
+    });
+}
+// End time visual probe.
+
 #[cfg(test)]
 mod tests {
     use super::*;

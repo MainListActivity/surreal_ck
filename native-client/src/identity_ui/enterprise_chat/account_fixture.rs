@@ -266,10 +266,10 @@ mod tests {
     }
     fn begin(app: &mut nsh_testing::Headless, account: bool, trace: &Trace) -> Result<(), String> {
         trace.at("scroll-to-entry");
-        if let Err(error) = app.scroll("id:account-body-scroll", px(520.)) {
-            if !error.contains("cannot scroll by") {
-                return Err(error);
-            }
+        if let Err(error) = app.scroll("id:account-body-scroll", px(520.))
+            && !error.contains("cannot scroll by")
+        {
+            return Err(error);
         }
         trace.at("entry-scroll-done");
         app.press(if account {
@@ -291,10 +291,10 @@ mod tests {
             let mut app = open(&trace)?;
             begin(&mut app, true, &trace)?;
             trace.at("scroll-body-with-pending-confirmation");
-            if let Err(error) = app.scroll("id:account-body-scroll", px(-420.)) {
-                if !error.contains("cannot scroll by") {
-                    return Err(error);
-                }
+            if let Err(error) = app.scroll("id:account-body-scroll", px(-420.))
+                && !error.contains("cannot scroll by")
+            {
+                return Err(error);
             }
             trace.at("pending-body-scroll-done");
             app.wait_for("确认永久清除")?;

@@ -22,6 +22,9 @@ BLOBS = {
     'native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs': '59511a5cc639b3855eed81e0a81fde3129a83e31',
     'native-client/src/ui/mod.rs': '5c51f2ed0fea71bc164cdd52b273548e41236223',
     'native-client/src/collaboration_files/confirmed.rs': '6a1b5361f5d8c4d5866a727f7313521edc7db2fa',
+    'native-client/src/collaboration_message/parts.rs': '2e5b13b75e462944477477f751a1ea3e1e8b360b',
+    'native-client/src/collaboration_panels/details.rs': '6d4c2e0cff0c363bf5862158356900a3e2744278',
+    'native-client/src/collaboration_panels/history_panel.rs': '00fec3945ef8f3e3e3b55fed884df159077c253e',
 }
 
 
@@ -89,7 +92,11 @@ def main():
 ''' + exact_panel + '    account_panel\n}\n'
     start = lib_new.rindex('#[cfg(', 0, lib_new.index('pub fn CollaborationLocalTimeFixture'))
     wrapper = lib_new[start:lib_new.index('// Standalone Linux development fixture for the actual message adapter', start)]
-    (old / lib).write_text(lib_before + '\n' + panel + '\n' + wrapper, encoding='utf-8')
+    probe = region(read(new, 'native-client/src/local_time.rs'), '// Time visual probe:', '// End time visual probe.')
+    # Only the measurement helper exists in the old fixture module: the
+    # repaired timestamp formatter and its dependencies do not enter build 5.
+    probe_module = 'pub mod local_time {\nuse nsh_core::prelude::*;\nuse std::time::Duration;\n' + probe + '}\n'
+    (old / lib).write_text(lib_before + '\n' + panel + '\n' + wrapper + '\n' + probe_module, encoding='utf-8')
 
     ui = 'native-client/src/ui/mod.rs'
     ui_before, ui_new = read(old, ui), read(new, ui)
@@ -127,6 +134,23 @@ def main():
     shutil.copyfile(new / time_fixture, old / time_fixture)
     time_example = 'native-client/examples/collaboration_local_time_preview.rs'
     shutil.copyfile(new / time_example, old / time_example)
+    # Measure the actual same old controls. Replace only the original
+    # button()/input() constructor; preserve all of its event handlers,
+    # accessibility label, styles and layout exactly.
+    visual_controls = [
+        ('native-client/src/collaboration_message/parts.rs', '    let send = ui.intent_dispatch();\n    button()', '    '),
+        ('native-client/src/collaboration_panels/details.rs', '                let open = open.clone();\n                button()', '                '),
+        ('native-client/src/collaboration_panels/history_panel.rs', '                            let search = search.clone();\n                            input()', '                            '),
+    ]
+    for path, original, indent in visual_controls:
+        prior = read(old, path)
+        candidate = read(new, path)
+        block = region(candidate, indent + '// Time visual probe control.', indent + '// End time visual probe control.') + indent + '// End time visual probe control.\n' + indent + 'control'
+        ctor = original.splitlines()[-1]
+        amended = replace_once(prior, original, original.removesuffix(ctor) + block)
+        (old / path).write_text(amended, encoding='utf-8')
+        assert replace_once(amended, original.removesuffix(ctor) + block, original) == prior
+        print('baseline-visual-measurement-only', path, BLOBS[path])
     if subprocess.check_output(['git', '-C', old, 'hash-object', 'native-client/src/identity_ui/enterprise_chat/local_clear.rs'], text=True).strip() != BLOBS['native-client/src/identity_ui/enterprise_chat/local_clear.rs']:
         raise ValueError('old clear controls must be unmodified')
     print('baseline-exact-account-body-sha256', hashlib.sha256(account_body.encode()).hexdigest())

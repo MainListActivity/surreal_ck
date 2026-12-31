@@ -39,7 +39,19 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                         move || data.get().history_search_available,
                         move || {
                             let search = search.clone();
-                            input()
+                            // Time visual probe control.
+                            let control = input();
+                            #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+                            let control = if crate::local_time::visual_measure_enabled("输入关键词")
+                            {
+                                let reference = element_ref();
+                                crate::local_time::visual_measure("输入关键词", reference);
+                                control.element_ref(&reference)
+                            } else {
+                                control
+                            };
+                            // End time visual probe control.
+                            control
                                 .value(move || data.get().query)
                                 .on_change(move |value: &str| {
                                     search(Intent::SearchHistory(value.to_owned()))

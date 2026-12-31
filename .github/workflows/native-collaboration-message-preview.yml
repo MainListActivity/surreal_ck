@@ -49,6 +49,8 @@ on:
       - 'scripts/native-client/capture-local-time-preview.sh'
       - 'scripts/native-client/test-live-device-timezone.sh'
       - 'scripts/native-client/prepare-account-layout-baseline.py'
+      - 'scripts/native-client/prepare-first-chat-time-reference.py'
+      - 'scripts/native-client/compare-first-chat-time-reference.py'
       - 'scripts/native-client/package_features.py'
       - 'web/src/collaboration/**'
 
@@ -2278,68 +2280,43 @@ jobs:
           mkdir -p views
           printf 'candidate=%s\nbaseline=405e978a37d1663140df687cc464b6d00384f8b4\nqa_script_commit=8c52ea708f64a9d9965e8208244e6105d76d4646\nqa_script_blob=825cba58fe8f32c36dc33484666ef3140a2113f5\n' "$EXPECTED_HEAD" > views/provenance.txt
           qa_script="$PWD/first-chat-qa/scripts/candidate38/layout.py"
+          expected_ref="$RUNNER_TEMP/first-chat-independent-time-reference"
           for dir in baseline .; do
             args=(--locked --offline --manifest-path "$dir/native-client/Cargo.toml" --features desktop,experimental-enterprise-files)
             cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview --example collaboration_assistant_dialog_preview --example collaboration_file_index_preview
             if [[ "$dir" == baseline ]]; then
-              phase=base
+              # First capture the untouched historical renderer. Then derive
+              # an independently proved expectation from that same frozen
+              # source, changing only the two authorized display expressions.
+              xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" base
+              python3 scripts/native-client/prepare-first-chat-time-reference.py baseline | tee views/independent-reference-source.txt
+              cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview --example collaboration_assistant_dialog_preview --example collaboration_file_index_preview
+              mkdir -p "$expected_ref"
+              (cd "$expected_ref"; xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" base)
             else
               cargo test "${args[@]}" --lib first_chat::tests
-              # Obtain a real independent preclosed baseline from a fresh
-              # candidate fixture/profile via the pinned script's original
-              # base mode, never copy a dismissed/saved comparison image.
+              # Obtain a fresh preclosed candidate, never dismiss then copy.
               current_ref="$RUNNER_TEMP/first-chat-current-reference"
               mkdir -p "$current_ref"
               (cd "$current_ref"; xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" base)
-              /usr/bin/python3 - "$current_ref/views" <<'PYHOME'
-          import hashlib,json,pathlib,shutil,sys
-          from PIL import Image,ImageChops
-          current=pathlib.Path(sys.argv[1])
-          root=pathlib.Path('views')
-          # Retain the untouched historical pinned reference and all eight
-          # fresh raw candidate reference frames before any assertions.
-          shutil.copy2(root/'home-base.png',root/'historical-home-base.png')
-          shutil.copytree(current,root/'current-reference')
-          def rgb(p):
-              im=Image.open(p).convert('RGB')
-              assert im.size==(360,822)
-              return im
-          old=rgb(root/'historical-home-base.png')
-          new=rgb(current/'home-base.png')
-          delta=ImageChops.difference(old,new)
-          mask=bytes(int(a!=b) for a,b in zip(old.getdata(),new.getdata()))
-          digest=lambda im:hashlib.sha256(im.tobytes()).hexdigest()
-          # Exact witnessed RGB/mask for the owner-approved homepage copy,
-          # enabled filters, removed placeholder and real empty-state layout.
-          # No crop, mask-out, tolerance, or pixel substitution.
-          evidence={'historicalRGB':digest(old),'freshCurrentRGB':digest(new),
-                    'changedPixels':sum(mask),'bbox':delta.getbbox(),
-                    'differenceMaskSHA256':hashlib.sha256(mask).hexdigest(),
-                    'basis':'historical pinned 405e978a and fresh candidate base; intended home copy/filter/empty-state change'}
-          other=[]
-          for name in ('home-base-active.png','assistant-base.png','assistant-base-active.png',
-                       'menu-base.png','menu-base-active.png','file-base.png','file-base-active.png'):
-              count=sum(px!=(0,0,0) for px in ImageChops.difference(rgb(root/name),rgb(current/name)).getdata())
-              other.append({'file':name,'changedPixels':count})
-          evidence['unchangedHistoricalReferences']=other
-          (root/'intended-home-reference-delta.json').write_text(json.dumps(evidence,indent=2)+'\n')
-          print('HOME_REFERENCE',json.dumps(evidence),flush=True)
-          assert evidence['historicalRGB']=='65c71c96749ef6a038eebaa06a3c55398f1962a55f18fa26b483952d8fd62022'
-          assert evidence['freshCurrentRGB']=='e3cbb1aa0ef954c2f1fc8abd3a97a777572e0c3a7a6f924873ee95bdba378e64'
-          assert evidence['changedPixels']==8704 and evidence['bbox']==(19,100,337,391)
-          assert evidence['differenceMaskSHA256']=='38b9affd354db8639a111fd598c9c628d65f9e74fd985cd64c334fd8fcf063e1'
-          assert all(row['changedPixels']==0 for row in other),other
-          # Only the closed home reference is renewed. The original compare
-          # mode still tests close/saved against an independent real base
-          # with exact AE=0, and other surfaces/active retain historical base.
-          shutil.copy2(current/'home-base.png',root/'home-base.png')
-          PYHOME
-              printf 'home_reference=fresh candidate preclosed base; historical 405e978a retained; exact witnessed 8704 intended pixels\n' >> views/provenance.txt
-              phase=compare
+              /usr/bin/python3 scripts/native-client/compare-first-chat-time-reference.py "$current_ref/views" "$expected_ref/views"
+              printf 'home_reference=fresh candidate preclosed base; historical 405e retained; exact witnessed 8704 intended pixels\ntime_reference=independent 405e renderer plus two display-only changes, entire candidate frame zero difference\n' >> views/provenance.txt
+              xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" compare
             fi
-            xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" "$phase"
           done
-          sha256sum views/*.png views/current-reference/*.png > views/sha256.txt
+      - name: Retain all available original reference frames even on failure
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p views
+          for pair in 'first-chat-current-reference current-reference' 'first-chat-independent-time-reference independent-time-reference'; do
+            read -r from to <<< "$pair"
+            if [[ -d "$RUNNER_TEMP/$from/views" && ! -d "views/$to" ]]; then
+              cp -a "$RUNNER_TEMP/$from/views" "views/$to"
+            fi
+          done
+          find views -type f -name '*.png' -print0 | sort -z | xargs -0 -r sha256sum > views/sha256.txt
       - name: Upload original separate first-chat 360 evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
