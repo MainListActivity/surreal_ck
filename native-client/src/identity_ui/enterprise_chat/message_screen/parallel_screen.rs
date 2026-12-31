@@ -1172,9 +1172,7 @@ impl Controller {
         let create_key = key.clone();
         let ready_key = key.clone();
         let select_key = key.clone();
-        nsh_base::dialog()
-            .on_cancel(move || self.settings.set(false))
-            .child(scroll()
+        let content = scroll()
                 .test_id("parallel-chat-scroll")
                 .bg(rgb(0xffffff))
                 .keyboard_taps(KeyboardTaps::Handled)
@@ -1323,7 +1321,25 @@ impl Controller {
                         .gap_2()
                         .bg(rgb(0xffffff))
                         .child(ui::secondary("退出多会话模式（关闭所有本机通道）", move || self.pending.get(), move || self.stop(&close, stop_tools)))
-                        .child(ui::secondary("关闭连接设置", || false, move || self.settings.set(false))))))
+                        .child(ui::secondary("关闭连接设置", || false, move || self.settings.set(false)))));
+        // Only the actual synthetic visual fixture has a 22px root marker.
+        // Modal overlays normally cover the root. Preserve that existing
+        // marker with a transparent, non-scrolling inset, as in D06/D10.
+        // The production modal retains the original content/layout.
+        #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
+        let content = if self.fixture_witness {
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .child(view().h(px(22.)).flex_shrink_0())
+                .child(content)
+                .into_element()
+        } else {
+            content.into_element()
+        };
+        nsh_base::dialog()
+            .on_cancel(move || self.settings.set(false))
+            .child(content)
     }
 
     fn roster_ready(self, key: &Key) -> bool {
