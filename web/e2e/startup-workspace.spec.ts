@@ -184,6 +184,196 @@ for (const language of ["zh", "en"] as const) {
   });
 }
 
+// Verify the actual rendered public authentication words in both languages.
+// Only the existing loopback OIDC/DB fixtures are used; no real meeting is created.
+for (const language of ["zh", "en"] as const) {
+  const copy = language === "zh" ? {
+    lang: "zh-CN", brand: "吉吉", login: "正在前往安全登录…",
+    callbackFailed: "登录回调失败", error: "无法登录，请重试。", back: "返回登录",
+    checking: "正在核对你可以访问的工作区…", choose: "选择工作区",
+    verifyEmail: "请先验证邮箱，才能查看工作区邀请。", admin: "管理员", member: "成员", meeting: "会议",
+  } : {
+    lang: "en-US", brand: "Jiji", login: "Opening secure sign-in…",
+    callbackFailed: "Could not complete sign-in", error: "Could not sign in. Please try again.", back: "Back to sign-in",
+    checking: "Checking which workspaces you can access…", choose: "Choose a workspace",
+    verifyEmail: "Verify your email before viewing workspace invitations.", admin: "Admin", member: "Member", meeting: "Meetings",
+  };
+  test(`public login and callback error render complete ${language} copy`, async ({ page, context, baseURL }) => {
+    const origin = baseURL!;
+    await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+    await prepareCallback(page, origin);
+    let tokenRequests = 0;
+    let startupRequests = 0;
+    // The regular login heading is transient while its IdP navigation is
+    // pending. Observe the DOM before the real navigation, as the activation
+    // entry test does, not a copy imported from the application.
+    await page.addInitScript(() => {
+      const observe = () => {
+        if (location.pathname !== "/auth/login") return;
+        const main = document.querySelector("main.auth-page");
+        const heading = main?.querySelector("h1")?.textContent?.trim();
+        const brand = main?.querySelector(".brand .name")?.textContent?.trim();
+        const picker = main?.querySelector("select");
+        if (heading && brand && picker) sessionStorage.setItem("fixture-auth-copy", JSON.stringify({
+          heading, brand, lang: main?.getAttribute("lang"), selected: picker.value,
+        }));
+      };
+      new MutationObserver(observe).observe(document, { attributes: true, childList: true, subtree: true });
+      observe();
+    });
+    await page.route(origin + "/idp/authorize**", route => {
+      const callback = new URL("/auth/callback", origin);
+      callback.searchParams.set("code", "fixture-rejected-code");
+      callback.searchParams.set("state", "fixture-unissued-state");
+      return route.fulfill({ status: 302, headers: { location: callback.href } });
+    });
+    await page.route(origin + "/api/auth/token", route => {
+      tokenRequests++;
+      return route.fulfill({ status: 400 });
+    });
+    await page.route(origin + "/api/session/startup-workspace", route => {
+      startupRequests++;
+      return route.fulfill({ status: 400 });
+    });
+    await page.goto("/?lang=" + language, { waitUntil: "commit" });
+    const heading = page.getByRole("heading", { name: copy.callbackFailed, exact: true });
+    await expect(heading).toBeVisible();
+    const error = page.getByText(copy.error, { exact: true });
+    await expect(error).toBeVisible();
+    const back = page.getByRole("link", { name: copy.back, exact: true });
+    await expect(back).toBeVisible();
+    await expect(page.locator("main.auth-page")).toHaveAttribute("lang", copy.lang);
+    const login = await page.evaluate(() => JSON.parse(sessionStorage.getItem("fixture-auth-copy") ?? "null"));
+    expect(login).toEqual({ heading: copy.login, brand: copy.brand, lang: copy.lang, selected: language });
+    expect(tokenRequests).toBe(0);
+    expect(startupRequests).toBe(0);
+    console.log("PUBLIC_AUTH_COPY_WITNESS " + JSON.stringify({ language, login, callbackHeading: await heading.innerText(), error: await error.innerText(), back: await back.innerText(), tokenRequests, startupRequests }));
+  });
+
+  test(`actual login picker and selected workspace meeting entry render complete ${language} copy`, async ({ page, context, baseURL }) => {
+    const origin = baseURL!;
+    await context.addCookies([{ name: "mp_lang", value: language, url: origin }]);
+    const identity = await prepareCallback(page, origin, false);
+    const peer = await prepareLoginTimingSocket(context, false);
+    const first = barrier();
+    const requests: unknown[] = [];
+    await page.route(origin + "/api/session/workspaces", route =>
+      route.fulfill({ json: { workspaces: [alpha, beta], canCreate: false } }));
+    await page.route(origin + "/api/session/switch-workspace", route =>
+      route.fulfill({ json: { ok: true, ...identity.scoped } }));
+    await page.route(origin + "/api/session/workspace-membership", route =>
+      route.fulfill({ json: { state: "admin" } }));
+    await page.route(origin + "/api/session/workspace-selection-receipts/v1/status", route => route.fulfill({ status: 404 }));
+    await page.route(origin + "/api/session/startup-workspace", async route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      expect(route.request().headers().authorization).toBe("Bearer " + identity.accessToken);
+      if (body.workspaceSlug === alpha.slug) return route.fulfill({ json: { kind: "selected", target: alpha, ticket: identity.scoped } });
+      expect(body).toEqual({});
+      await first.promise;
+      return route.fulfill({ json: { kind: "choices", workspaces: [alpha, beta] } });
+    });
+    let unexpectedMeetingRequests = 0;
+    await page.route(origin + "/api/meeting/**", route => {
+      unexpectedMeetingRequests++;
+      return route.fulfill({ status: 403 });
+    });
+    await page.route(origin + "/api/meeting/v2/member", route => {
+      const command = route.request().postDataJSON();
+      if (!command || typeof command !== "object" || Object.keys(command).length !== 1 || command.op !== "capability") {
+        unexpectedMeetingRequests++;
+        return route.fulfill({ status: 403 });
+      }
+      return route.fulfill({ json: { guestEnabled: false, version: "fixture" } });
+    });
+    await page.route(origin + "/api/meeting/sfu/availability", route => {
+      expect(route.request().method()).toBe("GET");
+      return route.fulfill({ json: { enabled: false, maxSeats: 0 } });
+    });
+    await page.route(origin + "/api/workspaces/" + alpha.slug + "/roster-meetings", route => {
+      expect(route.request().method()).toBe("GET");
+      return route.fulfill({ json: { meetings: [] } });
+    });
+    // No device can be acquired by this fixture. Any unexpected acquisition
+    // attempt is recorded and fails the test rather than starting media.
+    await page.addInitScript(() => {
+      const devices = navigator.mediaDevices;
+      if (!devices) return;
+      for (const name of ["getUserMedia", "getDisplayMedia"] as const) {
+        if (typeof devices[name] !== "function") continue;
+        Object.defineProperty(devices, name, {
+          value: () => {
+            sessionStorage.setItem("fixture-unexpected-media", name);
+            return Promise.reject(new DOMException("Media is not part of this navigation fixture", "NotAllowedError"));
+          },
+        });
+      }
+    });
+    // The callback only owns startup selection for the exact "/" return
+    // destination. Language is already fixed by the cookie above; a query
+    // parameter would test a different, full-navigation destination.
+    let phase = "startup";
+    let checkingText = "";
+    try {
+      await page.goto("/", { waitUntil: "commit" });
+      try {
+        await expect.poll(() => requests).toEqual([{}]);
+        const checking = page.getByRole("heading", { name: copy.checking, exact: true });
+        await expect(checking).toBeVisible();
+        checkingText = await checking.innerText();
+        expect(peer.liveSnapshot().opened).toBe(0);
+      } finally { first.resolve(); }
+      phase = "picker";
+      const heading = page.getByRole("heading", { name: copy.choose, exact: true });
+      const hint = page.getByText(copy.verifyEmail, { exact: true });
+      await expect(heading).toBeVisible();
+      await expect(hint).toBeVisible();
+      await expect(page.locator("main.auth-page")).toHaveAttribute("lang", copy.lang);
+      const admin = page.locator(`button[data-workspace-choice="${alpha.slug}"]`);
+      const member = page.locator(`button[data-workspace-choice="${beta.slug}"]`);
+      await expect(admin.getByText(alpha.name, { exact: true })).toBeVisible();
+      await expect(admin.getByText(copy.admin, { exact: true })).toBeVisible();
+      await expect(member.getByText(beta.name, { exact: true })).toBeVisible();
+      await expect(member.getByText(copy.member, { exact: true })).toBeVisible();
+      await expect(admin).toBeEnabled();
+      await expect(member).toBeEnabled();
+      const picker = { heading: await heading.innerText(), hint: await hint.innerText(), admin: await admin.innerText(), member: await member.innerText() };
+      phase = "workspace";
+      await admin.click();
+      await expect(page).toHaveURL(origin + "/w/" + alpha.slug);
+      await expect(page.locator(".workspace-shell")).toBeVisible();
+      const meeting = page.locator(".side-nav").getByRole("button", { name: copy.meeting, exact: true });
+      await expect(meeting).toBeVisible();
+      await expect(meeting).toBeEnabled();
+      const meetingText = await meeting.innerText();
+      phase = "meeting";
+      await meeting.click();
+      await expect(page).toHaveURL(origin + "/w/" + alpha.slug + "/meeting");
+      await expect(page.getByTestId("meeting-screen")).toBeVisible();
+      await expect(page.getByTestId("meeting-room")).toHaveCount(0);
+      await expect(page.getByTestId("prejoin-enter")).toHaveCount(0);
+      expect(await page.evaluate(() => sessionStorage.getItem("fixture-unexpected-media"))).toBeNull();
+      expect(unexpectedMeetingRequests).toBe(0);
+      expect(requests).toEqual([{}, { workspaceSlug: alpha.slug }]);
+      console.log("PICKER_MEETING_COPY_WITNESS " + JSON.stringify({ language, checking: checkingText, picker, meeting: meetingText, selectedWorkspace: alpha.slug, enteredMeetingPage: true, acquiredMedia: false, unexpectedMeetingRequests }));
+    } catch (error) {
+      // Only fixed labels/roles and counts from the isolated fixture.
+      // Do not dump the DOM, URL, request bodies or authentication material.
+      console.log("PICKER_MEETING_COPY_FAILURE " + JSON.stringify({
+        language, phase, startupRequestCount: requests.length,
+        checkingHeadingVisible: await page.getByRole("heading", { name: copy.checking, exact: true }).isVisible().catch(() => false),
+        checkingTextVisible: await page.getByText(copy.checking, { exact: true }).isVisible().catch(() => false),
+        authHeadingCount: await page.locator("main.auth-page h1").count().catch(() => -1),
+        pickerHeadingVisible: await page.getByRole("heading", { name: copy.choose, exact: true }).isVisible().catch(() => false),
+        workspaceRowCount: await page.locator("main.auth-page .workspace-row").count().catch(() => -1),
+        meetingEntryVisible: await page.locator(".side-nav").getByRole("button", { name: copy.meeting, exact: true }).isVisible().catch(() => false),
+        unexpectedMeetingRequests,
+      }));
+      throw error;
+    }
+  });
+}
+
 test("回调到选择器可点的 HTML、JS 和 CSS 不超过 102 KiB gzip", async ({ page, baseURL }) => {
   const origin = baseURL!;
   await prepareCallback(page, origin);

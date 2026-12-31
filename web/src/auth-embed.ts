@@ -2,7 +2,7 @@ import { getWebRuntimeConfig, showWebConfigurationError } from "./runtime-config
 import { isAuthenticated, isSignInTemporarilyUnavailable, login } from "./lib/auth";
 import { runLoginAttempt } from "./lib/login-loop";
 import { get } from "svelte/store";
-import { shellCatalog, signInErrorText } from "./lib/i18n/shell";
+import { authShellCatalog, signInErrorText } from "./lib/i18n/auth-shell";
 import {
   isFramed,
   postAuthEmbedMessage,
@@ -14,7 +14,7 @@ const returnTo = sanitizeReturnTo(
 );
 
 const status = document.querySelector('[role="status"]');
-shellCatalog.subscribe(({ messages }) => {
+authShellCatalog.subscribe(({ messages }) => {
   document.title = messages.embedTitle;
   status?.setAttribute("aria-label", messages.embedRedirect);
 });
@@ -37,7 +37,7 @@ async function main(): Promise<void> {
       window.location.replace("/auth/login?returnTo=" + encodeURIComponent(returnTo));
     }
   } catch (error) {
-    const { language, messages } = get(shellCatalog);
+    const { language, messages } = get(authShellCatalog);
     postAuthEmbedMessage({
       source: "maplayer-auth",
       type: "error",
