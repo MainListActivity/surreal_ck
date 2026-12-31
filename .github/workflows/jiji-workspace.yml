@@ -64,6 +64,8 @@ jobs:
       matrix:
         include:
           - { target: windows, os: windows-2022 }
+          - { target: linux, os: ubuntu-24.04 }
+          - { target: macos, os: macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     defaults:
