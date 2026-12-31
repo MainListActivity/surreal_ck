@@ -7,17 +7,6 @@
     <title>吉吉</title>
     <script>
       (() => {
-        // 刷新会先触发旧文档 pagehide。尽早撤回延迟离会，不等待应用分块和登录恢复。
-        try {
-          if (performance.getEntriesByType("navigation")[0]?.type === "reload") {
-            const seat = JSON.parse(sessionStorage.getItem("ck.meeting-refresh") || "null");
-            if (seat?.key && Date.now() - seat.at < 5000 && navigator.serviceWorker) {
-              navigator.serviceWorker.getRegistration(seat.scope).then(reg => {
-                if (reg?.scope === seat.scope) reg.active?.postMessage({ key: seat.key });
-              }).catch(() => {});
-            }
-          }
-        } catch {}
         const key = "ck.chunk-recovery-at";
         const page = document.documentElement;
         try {

@@ -1,6 +1,5 @@
 import { test, expect } from "@playwright/test";
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
 import { build } from "vite";
 
 test.use({ serviceWorkers: "allow" });
@@ -8,13 +7,12 @@ test.use({ serviceWorkers: "allow" });
 test("关闭标签、点击后立即关窗、刷新接管与独立桌面入口", async ({ context }) => {
   const files = new Map<string, string | Uint8Array>();
   const bundle = await build({ configFile: false, logLevel: "error", build: {
-    write: false, rollupOptions: { input: "src/lib/meeting/page-exit.ts", preserveEntrySignatures: "strict",
-      output: { entryFileNames: "exit.js" } },
+    write: false, rollupOptions: { input: { exit: "src/lib/meeting/page-exit.ts", resume: "src/lib/meeting/resume-exit.ts" }, preserveEntrySignatures: "strict",
+      output: { entryFileNames: "[name].js" } },
   } });
   for (const part of Array.isArray(bundle) ? bundle : [bundle]) {
     if ("output" in part) for (const f of part.output) files.set("/" + f.fileName, f.type === "asset" ? f.source : f.code);
   }
-  const boot = readFileSync("index.html", "utf8").split("<script>")[1]!.split("</script>")[0];
   const requests: string[] = [];
   const server = createServer((req, res) => {
     if (req.url === "/rpc") {
@@ -30,8 +28,10 @@ test("关闭标签、点击后立即关窗、刷新接管与独立桌面入口",
       res.end(files.get(req.url!));
     } else {
       res.setHeader("Content-Type", "text/html");
-      res.end(`<script>${boot}</script><button>leave</button><script type="module">
+      res.end(`<button>leave</button><script type="module">
         import { createPageExit, refreshedSeat, releaseSeat } from "/exit.js";
+        import { cancelExitOnReload } from "/resume.js";
+        cancelExitOnReload();
         const exit = createPageExit();
         await exit.prepare();
         const request = {endpoint: location.origin, token:"fixture", db:"test", room:"room", join:"a".repeat(64)};
