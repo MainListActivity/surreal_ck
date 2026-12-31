@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { recoveryCases } from "./controller-recovery-fixture";
+import { recoveryCases } from "./controller-recovery.fixture";
 
 for (const [name, run] of Object.entries(recoveryCases)) {
   test(`V1 meeting response: ${name}`, async () => {

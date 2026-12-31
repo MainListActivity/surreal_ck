@@ -286,13 +286,7 @@ impl Message {
     }
 
     pub fn time_label(&self) -> String {
-        let minute = self
-            .at
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            / 60;
-        format!("{:02}:{:02} UTC", (minute / 60) % 24, minute % 60)
+        crate::local_time::clock_label(self.at)
     }
 
     pub fn label(&self) -> String {

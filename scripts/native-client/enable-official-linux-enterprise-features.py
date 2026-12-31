@@ -15,11 +15,16 @@ import argparse
 import re
 import sys
 from pathlib import Path
+import importlib.util
+import json
 
-FEATURES = '["experimental-enterprise-media", "experimental-enterprise-files"]'
+policy_spec = importlib.util.spec_from_file_location('package_features', Path(__file__).with_name('package_features.py'))
+policy = importlib.util.module_from_spec(policy_spec)
+policy_spec.loader.exec_module(policy)
+FEATURES = json.dumps(policy.enterprise('linux'))
 DEPENDENCY = re.compile(
     r'app_nsh_app_native_client = \{ package = "nsh-app-native-client", '
-    r'path = "([^"]+)"(?:, features = \[[^\]]*\])? \}'
+    r'path = "([^"]+)"(?:, features = (\[[^\]]*\]))? \}'
 )
 
 
@@ -33,6 +38,10 @@ def generated_workspace(root: Path | None = None) -> Path:
 
 def patch_text(text: str) -> tuple[str, int]:
     def repl(match: re.Match[str]) -> str:
+        if match.group(2):
+            # Do not silently remove an accidentally enabled native meeting.
+            policy.reject_native_outside_macos('linux', json.loads(match.group(2)))
+        policy.validate_actual('linux', json.loads(FEATURES))
         return (
             'app_nsh_app_native_client = { package = "nsh-app-native-client", '
             f'path = "{match.group(1)}", features = {FEATURES} }}'

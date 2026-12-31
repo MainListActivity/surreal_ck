@@ -21,7 +21,18 @@ pub fn details(ui: Presentation) -> impl IntoElement {
             move || data.get().can_open_files,
             move || {
                 let open = open.clone();
-                button()
+                // Time visual probe control.
+                let control = button();
+                #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+                let control = if crate::local_time::visual_measure_enabled("会话文件") {
+                    let reference = element_ref();
+                    crate::local_time::visual_measure("会话文件", reference);
+                    control.element_ref(&reference)
+                } else {
+                    control
+                };
+                // End time visual probe control.
+                control
                     .on_press(move || open(Intent::Open(PanelKind::Files)))
                     .flex_row()
                     .items_center()

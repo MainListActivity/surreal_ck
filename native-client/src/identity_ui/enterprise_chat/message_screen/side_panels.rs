@@ -422,7 +422,8 @@ fn checked_page(
         rows.push(pane::HistoryRow {
             message_id: stable,
             sender,
-            time_label: hit.row.time_label(),
+            time_label: String::new(),
+            time_at: Some(hit.row.at),
             can_locate: state.chat.messages.iter().any(|row| row.id == hit.row.id),
             body: hit.row.text,
             file_name: None, // no file index was requested

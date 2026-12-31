@@ -18,7 +18,7 @@ app_nsh_app_native_client = { package = "nsh-app-native-client", path = "/worksp
 '''
 
 ALREADY = '''[dependencies]
-app_nsh_app_native_client = { package = "nsh-app-native-client", path = "/tmp/app", features = ["experimental-enterprise-media", "experimental-enterprise-files"] }
+app_nsh_app_native_client = { package = "nsh-app-native-client", path = "/tmp/app", features = ["customer-collaboration", "experimental-enterprise-media", "experimental-enterprise-files"] }
 '''
 
 
@@ -26,13 +26,18 @@ class OfficialLinuxEnterpriseFeaturesTests(unittest.TestCase):
     def test_injects_media_and_files_features(self):
         updated, count = features.patch_text(SAMPLE)
         self.assertEqual(count, 1)
-        self.assertIn('features = ["experimental-enterprise-media", "experimental-enterprise-files"]', updated)
+        self.assertIn('features = ["customer-collaboration", "experimental-enterprise-media", "experimental-enterprise-files"]', updated)
         self.assertIn('path = "/workspace/surreal_ck/native-client"', updated)
 
     def test_idempotent_when_features_already_present(self):
         updated, count = features.patch_text(ALREADY)
         self.assertEqual(count, 1)
         self.assertEqual(updated, ALREADY)
+
+    def test_rejects_existing_native_meeting_instead_of_overwriting_it(self):
+        forbidden = ALREADY.replace('"customer-collaboration"', '"customer-collaboration", "experimental-enterprise-meeting"')
+        with self.assertRaises(ValueError):
+            features.patch_text(forbidden)
 
     def test_patches_generated_workspace_tomls_only(self):
         with tempfile.TemporaryDirectory() as raw:
