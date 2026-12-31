@@ -408,6 +408,7 @@ fn project(
 #[derive(Clone, Copy)]
 pub(super) struct Controller {
     state: Signal<IdentityViewState>,
+    owner: Owner,
     commands: Stored<async_channel::Sender<Command>>,
     key: Signal<Option<Key>>,
     handle: Stored<Option<Rc<parallel::Handle>>>,
@@ -431,6 +432,7 @@ impl Controller {
     ) -> Self {
         let this = Self {
             state,
+            owner: Owner::current(),
             commands: stored(commands),
             key: signal(None),
             handle: stored(None),
@@ -545,65 +547,71 @@ impl Controller {
         self.key.set(Some(key.clone()));
         self.settings.set(true);
         let watched = key.clone();
-        spawn(async move {
-            loop {
-                let snapshot = updates.borrow_and_update().clone();
-                if !self.current(&watched) || !self.authority_live.get_untracked() {
-                    break;
-                }
-                let previous_local = self.confirmed_local.get_untracked().unwrap_or_default();
-                if !previous_local.is_empty()
-                    && snapshot.local.is_empty()
-                    && snapshot.directs.is_empty()
-                    && snapshot.groups.is_empty()
-                    && snapshot.error.is_none()
-                {
-                    // serve() explicitly publishes default when stopping.
-                    // Distinguish that clear from an unexpectedly lost watch.
-                    self.snapshot.set(snapshot);
-                    self.authority_live.set(false);
-                    self.handle.replace(None);
-                    self.pending.set(false);
-                    self.drafts.set(BTreeMap::new());
-                    self.roster.set(BTreeSet::new());
-                    self.error
-                        .set(Some("多会话状态已明确清空，等待连接停止确认。".into()));
-                    break;
-                }
-                if (!previous_local.is_empty() && previous_local != snapshot.local)
-                    || (!snapshot.local.is_empty()
-                        && person(&self.state.get_untracked(), &snapshot.local).is_none())
-                {
-                    // A watch result for an unverified member is not displayable.
-                    self.freeze_identity();
-                    break;
-                }
-                if !snapshot.local.is_empty() {
-                    self.confirmed_local.set(Some(snapshot.local.clone()));
-                }
-                self.snapshot.set(snapshot);
-                if updates.changed().await.is_err() {
-                    if self.current(&watched) && self.authority_live.get_untracked() {
-                        // Keep the current scope's last-known rows but no
-                        // longer assert any connection after the real watch
-                        // closes. No synthetic empty list or successful send.
-                        self.snapshot.update(|snapshot| {
-                            snapshot.error = Some("多会话状态通道已关闭；请检查连接设置。".into());
-                            for channel in snapshot.directs.values_mut() {
-                                channel.connected = false;
-                                channel.supports_group = false;
-                            }
-                            for group in snapshot.groups.values_mut() {
-                                group.ready = false;
-                            }
-                        });
-                        self.pending.set(false);
+        // The setup button disappears when the explicit mode is opened.
+        // Keep the watch under the mounted controller rather than that
+        // transient listener owner; the key still fences every update.
+        self.owner.run(move || {
+            spawn(async move {
+                loop {
+                    let snapshot = updates.borrow_and_update().clone();
+                    if !self.current(&watched) || !self.authority_live.get_untracked() {
+                        break;
+                    }
+                    let previous_local = self.confirmed_local.get_untracked().unwrap_or_default();
+                    if !previous_local.is_empty()
+                        && snapshot.local.is_empty()
+                        && snapshot.directs.is_empty()
+                        && snapshot.groups.is_empty()
+                        && snapshot.error.is_none()
+                    {
+                        // serve() explicitly publishes default when stopping.
+                        // Distinguish that clear from an unexpectedly lost watch.
+                        self.snapshot.set(snapshot);
                         self.authority_live.set(false);
                         self.handle.replace(None);
+                        self.pending.set(false);
+                        self.drafts.set(BTreeMap::new());
+                        self.roster.set(BTreeSet::new());
+                        self.error
+                            .set(Some("多会话状态已明确清空，等待连接停止确认。".into()));
+                        break;
                     }
-                    break;
+                    if (!previous_local.is_empty() && previous_local != snapshot.local)
+                        || (!snapshot.local.is_empty()
+                            && person(&self.state.get_untracked(), &snapshot.local).is_none())
+                    {
+                        // A watch result for an unverified member is not displayable.
+                        self.freeze_identity();
+                        break;
+                    }
+                    if !snapshot.local.is_empty() {
+                        self.confirmed_local.set(Some(snapshot.local.clone()));
+                    }
+                    self.snapshot.set(snapshot);
+                    if updates.changed().await.is_err() {
+                        if self.current(&watched) && self.authority_live.get_untracked() {
+                            // Keep the current scope's last-known rows but no
+                            // longer assert any connection after the real watch
+                            // closes. No synthetic empty list or successful send.
+                            self.snapshot.update(|snapshot| {
+                                snapshot.error =
+                                    Some("多会话状态通道已关闭；请检查连接设置。".into());
+                                for channel in snapshot.directs.values_mut() {
+                                    channel.connected = false;
+                                    channel.supports_group = false;
+                                }
+                                for group in snapshot.groups.values_mut() {
+                                    group.ready = false;
+                                }
+                            });
+                            self.pending.set(false);
+                            self.authority_live.set(false);
+                            self.handle.replace(None);
+                        }
+                        break;
+                    }
                 }
-            }
+            });
         });
         self.request(key, parallel::Request::Listen { relay: false }, None);
         true
@@ -643,33 +651,46 @@ impl Controller {
         };
         self.pending.set(true);
         self.error.set(None);
-        spawn(async move {
-            let result = handle.request(request).await;
-            if !self.current(&expected) || !self.authority_live.get_untracked() {
-                return;
-            }
-            if let Some(id) = self.confirmed_local.get_untracked()
-                && self.local(&expected).as_deref() != Some(id.as_str())
-            {
-                self.freeze_identity();
-                return;
-            }
-            self.pending.set(false);
-            match result {
-                Ok(parallel::Response::Queued(_)) => {
-                    // Only the actual accepted text leaves its local draft;
-                    // an ACK/receipt is still a separate watch update.
-                    if let Some((cid, body)) = submitted {
-                        self.drafts.update(|drafts| {
-                            if drafts.get(&cid) == Some(&body) {
-                                drafts.remove(&cid);
-                            }
-                        });
-                    }
+        // A row, modal or button may be replaced after dispatch. The
+        // request and actual acknowledgement belong to the mounted scope.
+        self.owner.run(move || {
+            spawn(async move {
+                if !self.current(&expected) || !self.authority_live.get_untracked() {
+                    return;
                 }
-                Ok(_) => {}
-                Err(error) => self.error.set(Some(error)),
-            }
+                if let Some(id) = self.confirmed_local.get_untracked()
+                    && self.local(&expected).as_deref() != Some(id.as_str())
+                {
+                    self.freeze_identity();
+                    return;
+                }
+                let result = handle.request(request).await;
+                if !self.current(&expected) || !self.authority_live.get_untracked() {
+                    return;
+                }
+                if let Some(id) = self.confirmed_local.get_untracked()
+                    && self.local(&expected).as_deref() != Some(id.as_str())
+                {
+                    self.freeze_identity();
+                    return;
+                }
+                self.pending.set(false);
+                match result {
+                    Ok(parallel::Response::Queued(_)) => {
+                        // Only the actual accepted text leaves its local draft;
+                        // an ACK/receipt is still a separate watch update.
+                        if let Some((cid, body)) = submitted {
+                            self.drafts.update(|drafts| {
+                                if drafts.get(&cid) == Some(&body) {
+                                    drafts.remove(&cid);
+                                }
+                            });
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => self.error.set(Some(error)),
+                }
+            });
         });
     }
 
