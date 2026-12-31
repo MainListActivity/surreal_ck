@@ -27,7 +27,7 @@ jobs:
         env:
           JIJI_CLOSE_A: ${{ secrets.JIJI_CLOSE_A }}
           JIJI_CLOSE_B: ${{ secrets.JIJI_CLOSE_B }}
-          EXPECTED_SHA: 5c9b66c9488e024cef7db4d0c6f8a78a2bcf1a8c
+          EXPECTED_SHA: ca04b4405a806799cbbd7889a17503be2f6542a9
         run: |
           umask 077
           xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/native-client/close_probe.py
