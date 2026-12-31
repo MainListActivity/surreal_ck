@@ -582,7 +582,7 @@ jobs:
       - run: python scripts/candidate38/wincheck.py
 
   mac-grant:
-    if: inputs.layout && inputs.baseline && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    if: inputs.layout && inputs.baseline && !inputs.records && github.ref == 'refs/heads/qa/jiji-015-candidate38'
     runs-on: macos-15-intel
     timeout-minutes: 45
     env:
@@ -618,3 +618,17 @@ jobs:
           }
           RS
           cargo test --locked --manifest-path native-client/Cargo.toml --features desktop,experimental-enterprise-files --lib mac_keychain_ -- --test-threads=1
+
+  mac-stable:
+    if: inputs.layout && inputs.baseline && inputs.records && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - run: grep '^SURREAL_CK_' native-client/config/enterprise-public.env >> "$GITHUB_ENV"
+      - run: bash scripts/candidate38/mac-stable.sh
