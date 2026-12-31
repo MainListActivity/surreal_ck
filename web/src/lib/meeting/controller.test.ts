@@ -750,14 +750,14 @@ test("席位未到期即消失，旧客户端未发离开标记也直接显示�
   expect(h.controller.view.absent?.[0]?.reconnecting).toBe(false);
 });
 
-test("失联后一直未返回，75 秒转为已离开并自动清除", async () => {
+test("失联后一直未返回，50 秒转为已离开并自动清除", async () => {
   const { h, interrupt } = await interruptedPeer();
   interrupt();
   h.setMembers([ME]);
   h.clock.now += 40_000;
   await h.controller.tick();
   expect(h.controller.view.absent?.[0]?.reconnecting).toBe(true);
-  h.clock.now += 35_000;
+  h.clock.now += 10_000;
   await h.controller.tick();
   expect(h.controller.view.absent?.[0]?.reconnecting).toBe(false);
   h.clock.now += 12_000;
@@ -776,4 +776,55 @@ test("主动离开先通知已连接的同伴，再关闭媒体和释放席位",
   expect(sent).toBe(1);
   expect(edge.closed).toBe(true);
   expect(h.rpc.left).toBe(true);
+});
+
+test("关页通知不能代替服务端确认，刷新后相同席位继续在会", async () => {
+  const { h, edge } = await interruptedPeer();
+  edge.options.events.onLeave?.();
+  await h.controller.tick();
+  expect(h.controller.view.memberCount).toBe(2);
+  expect(h.controller.view.absent).toEqual([]);
+  h.clock.now += 7000;
+  edge.state = "connecting";
+  edge.options.events.onState("connecting");
+  expect(h.controller.view.peers[0]?.reconnecting).toBe(true);
+  edge.connect();
+  expect(h.controller.view.peers[0]?.reconnecting).toBe(false);
+});
+
+test("刷新复用原席位并递增协商序号，不增加参会人", async () => {
+  const h = harness(undefined, true);
+  h.setMembers([ME, HIGH]);
+  const joins: string[] = [];
+  h.rpc.join = async (_, join) => { joins.push(join); return h.rpc.snapshot("room", join); };
+  await h.controller.join("CODE", { join: ME, attempt: 4 });
+  await h.controller.tick();
+  expect(joins).toEqual([ME]);
+  expect(h.controller.view.memberCount).toBe(2);
+  expect(h.rpc.posted[0]).toMatchObject({ attempt: 5, route: "direct" });
+});
+
+test("点击离开后立即关闭页面只提交一次，直接关页交给延迟任务", async () => {
+  for (const clicked of [true, false]) {
+    const h = harness(undefined, true);
+    let deferred = 0, immediate = 0;
+    h.rpc.leave = async () => { immediate++; };
+    const c = new MeetingController({
+      rpc: h.rpc, recoverV1Seat: true, autoTick: false,
+      deferPageExit(room, join) {
+        expect(room.id).toBe("room");
+        expect(join).toBe(ME);
+        deferred++;
+        return true;
+      },
+      randomId: () => ME, localTrack: () => null,
+      createEdge: options => new FakeEdge(options),
+      fetchIce: async () => ({ direct: [], relay: [], expiresAtMs: Infinity }),
+    });
+    await c.create();
+    if (clicked) void c.leave();
+    c.leaveOnUnload();
+    await c.leave();
+    expect([immediate, deferred]).toEqual(clicked ? [1, 0] : [0, 1]);
+  }
 });

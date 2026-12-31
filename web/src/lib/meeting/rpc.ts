@@ -1,3 +1,4 @@
+import { LEAVE_QUERY } from "./exit-request";
 import { meetingZh } from "../i18n/meeting.zh";
 import type { SurrealConn } from "../surreal";
 
@@ -167,7 +168,7 @@ export function createMeetingRpc(conn: QueryConn): MeetingRpc {
     snapshot: (room, joinId) =>
       call("RETURN fn::meeting_snapshot($room, $join_id)", { room, join_id: joinId }),
     renew: (room, joinId) => call("RETURN fn::meeting_renew($room, $join_id)", { room, join_id: joinId }),
-    leave: (room, joinId) => call("RETURN fn::meeting_leave($room, $join_id)", { room, join_id: joinId }),
+    leave: (room, joinId) => call(LEAVE_QUERY, { room, join_id: joinId }),
     end: (room, joinId) => call("RETURN fn::meeting_end($room, $join_id)", { room, join_id: joinId }),
     postOffer: (input) =>
       call(

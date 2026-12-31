@@ -5,6 +5,7 @@ type MeetingConnection = ReturnType<typeof import("../../src/lib/meeting/v1-conn
 export function createMeetingV1Connection() {
   return {
     // 视口用例使用始终在线的内存连接，不产生网络恢复事件。
+    exitRequest() { return undefined; },
     onReconnect(_callback: () => void) {},
     async query(sql: string, bindings: Record<string, unknown> = {}) {
       if (sql.includes("meeting_capability")) return "local";

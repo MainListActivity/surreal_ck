@@ -1,0 +1,31 @@
+export type ExitRequest = {
+  endpoint: string;
+  db: string;
+  token: string;
+  room: string;
+  join: string;
+};
+
+export const LEAVE_QUERY = "RETURN fn::meeting_leave($room, $join_id)";
+
+// 复用本人 RECORD 权限和固定的离会函数。关闭页面时不能再异步换票。
+export async function releaseSeat(request: ExitRequest): Promise<void> {
+  const { endpoint, db, token, room, join } = request;
+  const url = new URL(endpoint);
+  if (url.protocol === "wss:") url.protocol = "https:";
+  if (url.protocol === "ws:") url.protocol = "http:";
+  url.pathname = url.pathname.replace(/(?:\/rpc)?\/?$/, "/rpc");
+  url.search = "";
+  const response = await fetch(url, {
+    method: "POST", keepalive: true, redirect: "error", credentials: "omit",
+    cache: "no-store", referrerPolicy: "no-referrer",
+    headers: {
+      Authorization: `Bearer ${token}`, "surreal-ns": "main", "surreal-db": db,
+      "Content-Type": "application/json", Accept: "application/json",
+    },
+    body: JSON.stringify({ id: 1, method: "query", params: [LEAVE_QUERY, { room, join_id: join }] }),
+  });
+  if (!response.ok) throw new Error();
+  const reply: { result?: { status: string }[] } = await response.json();
+  if (reply.result?.[0]?.status !== "OK") throw new Error();
+}
