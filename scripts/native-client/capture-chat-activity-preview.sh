@@ -95,7 +95,7 @@ current() {
   for _ in $(seq 1 100); do
     local latest
     latest=$(grep '^chat-activity-fixture:projection=' "$profile/app.log" | tail -1 || true)
-    [[ "$latest" != *"$1"* ]] || return
+    [[ "$latest" != *"$1"* ]] || return 0
     sleep .1
   done
   fail "Current projected state missing: $1"
@@ -104,7 +104,7 @@ group_current() {
   for _ in $(seq 1 100); do
     local latest
     latest=$(grep '^chat-activity-fixture:group=' "$profile/app.log" | tail -1 || true)
-    [[ "$latest" != *"$1"* ]] || return
+    [[ "$latest" != *"$1"* ]] || return 0
     sleep .1
   done
   fail "Current actor group receipt missing: $1"
