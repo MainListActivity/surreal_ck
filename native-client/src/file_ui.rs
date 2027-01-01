@@ -357,12 +357,32 @@ impl Files {
         commands: async_channel::Sender<Command>,
         connected: Signal<bool>,
     ) -> impl IntoElement {
+        self.panel_with_source(commands, connected, crate::file_dialogs::select_source)
+    }
+
+    // The production caller always supplies the native selector. The isolated
+    // fixture supplies only a synthetic selection to the same real handler.
+    fn panel_with_source<F, Fut>(
+        self,
+        commands: async_channel::Sender<Command>,
+        connected: Signal<bool>,
+        picker: F,
+    ) -> impl IntoElement
+    where
+        F: Fn() -> Fut + 'static,
+        Fut: Future<Output = Result<Option<PathBuf>, String>> + 'static,
+    {
+        let picker = std::rc::Rc::new(picker);
         let choose = self;
         let send = commands.clone();
         let accept = commands.clone();
         let reject = commands.clone();
         let cancel = commands;
         crate::low_window_probe!("file-panel", view())
+            .style_when(
+                || cfg!(all(feature = "desktop", not(target_os = "android"))),
+                |style| style.flex_shrink_0(),
+            )
             .gap_2()
             .p_3()
             .border_1()
@@ -390,7 +410,11 @@ impl Files {
                     .flex_row()
                     .flex_wrap()
                     .gap_2()
-                    .child(ui::action(
+                    .style_when(
+                        || cfg!(all(feature = "desktop", not(target_os = "android"))),
+                        |style| style.flex_shrink_0(),
+                    )
+                    .child(ui::file_panel_action(
                         "选择文件",
                         move || {
                             !connected.get()
@@ -403,8 +427,9 @@ impl Files {
                             let scope = choose.scope();
                             if !current(&scope) { return; }
                             choose.choosing.set(true);
+                            let picker = picker.clone();
                             choose.dialog(async move {
-                                let picked = crate::file_dialogs::select_source().await;
+                                let picked = picker().await;
                                 if !current(&scope) {
                                     if let Ok(Some(path)) = picked {
                                         if let Some(scope) = &scope { scope.selected(path); }
@@ -433,7 +458,7 @@ impl Files {
                             });
                         },
                     ))
-                    .child(ui::action(
+                    .child(ui::file_panel_action(
                         "确认发送",
                         move || {
                             !connected.get()
@@ -639,6 +664,35 @@ impl Files {
                     )
                 },
             ))
+    }
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+impl Files {
+    pub(crate) fn isolated_controls(
+        self,
+        commands: async_channel::Sender<Command>,
+        synthetic: PathBuf,
+    ) -> impl IntoElement {
+        assert!(std::env::args().any(|arg| arg == "--file-controls-fixture"));
+        let expected = synthetic.clone();
+        effect(move || {
+            if self.selected.get().as_ref() == Some(&expected) {
+                eprintln!("low-window:file:selection-ready");
+            }
+        });
+        self.panel_with_source(commands, signal(true), move || {
+            let path = synthetic.clone();
+            async move {
+                eprintln!("low-window:file:choose-intent");
+                Ok(Some(path))
+            }
+        })
     }
 }
 

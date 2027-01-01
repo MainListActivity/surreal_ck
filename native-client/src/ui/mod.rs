@@ -29,9 +29,46 @@ pub fn reactive_action(
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    action_control(label, disabled, press, None)
+}
+
+// The two file controls use the same real action; the name only attaches
+// a geometry witness in the isolated Linux fixture.
+pub(crate) fn file_panel_action(
+    label: &'static str,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    action_control(move || label, disabled, press, Some(label))
+}
+
+fn action_control(
+    label: impl Fn() -> &'static str + 'static,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+    probe: Option<&'static str>,
+) -> impl IntoElement {
     let disabled = Rc::new(disabled);
     let gate = disabled.clone();
-    button()
+    let control = button();
+    #[cfg(all(
+        debug_assertions,
+        target_os = "linux",
+        feature = "desktop",
+        feature = "experimental-enterprise-files"
+    ))]
+    let control = if let Some(name) = probe.filter(|_| crate::low_window_probe::enabled()) {
+        let reference = element_ref();
+        crate::low_window_probe::measure(name, reference);
+        control.element_ref(&reference)
+    } else {
+        control
+    };
+    control
+        .style_when(
+            move || probe.is_some() && cfg!(all(feature = "desktop", not(target_os = "android"))),
+            |style| style.min_h(px(44.)).flex_shrink_0(),
+        )
         .disabled(move || gate())
         .on_press(press)
         .self_start()

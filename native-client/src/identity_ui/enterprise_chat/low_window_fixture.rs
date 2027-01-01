@@ -74,6 +74,21 @@ fn conversation(group: bool, local: &vm::Person) -> vm::Conversation {
 }
 
 pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
+    fixture_with_files(true, |group| {
+        // The original Build 6 comparison uses the original isolated panel.
+        let (file_commands, file_in) = async_channel::unbounded();
+        let _file_in = stored(file_in);
+        when(
+            move || !group,
+            move || crate::file_ui::Files::new().panel(file_commands.clone(), signal(false)),
+        )
+    })
+}
+
+pub(super) fn fixture_with_files<E: IntoElement>(
+    show_marker: bool,
+    file_surface: impl FnOnce(bool) -> E,
+) -> impl IntoElement {
     assert!(std::env::args().any(|arg| arg == "--low-window-fixture"));
     let original = std::env::args().any(|arg| arg == "--baseline");
     let compact_strip = move || {
@@ -151,15 +166,7 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
         || false,
         view,
     );
-    // The same real scroll host and genuine file-transfer panel used by App;
-    // the synthetic panel has no bound transfer, so file actions are disabled.
-    let (file_commands, file_in) = async_channel::unbounded();
-    let _file_in = stored(file_in);
-    let file_panel = when(
-        move || !group,
-        move || crate::file_ui::Files::new().panel(file_commands.clone(), signal(false)),
-    );
-    let chat = message_with_file_transfer(chat, file_panel);
+    let chat = message_with_file_transfer(chat, file_surface(group));
 
     let mut account_state = IdentityViewState::new(true);
     account_state.signed_in = true;
@@ -193,11 +200,12 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
         account_open,
     );
     effect(move || eprintln!("low-window:account:{}", account_open.get()));
-    view()
+    let root = view()
         .flex_1()
         .min_h(px(0.))
-        .bg(move || nsh_base::theme().background)
-        .child(
+        .bg(move || nsh_base::theme().background);
+    let root = if show_marker {
+        root.child(
             view()
                 .h(px(22.))
                 .flex_shrink_0()
@@ -206,6 +214,10 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
                 .justify_center()
                 .child(text("示例 · 原生布局隔离 · 未连接真实服务").text_size(px(12.))),
         )
+    } else {
+        root
+    };
+    root
         // Reserve the same ordinary signed-in workspace strip spacing as
         // the real desktop App, in addition to the separate synthetic marker.
         .child(
