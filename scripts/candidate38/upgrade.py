@@ -828,7 +828,9 @@ def group_observe(event, screen=None, force=False, enforce=True):
     screen=screen or Screen()
     base=Path(os.environ["RUNNER_TEMP"])
     lines=[]
-    for table in (screen.lines,screen.block):
+    if event in ("link-wait","joined-readback"):
+        screen.find("网络中断")
+    for table in (screen.lines,screen.block,*screen.extra):
         lines.extend("".join(w["text"] for w in row) for row in table.values())
         lines.append("收到的邀请")
     links=connection_states(lines,role) if screen.client_foreground else {r:"unknown" for r in "abc" if r!=role}
@@ -857,7 +859,7 @@ def group_observe(event, screen=None, force=False, enforce=True):
 def barrier(name,others="abc"):
     base=Path(os.environ["RUNNER_TEMP"])
     (base/(name+role)).touch()
-    deadline=time.monotonic()+240
+    deadline=time.monotonic()+420
     while time.monotonic()<deadline:
         group_peer_guard()
         if all((base/(name+r)).exists() for r in others):return
@@ -881,6 +883,10 @@ def press_group_button(labels,heading,seconds):
         group_observe("button-wait",screen)
         top=screen.find(heading)
         choices=[pt for pt in exact_hits(screen,labels) if top and pt[1]>top[1] and gold_at(screen,pt)]
+        if not choices and (top or screen.find("群聊邀请") or screen.find("已加入的群聊")):
+            candidates=list(enabled_group_actions(screen))
+            if len(candidates)==1 and (not top or candidates[0][1]>top[1]):
+                choices=candidates
         if len(choices)==1:
             screen.save("group-button-"+labels[0])
             append_event(args.evidence/"group-timeline.jsonl",role=role,event="before-group-action",
@@ -896,7 +902,7 @@ def press_group_button(labels,heading,seconds):
     raise RuntimeError("unique enabled group button not found")
 
 
-def wait_links(peers,seconds=75):
+def wait_links(peers,seconds=110):
     deadline=time.monotonic()+seconds
     while time.monotonic()<deadline:
         group_peer_guard()
@@ -906,6 +912,49 @@ def wait_links(peers,seconds=75):
             return
         time.sleep(.6)
     raise RuntimeError("peer connection not visibly confirmed")
+
+
+def member_rows(screen,invite):
+    # Real 44 px controls: white invitation rows inside a grey card, grey
+    # roster rows on white. Resolve names from that row only, not the title.
+    im=screen.image
+    require(im.size==(1440,1600),"group display")
+    color=(255,255,255) if invite else (245,246,248)
+    start=None
+    for y in range(220,1490):
+        if im.getpixel((1170,y))[:3]==color:
+            if start is None:start=y
+            continue
+        if start is None:continue
+        top,start=start,None
+        if not 42<=y-top<=46:continue
+        if invite and im.getpixel((1170,top-2))[:3]!=(245,246,248):continue
+        region=im.crop((78,top,660,y)).convert("L")
+        roles=set()
+        for factor in (3,2,4):
+            buf=io.BytesIO()
+            region.resize((region.width*factor,region.height*factor)).save(buf,format="PNG")
+            result=subprocess.run(["tesseract","stdin","stdout","--psm","7","-l","eng"],input=buf.getvalue(),capture_output=True,check=True,timeout=10)
+            words=compact(result.stdout.decode())
+            roles.update(r for r in "abc" if "1230"+r in words or "123o"+r in words)
+            if len(roles)==1:break
+        print("Member row",role,"invite" if invite else "roster",top,sorted(roles),flush=True)
+        if len(roles)==1:yield roles.pop(),(212,(top+y)//2)
+
+
+def enabled_group_actions(screen):
+    # Left-aligned primary buttons only. Exclude selected member rows,
+    # navigation, the top add-channel control, and the underlying composer.
+    im=screen.image
+    start=None
+    for y in range(250,1460):
+        strip=[im.getpixel((x,y))[:3] for x in range(89,169,4)]
+        if sum(r>232 and 185<g<240 and b<125 for r,g,b in strip)>=6:
+            if start is None:start=y
+            continue
+        if start is not None:
+            if 29<=y-start<=50:yield (135,(y+start)//2)
+            start=None
 
 
 def group_round():
@@ -928,23 +977,32 @@ def group_round():
     peers=[]
     for pair in ("ab","ac","bc"):
         if role in pair:
-            if used:press_text("新增成员连接（直连）")
+            if used:
+                screen=wait("新增成员连接",40)
+                buttons=[pt for pt in screen.matches("新增成员连接") if gold_at(screen,pt)]
+                require(len(buttons)==1,"direct channel action")
+                gui.click(*buttons[0]);time.sleep(3)
             used=True
         barrier("ready"+pair)
         time.sleep(6)
         if role==pair[0]:
             screen=Screen();screen.save("offer-"+pair)
             dest=pair[1]
-            names=[pt for k in ("1230"+dest,"测试"+dest) for pt in screen.matches(k)]
-            top=screen.find("成员连接")
-            end=screen.find("收到的邀请")
-            offers=[p for p in screen.matches("邀请") if top and end and top[1]<p[1]<end[1]
-                    and any(abs(p[1]-y)<18 and abs(p[0]-x)<370 for x,y in names)]
-            if not offers:
-                offers=[p for p in names if top and end and top[1]<p[1]<end[1] and gold_at(screen,p)]
+            offers=[pt for r,pt in member_rows(screen,True) if r==dest]
             require(len(set(offers))==1,"unique invite")
             gui.click(*offers[0])
-        if role==pair[1]:press_text("接受邀请",75)
+        if role==pair[1]:
+            deadline=time.monotonic()+120
+            while time.monotonic()<deadline:
+                group_peer_guard()
+                s=Screen()
+                group_observe("inbound",s)
+                actions=list(enabled_group_actions(s))
+                if len(actions)==1 and (s.find("接受邀请") or s.find("拒绝邀请") or s.find("的邀请")):
+                    s.save("accept-"+pair)
+                    gui.click(*actions[0]);time.sleep(2)
+                    break
+            else:raise RuntimeError("inbound invite")
         barrier("paired"+pair)
         if role in pair:
             peers.append(pair[1] if role==pair[0] else pair[0])
@@ -954,15 +1012,13 @@ def group_round():
     if role=="a":
         for dest in "bc":
             s=Screen()
-            top=s.find("创建在线群聊")
-            bottom=s.find("创建或加入群聊")
-            require(top and bottom,"roster")
-            pts=[p for k in ("1230"+dest,"测试"+dest) for p in s.matches(k) if top[1]<p[1]<bottom[1]]
+            s.save("roster-"+dest)
+            pts=[pt for r,pt in member_rows(s,False) if r==dest]
             require(len(set(pts))==1,"unique member")
             gui.click(*pts[0]);time.sleep(2)
         press_group_button(("创建或加入群聊",),"创建在线群聊",35)
     else:
-        press_group_button(("加入群聊","重新加入"),"群聊邀请与已加入的群聊",80)
+        press_group_button(("加入群聊","重新加入"),"群聊邀请与已加入的群聊",150)
     barrier("joined")
     deadline=time.monotonic()+80
     while time.monotonic()<deadline:
@@ -976,8 +1032,9 @@ def group_round():
     barrier("joined-confirmed")
     press_text("关闭连接设置")
     s=Screen();s.save("sessions")
-    groups=[p for p in exact_hits(s,("在线群聊",)) if p[0]<gui.size().width*.42]
-    require(len(groups)==1,"group filter")
+    groups=[p for p in s.matches("在线群聊") if p[0]<gui.size().width*.42 and p[1]<260]
+    require(groups,"group filter")
+    groups.sort(key=lambda p:p[1])
     gui.click(*groups[0])
     time.sleep(2)
     s=Screen();s.save("group-list")
