@@ -1,6 +1,6 @@
 export { releaseSeat } from "./exit-request";
 import workerUrl from "./exit-worker.ts?worker&url";
-import { releaseSeat, PAGE_QUERY, pageBindings, type ExitRequest } from "./exit-request";
+import { closeMeetingPage, releaseSeat, PAGE_QUERY, pageBindings, type ExitRequest } from "./exit-request";
 
 const RELOAD = "ck.meeting-refresh";
 type Seat = { page: string; namespace: string; code: string; join: string; attempt: number; at: number };
@@ -45,7 +45,12 @@ export function createPageExit(query?: Query) {
       } catch { return true; }
       // 最后一个窗口可能马上退出。两条通路发送同一幂等意向，不依赖后台计时器。
       void query?.(PAGE_QUERY, pageBindings(request, page, "close")).catch(() => {});
-      void releaseSeat(request, page, "close").catch(() => {});
+      const direct = () => releaseSeat(request, page, "close");
+      if (location.origin === "https://l.maplayer.top" && new URL(request.endpoint).hostname === "data.maplayer.top") {
+        void closeMeetingPage(request, page).catch(direct).catch(() => {});
+      } else {
+        void direct().catch(() => {});
+      }
       return true;
     },
   };

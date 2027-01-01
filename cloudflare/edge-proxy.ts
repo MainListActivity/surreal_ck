@@ -110,6 +110,37 @@ async function readMeetingBody(request: Request, maxBytes: number): Promise<Uint
   }
 }
 
+// Only the closing intent is detached. The database still checks the participant,
+// current seat, page generation and cancellation. Never forward caller-supplied SQL.
+async function closeMeetingPage(request: Request, env: Env): Promise<number> {
+  const authorization = request.headers.get("authorization");
+  if (request.method !== "POST" || request.headers.get("origin") !== new URL(request.url).origin ||
+      request.headers.get("content-type") !== "application/json" ||
+      !authorization || !/^Bearer [A-Za-z0-9._-]{1,8192}$/.test(authorization)) return 400;
+  const bytes = await readMeetingBody(request, 512).catch(() => null);
+  if (!bytes) return 400;
+  let data: unknown;
+  try { data = JSON.parse(new TextDecoder().decode(bytes)); } catch { return 400; }
+  if (!data || typeof data !== "object" || Object.keys(data).length !== 4) return 400;
+  const { db, room, join, page } = data as Record<string, unknown>;
+  const hex = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+  if (typeof db !== "string" || !/^ws_[a-z0-9_]{1,128}$/.test(db) ||
+      !hex(room) || !hex(join) || !hex(page)) return 400;
+  const key = "meeting-close:" + (request.headers.get("cf-connecting-ip") ?? "unknown");
+  if (!(await env.PUBLIC_MEETING_LIMIT.limit({ key })).success) return 429;
+  const input = { room, join_id: join, page, action: "close", previous: "" };
+  const result = await fetch(new URL("/rpc", env.ORIGIN_BASE_URL), {
+    method: "POST", redirect: "manual", signal: AbortSignal.timeout(5000),
+    headers: { Authorization: authorization, "surreal-ns": "main", "surreal-db": db,
+      "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ id: 1, method: "query", params: ["RETURN fn::meeting_call('page', $input)", { input }] }),
+  });
+  if (!result.ok) return 502;
+  const reply: { result?: { status?: string; result?: unknown }[] } = await result.json();
+  const row = reply.result?.[0];
+  return row?.status === "OK" && row.result === true ? 204 : 409;
+}
+
 function meetingTarget(body: Uint8Array | null, rosterVerify: boolean, fallback: string): string {
   if (!body || body.byteLength > ROSTER_VERIFY_MAX_BYTES) return fallback;
   try {
@@ -779,6 +810,15 @@ export default {
     const reportEndpoint = cspReportEndpoint(request);
     if (!env.ORIGIN_BASE_URL || !env.EDGE_PROXY_SECRET) {
       return jsonError(500, "edge-proxy-not-configured", undefined, reportEndpoint);
+    }
+
+    if (incoming.pathname === "/api/meeting/page-close") {
+      if (!ctx) return new Response(null, { status: 503 });
+      // Register before the first await. Neither the subrequest nor its timeout
+      // inherits the closing browser's cancellation signal.
+      const completion = closeMeetingPage(request, env).catch(() => 502);
+      ctx.waitUntil(completion);
+      return new Response(null, { status: await completion });
     }
 
     const privateStartup = incoming.pathname === "/api/session/startup-workspace";

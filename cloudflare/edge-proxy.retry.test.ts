@@ -298,3 +298,49 @@ describe("edge-proxy upstream retry on deploy switchover", () => {
     }
   });
 });
+
+test("关页只在收到完整意向后续办，浏览器取消不传播给数据库", async () => {
+  const original = globalThis.fetch;
+  const tasks: Promise<unknown>[] = [];
+  const ctx = { waitUntil(task: Promise<unknown>) { tasks.push(task); } };
+  const client = new AbortController();
+  const origin = "https://fixture.invalid";
+  const input = { db: "ws_test", room: "1".repeat(64), join: "2".repeat(64), page: "3".repeat(64) };
+  function send(body: unknown, source = origin) {
+    const request = new Request(origin + "/api/meeting/page-close", {
+      method: "POST", signal: client.signal, body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json", Origin: source, Authorization: "Bearer fixture" },
+    });
+    return edge.fetch(request, BASE_ENV, ctx);
+  }
+  let calls = 0;
+  try {
+    globalThis.fetch = (async (url: URL, init: RequestInit) => {
+      calls++;
+      expect(url.href).toBe("https://origin.invalid/rpc");
+      expect(init.redirect).toBe("manual");
+      const headers = new Headers(init.headers);
+      expect(headers.get("authorization")).toBe("Bearer fixture");
+      expect(headers.get("surreal-db")).toBe(input.db);
+      expect(JSON.parse(String(init.body)).params).toEqual(["RETURN fn::meeting_call('page', $input)", {
+        input: { action: "close", room: input.room, join_id: input.join, page: input.page, previous: "" },
+      }]);
+      client.abort();
+      expect(init.signal?.aborted).toBe(false);
+      return Response.json({ result: [{ status: "OK", result: true }] });
+    }) as unknown as typeof fetch;
+    for (const invalid of [{ ...input, db: "_system" }, { ...input, action: "leave" },
+      { ...input, page: "bad" }, { ...input, room: "1".repeat(600) }]) {
+      expect((await send(invalid)).status).toBe(400);
+    }
+    expect((await send(input, "https://other.invalid")).status).toBe(400);
+    expect(calls).toBe(0);
+    const response = send(input);
+    expect(tasks.length).toBe(6);
+    expect(await tasks.at(-1)).toBe(204);
+    expect((await response).status).toBe(204);
+    expect(calls).toBe(1);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

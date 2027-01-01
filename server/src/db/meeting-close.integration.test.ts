@@ -27,7 +27,7 @@ localTest("V1 meeting page exit: refresh, replay, isolation and expiry", async (
   // Never connect this fixture to a non-loopback endpoint.
   if (new URL(url).hostname !== "127.0.0.1") throw new Error("isolated loopback database required");
   const namespace = "main";
-  const database = `meeting_close_${randomBytes(8).toString("hex")}`;
+  const database = `ws_meeting_close_${randomBytes(8).toString("hex")}`;
   const root = new Surreal(); opened.push(root);
   await root.connect(url, { authentication: { username: process.env.LOCAL_SURREAL_ROOT_USER ?? "root", password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root" } });
   await root.query(`DEFINE NAMESPACE IF NOT EXISTS ${namespace}; USE NS ${namespace}; DEFINE DATABASE ${database};`).collect();
@@ -120,28 +120,45 @@ localTest("V1 meeting page exit: refresh, replay, isolation and expiry", async (
   // Exercise the actual HTTP transport and deadline, including a duplicate WSS notice.
   await ageLease(bj);
   await ageLease(aj);
-  const response = await fetch(url.replace(/^ws/, "http"), {
-    method: "POST", redirect: "error",
-    headers: { "Content-Type": "application/json", Accept: "application/json",
-      "surreal-ns": namespace, "surreal-db": database, Authorization: `Bearer ${access}` },
-    body: JSON.stringify({ id: 1, method: "query", params: ["RETURN fn::meeting_call('page', $input)", {
-      input: { room, join_id: bj, page: third, action: "close", previous: "" },
-    }] }),
-  });
-  expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ result: [{ status: "OK", result: true }] });
+  const python = process.env.MEETING_CHROME_PYTHON;
+  if (python) {
+    const child = Bun.spawn([python, new URL("../../../scripts/verify-meeting-commit.py", import.meta.url).pathname], {
+      stdin: new Blob([JSON.stringify({ url: url.replace(/^ws/, "http"), token: access, db: database, room, join: bj, page: third })]),
+      stdout: "inherit", stderr: "inherit",
+    });
+    expect(await child.exited).toBe(0);
+    expect((await deadlines()).close).toBeGreaterThan(0);
+  } else {
+    const response = await fetch(url.replace(/^ws/, "http"), {
+      method: "POST", redirect: "error",
+      headers: { "Content-Type": "application/json", Accept: "application/json",
+        "surreal-ns": namespace, "surreal-db": database, Authorization: `Bearer ${access}` },
+      body: JSON.stringify({ id: 1, method: "query", params: ["RETURN fn::meeting_call('page', $input)", {
+        input: { room, join_id: bj, page: third, action: "close", previous: "" },
+      }] }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ result: [{ status: "OK", result: true }] });
+  }
   expect(await seats()).toContain(bj);
   const closing = await deadlines();
   await rpc(b, "renew", room, bj);
   expect(await deadlines()).toEqual(closing);
-  await Bun.sleep(1500);
-  expect(await page(b, "close", third)).toBe(true);
-  await Bun.sleep(2700);
-  expect(await seats()).toEqual([aj,cj]);
+  if (python) {
+    // No WSS duplicate or other close calls may rescue the browser path.
+    await Bun.sleep(4200);
+  } else {
+    await Bun.sleep(1500);
+    expect(await page(b, "close", third)).toBe(true);
+    await Bun.sleep(2700);
+  }
+  const remaining = await seats();
+  expect(remaining).toEqual([aj,cj]);
+  if (python) console.log("MEETING_QUIT_PEER", { before: 3, after: remaining.length, duplicate: false });
   const fresh = hex();
   await rpc(b, "join", code, fresh);
   expect(await page(b, "close", third)).toBe(false);
   expect(await page(b, "bind", old, "", fresh)).toBe(true);
   expect(await page(b, "leave", old, "", fresh)).toBe(true);
   expect(await seats()).toEqual([aj,cj]);
-}, 20_000);
+}, 40_000);
