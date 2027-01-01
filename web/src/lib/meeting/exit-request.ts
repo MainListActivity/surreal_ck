@@ -40,3 +40,14 @@ export async function releaseSeat(request: ExitRequest, page?: string, action: P
   if (reply.result?.[0]?.status !== "OK") throw new Error();
   return !page || reply.result[0].result === true;
 }
+
+/** 仅托管站点的关页意向由同源边缘任务收尾。刷新撤回仍直接使用本人连接。 */
+export async function closeMeetingPage(request: ExitRequest, page: string): Promise<void> {
+  const { token, db, room, join } = request;
+  const response = await fetch("/api/meeting/page-close", {
+    method: "POST", keepalive: true, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ db, room, join, page }),
+  });
+  if (response.status !== 204) throw new Error();
+}
