@@ -5,6 +5,11 @@ on:
     paths: ['native-identity/src/members.rs', '.github/workflows/jiji-workspace.yml', 'native-client/src/identity_ui.rs']
   workflow_dispatch:
     inputs:
+      review:
+        description: Build 6 follow-up only (use with cross)
+        type: choice
+        default: full
+        options: [full, remaining, desktop, android, mac, group]
       winbuild:
         type: boolean
         default: false
@@ -225,10 +230,11 @@ jobs:
         run: python3 scripts/candidate38/run.py
 
   installed:
-    if: (inputs.gui || inputs.cross) && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    if: (inputs.gui || inputs.cross) && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'desktop' || inputs.review == 'remaining')
     runs-on: ubuntu-24.04
     environment: jiji-cand-1230
     env:
+      REVIEW: ${{ inputs.review }}
       RECORDS: ${{ inputs.records }}
       BASELINE: ${{ inputs.baseline }}
       KEYCHECK: ${{ inputs.keycheck }}
@@ -324,10 +330,11 @@ jobs:
           retention-days: 3
 
   cross:
-    if: inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    if: inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'desktop' || inputs.review == 'remaining')
     environment: jiji-cand-1230
     runs-on: windows-2022
     env:
+      REVIEW: ${{ inputs.review }}
       PEER: c
       PAIR: 'true'
       RECORDS: ${{ inputs.records }}
@@ -432,10 +439,12 @@ jobs:
 
   mobile:
     needs: [installed, cross]
-    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'android' || inputs.review == 'remaining')
     runs-on: ubuntu-24.04
     environment: jiji-cand-1230
     timeout-minutes: 48
+    env:
+      REVIEW: ${{ inputs.review }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -522,7 +531,15 @@ jobs:
             printf '%s' "$QA_C" > "$RUNNER_TEMP/phone.json"
           fi
           unset QA_A QA_C
-          python3 scripts/candidate38/mobile.py
+          if [[ "$REVIEW" == android || "$REVIEW" == remaining ]]; then
+            cat >>scripts/native-client/android-install-smoke.sh <<'END'
+          export ANDROID_SERIAL="$serial" PATH="$ANDROID_HOME/platform-tools:$PATH"
+          bash "$script_dir/verify-app-link.sh" > "$evidence/new-link"
+          python scripts/candidate38/phone.py new
+          END
+          else
+            python3 scripts/candidate38/mobile.py
+          fi
           test -c /dev/kvm
           if ! command -v setfacl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y acl; fi
           getfacl --absolute-names /dev/kvm > "$RUNNER_TEMP/kvm.before"
@@ -530,12 +547,14 @@ jobs:
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           if [[ "$PHONE" == true ]]; then
             export PATH="$RUNNER_TEMP/qa/bin:$PATH" ROUND=98765432 PAIR=true PEER=c
+            if [[ "$REVIEW" != android && "$REVIEW" != remaining ]]; then
             ln -s "$PWD/scripts" desktop/scripts
             (cd desktop && JIJI_FIXTURE_FILE="$RUNNER_TEMP/peer.json" xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/candidate38/linux.sh a) &
             peer=$!
+            fi
           fi
           bash scripts/native-client/android-install-smoke.sh packages/Jiji-android.apk "$RUNNER_TEMP/mobile"
-          if [[ "$PHONE" == true ]]; then wait "$peer"; fi
+          if [[ "$PHONE" == true && "$REVIEW" != android && "$REVIEW" != remaining ]]; then wait "$peer"; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -548,10 +567,11 @@ jobs:
 
   mac-peer:
     needs: [mobile]
-    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'mac' || inputs.review == 'remaining')
     runs-on: ubuntu-24.04
     environment: jiji-cand-1230
     env:
+      REVIEW: ${{ inputs.review }}
       RECORDS: ${{ inputs.records }}
       BASELINE: ${{ inputs.baseline }}
       KEYCHECK: ${{ inputs.keycheck }}
@@ -648,10 +668,11 @@ jobs:
 
   mac-client:
     needs: [mobile]
-    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'mac' || inputs.review == 'remaining')
     environment: jiji-cand-1230
     runs-on: macos-15-intel
     env:
+      REVIEW: ${{ inputs.review }}
       PEER: b
       PAIR: 'true'
       RECORDS: ${{ inputs.records }}
@@ -756,10 +777,11 @@ jobs:
 
   live-group:
     needs: [mac-client, mac-peer]
-    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38'
+    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'group')
     runs-on: ubuntu-24.04
     environment: jiji-cand-1230
     env:
+      REVIEW: ${{ inputs.review }}
       RECORDS: ${{ inputs.records }}
       BASELINE: ${{ inputs.baseline }}
       KEYCHECK: ${{ inputs.keycheck }}

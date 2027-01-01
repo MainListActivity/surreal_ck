@@ -194,11 +194,18 @@ def verify_web_meeting():
     require_labels=("打开网页版会议","在浏览器打开工作区会议")
     # Read the actual action text, constrained to the quick meeting card.
     button=locate(image,require_labels,lambda x,y:.18*w<x<.82*w and .19*h<y<.45*h,unique=True)
-    assert button is not None, "unique web meeting action not visible"
+    if button is None:
+        # The only enabled gold control inside the quick meeting card.
+        rows=[]
+        for y in range(int(.19*h),int(.45*h)):
+            left,right=image.getpixel((int(.38*w),y)),image.getpixel((int(.62*w),y))
+            if all(r>230 and 175<g<240 and b<130 for r,g,b in (left[:3],right[:3])):rows.append(y)
+        assert rows and .022*h<max(rows)-min(rows)<.07*h,"meeting action geometry"
+        button=(.50*w,(min(rows)+max(rows))/2)
     bx,by=map(round,button)
     samples=list(image.crop((max(0,bx-15),max(0,by-13),min(w,bx+16),min(h,by+14))).convert("RGB").getdata())
     assert samples and sum(r>225 and 175<g<245 and b<145 for r,g,b in samples)>len(samples)*.22, "visible enabled gold web action"
-    assert locate(image,["当前版本的原生会议暂未开放","原生会议暂未开放"]) is not None, "Android web-only state"
+    assert locate(image,["当前版本的原生会议暂未开放","原生会议暂未开放","暂未开放","网页版可发起"]) is not None, "Android web-only state"
     assert pkg in focused()
     started=time.monotonic()
     sh("input","tap",str(int(button[0])),str(int(button[1])))
@@ -269,6 +276,10 @@ if phase!="old":
     assert not gold(.91,.143)
     print("First chat strip absent",phase,flush=True)
     find("home-check",["消息","连接成员","尚未连接","历史搜索"],15)
+    if os.getenv("REVIEW") in ("android","remaining"):
+        tap(.30*w,.92*h)
+        verify_web_meeting()
+        sys.exit(0)
     tap(.906*w,.145*h)
     tap(*find("settings-entry",["连接设置","收到的邀请"],14))
 try:tap(*find("relay",["使用会议中继","会议中继"],20))

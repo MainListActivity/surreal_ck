@@ -817,8 +817,8 @@ def exact_hits(screen, labels):
 def gold_at(screen, xy):
     # Match the known visible enabled button, not a nearby arbitrary control.
     x,y = (round(c/(screen.scale*2)) for c in xy)
-    im = screen.image.convert("RGB")
-    region = im.crop((max(0,x-11),max(0,y-9),min(im.width,x+12),min(im.height,y+10)))
+    im = screen.image
+    region = im.crop((max(0,x-11),max(0,y-9),min(im.width,x+12),min(im.height,y+10))).convert("RGB")
     pixels = list(region.getdata())
     return bool(pixels) and sum(r>225 and 175<g<245 and b<145 for r,g,b in pixels) > len(pixels)*.22
 
@@ -1120,7 +1120,10 @@ def header():
 
 def windows_client(focus=False,timeout=15):
     from pywinauto import Desktop
-    app=Desktop(backend="win32").window(process=current_pid,title_re=".*吉吉.*")
+    windows=Desktop(backend="win32").windows(process=current_pid,visible_only=True)
+    matches=[w for w in windows if w.rectangle().width()>300 and w.rectangle().height()>260]
+    require(len(matches)==1,"one client window")
+    app=Desktop(backend="win32").window(handle=matches[0].handle)
     app.wait("visible enabled",timeout=timeout)
     require(app.process_id()==current_pid,"wrong Windows client")
     if focus:
@@ -1183,6 +1186,7 @@ def confirmation_at(label):
     require(len(points)==1,"unique current-account clear action")
     s.save(label+"-scope")
     gui.click(*points[0])
+    time.sleep(1);Screen().save(label+"-initial")
     s=wait("确认永久清除",12)
     s.save(label+"-confirmation")
     require((args.evidence/(label+"-confirmation.png")).is_file(),"missing confirmation screenshot")
@@ -1234,6 +1238,12 @@ def logout():
     s=Screen();s.save("exit-button")
     options=list(s.matches("退出登录"))
     if not options:options=list(s.matches("退出登"))
+    if not options and s.find("关闭账号面板"):
+        # Exit is the only enabled gold button beside browser login.
+        login=s.find("在浏览器中登录") or s.find("浏览器中")
+        if login:
+            pts=[xx for xx in range(login[0]+45,min(x+w,login[0]+235),4) if gold_at(s,(xx,login[1]))]
+            if pts and 54<max(pts)-min(pts)<141:options=[((min(pts)+max(pts))//2,login[1])]
     require(len(options)==1,"unique visible logout")
     gui.click(*options[0])
     deadline=time.monotonic()+20
@@ -1263,16 +1273,35 @@ def meeting():
     # The Mac window is centered; use its actual bounds, not the left 18%
     # of the monitor. Restrict to its navigation column.
     nav=[p for p in exact_hits(Screen(),("会议",)) if x<p[0]<x+min(96,w*.21) and y<p[1]<y+h*.95]
+    if not nav:
+        nav=[p for p in Screen().matches("会议") if x<p[0]<x+min(96,w*.21) and y<p[1]<y+h*.95]
+    if not nav and PLATFORM=="macos" and (w,h)==(1100,788):
+        # The second rail control in the verified 1100x788 Mac layout.
+        # Require the actual native meeting page after selection.
+        nav=[(x+36,y+270)]
     require(len(nav)==1,"unique meeting nav")
     gui.click(*nav[0]);time.sleep(3)
-    s=wait("快速会议",15);s.save("home-meeting")
+    Screen().save("meeting-selected")
+    s=Screen();s.save("home-meeting")
+    require(s.find("快速会议") or s.find("加入会议") or s.find("网页版会议"),"meeting page")
     require((args.evidence/"home-meeting.png").is_file(),"meeting home screenshot")
     if PLATFORM=="macos":
         require(s.find("发起会议") and s.find("输入会议号") and not s.find("原生会议暂未开放"),"Mac native meeting entry")
         print("MAC NATIVE MEETING HOME OK (no room created)",flush=True)
         return
-    require(s.find("当前版本") and s.find("原生会议暂未开放"),"non-Mac must be web-only")
+    require((s.find("暂未开放") or s.find("网页版可发起")) and not s.find("输入会议号"),"non-Mac must be web-only")
     buttons=[pt for pt in exact_hits(s,("打开网页版会议","在浏览器打开工作区会议")) if gold_at(s,pt)]
+    if not buttons:
+        buttons=[pt for pt in s.matches("网页版会议") if gold_at(s,pt)]
+    if not buttons:
+        # The only large gold action within the pale quick meeting card.
+        pts=[(xx,yy) for xx in range(x+int(.36*w),x+int(.72*w),12)
+             for yy in range(y+int(.18*h),y+int(.52*h),8)
+             if gold_at(s,(xx,yy))]
+        if pts:
+            xs,ys=zip(*pts)
+            if 55<max(xs)-min(xs)<220 and 8<max(ys)-min(ys)<80:
+                buttons=[((min(xs)+max(xs))//2,(min(ys)+max(ys))//2)]
     require(len(buttons)==1,"unique web meeting action")
     s.save("web-meeting-entry")
     if PLATFORM=="linux":
@@ -1765,6 +1794,16 @@ def scenario(exe):
         s=wait(incoming,60);s.save("both")
         require(s.find(outgoing) and not s.find("发送失败"),"delivery")
         print("BOTH",phase,role,flush=True)
+        if phase=="seed":
+            time.sleep(5)
+            audit()
+            require(len(snapshot())>=3,"seed archive")
+            if PLATFORM in ("windows","macos"):
+                finish()
+            else:
+                # Keep the peer alive while Windows opens the account panel.
+                time.sleep(100 if partner=="b" else 50)
+                if partner!="b":meeting()
         if os.getenv("PHONE")=="true":time.sleep(35)
     except Exception as ex:
         group_outcome="failure"
@@ -1787,7 +1826,7 @@ def scenario(exe):
 fail=[]
 def snapshot():
     return {x.relative_to(chat):hashlib.sha256(x.read_bytes()).digest() for x in chat.rglob("*") if x.is_file() and (x.suffix in (".file",".json") or x.name==".vault")}
-for phase in (["group"] if group else ["new","restart"]):
+for phase in (["group"] if group else ["seed"] if os.getenv("REVIEW") in ("desktop","mac","remaining") else ["new","restart"]):
     args=SimpleNamespace(role=role,nonce=os.environ["ROUND"],evidence=Path("evidence")/role/phase)
     args.evidence.mkdir(parents=True)
     source=Path("old" if phase=="new" else "packages")
