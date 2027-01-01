@@ -1,4 +1,4 @@
-name: 离开会议后及时更新参会人
+name: 会议跨发布验证
 on:
   push:
     branches: [qa/jiji-gui-1227]
@@ -11,7 +11,7 @@ jobs:
     environment: jiji-gui-1227
     if: github.repository == 'MainListActivity/surreal_ck' && github.ref == 'refs/heads/qa/jiji-gui-1227'
     runs-on: ubuntu-24.04
-    timeout-minutes: 56
+    timeout-minutes: 135
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -29,15 +29,27 @@ jobs:
           for k in A B SA SB; do pactl load-module module-null-sink sink_name=speaker$k rate=48000 channels=1; done
           google-chrome --version
           command -v xvfb-run
-      - name: 离开会议后及时更新参会人
+      - name: 确认大会双向录音
         env:
           MEETING_PASSWORD_A: ${{ secrets.MEETING_PASSWORD_A }}
           MEETING_PASSWORD_B: ${{ secrets.MEETING_PASSWORD_B }}
           MEETING_PAIR: jan01live
         run: |
           umask 077
-          rc=0
-          xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/release-audio/live.py || rc=$?
+          (
+            rc=0
+            xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/release-audio/live.py || rc=$?
+            echo "$rc" > "$RUNNER_TEMP/status.tmp"
+            mv "$RUNNER_TEMP/status.tmp" "$RUNNER_TEMP/finished"
+          ) </dev/null >"$RUNNER_TEMP/progress" 2>&1 &
+          until test -f "$RUNNER_TEMP/audio-ready"; do
+            if test -f "$RUNNER_TEMP/finished"; then exit 1; fi
+            sleep 2
+          done
+      - name: 持续录音等待自然发布
+        run: |
+          until test -f "$RUNNER_TEMP/finished"; do sleep 5; done
+          rc=$(cat "$RUNNER_TEMP/finished")
           for file in release*.wav; do if test -f "$file"; then flac -s -1 "$file"; fi; done
           exit "$rc"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

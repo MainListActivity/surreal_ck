@@ -126,6 +126,19 @@ def launch(pw, k):
 
         ws.on("framesent", sent)
 
+    if k.startswith("S"):
+        def on_response(res):
+            if "/api/meeting/sfu/rooms/" not in res.url: return
+            op = res.url.split("?")[0].split("/")[-1]
+            if op not in ("credentials", "participants"): return
+            mark("sfu-http", side=k, op=op, status=res.status)
+            if not res.ok or res.request.method != "GET" or op != "participants": return
+            try:
+                rows = [v for v in res.json() if not v.get("revoked")]
+                mark("names", count=len(rows), **{x:sum(v.get("name")=="合成"+x+"-"+os.environ["MEETING_PAIR"] for v in rows) for x in "AB"})
+            except Exception:
+                mark("names-unavailable")
+        page.on("response", on_response)
     page.on("websocket", wire)
     pages[k] = page
     return b
@@ -290,6 +303,8 @@ def sfu():
         button(r, "开启声音").click()
 
     def exercise(phase):
+        rows = host.locator("ul li").filter(has=button(a,"停止发言"))
+        mark("display",phase=phase,guest=rows.filter(has_text="合成B-"+os.environ["MEETING_PAIR"]).count(),rows=rows.count())
         mark("stop", phase=phase)
         stop.click()
         host.get_by_text("已停止对方发言。", exact=True).first.wait_for(timeout=20000)
@@ -350,8 +365,20 @@ def sample():
             err("sample-" + k, e)
 
 
+def witness(caps, phase):
+    ok = True
+    for key,other in [("SA","b"),("SB","a")]:
+        proc,path = caps[key]
+        with path.open("rb") as f:
+            f.seek(-14*rate,2)
+            values = score(np.frombuffer(f.read(),dtype="<i2"),key[-1].lower(),nonce)
+        mark("witness",side=key,phase=phase,score=values)
+        ok = ok and proc.poll() is None and values[other][1] >= .75
+    return ok
+
 def monitor():
     initial = live()
+    assert initial[0]=="78825a74a2aac855d820aa78b65a437935a6da7a"
     os.environ["EXPECTED_SHA"] = initial[0]
     mark("start", version=initial)
     caps = {k: capture(k, "release") for k in pages}
@@ -376,6 +403,14 @@ def monitor():
                 mark("switched-before-ready")
                 raise RuntimeError()
             try:
+                if not witness(caps, phase) and phase == "after":
+                    mark("lost-before-control")
+                    wait(12000)
+                    if not witness(caps,"retry-before-stop"):
+                        mark("recovery-intervention")
+                        stop("recovery")
+                        wait(12000)
+                        witness(caps,"recovered")
                 stop(phase)
             except Exception as e:
                 err("control-" + phase, e)
@@ -386,8 +421,13 @@ def monitor():
             if live() != initial:
                 mark("switched-during-controls")
                 raise RuntimeError()
+            if not witness(caps,"ready"):
+                wait(10000)
+                assert witness(caps,"ready-retry")
+            assert not any(e["name"]=="error" for e in events)
             mark("ready-for-natural-deploy")
-            deadline = time.monotonic() + 45 * 60
+            (root/"audio-ready").touch()
+            deadline = time.monotonic() + 105 * 60
             last = tick()
             changed = None
             while time.monotonic() < deadline:
