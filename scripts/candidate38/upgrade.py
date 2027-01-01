@@ -1255,6 +1255,9 @@ def restore_default():
     if PLATFORM=="windows":
         app=windows_client(True)
         app.restore()
+        # Move without resizing. The runner can restore the right edge off screen.
+        import ctypes
+        require(ctypes.windll.user32.SetWindowPos(app.handle,0,8,8,0,0,0x0001|0x0004),"position default window")
         app.set_focus()
     elif PLATFORM=="linux":
         wid=subprocess.check_output(["xdotool","getactivewindow"]).strip()
@@ -1302,7 +1305,7 @@ def confirmation_at(label):
         crop=Image.open(args.evidence/(label+"-confirmation.png")).convert("L")
         edges=[(u,v) for u in (549,711,720,882) for v in (479,506)]
         edges.extend((u,v) for u in (590,740) for v in (472,515))
-        if crop.size==(w,h) and all(186<crop.getpixel(pt)<245 for pt in edges):
+        if x>=0 and y>=0 and 887<=crop.width<=w and 520<=crop.height<=h and all(186<crop.getpixel(pt)<245 for pt in edges):
             require(all(crop.crop((u-45,480,u+45,507)).getextrema()[0]<150 for u in (630,801)),"footer labels")
             cancels=[(x+630,y+493)]
             confirms=[(x+801,y+493)]
