@@ -461,6 +461,7 @@ def authenticate(pw, profile, account):
         browser_profile=Path(os.environ["JIJI_TEST_PROFILE"]+"-"+phase)
         require(not browser_profile.exists(),"fresh phase browser profile required")
         stage = "open-system-browser"
+        login_window=subprocess.check_output(["xdotool","getactivewindow"],text=True).strip()
         fd = os.open(Path.home() / "launch.fifo", os.O_RDWR | os.O_NONBLOCK)
         try:
             wait(LOGIN).click(LOGIN)
@@ -527,7 +528,18 @@ def authenticate(pw, profile, account):
     if not page.is_closed():
         page.close()
     if PLATFORM=="linux" and phase=="seed" and partner=="c":
-        subprocess.run(["xdotool","search","--onlyvisible","--pid",str(current_pid),"windowactivate"],check=True)
+        # Minimize the disposable blank tab before returning to the exact
+        # login window. Searching by PID can select a hidden toolkit window.
+        time.sleep(2)
+        for tab in context.pages:
+            session=context.new_cdp_session(tab)
+            window=session.send("Browser.getWindowForTarget")
+            session.send("Browser.setWindowBounds",{"windowId":window["windowId"],"bounds":{"windowState":"minimized"}})
+        for _ in range(8):
+            subprocess.run(["xdotool","windowactivate",login_window])
+            time.sleep(1)
+            if subprocess.check_output(["xdotool","getactivewindow"],text=True).strip()==login_window:break
+        else:raise RuntimeError("client not foreground after callback")
         return
     browser.close()
 
