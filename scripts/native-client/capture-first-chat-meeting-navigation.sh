@@ -63,7 +63,7 @@ row={'scene':name,'file':os.path.basename(path),'sourceCommit':os.environ['SCREE
 with open(manifest,'a') as f: f.write(json.dumps(row,ensure_ascii=False)+'\n')
 PY
 }
-# The gold selected rail rectangle anchors the next/previous real 58x61
+# The gold selected rail rectangle anchors the next/previous real navigation
 # control; confirm the visible unselected glyph/text and background at the
 # target, not merely an expected design coordinate. Inspect the actual banner
 # with the real #1432 surface color and preserve all raw screenshots.
@@ -102,12 +102,15 @@ if action=='thread-back':
     print(x,y)
     raise SystemExit
 gold=boxes('ffda46')
-rail=[b for b in gold if b[2:]==(58,61) and (b[1]>=h-80 if w==360 else b[0]<40)]
+# Only the compact message rail uses 48px controls and 6px gaps.
+short=action=='meeting' and w==1024 and h-22<=850
+rail_height=48 if short else 61
+rail=[b for b in gold if b[2:]==(58,rail_height) and (b[1]>=h-80 if w==360 else b[0]<40)]
 assert len(rail)==1, ('selected visible real rail',rail)
 x,y,bw,bh=rail[0]
 if action=='meeting':
     assert 40<=banner<=100 and (w!=360 or banner==63), ('first-chat banner',banner)
-    tx=x+(73 if w==360 else 0); ty=y+(0 if w==360 else 74)
+    tx=x+(73 if w==360 else 0); ty=y+(0 if w==360 else (54 if short else 74))
     assert (w==360 or ty>=22+banner), ('banner overlaps meeting rail',banner,tx,ty)
 elif action in ('return-on','return-off'):
     assert banner==0, ('message notice obscures meeting page',banner)
@@ -119,14 +122,14 @@ elif action in ('return-on','return-off'):
     tx=x-(73 if w==360 else 0); ty=y-(0 if w==360 else 74)
 else:
     raise AssertionError(action)
-assert 0<=tx<tx+58<=w and 22<=ty<ty+61<=h, ('target outside window',tx,ty)
-pixels=[rgb(xx,yy) for yy in range(ty,ty+61) for xx in range(tx,tx+58)]
+assert 0<=tx<tx+58<=w and 22<=ty<ty+bh<=h, ('target outside window',tx,ty)
+pixels=[rgb(xx,yy) for yy in range(ty,ty+bh) for xx in range(tx,tx+58)]
 assert pixels.count(bytes.fromhex('f5f6f8'))>2000, ('real navigation background not visible',tx,ty)
 # The unchanged native glyph is antialiased against SURFACE: measure actual
 # dark ink separately in its icon and label bands rather than exact RGB.
-assert sum(max(p)<180 for p in pixels[:37*58])>=50, ('real navigation icon not visible',tx,ty)
-assert sum(max(p)<180 for p in pixels[37*58:])>=30, ('real navigation label not visible',tx,ty)
-print(tx+29,ty+30)
+assert sum(max(p)<180 for p in pixels[:(bh//2+7)*58])>=50, ('real navigation icon not visible',tx,ty)
+assert sum(max(p)<180 for p in pixels[(bh//2+7)*58:])>=30, ('real navigation label not visible',tx,ty)
+print(tx+29,ty+bh//2)
 PY
 }
 check_zero() {

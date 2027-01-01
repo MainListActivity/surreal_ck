@@ -165,6 +165,7 @@ case "$width" in
 esac
 sleep 1
 if [[ "$mode" == direct ]]; then
+  expect 'chat-activity-fixture:direct=0:false:false'
   capture direct-before-details
   click "$more_x" "$header_y"
   sleep 1
@@ -192,13 +193,13 @@ PY
   mapfile -t points < <(switches "$output/${size}-P01-preferences-off.png")
   [[ "${#points[@]}" == 2 ]] || fail "Expected exactly two actual gray activity switches"
   read -r x y <<< "${points[0]}"; click "$x" "$y"
-  expect 'chat-activity-fixture:direct=2:true:false'
+  expect 'chat-activity-fixture:direct=0:true:false'
   capture P01-pinned
   mapfile -t points < <(switches "$output/${size}-P01-pinned.png")
   [[ "${#points[@]}" == 1 ]] || fail "Pin did not change its actual switch"
   require_active
   read -r x y <<< "${points[0]}"; click "$x" "$y"
-  expect 'chat-activity-fixture:direct=2:true:true'
+  expect 'chat-activity-fixture:direct=0:true:true'
   capture P01-muted-pinned
 else
   expect 'chat-activity-fixture:group=false:1:None:0'

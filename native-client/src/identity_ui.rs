@@ -1581,43 +1581,43 @@ pub(crate) fn enterprise_identity(
 // the message header, composer and navigation retain a real layout region.
 #[cfg(feature = "experimental-enterprise-files")]
 fn message_with_file_transfer(chat: impl IntoElement, files: impl IntoElement) -> impl IntoElement {
-    // Resize only the scroll viewport. Keep the status/receipts/actions at
-    // their intrinsic heights so scrolling reveals whole controls.
-    let files = if cfg!(all(feature = "desktop", not(target_os = "android"))) {
-        view().flex_shrink_0().child(files).into_element()
-    } else {
-        files.into_element()
-    };
-    view()
-        .flex_1()
-        .min_h(px(0.))
-        .min_w(px(0.))
-        .child(chat)
-        .child(
-            crate::low_window_probe!("file-viewport", scroll())
-                .min_h(px(0.))
-                .flex_shrink_0()
-                .keyboard_taps(KeyboardTaps::Handled)
-                .max_h(|| {
-                    let h = window().height.0;
-                    px(
-                        if crate::collaboration_message::landscape_desktop() && h <= 850. {
-                            (h * if h < 260. { 0.20 } else { 0.24 }).min(if h < 260. {
-                                28.
-                            } else {
-                                220.
-                            })
+    let layout = view().flex_1().min_h(px(0.)).min_w(px(0.)).child(chat);
+    if cfg!(all(feature = "desktop", not(target_os = "android"))) {
+        // Keep the legacy outer scroll only as a fallback below the desktop
+        // minimum (e.g. embedded previews). At supported sizes it has no overflow.
+        layout
+            .child(
+                crate::low_window_probe!("file-viewport", scroll())
+                    .flex_shrink_0()
+                    .max_h(|| {
+                        let h = window().height.0;
+                        px(if h < 260. {
+                            28.
+                        } else if h < 500. {
+                            h * 0.24
                         } else {
-                            220.
-                        },
+                            310.
+                        })
+                    })
+                    .child(view().flex_shrink_0().child(files)),
+            )
+            .into_element()
+    } else {
+        layout
+            .child(
+                scroll()
+                    .min_h(px(0.))
+                    .flex_shrink_0()
+                    .keyboard_taps(KeyboardTaps::Handled)
+                    .max_h(px(220.))
+                    .style_when(
+                        || crate::shell::narrow() && keyboard_height().0 > 0.,
+                        |s| s.hidden(),
                     )
-                })
-                .style_when(
-                    || crate::shell::narrow() && keyboard_height().0 > 0.,
-                    |s| s.hidden(),
-                )
-                .child(files),
-        )
+                    .child(files),
+            )
+            .into_element()
+    }
 }
 
 #[cfg(all(
