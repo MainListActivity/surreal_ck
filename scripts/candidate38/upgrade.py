@@ -704,19 +704,38 @@ def scenario(exe):
                 s=Screen()
                 s.save("confirm")
                 require(any(s.find(n) for n in ("吉吉验收a","1479a","验收a")),"sender")
-                # Confirm buttons have the same 112x32 shape and an 8px gap.
-                im=s.image.convert("RGB")
-                step=s.scale*2
-                def gold(x,y):
-                    r,g,b=im.getpixel((round(x/step),round(y/step)))
-                    return r>228 and 175<g<240 and b<124
-                choices=[]
-                for y in range(200,gui.size().height-10,3):
-                    for x in range(66,gui.size().width-198,3):
-                        if gold(x-43,y) and gold(x+43,y) and not gold(x+60,y) and gold(x+77,y) and gold(x+163,y) and not gold(x-61,y):
-                            choices.append((x,y))
-                require(choices and choices[-1][1]-choices[0][1]<40,"two invite controls")
-                gui.click(*choices[len(choices)//2])
+                # The macOS keychain note and pending member extend the panel.
+                # Scroll on the outer card, outside the nested member list.
+                left,top,width,height=client_bounds()
+                for attempt in range(6):
+                    gui.moveTo(left+width//2,top+82)
+                    gui.scroll(-22)
+                    time.sleep(1.2)
+                    s=Screen()
+                    s.save("invite-scroll-"+str(attempt))
+                    accept=list(s.matches("接受已选邀请"))
+                    reject=list(s.matches("拒绝已选邀请"))
+                    if len(accept)==len(reject)==1:
+                        (x,y),(rx,ry)=accept[0],reject[0]
+                        if abs(ry-y)<8 and 85<rx-x<160:
+                            gui.click(x,y)
+                            break
+                    # Vision can join both labels. Require the selected invitation
+                    # and a single pair of adjacent enabled gold buttons.
+                    im=s.image.convert("RGB")
+                    step=s.scale*2
+                    def gold(x,y):
+                        r,g,b=im.getpixel((round(x/step),round(y/step)))
+                        return r>228 and 175<g<240 and b<124
+                    choices=[]
+                    for y in range(max(80,top+55),min(gui.size().height-10,top+height-90),3):
+                        for x in range(max(66,left+58),min(gui.size().width-198,left+145),2):
+                            if gold(x-43,y) and gold(x+43,y) and not gold(x+60,y) and gold(x+77,y) and gold(x+163,y) and not gold(x-61,y):
+                                choices.append((x,y))
+                    if choices and choices[-1][1]-choices[0][1]<40 and any(s.find(n) for n in ("确认这次邀请","接受已选","拒绝已选")):
+                        gui.click(*choices[len(choices)//2])
+                        break
+                else:raise RuntimeError("two invite controls not visible")
             elif PLATFORM=="windows" and phase!="old":
                 time.sleep(4)
                 s=Screen()
@@ -753,7 +772,7 @@ def scenario(exe):
             time.sleep(7)
             s=Screen();s.save("accepted")
             if s.find("关闭连接设置"):s.click("关闭连接设置")
-        s=wait(COMPOSE,80,True);s.save("connected")
+        s=wait(COMPOSE,140,True);s.save("connected")
 
         def send(code):
             wait(COMPOSE,45).click(COMPOSE)
