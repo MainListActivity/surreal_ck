@@ -133,7 +133,7 @@ const zh = {
   download: {
     eyebrow: "客户端下载",
     titlePrefix: "下载吉吉客户端",
-    intro: "新版与旧版无法互连。请双方都升级到 v0.1.4。桌面端直连失败时，请双方选择“使用会议中继”并重新邀请。",
+    intro: "建议会话双方使用当前版本。下载安装前，请先阅读本机记录、在线群聊与会议平台的说明。",
     downloadButton: "下载",
     webButton: "使用网页版",
     history: "查看发布说明",
@@ -217,7 +217,7 @@ const en = {
   download: {
     eyebrow: "Downloads",
     titlePrefix: "Download Jiji",
-    intro: "Older clients cannot connect to v0.1.4. Both people should upgrade. If a direct desktop chat fails, both people can select the meeting relay and try a new invitation.",
+    intro: "We recommend both people use the current version. Before installing, review the notes about local records, online groups and meeting availability.",
     downloadButton: "Download for",
     webButton: "Open web app",
     history: "Release notes",

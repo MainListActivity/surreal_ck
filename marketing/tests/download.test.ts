@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assetUrl, detectDownload, desktopRelease, downloads, isAppleMobile } from "../src/data/desktop";
+import { assetUrl, detectDownload, desktopRelease, downloads, formatDesktopReleaseTime, isAppleMobile } from "../src/data/desktop";
 
 describe("客户端下载", () => {
   test("苹果移动设备只展示网页版，普通 Mac 保留下载", () => {
@@ -30,12 +30,47 @@ describe("客户端下载", () => {
       expect(detectDownload(ua, touch, platform)).toBe(expected);
     });
   }
-  test("四个平台直链均指向已验收的工作区版本", () => {
+  test("四个平台直链和元数据精确匹配已发布的 0.1.5（本地静态检查）", () => {
     expect(new Set(downloads.map((item) => item.id)).size).toBe(4);
-    expect(desktopRelease.releaseUrl).toEndWith("/tag/v0.1.4");
-    expect(desktopRelease.checksumUrl).toEndWith("/download/v0.1.4/SHA256SUMS.txt");
+    expect(desktopRelease.version).toBe("v0.1.5");
+    expect(desktopRelease.releaseUrl).toBe("https://github.com/MainListActivity/surreal_ck/releases/tag/v0.1.5");
+    expect(desktopRelease.checksumsUrl).toBe("https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.5/SHA256SUMS.txt");
+    const expected = {
+      macos: ["Jiji-macos-universal.dmg", 56224483, "034b8643c66bf4a0a44ba0c9d89bbec6761677743370b12eaa35c348ca114c0f"],
+      windows: ["Jiji-windows-x64.exe", 68039168, "190fd4af58453afa950a1d7e409d78900ba74bb434786d6e66748e36069c072c"],
+      linux: ["Jiji-linux-x64.tar.gz", 25788538, "33b9e7bc1fe93b2c3a66599974b33afbb1c10b50139fe4249bcdd0a16a120a5e"],
+      android: ["Jiji-android.apk", 156244072, "53393eed278052d7f883344aec0f50bf21148384c2bae41c8e7926472148cc78"],
+    } as const;
     for (const item of downloads) {
-      expect(assetUrl(item)).toBe(`https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/${item.asset}`);
+      expect([item.asset, item.sizeBytes, item.sha256]).toEqual([...expected[item.id]]);
+      expect(item.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(assetUrl(item)).toBe(`https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.5/${item.asset}`);
     }
+  });
+  test("正式发布时间按访客设备时区显示", () => {
+    expect(desktopRelease.publishedAt).toBe("2027-01-01T11:50:24Z");
+    const phoenix = formatDesktopReleaseTime(desktopRelease.publishedAt, "zh", "America/Phoenix");
+    const shanghai = formatDesktopReleaseTime(desktopRelease.publishedAt, "en", "Asia/Shanghai");
+    expect(phoenix).toContain("2027年1月1日");
+    expect(phoenix).toContain("04:50");
+    expect(phoenix).toEndWith("(America/Phoenix)");
+    expect(shanghai).toContain("Jan 1, 2027");
+    expect(shanghai).toContain("19:50");
+    expect(shanghai).toEndWith("(Asia/Shanghai)");
+    expect(formatDesktopReleaseTime(null, "en", "Asia/Shanghai")).toBeUndefined();
+  });
+  test("显式合成时刻按访客时区跨午夜显示，缺值和无时区值不显示", () => {
+    // 仅为时区算法的合成瞬间，不是 v0.1.5 的发布时间。
+    const fixture = "2027-01-01T02:30:00Z";
+    const phoenix = formatDesktopReleaseTime(fixture, "en", "America/Phoenix");
+    const shanghai = formatDesktopReleaseTime(fixture, "en", "Asia/Shanghai");
+    expect(phoenix).toContain("Dec 31, 2026");
+    expect(phoenix).toContain("19:30");
+    expect(phoenix).toEndWith("(America/Phoenix)");
+    expect(shanghai).toContain("Jan 1, 2027");
+    expect(shanghai).toContain("10:30");
+    expect(shanghai).toEndWith("(Asia/Shanghai)");
+    expect(formatDesktopReleaseTime("2026-12-29T20:11:56", "zh")).toBeUndefined();
+    expect(formatDesktopReleaseTime("not-a-date", "en")).toBeUndefined();
   });
 });

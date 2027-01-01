@@ -377,6 +377,9 @@ jobs:
         run: bash scripts/ci/check-kv-writes.sh
 
       - name: Run a11y gate on built artifacts
+        env:
+          GATE_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GATE_BUILD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           python3 -m http.server 18881 --directory marketing/dist/client >/tmp/a11y-mkt-server.log 2>&1 &
@@ -396,6 +399,16 @@ jobs:
             exit 1
           fi
           cd web && GATE_MARKETING_URL=http://127.0.0.1:18881 GATE_WEB_URL=http://127.0.0.1:18882 node_modules/.bin/playwright test --config e2e/prod-qa/a11y-gate.playwright.config.ts
+
+      - name: Upload website download preview evidence
+        if: ${{ always() && github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: website-download-preview-${{ github.event.pull_request.head.sha }}
+          path: |
+            web/e2e/prod-qa/test-results/a11y-gate/**/download-*.png
+            web/e2e/prod-qa/test-results/a11y-gate/**/download-*.json
+          if-no-files-found: error
 
       - name: Build deployable server image
         # Bound the composite build (not a test retry); the Dockerfile remains unchanged.
