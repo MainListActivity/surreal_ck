@@ -26,7 +26,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function harness(lease: string | null = "claim-lease", interruption?: Error, now?: () => number, alert: (alert: OpsAlert) => Promise<void> = async () => {}) {
+function harness(lease: string | null = "claim-lease", interruption?: Error, now?: () => number, alert: (alert: OpsAlert) => Promise<void> = async () => {}, progress: TrialJobProgress = { stage: "templates", completed: 1, total: 3 }) {
   const job = { id: "id", lease: "job-lease", input };
   const delivery = deferred<CreateWorkspaceResult>();
   const firstProgress = deferred<void>();
@@ -57,7 +57,7 @@ function harness(lease: string | null = "claim-lease", interruption?: Error, now
     createWorkspace: async request => {
       starts++;
       if (interruption) throw interruption;
-      await request.onProgress?.({ stage: "templates", completed: 1, total: 3 });
+      await request.onProgress?.(progress);
       return delivery.promise;
     },
   }, now, alert, priority);
@@ -227,4 +227,36 @@ test("登记失败不留补池等待窗口", async () => {
   const h = harness();
   await expect(h.service.submit({ ...input, offerRevision: "old" })).rejects.toMatchObject({ status: 409 });
   expect(h.priority.busy).toBe(false);
+});
+
+test("交付末段同一请求等到落库，再按用户读取结果", async () => {
+  const h = harness("claim-lease", undefined, undefined, undefined, { stage: "entitlements" });
+  await h.service.submit(input);
+  const worker = h.service.startWorker();
+  try {
+    await h.firstProgress.promise;
+    const read = spyOn(h.store, "status");
+    const pending = h.service.status(input.subject, "id");
+    expect(read).not.toHaveBeenCalled();
+    await expect(h.service.status("other", "id")).rejects.toMatchObject({ status: 404 });
+    h.delivery.resolve({ kind: "created", slug: input.slug, dbName: "ws_test", accessToken: null, expiresIn: null });
+    expect(await pending).toEqual(await h.finished.promise);
+    expect(read).toHaveBeenCalledWith(input.subject, "id");
+  } finally {
+    worker.stop();
+  }
+});
+
+test("激活未完成时短等有上限，仍可读取实际进度", async () => {
+  const h = harness("claim-lease", undefined, undefined, undefined, { stage: "activation" });
+  await h.service.submit(input);
+  const worker = h.service.startWorker();
+  try {
+    await h.firstProgress.promise;
+    expect(await h.service.status(input.subject, "id")).toEqual({ state: "running", progress: { stage: "activation" } });
+    h.delivery.resolve({ kind: "created", slug: input.slug, dbName: "ws_test", accessToken: null, expiresIn: null });
+    await h.finished.promise;
+  } finally {
+    worker.stop();
+  }
 });

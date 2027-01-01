@@ -84,7 +84,23 @@ export class ProTrialJobs {
     return { jobId };
   }
 
+  // 只在本进程交付的末段短等。通知不携带结果，超时、换租或失败均按原权限读库。
+  private readonly finishing = new Map<string, { subject: string; done: AbortController }>();
+
   async status(subject: string, id: string): Promise<TrialJobStatus> {
+    const local = this.finishing.get(id);
+    if (local?.subject === subject) {
+      const signal = local.done.signal;
+      await new Promise<void>(resolve => {
+        const finish = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, 2_000);
+        signal.addEventListener("abort", finish, { once: true });
+      });
+    }
     const status = await this.jobs.status(subject, id);
     if (!status) throw new HttpError(404, "trial-job-not-found", "开通任务不存在或不可访问");
     return status;
@@ -162,10 +178,14 @@ export class ProTrialJobs {
     const startedAt = this.now();
     const started = performance.now();
     let claimed: number | undefined;
+    const local = { subject: job.input.subject, done: new AbortController() };
     const service = new ProTrialService(this.trials, {
       createWorkspace: input => this.creator.createWorkspace({
         ...input,
         onProgress: progress => {
+          if (canWrite() && (progress.stage === "entitlements" || progress.stage === "activation")) {
+            this.finishing.set(job.id, local);
+          }
           return enqueue(async () => {
             if (canWrite()) await this.jobs.progress(job, progress);
           });
@@ -203,6 +223,8 @@ export class ProTrialJobs {
       }
       else await this.jobs.defer(job);
     } finally {
+      if (this.finishing.get(job.id) === local) this.finishing.delete(job.id);
+      local.done.abort();
       leave();
       clearInterval(heartbeat);
     }
