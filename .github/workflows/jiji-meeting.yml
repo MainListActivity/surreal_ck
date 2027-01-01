@@ -45,3 +45,15 @@ jobs:
           path: |
             close-events.json
             *.wav
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ee036aa0bf806353d0aab05c8fa2207c717cfe35
+          persist-credentials: false
+      - run: |
+          node --version
+          python -m pip install -q playwright==1.56.0
+          python scripts/verify-meeting-quit.py

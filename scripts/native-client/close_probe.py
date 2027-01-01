@@ -25,10 +25,17 @@ def lobby(page,k):
                 login=page.get_by_role("button",name="登录",exact=True)
                 if login.count()==1 and login.is_visible(): login.click()
             if urlsplit(page.url).scheme=="https" and urlsplit(page.url).netloc=="auth.maplayer.top" and urlsplit(page.url).path=="/login/ck":
+                if not page.locator('input[autocomplete="username"]:visible').count() or not page.locator('input[type=password]:visible').count():
+                    page.wait_for_timeout(500)
+                    continue
                 for sel,key in [('input[autocomplete="username"]','email'),('input[type=password]','password')]:
                     assert urlsplit(page.url).scheme=="https" and urlsplit(page.url).netloc=="auth.maplayer.top"
                     page.locator(sel+':visible').fill(account[key])
                 page.locator('button[type=submit]:visible').click()
+                for _ in range(60):
+                    if urlsplit(page.url).netloc!='auth.maplayer.top':break
+                    page.wait_for_timeout(500)
+                continue
             page.wait_for_timeout(1000)
         assert page.url==url and test("meeting-code-input").is_visible()
     ensure_lobby()

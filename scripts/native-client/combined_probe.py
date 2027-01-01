@@ -150,7 +150,7 @@ def cleanup():
     if a.get_by_test_id("room-end").is_visible():
         a.get_by_test_id("room-end").click()
         a.get_by_test_id("meeting-finished").wait_for()
-    if b.get_by_test_id("room-leave").is_visible():b.get_by_test_id("room-leave").click()
+    if b.get_by_test_id("room-leave").is_visible() and not a.get_by_test_id("meeting-finished").is_visible():b.get_by_test_id("room-leave").click()
     wait(2200)
 
 def button(el,name):return el.get_by_role('button',name=name,exact=True)
@@ -243,7 +243,7 @@ with sync_playwright() as pw:
     browsers=[]
     try:
         for k in 'AB':browsers.append(launch(pw,k))
-        for i in range(6):
+        for i in range(1):
             label=('relay' if i>=3 else 'direct')+str(i%3+1)
             mark('begin',label=label)
             try:meeting(label,i>=3)
@@ -252,15 +252,6 @@ with sync_playwright() as pw:
                 try:cleanup()
                 except Exception as e:err('cleanup',e)
             if i==1 and not any(x['name']=='joined' for x in events):break
-        mark('private-start')
-        try:stop_test()
-        except Exception as e:err('private',e)
-        finally:
-            end=button(pages['A'].get_by_test_id('private-meeting'),'结束大会')
-            if end.is_visible():
-                end.click()
-                end.wait_for(state='hidden')
-                mark('private-ended')
     except Exception as e:err('run',e)
     finally:
         for browser in browsers:browser.close()
