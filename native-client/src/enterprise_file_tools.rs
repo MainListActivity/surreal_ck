@@ -14,6 +14,7 @@ use surreal_ck_peer_transport::transfer::{CancelOutcome, Event};
 use tokio::sync::{Semaphore, mpsc::Receiver};
 
 const MAX_PRIVATE_RECEIPTS: usize = 16;
+const BOUND_STATUS: &str = "企业文件 · 实验功能；文件发送和接收都需要明确确认。";
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
     epoch: u64,
@@ -193,8 +194,7 @@ impl FileTools {
             scope,
             notices: Arc::new(Mutex::new(Some(notices))),
         }));
-        self.status
-            .set("企业文件 · 实验功能；文件发送和接收都需要明确确认。".into());
+        self.status.set(BOUND_STATUS.into());
         Ok(())
     }
     /// 仅由主身份owner确认仍是原账号/工作区后调用；logout/login/switch不得保留此门。
@@ -304,11 +304,41 @@ impl FileTools {
             output.into_element()
         })
     }
-    pub(crate) fn view(self) -> impl IntoElement {
+    fn surface(self, content: impl IntoElement) -> impl IntoElement {
         view()
-            .child(text(move || self.status.get()))
+            .style_when(
+                || cfg!(all(feature = "desktop", not(target_os = "android"))),
+                |style| style.flex_shrink_0(),
+            )
+            .child(
+                crate::low_window_probe!("file-bound-status", text(move || self.status.get()))
+                    .style_when(
+                        || cfg!(all(feature = "desktop", not(target_os = "android"))),
+                        |style| style.flex_shrink_0(),
+                    ),
+            )
             .child(self.receipts_view())
-            .child(dynamic(move || {
+            .child(content)
+    }
+
+    #[cfg(all(
+        debug_assertions,
+        target_os = "linux",
+        feature = "desktop",
+        feature = "experimental-enterprise-files"
+    ))]
+    pub(crate) fn isolated_bound_surface(content: impl IntoElement) -> impl IntoElement {
+        assert!(std::env::args().any(|arg| arg == "--file-controls-fixture"));
+        let tools = Self::new();
+        tools.status.set(BOUND_STATUS.into());
+        // Empty real receipt view for an identified synthetic account, with
+        // no transport binding or session created.
+        tools.identity.set(Some(7));
+        tools.surface(content)
+    }
+
+    pub(crate) fn view(self) -> impl IntoElement {
+        self.surface(dynamic(move || {
                 let Some(binding) = self.binding.get() else { return view().into_element(); };
                 let files = Files::new_scoped(binding.scope.clone(), self.dialog_owner);
                 let (commands, input) = async_channel::bounded(16);

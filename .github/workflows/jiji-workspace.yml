@@ -171,7 +171,7 @@ jobs:
 
       - name: Verify archive and record checksums
         run: |
-          echo "Candidate 0.1.5 build 7 · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Candidate 0.1.5 build 8 · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           python - "${{ matrix.target }}" <<'PY_RECORD_CANDIDATE'
           import json
           import os
@@ -183,13 +183,13 @@ jobs:
           if platform not in ("linux", "windows", "macos"):
               raise ValueError("desktop metadata only")
           cfg = json.loads(Path("native-client/nsh.json").read_text(encoding="utf-8"))
-          if cfg.get("version") != "0.1.5" or type(cfg.get("build")) is not int or cfg["build"] != 7:
+          if cfg.get("version") != "0.1.5" or type(cfg.get("build")) is not int or cfg["build"] != 8:
               raise ValueError("wrong packaging version/build")
           sha = os.environ["GITHUB_SHA"]
           if not re.fullmatch(r"[0-9a-f]{40}", sha):
               raise ValueError("missing candidate commit")
           Path("packages/candidate.json").write_text(json.dumps({
-              "version": "0.1.5", "build": 7, "commit": sha, "platform": platform
+              "version": "0.1.5", "build": 8, "commit": sha, "platform": platform
           }, sort_keys=True) + "\n", encoding="utf-8")
           PY_RECORD_CANDIDATE
           cd packages

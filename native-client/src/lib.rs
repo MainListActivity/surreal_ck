@@ -1529,6 +1529,18 @@ pub fn ensure_android_media_linked() {
     feature = "experimental-enterprise-files"
 ))]
 #[component]
+pub fn CollaborationFileControlsFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::file_controls_preview_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+#[component]
 pub fn CollaborationLowWindowFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::low_window_preview_fixture()
