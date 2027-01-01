@@ -119,7 +119,7 @@ test("后台补池迁移写入遇冲突且前台繁忙时，立即释放 batch �
         if (refillPriority.busy) {
           attemptsWhileForegroundBusy += 1;
         }
-        // 中止测试以避免执行完整 107 步迁移；只需验证让行后确实重新进入即可。
+        // 中止测试以避免执行完整迁移链；只需验证让行后确实重新进入即可。
         controller.abort(new Error("stop-after-resume"));
         throw new Error("stop-after-resume");
       }
@@ -127,14 +127,19 @@ test("后台补池迁移写入遇冲突且前台繁忙时，立即释放 batch �
     },
   }), "main", controller.signal);
 
-  await foregroundEntered.promise;
-  // 给后台充足时间（> retryAtomicConflict 初始退避）观察它是否仍持有 gate 或盲重试。
-  await Bun.sleep(150);
-  gateHeldWhileForegroundWaiting = gateHeld;
-  expect(attemptsWhileForegroundBusy).toBe(0);
-  expect(gateHeldWhileForegroundWaiting).toBe(false);
-
-  releaseForeground?.();
+  try {
+    await Promise.race([
+      foregroundEntered.promise,
+      buildPromise.then(() => { throw new Error("补池在首次迁移冲突前已退出"); }),
+    ]);
+    // 给后台充足时间（> retryAtomicConflict 初始退避）观察它是否仍持有 gate 或盲重试。
+    await Bun.sleep(150);
+    gateHeldWhileForegroundWaiting = gateHeld;
+    expect(attemptsWhileForegroundBusy).toBe(0);
+    expect(gateHeldWhileForegroundWaiting).toBe(false);
+  } finally {
+    releaseForeground?.();
+  }
   await buildPromise.catch((error: unknown) => {
     expect(String(error)).toContain("stop-after-resume");
   });
