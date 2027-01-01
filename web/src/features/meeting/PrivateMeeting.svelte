@@ -410,7 +410,6 @@
         return;
       }
       applyLease(grant, true);
-      if (leaseNudge) { clearInterval(leaseNudge); leaseNudge = undefined; }
       scheduleLease();
       if (role === "host" && !rosterManaged) void refreshAttendees();
     } catch (cause) {
@@ -460,6 +459,25 @@
       recordingStopped = notice === "stopped";
       recording = !recordingStopped;
     };
+    // LiveKit resumes signaling before it considers rebuilding media. A
+    // restarted origin needs a fresh authenticated lease at this first step.
+    // A successful read can still hit the temporary bridge, so keep nudging
+    // until the SDK confirms recovery, bounded to its 30-second retry window.
+    const renewDuringRecovery = () => {
+      if (room !== current || leaseNudge) return;
+      const deadline = Date.now() + 30_000;
+      leaseNudge = setInterval(() => {
+        if (room !== current) return;
+        if (Date.now() >= deadline) {
+          clearInterval(leaseNudge);
+          leaseNudge = undefined;
+          scheduleLease(true);
+          return;
+        }
+        void refreshLease();
+      }, 3_000);
+      void refreshLease();
+    };
     current
       .on(RoomEvent.RoomMetadataChanged, receiveNotice)
       .on(RoomEvent.TrackPublished, () => reconcile(current))
@@ -492,16 +510,16 @@
         if (renewing) queuedPublicationNudge = true;
         else void refreshLease();
       })
+      .on(RoomEvent.SignalReconnecting, renewDuringRecovery)
       .on(RoomEvent.Reconnecting, () => {
+        if (room !== current) return;
         status = "reconnecting";
         recordingPoller?.stop();
         transcriptPoller?.stop();
-        // 服务端重启后租约不随快照恢复：重连期每 3 秒补缴租约，成功即停（经实时核验链重新取票），
-        // 否则信令重连因租约未重建一直 503 退避，错过 30 秒重连窗。
-        if (!leaseNudge) leaseNudge = setInterval(() => { void refreshLease(); }, 3_000);
-        void refreshLease();
+        renewDuringRecovery();
       })
       .on(RoomEvent.Reconnected, () => {
+        if (room !== current) return;
         status = "connected";
         if (leaseNudge) { clearInterval(leaseNudge); leaseNudge = undefined; }
         reconcile(current);

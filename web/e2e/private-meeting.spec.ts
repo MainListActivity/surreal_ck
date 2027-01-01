@@ -1093,6 +1093,22 @@ for (const locale of ["zh", "en"] as const) {
     await mic.click();
     await expect(page.getByRole("button", { name: labels.mute, exact: true })).toBeVisible();
     expect(await witness()).toEqual({ rooms: 2, calls: [{ kind: "mic", enabled: true }] });
+    // A rolling restart initially interrupts only signaling. The recovered
+    // origin has no live lease, even while the existing media keeps flowing.
+    const signal = (event: string) => page.evaluate((name) => {
+      (window as unknown as { __roomEmit: (event: string) => void }).__roomEmit(name);
+    }, event);
+    const priorReads = credentialReads;
+    await signal("SignalReconnecting");
+    await expect.poll(() => credentialReads, { timeout: 2000 }).toBe(priorReads + 1);
+    // A bridge may have answered successfully. Until the SDK confirms
+    // recovery the new writer must also get a chance to restore its lease.
+    await expect.poll(() => credentialReads, { timeout: 5500 }).toBe(priorReads + 2);
+    await signal("Reconnected");
+    await page.waitForTimeout(3200);
+    expect(credentialReads).toBe(priorReads + 2);
+    await expect(page.getByRole("button", { name: labels.mute, exact: true })).toBeVisible();
+    expect(await witness()).toEqual({ rooms: 2, calls: [{ kind: "mic", enabled: true }] });
     // A page reload/re-entry retains only permissions, never a device's former state.
     await page.reload();
     await join();
