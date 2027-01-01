@@ -55,12 +55,16 @@ export class ProTrialJobs {
     }).catch(() => console.error("[pro-trial] conflict alert failed", { job: job.id }));
   }
 
+  private wake?: () => void;
+
   async submit(input: TrialStart): Promise<TrialJobAccepted> {
     const offer = await this.trials.offer(input.subject, input.accountKey, input.key);
     if (offer.revision !== input.offerRevision) {
       throw new HttpError(409, "trial-offer-changed", "试用配置已变更，请重新核对范围");
     }
-    return { jobId: await this.jobs.enqueue(input) };
+    const jobId = await this.jobs.enqueue(input);
+    this.wake?.();
+    return { jobId };
   }
 
   async status(subject: string, id: string): Promise<TrialJobStatus> {
@@ -72,19 +76,39 @@ export class ProTrialJobs {
   startWorker() {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending = false;
+    const schedule = (delay: number) => {
+      timer = setTimeout(() => { void tick(); }, delay);
+    };
+    // 同进程入队后唤醒唯一消费者。领取与交付期间的通知合并到下一轮。
+    const wake = () => {
+      if (stopped) return;
+      if (timer === undefined) pending = true;
+      else {
+        clearTimeout(timer);
+        schedule(0);
+      }
+    };
     const tick = async () => {
+      timer = undefined;
+      pending = false;
       try {
         const job = await this.jobs.take();
-        if (job && !stopped) await this.run(job, () => stopped);
+        if (job && !stopped) {
+          const finished = await this.run(job, () => stopped);
+          if (finished) pending = true;
+        }
       } catch {
         console.error("[pro-trial] job worker failed");
       } finally {
-        if (!stopped) timer = setTimeout(() => { void tick(); }, intervalMs);
+        if (!stopped) schedule(pending ? 0 : intervalMs);
       }
     };
+    this.wake = wake;
     void tick();
     return { stop: () => {
       stopped = true;
+      if (this.wake === wake) this.wake = undefined;
       clearTimeout(timer);
     } };
   }
@@ -142,6 +166,7 @@ export class ProTrialJobs {
         if (outcome.state === "failed") this.reportConflicts(job, outcome.error.code);
         this.interrupted.delete(job.id);
         await this.jobs.finish(job, outcome);
+        return true;
       }
       else await this.jobs.defer(job);
     } finally {

@@ -156,3 +156,19 @@ test("冲突由任务自己续跑并记下次数和原文；满 10 分钟才报�
     warn.mockRestore();
   }
 }, 10_000);
+
+test("空闲消费者收到提交立即领取，重复通知不并发启动交付", async () => {
+  const h = harness();
+  const worker = h.service.startWorker();
+  try {
+    await Bun.sleep(10);
+    await h.service.submit(input);
+    await h.firstProgress.promise;
+    await h.service.submit(input);
+    await Bun.sleep(20);
+    expect(h.starts()).toBe(1);
+  } finally {
+    worker.stop();
+    h.delivery.resolve({ kind: "created", slug: input.slug, dbName: "ws_test", accessToken: null, expiresIn: null });
+  }
+}, 1500);

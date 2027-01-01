@@ -582,7 +582,11 @@ jobs:
           pnpm --filter deployer test
 
   fork-integration:
-    name: Company fork integration tests
+    name: Company fork integration tests (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [compatibility, provisioning, migration]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     needs: pre
@@ -633,6 +637,7 @@ jobs:
         uses: ./.github/actions/setup-fork
 
       - name: Verify previous checkout backend against installed migration 102
+        if: matrix.group == 'compatibility'
         run: |
           set -euo pipefail
           # The parent that supplied checkout before the cutover. Use its actual routes and schema loader.
@@ -647,11 +652,13 @@ jobs:
               ./src/billing/paddle-legacy-checkout-rollback.integration.test.ts --preload ./test/setup-env.ts
 
       - name: Check new migrations against seeded existing data on company fork
+        if: matrix.group == 'compatibility'
         run: |
           git fetch -q origin "${{ github.base_ref || 'main' }}" 2>/dev/null || true
           node scripts/ci/check-migration-existing-data.mjs "origin/${{ github.base_ref || 'main' }}"
 
       - name: 债权整链离线回归（CLAIMSE2E）
+        if: matrix.group == 'compatibility'
         id: claimse2e
         run: |
           env -i PATH="$PATH" HOME="$HOME" SURREAL_BINARY="$SURREAL_BINARY" \
@@ -667,6 +674,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test bankruptcy lifecycle, distribution, Paddle Billing and legal operations against the company fork
+        if: matrix.group == 'compatibility'
         env:
           RUN_LOCAL_SURREALDB_TESTS: "1"
           LOCAL_SURREAL_URL: ws://127.0.0.1:18000/rpc
@@ -793,6 +801,7 @@ jobs:
         run: exit 1
 
       - name: Cache pinned PD/TiKV binaries
+        if: matrix.group != 'compatibility'
         id: tikv-bin-cache
         timeout-minutes: 2
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -802,7 +811,8 @@ jobs:
             /tmp/tikv-server
           key: pd-tikv-v8.5.0-linux-amd64-v1
 
-      - name: TiKV+drain 开通与 WSS 到期回归（排水配置与生产一致）
+      - name: Prepare pinned TiKV and drain fixture
+        if: matrix.group != 'compatibility'
         # 只给生产口径的 TiKV/RocksDB 夹具用 v5；SURREAL_BINARY 仍留给前半段的旧 memory 兼容。
         run: |
           set -euo pipefail
@@ -814,8 +824,15 @@ jobs:
           if [ "${{ steps.tikv-bin-cache.outputs.cache-hit }}" = true ]; then cache_hit=true; fi
           scripts/ci/install-pinned-tikv.sh /tmp "$cache_hit"
           chmod +x scripts/ci/tikv-drain-fixture.sh
-          export PD_BINARY=/tmp/pd-server TIKV_BINARY=/tmp/tikv-server
-          cd server
+          echo "PD_BINARY=/tmp/pd-server" >> "$GITHUB_ENV"
+          echo "TIKV_BINARY=/tmp/tikv-server" >> "$GITHUB_ENV"
+
+      - name: TiKV workspace provisioning and test subjects
+        if: matrix.group == 'provisioning'
+        working-directory: server
+        run: |
+          set -euo pipefail
+          export FORK_BINARY="$SURREAL_TIKV_FORK_BINARY"
           # 两个文件各占独立夹具实例：system 迁移不可在同一 keyspace 重复应用。
           ../scripts/ci/tikv-drain-fixture.sh -- bash -euo pipefail -c '
             env RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 CLAIMS_DISPOSABLE_TIKV=1 \
@@ -824,6 +841,13 @@ jobs:
           ../scripts/ci/tikv-drain-fixture.sh -- env \
             RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1 SURREAL_TEST_KIT_TIKV=1 \
             bun test ./src/test-kit/service.integration.test.ts --preload ./test/setup-env.ts --timeout 150000
+
+      - name: Startup, WSS and migration leases
+        if: matrix.group == 'migration'
+        working-directory: server
+        run: |
+          set -euo pipefail
+          export FORK_BINARY="$SURREAL_TIKV_FORK_BINARY"
           # 生产阶段 A 门禁：fork 以渲染器完整能力串（含 --deny-guests）启动，
           # origin 必须从空 TiKV keyspace 完成 production 冷启动；不得只测浏览器/OIDC 路径。
           DENY_GUESTS_COLDSTART=1 ../scripts/ci/tikv-drain-fixture.sh -- env \
@@ -846,6 +870,7 @@ jobs:
               --preload ./test/setup-env.ts --timeout 900000
 
       - name: 付款队列 TiKV（独立冷建库一次，六个业务用例复用）
+        if: matrix.group == 'provisioning'
         working-directory: server
         env:
           PD_BINARY: /tmp/pd-server

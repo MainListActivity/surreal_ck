@@ -1,7 +1,7 @@
 import { escapeIdent } from "surrealdb";
 import { z } from "zod";
 import { WORKSPACE_TEMPLATE_VERSION, type WorkspaceTemplateScript } from "@surreal-ck/shared/workspace-template";
-import { materializeWorkspaceMigrationSql, type WorkspaceMigrationExecutionClient } from "../db/workspace-migration-execution";
+import { isRuntimeWorkspaceMigration, materializeWorkspaceMigrationSql, type WorkspaceMigrationExecutionClient } from "../db/workspace-migration-execution";
 
 // 只分离已审核过的顶层语句。迁移文件按约定顶层关键字顶格，嵌套语句缩进。
 // 遇到新增入口定义先拒绝预建，普通逐步开通仍可用。
@@ -82,6 +82,25 @@ async function waitForIndexes(db: WorkspaceMigrationExecutionClient, probes: str
   throw new Error("reserve index readiness timeout");
 }
 
+// 仅批处理已验证可共用事务的内置迁移；新增迁移先沿用独立执行路径。
+const LAST_BATCHABLE_TEMPLATE_VERSION = 124;
+// 保留 001 的检查点先于 002：原有流程会先隐式创建 schema_version 表。
+const FIRST_BATCHABLE_TEMPLATE_VERSION = 2;
+// 084 删除 081 创建的索引，必须在索引定义已提交后单独执行。
+const REMOVE_DISTRIBUTION_INDEX_MIGRATION_VERSION = 84;
+
+export function countTemplateDdl(sql: string): number {
+  // 内置模板的 DDL 关键字独占其语句首行；嵌套定义也计入预算。
+  return [...sql.matchAll(/^\s*(?:DEFINE|ALTER|REMOVE|REBUILD)\b/gim)].length;
+}
+
+export function canBatchNewTemplate(script: WorkspaceTemplateScript) {
+  return script.version >= FIRST_BATCHABLE_TEMPLATE_VERSION
+      && script.version <= LAST_BATCHABLE_TEMPLATE_VERSION
+      && script.version !== REMOVE_DISTRIBUTION_INDEX_MIGRATION_VERSION
+      && !isRuntimeWorkspaceMigration(script.version);
+}
+
 export async function installReserveTemplate(
   db: WorkspaceMigrationExecutionClient, scripts: readonly WorkspaceTemplateScript[],
   write: (body: string, version: number) => Promise<void>,
@@ -91,12 +110,24 @@ export async function installReserveTemplate(
   if (base.length !== WORKSPACE_TEMPLATE_VERSION || base.some((s, i) => s.version !== i + 1)) {
     throw new Error("reserve template version gap");
   }
-  // 逐次提交并更新建库租约，不与在线开通争用模板槽位。
-  for (const script of base) {
+  // 仅空库复用前台已验证的事务边界。后台采用更小的批次，逐批让行并核验索引。
+  for (let i = 0; i < base.length;) {
     await yieldToForeground();
+    const script = base[i++]!;
     const sql = await materializeWorkspaceMigrationSql(db, script);
-    const body = withConcurrentIndexBuilds(sql).replace(/^\s*BEGIN TRANSACTION;|COMMIT TRANSACTION;\s*$/giu, "");
-    await write(body, script.version);
+    const parts = [sql.replace(/^\s*BEGIN TRANSACTION;|COMMIT TRANSACTION;\s*$/giu, "")];
+    if (canBatchNewTemplate(script)) {
+      let ddl = countTemplateDdl(sql);
+      while (i < base.length && parts.length < 6) {
+        const next = base[i]!;
+        if (!canBatchNewTemplate(next)) break;
+        ddl += countTemplateDdl(next.sql);
+        if (ddl > 36) break;
+        parts.push(next.sql);
+        i++;
+      }
+    }
+    await write(withConcurrentIndexBuilds(parts.join("\n")), base[i - 1]!.version);
   }
   await yieldToForeground();
   return verifyReserve(db);

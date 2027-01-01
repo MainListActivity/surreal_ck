@@ -166,6 +166,8 @@
         storage.setItem("pro-trial-pending-request", JSON.stringify({ ...original, offerRevision: requestRevision }));
         requestLocked = true;
       }
+      // 趁开通任务运行时加载首页代码。实际授权、连接和读表仍由选库成功后启动。
+      void import("../screens/WorkspaceScreen.svelte").catch(() => undefined);
       const outcome = await followTrialJob({
         jobId,
         post: signal => authFetch("/api/pro-trial/start?mode=async", {
