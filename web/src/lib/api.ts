@@ -1,3 +1,4 @@
+import { trackListRetry } from "./workspace-list-progress";
 import type { ListWorkspacesResponse } from "@surreal-ck/shared/dto";
 import { workspaceRequest } from "./workspace-read-request";
 import { observeWorkspaceRequest, observeListOrSwitch } from "./workspace-request-observation";
@@ -88,7 +89,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     const token = getToken();
     if (!token) throw new OidcExpiredError();
     return workspaceRequest({
-      intent: "list-get", current: () => getToken() === token, observe: () => observeWorkspaceRequest("list"),
+      intent: "list-get", onRetry: trackListRetry, current: () => getToken() === token, observe: () => observeWorkspaceRequest("list"),
       send: signal => baseFetch(apiUrl("/api/session/workspaces", baseUrl), {
         method: "GET", headers: { Authorization: `Bearer ${token}` }, credentials: "omit",
         cache: "no-store", redirect: "error", referrerPolicy: "no-referrer", priority, signal,
@@ -99,7 +100,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         if (!checked.ok) throw new Error(`workspace list failed: ${checked.status}`);
         return checked.json() as Promise<ListWorkspacesResponse>;
       },
-    });
+    }, { firstMs: 5_000, secondMs: 10_000, totalMs: 40_000 });
   };
   return { api, readWorkspaceList, authFetch: (path, init) => authedFetch(apiUrl(path, baseUrl), init) };
 }
