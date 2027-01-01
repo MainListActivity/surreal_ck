@@ -158,25 +158,37 @@ export async function sweepNativeMeetingWorkspaces(
   });
   try {
     await session.use({ namespace, database: "_system" });
-    // 旧会议清理仅限可写库，127过期的短期群控记录还须覆盖只读库。
-    // 同一目录查询与物理存在核验；不恢复只读业务权限。
-    const result = await session.query(`SELECT db_name, fn::hosted_workspace_write_state(id).read_only AS read_only FROM workspace
-      WHERE status IN ['active', 'archived'];
-      RETURN object::keys((INFO FOR NS).databases);`);
-    const databases = Array.isArray(result) ? result[0] : undefined;
-    if (!Array.isArray(result) || !Array.isArray(databases) || !Array.isArray(result[1])) throw new Error("invalid meeting sweep catalog");
+    // 保留原前两个目录结果（可写库名、物理库名）。同一请求追加127目录；
+    // 旧会议只有两个目录均确认可写才运行，读态翻转时保守只清群控。
+    const result = await session.query(`SELECT VALUE db_name FROM workspace
+      WHERE status IN ['active', 'archived'] AND !fn::hosted_workspace_write_state(id).read_only;
+      RETURN object::keys((INFO FOR NS).databases);
+      SELECT db_name, fn::hosted_workspace_write_state(id).read_only AS read_only FROM workspace
+      WHERE status IN ['active', 'archived'];`);
+    const writable = Array.isArray(result) ? result[0] : undefined;
+    if (!Array.isArray(result) || !Array.isArray(writable) || !Array.isArray(result[1]) || !Array.isArray(result[2])) {
+      throw new Error("invalid meeting sweep catalog");
+    }
     const physical = new Set<unknown>(result[1]);
-    let swept = 0;
-    for (const entry of databases) {
-      if (!shouldContinue()) return;
+    const writableNames = new Set<unknown>(writable);
+    const directory = new Map<string, boolean | undefined>();
+    for (const entry of result[2]) {
       if (!entry || typeof entry.db_name !== "string") continue;
-      const database = entry.db_name;
-      if (removed.has(database) || !physical.has(database)) continue;
-      if (typeof entry.read_only !== "boolean") {
+      const state = typeof entry.read_only === "boolean" ? entry.read_only : undefined;
+      // 重复且冲突的状态不能作为可写证据。
+      directory.set(entry.db_name, directory.has(entry.db_name) && directory.get(entry.db_name) !== state ? undefined : state);
+    }
+    const databases = new Set<unknown>([...writable, ...directory.keys()]);
+    let swept = 0;
+    for (const database of databases) {
+      if (!shouldContinue()) return;
+      if (typeof database !== "string" || removed.has(database) || !physical.has(database)) continue;
+      const readOnly = directory.get(database);
+      if (readOnly === undefined) {
         onError(database);
-        continue; // 不把未知权益当可写，也不阻塞其他库。
+        continue; // 不把缺失/未知权益当可写，也不阻塞其他库。
       }
-      const allowMeeting = !entry.read_only;
+      const allowMeeting = readOnly === false && writableNames.has(database);
       current = { database, controller: new AbortController() };
       try {
         const probed = hasMeetingData ? await hasMeetingData(namespace, database, current.controller.signal, allowMeeting) : { meeting: allowMeeting, group: true };

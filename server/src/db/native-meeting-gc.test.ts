@@ -2,9 +2,10 @@ import { duringWorkspaceRemoval } from "./workspace-removal";
 import { expect, test } from "bun:test";
 import { createNativeMeetingBatchRunner, createNativeMeetingDataProbeRunner, sweepNativeMeetingWorkspaces } from "./native-meeting-gc";
 
-const catalog = (names: string[], physical = names, readOnly: string[] = []) => [
-  names.map(db_name => ({ db_name, read_only: readOnly.includes(db_name) })),
+const catalog = (names: string[], physical = names, readOnly: string[] = []): [string[], string[], { db_name: string; read_only: boolean }[]] => [
+  names.filter(name => !readOnly.includes(name)),
   physical,
+  names.map(db_name => ({ db_name, read_only: readOnly.includes(db_name) })),
 ];
 
 test("会议清理只调用有版本栅栏的有界批次；单库失败不阻塞后续 workspace", async () => {
@@ -18,9 +19,13 @@ test("会议清理只调用有版本栅栏的有界批次；单库失败不阻�
     },
     async query(sql) {
       expect(sql).toContain("status IN ['active', 'archived']");
+      const oldCatalog = `SELECT VALUE db_name FROM workspace
+      WHERE status IN ['active', 'archived'] AND !fn::hosted_workspace_write_state(id).read_only;
+      RETURN object::keys((INFO FOR NS).databases);`;
+      expect(sql.startsWith(oldCatalog)).toBe(true);
       expect(sql).toContain("fn::hosted_workspace_write_state(id).read_only AS read_only");
-      const [entries, physical] = catalog(["old", "busy", "unreachable", "next"]);
-      return [[null, { db_name: "unknown", read_only: null }, ...(entries as object[])], [...(physical as string[]), "unknown"]];
+      const [writable, physical, entries] = catalog(["old", "busy", "unreachable", "next"]);
+      return [[null, "unknown", ...writable], [...physical, "unknown"], [null, { db_name: "unknown", read_only: null }, ...entries]];
     },
   }, "fixture", async (namespace, database) => {
     expect(namespace).toBe("fixture");
@@ -149,6 +154,40 @@ test("只读库仅探测/清理127临时控制数据，旧会议探测和GC保�
   expect(requests[0]).not.toContain("FROM native_meeting_room");
   expect(requests[0]).not.toContain("FROM meeting_v2_room");
   expect(seen).toEqual([{ meeting: false, group: true }]);
+});
+
+test("旧字符串目录与追加读态不一致时，仅明确双重可写才能跑旧会议", async () => {
+  const seen: { db: string; meeting: boolean; group: boolean }[] = [];
+  const failures: string[] = [];
+  const catalogResult = [
+    ["old-writable-now-readonly", "confirmed", "missing", "conflicting"],
+    ["old-writable-now-readonly", "confirmed", "missing", "new-writable", "conflicting"],
+    [
+      { db_name: "old-writable-now-readonly", read_only: true },
+      { db_name: "new-writable", read_only: false },
+      { db_name: "confirmed", read_only: false },
+      { db_name: "conflicting", read_only: false },
+      { db_name: "conflicting", read_only: true },
+    ],
+  ];
+  await sweepNativeMeetingWorkspaces({
+    async use() {},
+    async query() { return catalogResult; },
+  }, "fixture", async (_ns, db, _signal, data) => {
+    if (!data) throw new Error("missing data");
+    seen.push({ db, ...data });
+    return false;
+  }, db => failures.push(db), () => true, async (_ns, _db, _signal, allowMeeting) => ({ meeting: allowMeeting === true, group: true }));
+  expect(seen).toEqual([
+    { db: "old-writable-now-readonly", meeting: false, group: true },
+    { db: "confirmed", meeting: true, group: true },
+    { db: "new-writable", meeting: false, group: true },
+  ]);
+  expect(failures).toEqual(["missing", "conflicting"]);
+  await expect(sweepNativeMeetingWorkspaces({
+    async use() {},
+    async query() { return catalogResult.slice(0, 2); },
+  }, "fixture", async () => { throw new Error("must not sweep without the third directory"); }, () => {})).rejects.toThrow("invalid meeting sweep catalog");
 });
 
 test("清扫跳过快照中已删除、登记残留和无登记的库，终止在途请求，继续其他库", async () => {

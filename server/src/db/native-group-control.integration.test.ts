@@ -8,7 +8,8 @@ import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { Surreal } from "surrealdb";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
-import { createNativeMeetingBatchRunner, createNativeMeetingDataProbeRunner } from "./native-meeting-gc";
+import { createNativeMeetingBatchRunner, createNativeMeetingDataProbeRunner, sweepNativeMeetingWorkspaces } from "./native-meeting-gc";
+import { ensureSystemSchema } from "./system-schema";
 import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
 
 const localTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
@@ -304,10 +305,65 @@ localTest("127 群控制：真实成员、短租约、独立群及同意、撤�
     await rpc(a, "leave", { room, proof: ap });
     expect(await root.query("RETURN fn::group_control_gc();").collect()).toEqual([false]);
     expect(await root.query("SELECT VALUE id FROM native_group_room;").collect()).toEqual([[]]);
+
+    // 同一独立真实fork执行正式系统迁移与现有托管状态函数，验证目录三结果及真实调度。
+    // A可写且存在之前保留的过期旧会议；B为已到期只读且有未过期群，不应调用旧会议清理。
+    const system = await fork.connect({ namespace: scopeA.namespace, database: "_system" });
+    await ensureSystemSchema(system, { namespace: scopeA.namespace });
+    await system.query(`
+      CREATE workspace:group_a SET slug='group-fixture-a', db_name=$a, name='Synthetic A', status='active', owner_subject='fixture-a';
+      CREATE workspace:group_b SET slug='group-fixture-b', db_name=$b, name='Synthetic B', status='active', owner_subject='fixture-b';
+      CREATE billing_account:group_fixture SET account_key='group-fixture', name='Fixture', kind='team', status='active';
+      CREATE quota_subscription:group_fixture SET billing_account=billing_account:group_fixture, source='contract', status='active', revision=1, correlation_id='fixture';
+      CREATE quota_subscription_item:group_fixture SET workspace=workspace:group_b, subscription=quota_subscription:group_fixture,
+        status='active', plan_revision=quota_plan_revision:max_v4, product_plan_revision=product_plan_revision:hosted_team_v1,
+        effective_from=time::now()-3d, effective_until=time::now()-1h, revision=1, correlation_id='fixture';
+      RETURN fn::hosted_workspace_write_state(workspace:group_a).read_only;
+      RETURN fn::hosted_workspace_write_state(workspace:group_b).read_only;
+    `, { a: scopeA.database, b: scopeB.database }).collect();
+    expect(await system.query("RETURN fn::hosted_workspace_write_state(workspace:group_a).read_only; RETURN fn::hosted_workspace_write_state(workspace:group_b).read_only;").collect()).toEqual([false, true]);
+    await rootB.query("UPDATE workspace_write_state:current SET hosted=true, writable_until=time::now()-1s;").collect();
+    const runnerQueryB: typeof fetch = async (_url, request) => {
+      const rows = await rootB.query(String(request?.body)).collect();
+      return Response.json(rows.map(result => ({ status: "OK", result })));
+    };
+    const probeB = createNativeMeetingDataProbeRunner(fork.url, () => "isolated-fixture", runnerQueryB);
+    const batchB = createNativeMeetingBatchRunner(fork.url, () => "isolated-fixture", runnerQueryB);
+    const called: { database: string; meeting: boolean; group: boolean }[] = [];
+    const errors: string[] = [];
+    let catalogSnapshot: unknown[] = [];
+    await sweepNativeMeetingWorkspaces({
+      use: scope => system.use(scope),
+      async query(sql) {
+        const rows = await system.query(sql).collect();
+        catalogSnapshot = rows;
+        return rows;
+      },
+    }, scopeA.namespace, async (namespace, database, signal, data) => {
+      if (!data || ![scopeA.database, scopeB.database].includes(database)) throw new Error("unexpected sweep target");
+      called.push({ database, ...data });
+      return (database === scopeA.database ? batch : batchB)(namespace, database, signal, data);
+    }, name => errors.push(name), () => true, (namespace, database, signal, allowMeeting) =>
+      (database === scopeA.database ? probe : probeB)(namespace, database, signal, allowMeeting));
+    expect(catalogSnapshot).toHaveLength(3);
+    expect(catalogSnapshot[0]).toEqual([scopeA.database]); // 旧字符串列表契约
+    expect(catalogSnapshot[1]).toContain(scopeA.database);
+    expect(catalogSnapshot[1]).toContain(scopeB.database);
+    expect(catalogSnapshot[2]).toHaveLength(2);
+    expect(catalogSnapshot[2]).toContainEqual({ db_name: scopeA.database, read_only: false });
+    expect(catalogSnapshot[2]).toContainEqual({ db_name: scopeB.database, read_only: true });
+    expect(called).toEqual([
+      { database: scopeA.database, meeting: true, group: true },
+      { database: scopeB.database, meeting: false, group: true },
+    ]);
+    expect(errors).toEqual([]);
+    expect(await root.query("SELECT VALUE id FROM native_meeting_room;").collect()).toEqual([[]]);
+    expect((await rootB.query<[string[]]>("SELECT VALUE record::id(id) FROM native_group_room;").collect())[0].sort()).toEqual([minimum.group.id, maximum.group.id].sort());
+    await expect(sync(otherB)).rejects.toThrow("group:read_only");
     console.info("GROUP_CONTROL_FORK_WITNESS", JSON.stringify({
       migrations: [126, 127], scopedPresence: true, ttl: true, groups: 2, nominalLimits: [3, 8], consent: true, remainingJoined: 2,
       raceSingleTransition: true, distinctEpoch: true, staleAnswerRejected: true, readOnly: true, disabled: true,
-      expiredRoomsRemoved: true, readOnlyControlGc: true, legacyDefinitionsUnchanged: true, legacyPrivateAndMeeting: true,
+      expiredRoomsRemoved: true, readOnlyControlGc: true, legacyDefinitionsUnchanged: true, legacyPrivateAndMeeting: true, realCatalogResults: 3, actualSweepBranches: 2,
     }));
   } finally {
     await fork.close();
