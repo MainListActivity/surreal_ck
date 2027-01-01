@@ -1,10 +1,153 @@
 name: Jiji workspace candidates
-on: workflow_dispatch
+on:
+  workflow_dispatch:
 permissions:
-  contents: read
   actions: read
+  contents: read
+concurrency:
+  group: jiji-016-keychain38
+  cancel-in-progress: false
 jobs:
-  mac:
+  macos_linux:
+    if: always() && !cancelled() && github.ref == 'refs/heads/qa/jiji-016-keychain38'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment: jiji-016-keychain38
+    env:
+      PAIR: 'true'
+      PAIR_OS: macos
+      PEER: c
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-linux
+          run-id: 53148618415
+          github-token: ${{ github.token }}
+          path: packages
+      - shell: bash
+        run: |
+          cd packages
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - name: Verify and prepare
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip zenity xvfb openbox scrot imagemagick python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 gnome-keyring
+          sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq libsecret-tools
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - run: echo ready > linux-ready.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-linux-ready
+          path: linux-ready.txt
+          retention-days: 3
+      - name: Wait for desktop readiness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..90}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx macos-ready; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+
+      - name: Linux real chat
+        env:
+          QA: ${{ secrets.JIJI_KEY_A }}
+        run: |
+          set -eu
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA" > "$JIJI_FIXTURE_FILE"
+          unset QA
+          sleep 18
+          xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/candidate38/linux.sh a
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: macos_linux-views
+          path: evidence/
+          retention-days: 3
+  macos_macos:
+    if: always() && !cancelled() && github.ref == 'refs/heads/qa/jiji-016-keychain38'
+    runs-on: macos-15
+    timeout-minutes: 35
+    environment: jiji-016-keychain38
+    env:
+      PAIR: 'true'
+      PAIR_OS: macos
+      PEER: c
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: jiji-workspace-macos
+          run-id: 53148618415
+          github-token: ${{ github.token }}
+          path: packages
+      - shell: bash
+        run: |
+          cd packages
+          cat SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+      - name: Verify public release 0.1.5
+        run: |
+          mkdir old
+          cd old
+          curl --retry 3 -fsSL https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.5/Jiji-macos-universal.dmg -o Jiji-macos-universal.dmg
+          echo '034b8643c66bf4a0a44ba0c9d89bbec6761677743370b12eaa35c348ca114c0f  Jiji-macos-universal.dmg' > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+      - if: runner.os == 'macOS'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-Vision pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - name: Wait for the other runner before opening either account
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..90}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx macos-linux-ready; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+      - shell: bash
+        run: echo ready > ready.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-ready
+          path: ready.txt
+          retention-days: 3
+      - if: runner.os == 'macOS'
+        env:
+          QA: ${{ secrets.JIJI_KEY_C }}
+          ROUND: '98765432'
+        run: |
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/b.json"
+          trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
+          printf '%s' "$QA" > "$JIJI_FIXTURE_FILE"
+          unset QA
+          "$RUNNER_TEMP/qa/bin/python" scripts/candidate38/upgrade.py b
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: macos_macos-views
+          path: evidence/
+          retention-days: 3
+
+  preview:
     if: github.ref == 'refs/heads/qa/jiji-016-keychain38'
     runs-on: macos-15
     timeout-minutes: 45
@@ -12,24 +155,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          name: jiji-workspace-macos
-          run-id: 53148618415
-          github-token: ${{ github.token }}
-          path: packages
-      - name: Official 0.1.5 to unchanged PR 1479 candidate
-        run: bash scripts/key38/install.sh
+          persist-credentials: false
+          path: prompt-src
+          ref: 50fb234e179e793415f98385f5f079b76b998d9f
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - run: bash scripts/key38/preview.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: mac-upgrade
-          path: evidence/
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
-        if: always()
-        with:
-          toolchain: '1.99.1'
-      - name: Shared archive code with real Keychain and simulated refusal, timeout and delay
-        if: always()
-        run: bash scripts/key38/probe.sh
+          name: native-keychain-prompt-simulation
+          path: localized/
