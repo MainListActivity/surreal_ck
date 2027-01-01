@@ -9,13 +9,137 @@ use super::{
 
 pub fn header(ui: &Presentation) -> impl IntoElement {
     let data = ui.data;
+    let tiny = ui.clone();
+    let ordinary = ui.clone();
+    when(
+        move || data.get().scope.provenance == super::model::Provenance::Live && tiny_desktop(),
+        move || tiny_header(&tiny).into_element(),
+    )
+    .otherwise(move || ordinary_header(&ordinary).into_element())
+}
+
+// At the platform's extremely small desktop minimum, each actual title and
+// action owns a non-shrinking vertical slot inside the existing thread scroll.
+// Avoid combining competing row/column flex refinements on the title button.
+fn tiny_action_row(_label: &'static str, control: impl IntoElement) -> impl IntoElement {
+    crate::low_window_probe!(_label, view())
+        .h(px(34.))
+        .min_h(px(34.))
+        .flex_shrink_0()
+        .items_start()
+        .child(control)
+}
+
+fn tiny_header(ui: &Presentation) -> impl IntoElement {
+    let data = ui.data;
+    let full_tools = move || data.get().selected().is_none_or(|item| !item.text_only);
+    let open = ui.intent_dispatch();
+    let history_ui = ui.clone();
+    let video_ui = ui.clone();
+    let header_height = move || px(if full_tools() { 186. } else { 115. });
+    crate::low_window_probe!("chat-header", view())
+        .flex_col()
+        .items_stretch()
+        .gap(px(2.))
+        .px(px(6.))
+        .min_w(px(0.))
+        .h(header_height)
+        .min_h(header_height)
+        .flex_shrink_0()
+        .border_b_1()
+        .border_color(rgb(LINE))
+        .child(tiny_action_row(
+            "header-back-slot",
+            icon_button("返回", Icon::Back, ui, Intent::BackToList),
+        ))
+        .child(
+            crate::low_window_probe!("header-title-slot", view())
+                .h(px(40.))
+                .min_h(px(40.))
+                .flex_shrink_0()
+                .items_stretch()
+                .child(
+                    button()
+                        .on_press(move || open(Intent::OpenTool(Tool::Details)))
+                        .h(px(40.))
+                        .min_h(px(40.))
+                        .min_w(px(0.))
+                        .flex_shrink_0()
+                        .self_stretch()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            crate::low_window_probe!(
+                                "chat-title",
+                                text(move || {
+                                    data.get()
+                                        .selected()
+                                        .map(|item| item.title.clone())
+                                        .unwrap_or_else(|| "消息".into())
+                                })
+                            )
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(when(
+                            move || {
+                                data.get().selected().is_some_and(|item| {
+                                    item.kind == super::model::ConversationKind::Group
+                                })
+                            },
+                            || {
+                                crate::low_window_probe!("group-badge", text("实验功能"))
+                                    .text_size(px(12.))
+                                    .text_color(rgb(MUTED))
+                                    .flex_shrink_0()
+                            },
+                        )),
+                ),
+        )
+        .child(when(full_tools, move || {
+            tiny_action_row(
+                "header-search-slot",
+                icon_button(
+                    "查找聊天记录",
+                    Icon::Search,
+                    &history_ui,
+                    Intent::OpenTool(Tool::SearchHistory),
+                ),
+            )
+            .into_element()
+        }))
+        .child(when(full_tools, move || {
+            tiny_action_row(
+                "header-video-slot",
+                icon_button(
+                    "发起视频会议",
+                    Icon::Video,
+                    &video_ui,
+                    Intent::OpenTool(Tool::Video),
+                ),
+            )
+            .into_element()
+        }))
+        .child(tiny_action_row(
+            "header-details-slot",
+            icon_button("会话详情", Icon::More, ui, Intent::OpenTool(Tool::Details)),
+        ))
+}
+
+fn ordinary_header(ui: &Presentation) -> impl IntoElement {
+    let data = ui.data;
     let members_ui = ui.clone();
     let history_ui = ui.clone();
     let phone_ui = ui.clone();
     let video_ui = ui.clone();
     let full_tools = move || data.get().selected().is_none_or(|item| !item.text_only);
     let open = ui.intent_dispatch();
-    view()
+    let live = move || data.get().scope.provenance == super::model::Provenance::Live;
+    crate::low_window_probe!("chat-header", view())
         .flex_row()
         .items_center()
         .gap(move || {
@@ -37,6 +161,8 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                 78.
             })
         })
+        .flex_shrink_0()
+        .min_w(px(0.))
         .border_b_1()
         .border_color(rgb(LINE))
         .child(
@@ -48,21 +174,40 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
             button()
                 .on_press(move || open(Intent::OpenTool(Tool::Details)))
                 .min_w(px(0.))
+                .style_when(live, |s| s.flex_1())
                 .flex_row()
                 .items_center()
                 .gap_2()
                 .child(
-                    text(move || {
-                        data.get()
-                            .selected()
-                            .map(|item| item.title.clone())
-                            .unwrap_or_else(|| "消息".into())
-                    })
+                    crate::low_window_probe!(
+                        "chat-title",
+                        text(move || {
+                            data.get()
+                                .selected()
+                                .map(|item| item.title.clone())
+                                .unwrap_or_else(|| "消息".into())
+                        })
+                    )
                     .min_w(px(0.))
+                    .style_when(live, |s| s.flex_1())
                     .truncate()
                     .text_size(|| px(if narrow() { 16. } else { 19. }))
                     .font_weight(FontWeight::SEMIBOLD),
                 )
+                .child(when(
+                    move || {
+                        data.get().scope.provenance == super::model::Provenance::Live
+                            && data.get().selected().is_some_and(|item| {
+                                item.kind == super::model::ConversationKind::Group
+                            })
+                    },
+                    || {
+                        crate::low_window_probe!("group-badge", text("实验功能"))
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .flex_shrink_0()
+                    },
+                ))
                 .child(when(
                     move || {
                         !narrow()
@@ -91,7 +236,7 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                     },
                 )),
         )
-        .child(view().flex_1())
+        .child(when(move || !live(), || view().flex_1()))
         .child(when(
             move || {
                 window().width.0 > 1140.

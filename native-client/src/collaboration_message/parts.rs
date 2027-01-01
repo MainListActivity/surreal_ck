@@ -17,6 +17,20 @@ pub fn narrow() -> bool {
     window().width.0 <= 820.
 }
 
+// A landscape desktop can be narrower than the phone breakpoint. Keep its
+// navigation beside the current pane; portrait/phone behavior is unchanged.
+pub fn landscape_desktop() -> bool {
+    cfg!(feature = "desktop") && window().width.0 >= window().height.0
+}
+
+pub fn tiny_desktop() -> bool {
+    landscape_desktop() && (window().width.0 < 360. || window().height.0 < 260.)
+}
+
+pub fn desktop_rail(data: Signal<ScreenData>) -> bool {
+    !narrow() || (data.get().scope.provenance == Provenance::Live && landscape_desktop())
+}
+
 pub const PREVIEW_BAR_HEIGHT: f32 = 22.;
 
 pub fn content_height(data: Signal<ScreenData>) -> f32 {
@@ -34,7 +48,9 @@ pub fn compact(data: Signal<ScreenData>) -> bool {
 
 pub fn gutter() -> Points {
     let width = window().width.0;
-    px(if width <= 820. {
+    px(if tiny_desktop() {
+        6.
+    } else if width <= 820. {
         14.
     } else if width <= 1140. {
         18.
@@ -161,7 +177,19 @@ fn icon_control(
     mobile_width: f32,
 ) -> impl IntoElement {
     let send = ui.intent_dispatch();
-    button()
+    // Time visual probe control.
+    let control = button();
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    let control = if crate::local_time::visual_measure_enabled(label) {
+        let reference = element_ref();
+        crate::local_time::visual_measure(label, reference);
+        control.element_ref(&reference)
+    } else {
+        control
+    };
+    // End time visual probe control.
+    let control = crate::low_window_probe!(label, control);
+    control
         .accessibility_label(label)
         .on_press(move || send(intent.clone()))
         .items_center()

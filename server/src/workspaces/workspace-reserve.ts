@@ -339,8 +339,8 @@ export function startReserveWorker() {
   monitor();
   const delivery = setInterval(monitor, RESERVE_RETRY_INTERVAL_MS);
   const tick = async () => {
+    let built = false;
     try {
-      let built = false;
       await withRootDatabaseSessions(async get => {
         const system = await get("_system", env.SURREAL_NS);
         await reconcileReserves(system, alerts);
@@ -371,7 +371,8 @@ export function startReserveWorker() {
     } finally {
       if (!controller.signal.aborted) {
         void alerts.flush();
-        timer = setTimeout(tick, RESERVE_RETRY_INTERVAL_MS);
+        // 建成后立即重查库存，直到补足。让行、冲突和失败仍保留原退避。
+        timer = setTimeout(tick, built ? 0 : RESERVE_RETRY_INTERVAL_MS);
       }
     }
   };

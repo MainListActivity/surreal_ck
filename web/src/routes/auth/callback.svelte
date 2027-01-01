@@ -9,7 +9,7 @@
   import type { WorkspaceListItem } from "@surreal-ck/shared/dto";
   import { freshSessionToken, handleCallback } from "../../lib/auth";
   import { localeTag } from "../../lib/i18n/locale";
-  import { shellCatalog, signInErrorText } from "../../lib/i18n/shell";
+  import { authShellCatalog, signInErrorText } from "../../lib/i18n/auth-shell";
   import { startupPickerCopy } from "../../lib/i18n/startup-picker";
   import { workspacePath } from "../../lib/route";
   import { createStartupSession, startupDestination, type InitialStartup, type StartupHandoff } from "../../lib/startup-workspace";
@@ -23,7 +23,7 @@
     exchange?: ReturnType<typeof handleCallback>;
     onprepare?: (path: string) => void;
     onselect?: () => void;
-    onready?: (startup: InitialStartup, current: () => boolean, stale: () => void) => void;
+    onready?: (startup: InitialStartup, current: () => boolean, stale: () => void, empty: boolean) => void;
   } = $props();
 
   let loginHref = $state("/auth/login");
@@ -46,8 +46,8 @@
   let rows = $state<WorkspaceListItem[]>([]);
   let issue = $state<"forbidden" | "switchFailed" | "selectionUnknown" | "listFailed" | "sessionExpired" | "membershipInactive" | null>(null);
   let handingOff = false;
-  const copy = $derived($shellCatalog.messages);
-  const language = $derived($shellCatalog.language);
+  const copy = $derived($authShellCatalog.messages);
+  const language = $derived($authShellCatalog.language);
   const workspaceCopy = $derived(startupPickerCopy[language]);
 
   const path = () => window.location.pathname + window.location.search + window.location.hash;
@@ -72,7 +72,7 @@
     handingOff = true;
     // Store no scoped ticket in the callback; App consumes it only on this exact route.
     const finalPath = landing;
-    onready(startup.handoff(result, slug, () => path() === finalPath), current, expire);
+    onready(startup.handoff(result, slug, () => path() === finalPath), current, expire, result.kind === "empty");
   }
 
   async function start(returnTo: string): Promise<void> {

@@ -539,6 +539,8 @@ export const meetingZh = {
     copyMeetingLink: "复制参会链接",
     removed: "已移出",
     stopPublishing: "停止其发布",
+    stopPublishingConfirmed: "已停止对方发言。",
+    stopPublishingUnconfirmed: "已禁止对方再次发言，但暂时无法确认声音已停止，请重试；如仍能听到，可将对方移出会议。",
     removeAndBlock: "移出并禁重入",
     continueInTeamMeeting: "可返回团队内部会议，邀请成员入会后继续文字合议。",
     mediaRecovered: "服务重启后会议已自动恢复；重启瞬间的转写与录音可能缺段",

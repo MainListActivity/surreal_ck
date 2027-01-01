@@ -42,6 +42,7 @@ export async function followTrialJob(options: {
   const signal = AbortSignal.any([options.cancellation, deadline]);
   let id = options.jobId;
   let delay = policy.initialDelayMs;
+  let earlyReads = 0;
   try {
     signal.throwIfAborted();
     if (!id) {
@@ -64,12 +65,13 @@ export async function followTrialJob(options: {
         const job = await response.json() as TrialJobStatus;
         if (job.state === "succeeded") return { kind: "success", result: job.result };
         if (job.state === "failed") return { kind: "error", status: job.error.status, code: job.error.code, detail: job.error.message };
+        // 只在最初两次成功读取后缩短间隔。冷建库保持原轮询频率，失败仍按原规则退避。
         delay = policy.initialDelayMs;
         options.progress(job.state === "queued" ? "queued" : job.progress);
       } else if (response.status < 500) {
         return await httpFailure(response);
       }
-      await wait(delay, signal);
+      await wait(response.ok && earlyReads++ < 2 ? Math.min(300, delay) : delay, signal);
       if (!response.ok) delay = Math.min(delay * 2, policy.maxDelayMs);
     }
   } catch (error) {

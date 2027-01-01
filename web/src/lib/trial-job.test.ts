@@ -100,3 +100,21 @@ test("健康的任务轮询保持短间隔，只有服务错误才逐次退避",
   }, { ...policy, maxDelayMs: 30 }, async ms => { waits.push(ms); });
   expect(waits).toEqual([1, 1, 1, 2, 1]);
 });
+
+test("前两次进度快速跟进，不缩短错误退避或持续加压", async () => {
+  const waits: number[] = [];
+  const replies = [202, 503, 503, 202, 202, 200];
+  await followTrialJob({
+    jobId,
+    post: async () => { throw new Error("unexpected POST"); },
+    get: async () => {
+      const status = replies.shift();
+      if (status === 503) return new Response(null, { status });
+      return Response.json(status === 200 ? { state: "succeeded", result } : { state: "queued" });
+    },
+    accepted: () => {},
+    progress: () => {},
+    cancellation: new AbortController().signal,
+  }, undefined, async ms => { waits.push(ms); });
+  expect(waits).toEqual([300, 1000, 2000, 300, 1000]);
+});

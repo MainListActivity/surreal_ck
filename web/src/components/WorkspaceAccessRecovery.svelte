@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { getToken, getUserClaims, parseUserFromToken, switchAccount } from "../lib/auth";
-  import { shellCatalog } from "../lib/i18n/shell";
+  import { authShellCatalog } from "../lib/i18n/auth-shell";
 
-  const copy = $derived($shellCatalog.messages);
+  const copy = $derived($authShellCatalog.messages);
   let account = $state("");
   let switching = $state(false);
   let failed = $state(false);

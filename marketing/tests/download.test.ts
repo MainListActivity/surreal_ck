@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assetUrl, detectDownload, desktopRelease, downloads, formatDesktopReleaseTime, isAppleMobile, upcomingDesktopRelease } from "../src/data/desktop";
+import { assetUrl, detectDownload, desktopRelease, downloads, formatDesktopReleaseTime, isAppleMobile } from "../src/data/desktop";
 
 describe("客户端下载", () => {
   test("苹果移动设备只展示网页版，普通 Mac 保留下载", () => {
@@ -30,34 +30,37 @@ describe("客户端下载", () => {
       expect(detectDownload(ua, touch, platform)).toBe(expected);
     });
   }
-  test("四个平台直链均指向已验收的工作区版本", () => {
+  test("四个平台直链和元数据精确匹配 0.1.5 发布资料（不访问尚未公开的文件）", () => {
     expect(new Set(downloads.map((item) => item.id)).size).toBe(4);
-    expect(desktopRelease.version).toBe("v0.1.4");
-    expect(desktopRelease.publishedAt).toBe("2026-12-29T20:11:56Z");
-    expect(desktopRelease.releaseUrl).toEndWith("/tag/v0.1.4");
-    expect(desktopRelease.checksumUrl).toEndWith("/download/v0.1.4/SHA256SUMS.txt");
+    expect(desktopRelease.version).toBe("v0.1.5");
+    expect(desktopRelease.releaseUrl).toBe("https://github.com/MainListActivity/surreal_ck/releases/tag/v0.1.5");
+    const expected = {
+      macos: ["Jiji-macos-universal.dmg", 56148964, "b12ac1e5959c8b1bf6cc038f9d0d53f9a0389a5f41d641dc69e778a0e51717d7"],
+      windows: ["Jiji-windows-x64.exe", 67902464, "acbd06b52c93b32120cdea38351f688918595c5d58ace32bc21fafffa907f1a0"],
+      linux: ["Jiji-linux-x64.tar.gz", 25759803, "c33054681ef268f22d65d7cc1da9d5ee4948e8de00a6077300e888ccb7d743bc"],
+      android: ["Jiji-android.apk", 155519080, "f381ad8e1ac35af94890fc721864912a64002a4e6f4ef4073ccf613ba77a282f"],
+    } as const;
     for (const item of downloads) {
-      expect(assetUrl(item)).toBe(`https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.4/${item.asset}`);
+      expect([item.asset, item.sizeBytes, item.sha256]).toEqual([...expected[item.id]]);
+      expect(item.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(assetUrl(item)).toBe(`https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.5/${item.asset}`);
     }
   });
-  test("下一版草稿没有发布数据，不参与现行下载", () => {
-    expect(upcomingDesktopRelease.version).toBeNull();
-    expect(upcomingDesktopRelease.publishedAt).toBeNull();
-    expect(Object.keys(upcomingDesktopRelease.assets).sort()).toEqual(downloads.map(({ id }) => id).sort());
-    for (const { sizeBytes, sha256 } of Object.values(upcomingDesktopRelease.assets)) {
-      expect(sizeBytes).toBeNull();
-      expect(sha256).toBeNull();
-    }
-    expect(formatDesktopReleaseTime(upcomingDesktopRelease.publishedAt, "zh", "America/Phoenix")).toBeUndefined();
+  test("真实发布时间未知时不伪造日期", () => {
+    expect(desktopRelease.publishedAt).toBeNull();
+    expect(formatDesktopReleaseTime(desktopRelease.publishedAt, "zh", "America/Phoenix")).toBeUndefined();
+    expect(formatDesktopReleaseTime(desktopRelease.publishedAt, "en", "Asia/Shanghai")).toBeUndefined();
   });
-  test("已发布时刻按访客时区跨午夜显示，缺值和无时区值不显示", () => {
-    const phoenix = formatDesktopReleaseTime(desktopRelease.publishedAt, "en", "America/Phoenix");
-    const shanghai = formatDesktopReleaseTime(desktopRelease.publishedAt, "en", "Asia/Shanghai");
-    expect(phoenix).toContain("Dec 29, 2026");
-    expect(phoenix).toContain("13:11");
+  test("显式合成时刻按访客时区跨午夜显示，缺值和无时区值不显示", () => {
+    // 仅为时区算法的合成瞬间，不是 v0.1.5 的发布时间。
+    const fixture = "2027-01-01T02:30:00Z";
+    const phoenix = formatDesktopReleaseTime(fixture, "en", "America/Phoenix");
+    const shanghai = formatDesktopReleaseTime(fixture, "en", "Asia/Shanghai");
+    expect(phoenix).toContain("Dec 31, 2026");
+    expect(phoenix).toContain("19:30");
     expect(phoenix).toEndWith("(America/Phoenix)");
-    expect(shanghai).toContain("Dec 30, 2026");
-    expect(shanghai).toContain("04:11");
+    expect(shanghai).toContain("Jan 1, 2027");
+    expect(shanghai).toContain("10:30");
     expect(shanghai).toEndWith("(Asia/Shanghai)");
     expect(formatDesktopReleaseTime("2026-12-29T20:11:56", "zh")).toBeUndefined();
     expect(formatDesktopReleaseTime("not-a-date", "en")).toBeUndefined();

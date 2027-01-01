@@ -77,6 +77,7 @@ pub struct HistoryRow {
     pub message_id: MessageId,
     pub sender: Person,
     pub time_label: String,
+    pub time_at: Option<std::time::SystemTime>,
     pub body: String,
     pub file_name: Option<String>,
     pub can_locate: bool,

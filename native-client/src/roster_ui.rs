@@ -361,9 +361,12 @@ fn host_panel(
                                     let p = attendee.get();
                                     match p.raised_at {
                                         Some(ms) => format!(
-                                            "{} · 举手时间（UTC Unix 秒）：{}",
+                                            "{} · 举手时间：{}",
                                             p.name,
-                                            ms / 1000
+                                            std::time::UNIX_EPOCH
+                                                .checked_add(std::time::Duration::from_millis(ms))
+                                                .map(crate::local_time::confirmed_label)
+                                                .unwrap_or_else(|| "时间未确认".into())
                                         ),
                                         None if p.speaking => format!("{} · 可发言", p.name),
                                         _ => p.name,

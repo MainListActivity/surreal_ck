@@ -14,7 +14,7 @@ function observe(page: Page) {
   let renewals = 0;
   page.on("websocket", (socket) => {
     socket.on("framesent", ({ payload }) => {
-      if (payload.includes("fn::meeting_renew(")) renewals++;
+      if (payload.includes("fn::meeting_renew(") || payload.includes("fn::meeting_call('renew',")) renewals++;
     });
   });
   return () => renewals;

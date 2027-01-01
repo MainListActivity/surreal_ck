@@ -40,6 +40,23 @@ on:
       - 'native-client/examples/collaboration_chat_activity_preview.rs'
       - 'native-client/src/identity_ui/enterprise_chat/parallel.rs'
       - 'scripts/native-client/capture-chat-activity-preview.sh'
+      - 'native-client/src/local_time.rs'
+      - 'native-client/src/identity_ui/enterprise_chat/local_clear.rs'
+      - 'native-client/src/identity_ui/enterprise_chat/account_fixture.rs'
+      - 'native-client/examples/collaboration_account_layout_preview.rs'
+      - 'native-client/examples/collaboration_local_time_preview.rs'
+      - 'scripts/native-client/capture-account-layout-fix.sh'
+      - 'scripts/native-client/capture-local-time-preview.sh'
+      - 'scripts/native-client/test-live-device-timezone.sh'
+      - 'scripts/native-client/capture-low-window-layout.py'
+      - 'scripts/native-client/prepare-low-window-baseline.py'
+      - 'native-client/examples/collaboration_low_window_preview.rs'
+      - 'native-client/src/identity_ui/enterprise_chat/low_window_fixture.rs'
+      - 'native-client/src/low_window_probe.rs'
+      - 'scripts/native-client/prepare-account-layout-baseline.py'
+      - 'scripts/native-client/prepare-first-chat-time-reference.py'
+      - 'scripts/native-client/compare-first-chat-time-reference.py'
+      - 'scripts/native-client/package_features.py'
       - 'web/src/collaboration/**'
 
 permissions:
@@ -2241,7 +2258,22 @@ jobs:
           set -euo pipefail
           scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
           scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk python3-pil
-          cmp native-client/Cargo.lock baseline/native-client/Cargo.lock
+          # The candidate adds exactly two direct references to already
+          # locked timezone crates. Retain the historical lock untouched and
+          # require every other byte (including the entire transitive graph,
+          # sources, checksums, versions and ordering) to remain identical.
+          python3 - <<'PYLOCK'
+          from pathlib import Path
+          historical = Path('baseline/native-client/Cargo.lock').read_bytes()
+          candidate = Path('native-client/Cargo.lock').read_bytes()
+          root = (b'[[package]]\nname = "nsh-app-native-client"\nversion = "0.1.4"\n'
+                  b'dependencies = [\n "async-channel",\n "bytes",\n "env_logger",\n "futures-util",\n')
+          assert historical.count(root) == 1
+          expected = root.replace(b' "bytes",\n', b' "bytes",\n "chrono",\n').replace(
+              b' "futures-util",\n', b' "futures-util",\n "iana-time-zone",\n')
+          assert historical.replace(root, expected) == candidate, 'unexpected native-client lock difference'
+          print('first-chat lock witness: exact bytes except two direct references to already locked timezone crates')
+          PYLOCK
           scripts/ci/retry-network-install.sh locked-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
       - name: Original first-chat test and same-runner native 360 comparison
         env:
@@ -2253,68 +2285,43 @@ jobs:
           mkdir -p views
           printf 'candidate=%s\nbaseline=405e978a37d1663140df687cc464b6d00384f8b4\nqa_script_commit=8c52ea708f64a9d9965e8208244e6105d76d4646\nqa_script_blob=825cba58fe8f32c36dc33484666ef3140a2113f5\n' "$EXPECTED_HEAD" > views/provenance.txt
           qa_script="$PWD/first-chat-qa/scripts/candidate38/layout.py"
+          expected_ref="$RUNNER_TEMP/first-chat-independent-time-reference"
           for dir in baseline .; do
             args=(--locked --offline --manifest-path "$dir/native-client/Cargo.toml" --features desktop,experimental-enterprise-files)
             cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview --example collaboration_assistant_dialog_preview --example collaboration_file_index_preview
             if [[ "$dir" == baseline ]]; then
-              phase=base
+              # First capture the untouched historical renderer. Then derive
+              # an independently proved expectation from that same frozen
+              # source, changing only the two authorized display expressions.
+              xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" base
+              python3 scripts/native-client/prepare-first-chat-time-reference.py baseline | tee views/independent-reference-source.txt
+              cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview --example collaboration_assistant_dialog_preview --example collaboration_file_index_preview
+              mkdir -p "$expected_ref"
+              (cd "$expected_ref"; xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" base)
             else
               cargo test "${args[@]}" --lib first_chat::tests
-              # Obtain a real independent preclosed baseline from a fresh
-              # candidate fixture/profile via the pinned script's original
-              # base mode, never copy a dismissed/saved comparison image.
+              # Obtain a fresh preclosed candidate, never dismiss then copy.
               current_ref="$RUNNER_TEMP/first-chat-current-reference"
               mkdir -p "$current_ref"
               (cd "$current_ref"; xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" base)
-              /usr/bin/python3 - "$current_ref/views" <<'PYHOME'
-          import hashlib,json,pathlib,shutil,sys
-          from PIL import Image,ImageChops
-          current=pathlib.Path(sys.argv[1])
-          root=pathlib.Path('views')
-          # Retain the untouched historical pinned reference and all eight
-          # fresh raw candidate reference frames before any assertions.
-          shutil.copy2(root/'home-base.png',root/'historical-home-base.png')
-          shutil.copytree(current,root/'current-reference')
-          def rgb(p):
-              im=Image.open(p).convert('RGB')
-              assert im.size==(360,822)
-              return im
-          old=rgb(root/'historical-home-base.png')
-          new=rgb(current/'home-base.png')
-          delta=ImageChops.difference(old,new)
-          mask=bytes(int(a!=b) for a,b in zip(old.getdata(),new.getdata()))
-          digest=lambda im:hashlib.sha256(im.tobytes()).hexdigest()
-          # Exact witnessed RGB/mask for the owner-approved homepage copy,
-          # enabled filters, removed placeholder and real empty-state layout.
-          # No crop, mask-out, tolerance, or pixel substitution.
-          evidence={'historicalRGB':digest(old),'freshCurrentRGB':digest(new),
-                    'changedPixels':sum(mask),'bbox':delta.getbbox(),
-                    'differenceMaskSHA256':hashlib.sha256(mask).hexdigest(),
-                    'basis':'historical pinned 405e978a and fresh candidate base; intended home copy/filter/empty-state change'}
-          other=[]
-          for name in ('home-base-active.png','assistant-base.png','assistant-base-active.png',
-                       'menu-base.png','menu-base-active.png','file-base.png','file-base-active.png'):
-              count=sum(px!=(0,0,0) for px in ImageChops.difference(rgb(root/name),rgb(current/name)).getdata())
-              other.append({'file':name,'changedPixels':count})
-          evidence['unchangedHistoricalReferences']=other
-          (root/'intended-home-reference-delta.json').write_text(json.dumps(evidence,indent=2)+'\n')
-          print('HOME_REFERENCE',json.dumps(evidence),flush=True)
-          assert evidence['historicalRGB']=='65c71c96749ef6a038eebaa06a3c55398f1962a55f18fa26b483952d8fd62022'
-          assert evidence['freshCurrentRGB']=='e3cbb1aa0ef954c2f1fc8abd3a97a777572e0c3a7a6f924873ee95bdba378e64'
-          assert evidence['changedPixels']==8704 and evidence['bbox']==(19,100,337,391)
-          assert evidence['differenceMaskSHA256']=='38b9affd354db8639a111fd598c9c628d65f9e74fd985cd64c334fd8fcf063e1'
-          assert all(row['changedPixels']==0 for row in other),other
-          # Only the closed home reference is renewed. The original compare
-          # mode still tests close/saved against an independent real base
-          # with exact AE=0, and other surfaces/active retain historical base.
-          shutil.copy2(current/'home-base.png',root/'home-base.png')
-          PYHOME
-              printf 'home_reference=fresh candidate preclosed base; historical 405e978a retained; exact witnessed 8704 intended pixels\n' >> views/provenance.txt
-              phase=compare
+              /usr/bin/python3 scripts/native-client/compare-first-chat-time-reference.py "$current_ref/views" "$expected_ref/views"
+              printf 'home_reference=fresh candidate preclosed base; historical 405e retained; exact witnessed 8704 intended pixels\ntime_reference=independent 405e renderer plus two display-only changes, entire candidate frame zero difference\n' >> views/provenance.txt
+              xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" compare
             fi
-            xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" "$phase"
           done
-          sha256sum views/*.png views/current-reference/*.png > views/sha256.txt
+      - name: Retain all available original reference frames even on failure
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p views
+          for pair in 'first-chat-current-reference current-reference' 'first-chat-independent-time-reference independent-time-reference'; do
+            read -r from to <<< "$pair"
+            if [[ -d "$RUNNER_TEMP/$from/views" && ! -d "views/$to" ]]; then
+              cp -a "$RUNNER_TEMP/$from/views" "views/$to"
+            fi
+          done
+          find views -type f -name '*.png' -print0 | sort -z | xargs -0 -r sha256sum > views/sha256.txt
       - name: Upload original separate first-chat 360 evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -2525,3 +2532,270 @@ jobs:
             ${{ runner.temp }}/native-chat-activity-preview/manifest.jsonl
           if-no-files-found: warn
           retention-days: 7
+
+  linux-client-local-time-and-account-layout:
+    name: Linux NSH device time and account confirmation (synthetic only)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 3505ce9e4ce00605011e04203c1e2570c4ac47f2
+          path: .jiji-build5-baseline
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - name: Verify checked-out source and native host
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C .jiji-build5-baseline rev-parse HEAD)" = '3505ce9e4ce00605011e04203c1e2570c4ac47f2'
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-client-015-fix-target" >> "$GITHUB_ENV"
+      - name: Install bounded Linux native and virtual display dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+      - name: Fetch only locked candidate and confirmed build-5 dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh candidate-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+          scripts/ci/retry-network-install.sh baseline-rust-preview 2 300 -- cargo fetch --locked --manifest-path .jiji-build5-baseline/native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Build original build-5 renderer with only isolated fixture callers
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-client-015-fix"
+          mkdir -p "$root" "$RUNNER_TEMP/native-account-before"
+          python scripts/native-client/prepare-account-layout-baseline.py --baseline .jiji-build5-baseline --candidate . | tee "$root/baseline-source.txt"
+          cargo build --locked --offline --manifest-path .jiji-build5-baseline/native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting,experimental-enterprise-files --example collaboration_account_layout_preview --example collaboration_local_time_preview
+          cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_account_layout_preview" "$RUNNER_TEMP/native-account-before/account"
+          cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_local_time_preview" "$RUNNER_TEMP/native-account-before/time"
+      - name: Build real candidate fixture, verify confirmation scopes and timezone offsets
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-client-015-fix"
+          features=desktop,experimental-enterprise-media,experimental-enterprise-files
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features "$features" --example collaboration_account_layout_preview --example collaboration_local_time_preview
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features "$features" --lib account_fixture::tests -- --nocapture | tee "$root/confirmation-tests.log"
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features "$features" --lib instant_conversion_never_changes_original_or_pure_dates
+          for zone in America/Phoenix Asia/Shanghai America/New_York UTC; do
+            TZ="$zone" JIJI_TEST_DEVICE_ZONE="$zone" cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features "$features" --lib system_timezone_cases -- --ignored --nocapture 2>&1 | tee -a "$root/timezone-offsets.log"
+          done
+          test "$(grep -c 'local-time-witness:' "$root/timezone-offsets.log")" = 13
+      - name: Enforce actual customer-package feature graph without making an installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-client-015-fix"
+          python scripts/native-client/test_package_features.py
+          python scripts/native-client/test_enable_official_linux_enterprise_features.py
+          SURREAL_CK_CUSTOMER_PACKAGE=1 cargo check --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,customer-collaboration --lib 2>&1 | tee "$root/package-web-only.log"
+          grep -Fq 'customer-package-meeting-policy:linux:web-only' "$root/package-web-only.log"
+          if SURREAL_CK_CUSTOMER_PACKAGE=1 cargo check --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,customer-collaboration,experimental-enterprise-meeting --lib > "$root/package-forbidden-meeting.log" 2>&1; then
+            echo 'Non-Mac actual customer Cargo native meeting was incorrectly accepted' >&2; exit 1
+          fi
+          grep -Fq 'customer package native meeting feature does not match target OS' "$root/package-forbidden-meeting.log"
+          if SURREAL_CK_CUSTOMER_PACKAGE=1 cargo check --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib > "$root/package-unmarked.log" 2>&1; then
+            echo 'Actual customer build without marker was incorrectly accepted' >&2; exit 1
+          fi
+          grep -Fq 'customer package is missing the mandatory customer-collaboration Cargo feature' "$root/package-unmarked.log"
+      - name: Prove mounted real time labels follow actual isolated OS timezone changes
+        shell: bash
+        run: |
+          bash scripts/native-client/test-live-device-timezone.sh "$RUNNER_TEMP/native-client-015-fix/live-zone"
+      - name: Capture original and repaired native account and local-time windows (DPR 1)
+        id: screenshots
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-client-015-fix"
+          mkdir -p "$root/account" "$root/time"
+          # Each distinct, prescribed view runs exactly once. Keep evidence
+          # from the other independent targets even if one fails, and fail
+          # the whole step if any target or final complete manifest fails.
+          failures=()
+          for version in before after; do
+            if [[ "$version" == before ]]; then
+              account="$RUNNER_TEMP/native-account-before/account"
+              clock="$RUNNER_TEMP/native-account-before/time"
+              revision=3505ce9e4ce00605011e04203c1e2570c4ac47f2
+            else
+              account="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_account_layout_preview"
+              clock="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_local_time_preview"
+              revision="$EXPECTED_HEAD"
+            fi
+            for viewport in 'desktop-default 900 510' 'compact-acceptance 480 360' 'mobile 360 800'; do
+              read -r name width height <<< "$viewport"
+              if timeout --kill-after=5s 65s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96 -noreset' bash scripts/native-client/capture-account-layout-fix.sh "$account" "$root/account" "$version-$name" "$width" "$height" "$version" "$revision"; then
+                printf 'actual-account-capture-completed:%s:%s\n' "$version" "$name"
+              else
+                failures+=("account:$version:$name")
+                printf 'actual-account-capture-failed:%s:%s\n' "$version" "$name" >&2
+              fi
+            done
+            for zone in America/Phoenix Asia/Shanghai; do
+              for surface in message history main side; do
+                if timeout --kill-after=5s 35s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96 -noreset' bash scripts/native-client/capture-local-time-preview.sh "$clock" "$root/time" "$version-${zone##*/}-$surface" "$surface" "$zone" "$revision" "$version"; then
+                  printf 'actual-time-capture-completed:%s:%s:%s\n' "$version" "$zone" "$surface"
+                else
+                  failures+=("time:$version:$zone:$surface")
+                  printf 'actual-time-capture-failed:%s:%s:%s\n' "$version" "$zone" "$surface" >&2
+                fi
+              done
+            done
+          done
+          printf '%s\n' "${failures[@]}" > "$root/capture-failures.log"
+          python3 - "$root" "$EXPECTED_HEAD" <<'PY'
+          import hashlib,json,pathlib,sys
+          root=pathlib.Path(sys.argv[1]); head=sys.argv[2]; base='3505ce9e4ce00605011e04203c1e2570c4ac47f2'
+          account=[json.loads(l) for l in (root/'account/manifest.jsonl').read_text().splitlines()]
+          clock=[json.loads(l) for l in (root/'time/manifest.jsonl').read_text().splitlines()]
+          assert len(account)==6 and len(clock)==16
+          assert {(r['version'],r['width'],r['height']) for r in account}=={(v,w,h) for v in ('before','after') for w,h in ((900,510),(480,360),(360,800))}
+          assert {(r['version'],r['timezone'],r['surface']) for r in clock}=={(v,z,s) for v in ('before','after') for z in ('America/Phoenix','Asia/Shanghai') for s in ('message','history','main','side')}
+          for directory,rows in [('account',account),('time',clock)]:
+              for r in rows:
+                  assert r['synthetic'] and not r['production'] and r['deviceScaleFactor']==1
+                  assert r['sourceCommit']==(base if r['version']=='before' else head)
+                  p=root/directory/r['file']; assert hashlib.sha256(p.read_bytes()).hexdigest()==r['sha256']
+                  if directory=='account':
+                      assert r['unexpectedCommands']==0
+                      for key in ['scrolled','scrollUp']:
+                          q=root/directory/r[key]['file']; assert hashlib.sha256(q.read_bytes()).hexdigest()==r[key]['sha256']
+                      if r['version']=='after':
+                          assert r['entryRoute']=='direct-target-viewport' and r['cancel']['fullyVisible'] and r['confirm']['fullyVisible'] and r['cancel']['height']>=44 and r['confirm']['height']>=44
+                          assert r['cancelIssuedNoCommand'] and r['footerFixed'] and r['syntheticAccountClearCommands']==1
+                          if r['width']==480: assert r['bodyActuallyMoved']
+                      else:
+                          assert r['syntheticAccountClearCommands'] in (0,1)
+                          assert r['oldPhysicalConfirmationAttempted'] or r['syntheticAccountClearCommands']==0
+                          for key in ['entry']+(['entryUnreachable'] if 'entryUnreachable' in r else []):
+                              q=root/directory/r[key]['file']; assert hashlib.sha256(q.read_bytes()).hexdigest()==r[key]['sha256']
+          print('Three real original/candidate account viewports and two-zone four-surface native time before/after originals verified.')
+          PY
+          if (( ${#failures[@]} != 0 )); then
+            printf 'One or more distinct native captures failed: %s\n' "${failures[@]}" >&2
+            exit 1
+          fi
+      - name: Preserve original isolated windows and test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-client-015-local-time-account-originals
+          path: ${{ runner.temp }}/native-client-015-fix/
+          if-no-files-found: warn
+
+
+  linux-low-window-layout:
+    name: Linux NSH low desktop window layout (Build 6 comparison)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      BASELINE: ad4a58672b281495c31db5efc79a5e5b79abd830
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ad4a58672b281495c31db5efc79a5e5b79abd830
+          path: .jiji-build6-baseline
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify exact renderer inputs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C .jiji-build6-baseline rev-parse HEAD)" = "$BASELINE"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          rustc --version
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-low-window-target" >> "$GITHUB_ENV"
+      - name: Install existing fixed native and X11 preview tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+          scripts/ci/retry-network-install.sh candidate-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+          scripts/ci/retry-network-install.sh baseline-rust-preview 2 300 -- cargo fetch --locked --manifest-path .jiji-build6-baseline/native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Build exact old layout with only synthetic callers
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/low-window"
+          mkdir -p "$root/before/examples" "$root/evidence"
+          python3 scripts/native-client/prepare-low-window-baseline.py .jiji-build6-baseline . | tee "$root/evidence/baseline-source.txt"
+          cargo build --locked --offline --manifest-path .jiji-build6-baseline/native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-media,experimental-enterprise-files --example collaboration_low_window_preview
+          cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_low_window_preview" "$root/before/examples/collaboration_low_window_preview"
+      - name: Build exact candidate layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-media,experimental-enterprise-files --example collaboration_low_window_preview
+      - name: Capture native before and after windows and physically operate controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/low-window"
+          before_status=0
+          after_status=0
+          xvfb-run -a -s '-screen 0 1600x1000x24 -noreset' python3 scripts/native-client/capture-low-window-layout.py "$root/before/examples/collaboration_low_window_preview" "$root/evidence" before "$BASELINE" || before_status=$?
+          xvfb-run -a -s '-screen 0 1600x1000x24 -noreset' python3 scripts/native-client/capture-low-window-layout.py "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_low_window_preview" "$root/evidence" after "$EXPECTED_HEAD" || after_status=$?
+          printf 'actual-native-exit:before=%s after=%s\n' "$before_status" "$after_status" | tee "$root/evidence/exit-status.txt"
+          if [[ "$before_status" != 0 || "$after_status" != 0 ]]; then exit 1; fi
+          python3 - "$root/evidence" <<'PY'
+          import json, pathlib, sys, hashlib
+          root = pathlib.Path(sys.argv[1])
+          rows = [json.loads(line) for line in (root / "manifest.jsonl").read_text().splitlines()]
+          primary = [r for r in rows if r["suffix"] == ""]
+          expected = {(v,w,h,scene) for v in ("before","after") for w,h in ((916,549),(900,510),(480,360),(1440,900),(184,133)) for scene in ("private","account","file","group")}
+          expected.update((v,w,549,"private") for v in ("before","after") for w in (820,821))
+          assert len(primary)==44 and {(r["version"],r["width"],r["height"],r["scene"]) for r in primary}==expected
+          resize_results = [json.loads(line) for line in (root / "results.jsonl").read_text().splitlines() if "-resize-draft" in line]
+          assert len(resize_results)==2 and {r["scene"] for r in resize_results}=={"private-resize-draft","group-resize-draft"}
+          assert all(r["status"]=="passed" and r["requestedSizes"]==r["actualSizes"]==[[916,549],[184,133],[916,549]] for r in resize_results)
+          for r in rows:
+              image = root / r["file"]
+              assert image.is_file() and hashlib.sha256(image.read_bytes()).hexdigest()==r["sha256"] and r["focused"]
+              assert r["renderedClientViewport"]==[r["width"],r["height"]] and r["scale"]==1
+          print(f"low-window-evidence: {len(primary)} primary original PNG files, {len(rows)} total with scrolled/list views")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: native-low-window-build6-comparison
+          path: ${{ runner.temp }}/low-window/evidence/
+          if-no-files-found: error
+          retention-days: 14

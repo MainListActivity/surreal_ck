@@ -362,7 +362,7 @@ impl Files {
         let accept = commands.clone();
         let reject = commands.clone();
         let cancel = commands;
-        view()
+        crate::low_window_probe!("file-panel", view())
             .gap_2()
             .p_3()
             .border_1()

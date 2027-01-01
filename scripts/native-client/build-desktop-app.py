@@ -80,6 +80,7 @@ def stage(event, target, out, snapshot, host, runtime=None):
     if out.exists():
         raise ValueError('输出已存在；拒绝混用旧产物')
     features = set(event['features'])
+    desktop.policy.validate_actual(target, features)
     if PREVIEW_FEATURE in features or not set(FEATURES[target]).issubset(features):
         raise ValueError('正式桌面入口必须启用平台更新器，且不得启用手动更新预览')
     runtime_report = dict(status='not-bundled', input_validation='not-configured',
@@ -159,6 +160,7 @@ def stage(event, target, out, snapshot, host, runtime=None):
 def seal(out):
     """在平台签名之后绑定包内入口；签名后的 hash 与编译 hash 分开记录。"""
     report = json.loads((out / 'desktop-build.json').read_text(encoding='utf-8'))
+    desktop.policy.validate_actual(report['platform'], report['features'])
     binary = out / report['executable']
     runtime = report.get('media_runtime', {})
     if isinstance(runtime, dict) and runtime.get('status') == 'bundled':
@@ -203,7 +205,7 @@ def main():
     host = next(line[6:] for line in subprocess.check_output(['rustc', '-vV'], text=True).splitlines() if line.startswith('host: '))
     cmd = command(args.platform, host)
     before = desktop.receipt.snapshot() | {'identity_inputs': desktop.identity_inputs(os.environ, args.platform)}
-    env = os.environ | {'CARGO_BUILD_JOBS': '1', 'CARGO_INCREMENTAL': '0'}
+    env = os.environ | {'CARGO_BUILD_JOBS': '1', 'CARGO_INCREMENTAL': '0', 'SURREAL_CK_CUSTOMER_PACKAGE': '1'}
     env.setdefault('CARGO_TARGET_DIR', str(Path('native-client/target').resolve()))
     events = []
     process = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, encoding='utf-8', env=env)

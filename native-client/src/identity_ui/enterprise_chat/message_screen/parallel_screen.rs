@@ -84,7 +84,8 @@ fn message(row: &Message, sender: vm::Person, delivery: vm::Delivery) -> vm::Mes
         id: message_id(row),
         sender,
         sequence: None,
-        time_label: row.time_label(),
+        time_label: String::new(),
+        time_at: Some(row.at),
         day_label: String::new(),
         body: row.text.clone(),
         attachment: None,
@@ -158,11 +159,11 @@ fn group_note(
         .map(|id| person(state, id).map_or_else(|| "未确认成员".into(), |p| p.name))
         .collect::<Vec<_>>();
     if group.ready && missing.is_empty() {
-        "本机连接及成员加入已确认；其他成员之间的即时连通状态未单独确认。".into()
+        "你已连接所有成员，大家均已加入；其他成员之间能否互相连接尚未确认。".into()
     } else if missing.is_empty() {
-        "在线群聊连接尚未确认，当前不能发送。".into()
+        "群聊连接尚未就绪，暂时不能发送。".into()
     } else {
-        format!("尚未连通或确认加入：{}。当前不能发送。", missing.join("、"))
+        format!("尚未连接或加入：{}。暂时不能发送。", missing.join("、"))
     }
 }
 
@@ -231,9 +232,8 @@ fn project(
                     members: vec![account.clone(), peer],
                     member_count: Some(2),
                     summary: rows.last().map_or_else(String::new, |r| r.body.clone()),
-                    time_label: rows
-                        .last()
-                        .map_or_else(String::new, |r| r.time_label.clone()),
+                    time_label: String::new(),
+                    time_at: rows.last().and_then(|r| r.time_at),
                     unread,
                     pinned,
                     muted,
@@ -244,16 +244,13 @@ fn project(
                     text_only: true,
                     draft_writable: authority_live,
                     connection_note: Some(if !authority_live {
-                        "会话状态通道已关闭；本机连通未确认，以下为上次确认值。".into()
+                        "无法更新连接状态；以下为上次确认的记录。".into()
                     } else if channel_confirmed(channel) {
-                        "本机与对端连接已确认；成员全局在线状态未提供。".to_owned()
+                        "已与对方连接；这里只显示本机连接情况。".to_owned()
                     } else if !channel.status.is_empty() {
-                        format!(
-                            "本机连通未确认：{}；成员全局在线状态未提供。",
-                            channel.status
-                        )
+                        format!("尚未连接对方：{} 无法确认成员是否在线。", channel.status)
                     } else {
-                        "本机与对端连通未确认；成员全局在线状态未提供。".to_owned()
+                        "尚未连接对方；无法确认成员是否在线。".to_owned()
                     }),
                     announcement: None,
                     messages: rows,
@@ -336,14 +333,13 @@ fn project(
                             if joined {
                                 "在线群聊".into()
                             } else {
-                                "待确认加入在线群聊".into()
+                                "等待加入群聊".into()
                             }
                         },
                         |r| r.body.clone(),
                     ),
-                    time_label: rows
-                        .last()
-                        .map_or_else(String::new, |r| r.time_label.clone()),
+                    time_label: String::new(),
+                    time_at: rows.last().and_then(|r| r.time_at),
                     unread,
                     pinned,
                     muted,
@@ -354,7 +350,7 @@ fn project(
                     connection_note: Some(if authority_live {
                         group_note(state, snapshot, group)
                     } else {
-                        "会话状态通道已关闭；以下为上次确认值，当前不能发送。".into()
+                        "无法更新群聊状态；以下为上次确认的记录，暂时不能发送。".into()
                     }),
                     announcement: None,
                     messages: rows,
@@ -595,7 +591,7 @@ impl Controller {
                             // closes. No synthetic empty list or successful send.
                             self.snapshot.update(|snapshot| {
                                 snapshot.error =
-                                    Some("多会话状态通道已关闭；请检查连接设置。".into());
+                                    Some("无法更新多会话状态，请检查连接设置。".into());
                                 for channel in snapshot.directs.values_mut() {
                                     channel.connected = false;
                                     channel.supports_group = false;
@@ -1178,15 +1174,15 @@ impl Controller {
                 .keyboard_taps(KeyboardTaps::Handled)
                 .max_h(|| px((window().height.0 - keyboard_height().0 - 100.).max(140.)))
                 .child(ui::card()
-                    .child(ui::page_title("多会话 / 在线群聊"))
-                    .child(ui::note(|| "所有成员须同时在线，并与其他每位成员建立连接。离线期间不能收消息。并行模式仅文字；本模式未接通会话历史搜索、文件侧栏、群文件、附件或通话。原单聊保留本机历史搜索、文件收发及通话。".into()))
-                    .child(ui::note(move || if let Some(me) = person(&self.state.get(), &self.snapshot.get().local) { format!("本机已确认成员：{}；全局在线状态未提供。", me.name) } else { "当前本机身份尚未确认，先等待连接。".into() }))
-                    .child(when(move || !self.authority_live.get(), || ui::note(|| "状态通道不可用；上次确认的数据只读。请退出多会话模式，等待实际停止后再启用。".into())))
+                    .child(ui::page_title("多会话 / 在线群聊 · 实验功能"))
+                    .child(ui::note(|| "所有成员要同时在线，离线期间收不到消息。每位成员都须与其他成员建立连接。多会话模式仅支持文字，暂不支持会话历史搜索、文件侧栏、群文件、附件或通话。原单聊仍支持本机历史搜索、文件收发及通话。".into()))
+                    .child(ui::note(move || if let Some(me) = person(&self.state.get(), &self.snapshot.get().local) { format!("当前成员：{}；无法确认成员是否在线。", me.name) } else { "尚未确认当前成员身份，请先等待连接。".into() }))
+                    .child(when(move || !self.authority_live.get(), || ui::note(|| "无法更新连接状态，只能查看上次确认的记录。请退出多会话模式，确认停止后再启用。".into())))
                     .child(when(move || self.error.get().is_some() || self.snapshot.get().error.is_some(), move || ui::note(move || self.error.get().or_else(|| self.snapshot.get().error).unwrap_or_default())))
                     .child(view().flex_row().flex_wrap().gap_2()
-                        .child(ui::action("添加直连通道", move || self.requests_blocked() || self.snapshot.get().directs.len() >= 8, move || self.request(add_direct.clone(), parallel::Request::Listen { relay: false }, None)))
-                        .child(ui::secondary("添加中继通道", move || self.requests_blocked() || self.snapshot.get().directs.len() >= 8, move || self.request(add_relay.clone(), parallel::Request::Listen { relay: true }, None))))
-                    .child(ui::section_label("实际会话通道"))
+                        .child(ui::action("新增成员连接（直连）", move || self.requests_blocked() || self.snapshot.get().directs.len() >= 8, move || self.request(add_direct.clone(), parallel::Request::Listen { relay: false }, None)))
+                        .child(ui::secondary("新增成员连接（中继）", move || self.requests_blocked() || self.snapshot.get().directs.len() >= 8, move || self.request(add_relay.clone(), parallel::Request::Listen { relay: true }, None))))
+                    .child(ui::section_label("成员连接"))
                     .child(each(move || self.snapshot.get().directs.keys().copied().collect::<Vec<_>>(), |lane| *lane,
                         move |lane, _| {
                             let current = lane.get_untracked();
@@ -1195,16 +1191,16 @@ impl Controller {
                             view().gap_2().p_3().rounded(px(8.)).bg(rgb(0xf5f6f8))
                                 .child(text(move || {
                                     let snapshot = self.snapshot.get();
-                                    snapshot.directs.get(&current).map_or_else(|| "通道已关闭".into(), |channel| {
+                                    snapshot.directs.get(&current).map_or_else(|| "连接已关闭".into(), |channel| {
                                         let name = channel.peer.as_deref().and_then(|id| person(&self.state.get(), id)).map_or_else(|| "待连接成员".into(), |p| p.name);
-                                        format!("通道 {current} · {name} · {}", if channel_confirmed(channel) { "本机连接已确认" } else { "本机连接未确认" })
+                                        format!("连接 {current} · {name} · {}", if channel_confirmed(channel) { "已连接" } else { "尚未连接" })
                                     })
                                 }).font_weight(FontWeight::SEMIBOLD))
                                 .child(ui::note(move || self.snapshot.get().directs.get(&current).map_or_else(String::new, |c| c.status.clone())))
                                 .child(when(move || self.snapshot.get().directs.get(&current).is_some_and(|c| c.listening) && !self.snapshot.get().local.is_empty(),
                                     move || {
                                         let own = invite.clone();
-                                        view().gap_1().child(ui::note(|| "邀请一位实际工作区成员；外发邀请共用10秒冷却。".into()))
+                                        view().gap_1().child(ui::note(|| "邀请一位工作区成员；两次发送邀请至少间隔10秒。".into()))
                                             .child(each(move || {
                                                 let s = self.snapshot.get();
                                                 self.state.get().directory.chat_members.into_iter().filter(|m| !m.pending && m.id != s.local && !s.directs.values().any(|c| c.peer.as_ref() == Some(&m.id)))
@@ -1225,9 +1221,9 @@ impl Controller {
                                                     .child(text(move || format!("邀请 {}", member.get().1)))
                                             }))
                                     }))
-                                .child(ui::secondary("关闭此通道", move || self.requests_blocked(), move || self.request(close.clone(), parallel::Request::Close(current), None)))
+                                .child(ui::secondary("关闭此连接", move || self.requests_blocked(), move || self.request(close.clone(), parallel::Request::Close(current), None)))
                         }))
-                    .child(ui::section_label("收到的实际邀请"))
+                    .child(ui::section_label("收到的邀请"))
                     .child(each(move || {
                         let snapshot = self.snapshot.get();
                         let mut seen = BTreeSet::new();
@@ -1260,7 +1256,7 @@ impl Controller {
                                 })))
                     }))
                     .child(ui::section_label("创建在线群聊（固定3–8名成员，含自己）"))
-                    .child(ui::note(|| "仅可选择本机已连接且已协商群聊能力的实际成员；每位成员都必须自行确认。".into()))
+                    .child(ui::note(|| "请选择已连接且支持群聊的成员；每人都须自行加入。".into()))
                     .child(each(move || {
                         let snapshot = self.snapshot.get();
                         self.state.get().directory.chat_members.into_iter().filter(|m| !m.pending && m.id != snapshot.local && group_peer_ready(&snapshot, &m.id)).map(|m| (m.id, m.name)).collect::<Vec<_>>()
@@ -1279,21 +1275,22 @@ impl Controller {
                             .bg(move || rgb(if self.roster.get().contains(&member.get().0) {0xffefaa} else {0xf5f6f8}))
                             .child(text(move || format!("{} {}", if self.roster.get().contains(&member.get().0) {"✓"} else {"＋"},member.get().1)))
                     }))
-                    .child(ui::action("确认创建 / 加入在线群聊", move || !self.roster_ready(&ready_key), move || {
+                    .child(ui::action("创建或加入群聊", move || !self.roster_ready(&ready_key), move || {
                         if self.roster_ready(&create_key) {
                             let Some(local) = self.local(&create_key) else { return; };
                             let mut ids = self.roster.get_untracked().into_iter().collect::<Vec<_>>(); ids.push(local);
                             self.request(create_key.clone(), parallel::Request::Join(ids), None);
                         }
                     }))
-                    .child(ui::secondary("清空当前群成员选择", move || self.roster.get().is_empty(), move || self.roster.set(BTreeSet::new())))
-                    .child(ui::section_label("实际在线群聊提议与已加入群聊"))
+                    .child(ui::secondary("清空已选成员", move || self.roster.get().is_empty(), move || self.roster.set(BTreeSet::new())))
+                    .child(ui::section_label("群聊邀请与已加入的群聊"))
                     .child(each(move || self.snapshot.get().groups.keys().cloned().collect::<Vec<_>>(), |cid| cid.clone(), move |cid, _| {
                         let id = cid.get_untracked();
                         let display_id = id.clone();
                         let status_id = id.clone();
                         let join_id = id.clone();
                         let join_gate_id = id.clone();
+                        let join_label_id = id.clone();
                         let leave_id = id.clone();
                         let join_key = group_key.clone();
                         let gate_key = group_key.clone();
@@ -1307,12 +1304,21 @@ impl Controller {
                                 let snapshot = self.snapshot.get();
                                 snapshot.groups.get(&status_id).map_or_else(|| "群聊已关闭。".into(), |g| group_note(&self.state.get(), &snapshot, g))
                             }))
-                            .child(ui::action("确认加入 / 重新确认在线群聊", move || !self.group_join_ready(&gate_key, &join_gate_id), move || {
+                            .child(ui::reactive_action(move || {
+                                let snapshot = self.snapshot.get();
+                                if !snapshot.local.is_empty()
+                                    && person(&self.state.get(), &snapshot.local).is_some()
+                                    && snapshot.groups.get(&join_label_id).is_some_and(|g| g.joined.contains(&snapshot.local)) {
+                                    "重新加入"
+                                } else {
+                                    "加入群聊"
+                                }
+                            }, move || !self.group_join_ready(&gate_key, &join_gate_id), move || {
                                 if self.group_join_ready(&join_key, &join_id) && let Some(group) = self.snapshot.get_untracked().groups.get(&join_id) {
                                     self.request(join_key.clone(), parallel::Request::Join(group.members.clone()), None);
                                 }
                             }))
-                            .child(ui::secondary("不加入 / 离开在线群聊（保留本机历史）", move || self.requests_blocked(), move || {
+                            .child(ui::secondary("不加入或退出群聊（保留本机历史）", move || self.requests_blocked(), move || {
                                 if self.snapshot.get_untracked().groups.contains_key(&leave_id) { self.request(leave_key.clone(), parallel::Request::Leave(leave_id.clone()), None); }
                             }))
                     }))
@@ -1320,7 +1326,7 @@ impl Controller {
                         .p(px(12.))
                         .gap_2()
                         .bg(rgb(0xffffff))
-                        .child(ui::secondary("退出多会话模式（关闭所有本机通道）", move || self.pending.get(), move || self.stop(&close, stop_tools)))
+                        .child(ui::secondary("退出多会话模式（断开本机连接）", move || self.pending.get(), move || self.stop(&close, stop_tools)))
                         .child(ui::secondary("关闭连接设置", || false, move || self.settings.set(false)))));
         // Only the actual synthetic visual fixture has a 22px root marker.
         // Modal overlays normally cover the root. Preserve that existing

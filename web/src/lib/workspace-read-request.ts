@@ -11,28 +11,31 @@ export function startupIntent(json: string): ReadIntent {
 }
 
 const retry = Symbol("first workspace read stalled");
+export const listTimeout = "Workspace list timed out";
 const abortError = () => new DOMException("Workspace request stopped", "AbortError");
 
-/** Replace a read only if headers or a successful response body stall at their
- * respective 5s checks. The single 15s lifetime includes both attempts and
- * parsing. The only write-aware caller owns the negotiated v1 receipt URL
- * and immutable envelope. A fresh fetch does not guarantee a fresh socket.
- */
+/** Only the authoritative GET may opt into a third attempt. Other reads and
+ * negotiated selection receipts retain their existing shared deadline. */
 export async function workspaceRequest<T>(opts: {
+  onRetry?(): () => void;
   intent: ReadIntent; send(signal: AbortSignal): Promise<Response>; read(reply: Response): Promise<T>;
   current(): boolean; observe(): Observation; signal?: AbortSignal; cancelReason?(): EndReason;
-}, limits = { firstMs: 5_000, totalMs: 15_000 }): Promise<T> {
+}, limits: { firstMs: number; secondMs?: number; totalMs: number } = { firstMs: 5_000, totalMs: 15_000 }): Promise<T> {
+  let finishRetry: (() => void) | undefined;
   const started = performance.now();
   const page = typeof window === "undefined" ? undefined : window;
   const path = page?.location?.href;
-  let stopped = false, controller: AbortController | undefined, observation: Observation | undefined;
+  let stopped: Error | undefined, controller: AbortController | undefined, observation: Observation | undefined;
   let rejectStopped!: (e: unknown) => void;
   const stopPromise = new Promise<never>((_, reject) => { rejectStopped = reject; });
   // stop may fire synchronously before the first race is installed.
   void stopPromise.catch(() => {});
   const stop = (reason: EndReason) => {
     if (stopped) return;
-    stopped = true; observation?.end(reason); controller?.abort(); rejectStopped(abortError());
+    stopped = reason === "deadline" && opts.intent === "list-get" ? new Error(listTimeout) : abortError();
+    observation?.end(reason);
+    rejectStopped(stopped);
+    controller?.abort();
   };
   const caller = () => stop(opts.cancelReason?.() ?? "caller_abort");
   const leave = () => stop("pagehide_pending");
@@ -41,7 +44,7 @@ export async function workspaceRequest<T>(opts: {
     if (page?.location?.href !== path) stop("route_changed");
     if (!opts.current()) stop("session_changed");
     if (performance.now() - started >= limits.totalMs) stop("deadline");
-    if (stopped) throw abortError();
+    if (stopped) throw stopped;
   };
   opts.signal?.addEventListener("abort", caller, { once: true });
   page?.addEventListener("pagehide", leave, { once: true });
@@ -51,13 +54,14 @@ export async function workspaceRequest<T>(opts: {
       guard();
       controller = new AbortController();
       observation = opts.observe();
-      const replaceable = n === 0 && (opts.intent === "list-get" || opts.intent === "startup-read" || opts.intent === "selection-receipt");
+      const second = n === 1 && opts.intent === "list-get" && limits.secondMs !== undefined;
+      const replaceable = second || n === 0 && (opts.intent === "list-get" || opts.intent === "startup-read" || opts.intent === "selection-receipt");
       const stage = async <V>(work: Promise<V>, replace: boolean): Promise<V | typeof retry> => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           const candidates: Promise<V | typeof retry>[] = [work, stopPromise];
           if (replace) candidates.push(new Promise(resolve => {
-            timer = setTimeout(() => resolve(retry), limits.firstMs);
+            timer = setTimeout(() => resolve(retry), second ? limits.secondMs : limits.firstMs);
           }));
           const result = await Promise.race(candidates);
           guard();
@@ -67,6 +71,7 @@ export async function workspaceRequest<T>(opts: {
         }
       };
       const abandon = () => {
+        finishRetry ??= opts.onRetry?.();
         observation?.end("read_retry");
         controller?.abort();
       };
@@ -86,12 +91,13 @@ export async function workspaceRequest<T>(opts: {
         return result.value;
       } catch (e) {
         if (!stopped && e instanceof TypeError) observation.end("unknown");
-        throw e;
+        throw stopped ?? e;
       } finally {
         observation.finish();
       }
     }
   } finally {
+    finishRetry?.();
     clearTimeout(deadline);
     opts.signal?.removeEventListener("abort", caller);
     page?.removeEventListener("pagehide", leave);

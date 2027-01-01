@@ -21,10 +21,10 @@ brand_icon = importlib.util.module_from_spec(icon_spec)
 icon_spec.loader.exec_module(brand_icon)
 # 共用安装器 receipt 范围，包含企业信令源码。
 
-FEATURES = {
-    'macos': ['desktop', 'github-manual-updates', 'experimental-enterprise-media', 'experimental-enterprise-files', 'experimental-enterprise-meeting', 'experimental-macos-video'],
-    'windows': ['desktop', 'experimental-enterprise-media', 'experimental-enterprise-files', 'experimental-windows-video', 'windows-auto-update'],
-}
+policy_spec = importlib.util.spec_from_file_location('package_features', Path(__file__).with_name('package_features.py'))
+policy = importlib.util.module_from_spec(policy_spec)
+policy_spec.loader.exec_module(policy)
+FEATURES = {target: policy.desktop_preview(target) for target in ('macos', 'windows')}
 HOSTS = {'macos': {'aarch64-apple-darwin', 'x86_64-apple-darwin'},
          'windows': {'x86_64-pc-windows-msvc'}}
 
@@ -112,6 +112,7 @@ def artifact(events, target, root, features=None):
             continue
         if Path(t['src_path']).resolve() != (root / 'native-client/src/main.rs').resolve():
             raise ValueError('产物不是手写 desktop main')
+        policy.validate_actual(target, event.get('features', []))
         if not set(features or FEATURES[target]).issubset(event.get('features', [])):
             raise ValueError('产物缺少必需企业或平台 renderer feature')
         if event.get('profile', {}).get('test') or event.get('profile', {}).get('opt_level') != '3':
@@ -123,6 +124,7 @@ def artifact(events, target, root, features=None):
 
 
 def stage(event, target, out, snapshot, host):
+    policy.validate_actual(target, event.get('features', []))
     if out.exists():
         raise ValueError('输出必须不存在，拒绝混用或覆盖旧产物')
     binary = Path(event['executable'])
@@ -202,7 +204,7 @@ def main():
                 if line.startswith('host: '))
     cmd = command(args.platform, host)
     before = receipt.snapshot() | {"identity_inputs": identity_inputs(os.environ, args.platform)}
-    env = os.environ | {'CARGO_BUILD_JOBS': '1', 'CARGO_INCREMENTAL': '0'}
+    env = os.environ | {'CARGO_BUILD_JOBS': '1', 'CARGO_INCREMENTAL': '0', 'SURREAL_CK_CUSTOMER_PACKAGE': '1'}
     env.setdefault('CARGO_TARGET_DIR', str(Path('native-client/target').resolve()))
     events = []
     process = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, encoding='utf-8', env=env)

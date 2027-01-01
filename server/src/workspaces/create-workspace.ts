@@ -5,7 +5,7 @@ import { backupActive } from "./backup-activity";
 import { bisectBatch, TemplatePacing } from "./template-pacing";
 import { refillPriority } from "./refill-priority";
 import { reservationSnapshot, claimReserveSql, quarantineReserve, reserveEnabled, type Reserve } from "./workspace-reserve";
-import { splitReserveTemplate, withConcurrentIndexBuilds, waitForDefinedIndexes, verifyTemplateIndexes } from "./reserve-template";
+import { canBatchNewTemplate, countTemplateDdl, splitReserveTemplate, withConcurrentIndexBuilds, waitForDefinedIndexes, verifyTemplateIndexes } from "./reserve-template";
 import {
   loadTemplateScripts as loadTemplateScriptsDefault,
   type WorkspaceTemplateScript,
@@ -23,7 +23,7 @@ import { DateTime, StringRecordId } from "surrealdb";
 import { env } from "../env";
 import { withRootDatabaseSessions } from "../db/root-connection";
 import { toSurrealNone, toIsoDateTimeString } from "../db/surreal-values";
-import { isRuntimeWorkspaceMigration, materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
+import { materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
 import { AtomicConflictTimeout, isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import {
   SurrealNativeQuotaClient,
@@ -133,12 +133,6 @@ const SYSTEM_DATABASE = "_system";
 const MAX_DB_NAME_ATTEMPTS = 5;
 const PROVISIONING_QUERY_TIMEOUT_MS = 30_000;
 const PROVISIONING_MAX_ATTEMPTS = 6;
-// 仅批处理已验证可共用事务的内置迁移；新增迁移先沿用独立执行路径。
-const LAST_BATCHABLE_TEMPLATE_VERSION = 103;
-// 保留 001 的检查点先于 002：原有流程会先隐式创建 schema_version 表。
-const FIRST_BATCHABLE_TEMPLATE_VERSION = 2;
-// 084 删除 081 创建的索引，必须在索引定义已提交后单独执行。
-const REMOVE_DISTRIBUTION_INDEX_MIGRATION_VERSION = 84;
 const MAX_TEMPLATE_BATCH_MIGRATIONS = 10;
 
 const READ_TEMPLATE_CHECKPOINT = "SELECT version, applied_at FROM schema_version:current;";
@@ -151,11 +145,6 @@ const REQUIRE_TEMPLATE_CHECKPOINT = `
 const FENCE_TEMPLATE_BATCH = `
   UPDATE schema_version:current SET applied_at = time::now()
   WHERE version = $previousVersion AND applied_at = $previousAppliedAt RETURN AFTER;`;
-
-function countTemplateDdl(sql: string): number {
-  // 内置模板的 DDL 关键字独占其语句首行；嵌套定义也计入预算。
-  return [...sql.matchAll(/^\s*(?:DEFINE|ALTER|REMOVE|REBUILD)\b/gim)].length;
-}
 
 // 注入的逐条对照路径保留旧策略，把「已有数据表」的索引构建改为 CONCURRENTLY：fork 对阻塞式 DEFINE INDEX 在语句
 // 提交后等待构建完成，表内有种子写入时须扫描回填（TiKV+drain 生产实测每个 ~250-400ms），
@@ -1641,10 +1630,7 @@ async function tryCreateWorkspace({
     }
 
     const canRunAtomically = (script: WorkspaceTemplateScript) => useAtomicTemplates
-      && script.version >= FIRST_BATCHABLE_TEMPLATE_VERSION
-      && script.version <= LAST_BATCHABLE_TEMPLATE_VERSION
-      && script.version !== REMOVE_DISTRIBUTION_INDEX_MIGRATION_VERSION
-      && !isRuntimeWorkspaceMigration(script.version);
+      && canBatchNewTemplate(script);
     const applySingleMigration = async (script: WorkspaceTemplateScript) => {
       const sql = await materializeWorkspaceMigrationSql(workspaceDb, script);
       // 非 injectedControlPlane 路径由 fencedWrite 统一包裹为单笔 BEGIN..COMMIT 事务，

@@ -1,9 +1,12 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { ParticipantInfo, Room, SignalRequest, SignalResponse, TrackSource, TrackType } from "@livekit/protocol";
 import type { MeetingSfuCredentials, MeetingSfuParticipant, MeetingSfuRoom } from "@surreal-ck/shared";
 import { Hono } from "hono";
-import { RoomServiceClient, TwirpError } from "livekit-server-sdk";
+import { ParticipantInfo as SdkParticipantInfo, ParticipantPermission as SdkParticipantPermission, RoomServiceClient, TwirpError } from "livekit-server-sdk";
 import type { SurrealSession } from "surrealdb";
 import { websocketProbe } from "../../test/websocket-probe";
 import { websocket } from "../websocket";
@@ -11,13 +14,33 @@ import { decodeJwt, SignJWT } from "jose";
 import { handleError } from "../middleware/error";
 import { HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { PrivateMeetingSfu, type RosterSfuEvent } from "../meeting/sfu";
+import { SfuStateStore } from "../meeting/sfu-persistence";
 import { createMeetingSfuRoutes } from "./meeting-sfu";
 import { ProviderHealth } from "../meeting/transcribe-stream";
 import type { TranscribeEvents } from "../meeting/transcribe-providers";
 
-const key = "ck-tests";
+const key = randomBytes(24).toString("hex");
 const secret = randomBytes(32).toString("hex");
 const binary = process.env.LIVEKIT_SERVER_BIN;
+
+// Standard CI always selects one real lifecycle; only the explicitly
+// requested manual comparison selects twenty. Unknown values never skip it.
+function lifecycleTrialCount(value: string | undefined): 1 | 20 {
+  if (value === undefined || value === "1") return 1;
+  if (value === "20") return 20;
+  throw new Error("LIVEKIT_LIFECYCLE_TRIALS must be 1 or 20");
+}
+const lifecycleTrials = lifecycleTrialCount(process.env.LIVEKIT_LIFECYCLE_TRIALS);
+if (lifecycleTrials === 20 && !binary) throw new Error("The manual 20-room comparison requires LIVEKIT_SERVER_BIN");
+
+test("LiveKit lifecycle count requires an explicit supported mode", () => {
+  expect(lifecycleTrialCount(undefined)).toBe(1);
+  expect(lifecycleTrialCount("1")).toBe(1);
+  expect(lifecycleTrialCount("20")).toBe(20);
+  for (const invalid of ["", "0", "2", "true", "21"]) {
+    expect(() => lifecycleTrialCount(invalid)).toThrow("LIVEKIT_LIFECYCLE_TRIALS must be 1 or 20");
+  }
+});
 const appOrigin = "https://test.example";
 const privateAddress = "http://127.0.0.1:18780";
 const signalAddress = "http://127.0.0.1:18783";
@@ -140,6 +163,7 @@ test("does not expose a management API or signal entry when SFU is not configure
 });
 
 test("checks the live lease again when a preauthorized upgrade races a demotion or kick", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "sfu-lease-demotion-"));
   const service = new PrivateMeetingSfu(
     { privateUrl: privateAddress, signalUrl: signalAddress, key, secret, maxSeats: 4 },
     {
@@ -147,8 +171,10 @@ test("checks the live lease again when a preauthorized upgrade races a demotion 
       listRooms: async () => [],
       deleteRoom: async () => {},
       removeParticipant: async () => {},
-      updateParticipant: async () => new ParticipantInfo(),
-    },
+      updateParticipant: async (_room, identity) => new SdkParticipantInfo({
+        identity, permission: new SdkParticipantPermission({ canPublish: false }),
+      }),
+    }, Date.now, undefined, undefined, undefined, new SfuStateStore(directory),
   );
   try {
     const host = { workspace: "workspace1", subject: "host", name: "host", expiresAt: Date.now() + 300_000 };
@@ -171,6 +197,7 @@ test("checks the live lease again when a preauthorized upgrade races a demotion 
     await expect(service.credentials(guest, room.id)).rejects.toMatchObject({ status: 403 });
   } finally {
     service.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -683,7 +710,7 @@ test("名册出席仅来自签名媒体事件，同一参与者 SID 的信令恢
     service.attachSignal(lease, () => {})?.();
     service.attachSignal(lease, () => {})?.();
     const joined = body("participant_joined", room.id, identity, "PA_first");
-    expect((await app.request(webhook, { method: "POST", body: joined, headers: { "x-edge-proxy-secret": "fixture" } })).status).toBe(404);
+    expect((await app.request(webhook, { method: "POST", body: joined, headers: { "x-edge-proxy-secret": randomBytes(24).toString("hex") } })).status).toBe(404);
     expect((await app.request(webhook, { method: "POST", body: joined })).status).toBe(403);
     expect((await post(joined, joined + " ")).status).toBe(403);
     expect((await post(body("participant_connection_aborted", room.id, identity, "PA_aborted"))).status).toBe(204);
@@ -913,9 +940,13 @@ async function observeParticipantControl(action: "stop-publishing" | "remove-par
 describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
   let livekit: ReturnType<typeof Bun.spawn>;
   let server: ReturnType<typeof Bun.serve>;
-  const media = new PrivateMeetingSfu({ privateUrl: privateAddress, signalUrl: signalAddress, key, secret, maxSeats: 4 });
+  let media: PrivateMeetingSfu;
+  let stateDirectory: string | undefined;
 
   beforeAll(async () => {
+    stateDirectory = await mkdtemp(join(tmpdir(), "real-livekit-control-"));
+    media = new PrivateMeetingSfu({ privateUrl: privateAddress, signalUrl: signalAddress, key, secret, maxSeats: 4 },
+      undefined, Date.now, undefined, undefined, undefined, new SfuStateStore(stateDirectory));
     livekit = Bun.spawn([binary!], {
       env: { ...process.env, LIVEKIT_CONFIG: configBody, LIVEKIT_KEYS: `${key}: ${secret}` },
       stderr: "ignore", stdout: "ignore",
@@ -929,10 +960,11 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
     server = Bun.serve({ hostname: "127.0.0.1", port: 18783, fetch: app.fetch, websocket });
   });
 
-  afterAll(() => {
-    media.close();
+  afterAll(async () => {
+    media?.close();
     server?.stop(true);
     livekit?.kill();
+    if (stateDirectory) await rm(stateDirectory, { recursive: true, force: true });
   });
 
   test("名册监听席更换身份并同时关闭旧信令和 LiveKit 参与者", async () => {
@@ -1064,12 +1096,12 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
     } finally { await media.endRoster(host.workspace, room.id); }
   }, 10_000);
 
-  test("正常授权的停止发布及实际移除：连续二十个独立合成会议", async () => {
+  test(`正常授权的停止发布及实际移除：${lifecycleTrials === 20 ? "连续二十个" : "单个"}独立合成会议`, async () => {
     const host = "host|workspace1";
     const listener = "normal-lifecycle-listener|workspace1";
     const speaker = "normal-lifecycle-speaker|workspace1";
     const admin = new RoomServiceClient(privateAddress, key, secret, { requestTimeout: 3 });
-    for (let trial = 1; trial <= 20; trial++) {
+    for (let trial = 1; trial <= lifecycleTrials; trial++) {
       const started = performance.now();
       type Phase = "create-room" | "invite-listener" | "invite-speaker" | "listener-credentials" | "speaker-credentials"
         | "listener-joined" | "published-confirmed" | "speaker-closed" | "speaker-rejoin-credentials" | "speaker-rejoined"
@@ -1126,15 +1158,29 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
           () => control(`${path}/participants/${publisher.id}/stop-publishing`, host, "POST"), trial)).status).toBe(204);
         await publishing.closed;
         note("speaker-closed");
+        // Actual upstream confirmation, not just the control plane's role or a
+        // closed proxy signal. A missing participant or non-publishing, empty
+        // track list is acceptable; an active publication is not.
+        const stopped = (await admin.listParticipants(`ck-meeting-${id}`)).find((p) => p.identity === publisher.id);
+        if (stopped) {
+          expect(stopped.permission?.canPublish).toBe(false);
+          expect(stopped.tracks).toHaveLength(0);
+        }
 
         const demotedCredentials = await control(`${path}/credentials`, speaker, "POST");
         note("speaker-rejoin-credentials", demotedCredentials.status);
         expect(demotedCredentials.status).toBe(200);
         const demoted = await demotedCredentials.json() as MeetingSfuCredentials;
         expect(demoted.role).toBe("listener");
+        expect(decodeJwt(demoted.token).video).toMatchObject({ canPublish: false });
         rejoined = new SignalProbe(demoted);
         expect(await rejoined.find("join")).toBeDefined();
         note("speaker-rejoined");
+        // Repeating the same normal host action must not evict the now valid
+        // listener. Actual presence is read again from the isolated server.
+        expect(await presence(publisher.id)).toBe(true);
+        expect((await control(`${path}/participants/${publisher.id}/stop-publishing`, host, "POST")).status).toBe(204);
+        expect(await presence(publisher.id)).toBe(true);
         expect(await presence(member.id)).toBe(true);
         note("present-before-removal");
 
@@ -1202,7 +1248,7 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
     const nativeValidation = new URL(validation);
     nativeValidation.searchParams.delete("access_token");
     expect((await fetch(nativeValidation, { headers: nativeHeaders })).status).toBe(200);
-    expect((await fetch(nativeValidation, { headers: { Authorization: "Bearer invalid" } })).status).toBe(403);
+    expect((await fetch(nativeValidation, { headers: { Authorization: `Bearer ${randomBytes(24).toString("hex")}` } })).status).toBe(403);
     const forged = await new SignJWT({ video: { roomJoin: true, room: `ck-meeting-${id}`, canPublish: true } })
       .setIssuer(iss!).setSubject(sub!).setExpirationTime(exp!).setProtectedHeader({ alg: "HS256" })
       .sign(new TextEncoder().encode(randomBytes(32).toString("hex")));

@@ -38,7 +38,7 @@ impl Receipts {
                     .is_some_and(|r| r.confirmed() && r.committed().is_empty()))
         });
         if self.0.len() >= MAX_PRIVATE_RECEIPTS {
-            return Err("已保留16条原会话私有回执，暂不能建立新的文件界面。只能在原身份仍有效时确认清除；不会跨账号显示，也不会自动丢弃旧记录。退出应用会丢失这些仅内存保存的回执。".into());
+            return Err("已保留16条原会话的文件关闭提示，暂不能打开新的文件收发界面。只能在原账号身份仍有效时确认清除，不会跨账号显示或自动清除。退出应用后不再保留这些提示。".into());
         }
         if self
             .0
@@ -287,9 +287,11 @@ impl FileTools {
                         "以上仅为已确认的保存结果，清单可能不完整，也可能另有文件已经保存。",
                     ));
                 }
-                card = card.child(text("确认只清除这条内存回执，不会删除已保存文件。"));
+                card = card.child(text(
+                    "这条提示只在本次运行期间保留。清除提示不会删除已保存的文件。",
+                ));
                 card = card.child(crate::ui::action(
-                    "已查看，清除该回执",
+                    "已查看，清除提示",
                     move || self.identity.get() != Some(key.epoch),
                     move || {
                         if self.identity.get_untracked() == Some(key.epoch) {

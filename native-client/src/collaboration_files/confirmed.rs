@@ -209,6 +209,17 @@ fn card(row: ReadSignal<Record>) -> impl IntoElement {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(rgb(0x888c96)),
+                )
+                .child(
+                    text(move || {
+                        format!(
+                            "确认时间 · {}",
+                            crate::local_time::confirmed_label(row.get().at)
+                        )
+                    })
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(rgb(0x888c96)),
                 ),
         )
 }

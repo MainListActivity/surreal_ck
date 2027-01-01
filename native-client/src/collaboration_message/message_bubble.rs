@@ -23,6 +23,8 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
     let retry_target = conversation;
     view()
         .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
         .child(when(
             move || {
                 data.get()
@@ -324,10 +326,13 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                             .text_color(rgb(0x656975)),
                                     )
                                     .child(
-                                        text(move || entry.get().1.time_label)
-                                            .text_size(px(12.))
-                                            .line_height(px(18.))
-                                            .text_color(rgb(MUTED)),
+                                        text(move || {
+                                            let row = entry.get().1;
+                                            crate::local_time::display(row.time_at, row.time_label)
+                                        })
+                                        .text_size(px(12.))
+                                        .line_height(px(18.))
+                                        .text_color(rgb(MUTED)),
                                     )
                             },
                         ))

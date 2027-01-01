@@ -2,6 +2,9 @@
 //! Run with --features desktop --example collaboration_files_preview -- --size 1440x900.
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub use nsh_app_native_client::local_time;
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[path = "../src/collaboration_files/mod.rs"]
 pub mod collaboration_files;
 
