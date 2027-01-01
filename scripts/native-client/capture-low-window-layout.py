@@ -183,6 +183,9 @@ def layout(window,proc,scene,w,h,log):
         geometry["accountPanel"]=bounds(log,"account-panel",w,h)
     # Capture the actual initial state even if a strict assertion fails.
     capture(window,proc,scene,w,h,log,geometry=geometry)
+    print("low-window:actual-geometry:" + json.dumps({
+        "scene":scene,"width":w,"height":h,"bounds":geometry
+    },ensure_ascii=False),flush=True)
     require(contained(row,full) and contained(rail,row),"Message row/rail escaped native viewport")
     require(rail[0]+rail[2]<=header[0]+.8,"Rail and chat header overlap")
     require(contained(title,header),"Long chat/group title escaped header")

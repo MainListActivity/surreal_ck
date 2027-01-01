@@ -21,7 +21,7 @@ test("关闭标签、点击后立即关窗、刷新接管与独立桌面入口",
       req.on("end", () => {
         requests.push(body);
         res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ result: [{ status: "OK" }] }));
+        res.end(JSON.stringify({ result: [{ status: "OK", result: true }] }));
       });
     } else if (files.has(req.url ?? "")) {
       res.setHeader("Content-Type", "text/javascript");
@@ -29,16 +29,17 @@ test("关闭标签、点击后立即关窗、刷新接管与独立桌面入口",
     } else {
       res.setHeader("Content-Type", "text/html");
       res.end(`<button>leave</button><script type="module">
-        import { createPageExit, refreshedSeat, releaseSeat } from "/exit.js";
+        import { createPageExit, refreshedSeat } from "/exit.js";
         import { cancelExitOnReload } from "/resume.js";
         cancelExitOnReload();
         const exit = createPageExit();
         await exit.prepare();
         const request = {endpoint: location.origin, token:"fixture", db:"test", room:"room", join:"a".repeat(64)};
         const restored = refreshedSeat("scope", "code");
+        await exit.bind(request, crypto.randomUUID().replaceAll("-", "").repeat(2), restored);
         document.title = restored ? "restored" : "ready";
         let clicked = false;
-        document.querySelector("button").onclick = () => { clicked = true; void releaseSeat(request); };
+        document.querySelector("button").onclick = () => { clicked = true; void exit.leave(request); };
         window.onpagehide = () => { if (!clicked) exit.defer(request, "scope", "code", 3); };
       </script>`);
     }
@@ -57,18 +58,27 @@ test("关闭标签、点击后立即关窗、刷新接管与独立桌面入口",
     await launcher.close();
     await room.reload();
     await expect(room).toHaveTitle("restored");
-    await observer.waitForTimeout(2600);
-    expect(requests).toEqual([]);
+    const inputs = () => requests.map(body => JSON.parse(body).params[1].input);
+    const actions = () => inputs().map(input => input.action);
+    await expect.poll(actions).toContain("cancel");
+    const [initial, replacement] = inputs().filter(input => input.action === "bind");
+    expect(replacement.previous).toBe(initial.page);
+    expect(replacement.page).not.toBe(initial.page);
+    expect(inputs().find(input => input.action === "cancel").page).toBe(initial.page);
+    expect(actions().filter(action => action === "close")).toHaveLength(1);
     await room.close();
-    await expect.poll(() => requests.length, { timeout: 5000 }).toBe(1);
+    await expect.poll(() => actions().filter(action => action === "close").length).toBe(2);
+    expect(inputs().at(-1).page).toBe(replacement.page);
+    expect(observer.isClosed()).toBe(false);
     const second = await context.newPage();
     await second.goto(url);
     await expect(second).toHaveTitle("ready");
     await second.getByRole("button").click();
     await second.close();
-    await expect.poll(() => requests.length).toBe(2);
+    await expect.poll(actions).toContain("leave");
+    expect(actions().filter(action => action === "close")).toHaveLength(2);
     for (const body of requests) expect(JSON.parse(body)).toMatchObject({
-      method: "query", params: ["RETURN fn::meeting_leave($room, $join_id)", { room: "room", join_id: "a".repeat(64) }],
+      method: "query", params: ["RETURN fn::meeting_call('page', $input)", { input: { room: "room", join_id: "a".repeat(64) } }],
     });
   } finally {
     server.close();

@@ -74,11 +74,11 @@ pub fn list(ui: Presentation) -> impl IntoElement {
     let retry_dispatch = ui.intent_dispatch();
     let live = move || data.get().scope.provenance == Provenance::Live;
     let tiny = move || live() && tiny_desktop();
-    let list_scroll = low_window_probe!("session-scroll", scroll())
+    let list_scroll = crate::low_window_probe!("session-scroll", scroll())
         .flex_1()
         .min_h(px(0.))
         .px(move || px(if tiny() { 3. } else { 11. }));
-    low_window_probe!("session-list", view())
+    crate::low_window_probe!("session-list", view())
         .flex_1()
         .min_h(px(0.))
         .min_w(px(0.))
@@ -267,7 +267,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
             |entry| entry.id.clone(),
             move |entry, _| {
                 let send = row_dispatch.clone();
-                let title = low_window_probe!(
+                let title = crate::low_window_probe!(
                     if entry.get_untracked().kind == super::model::ConversationKind::Group {
                         "group-list-title"
                     } else {
@@ -276,7 +276,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     text(move || entry.get().title)
                 );
                 let time = move || {
-                    low_window_probe!(
+                    crate::low_window_probe!(
                         if entry.get_untracked().kind == super::model::ConversationKind::Group {
                             "group-list-time"
                         } else {
@@ -364,7 +364,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                                     .child(when(
                                         move || entry.get().pinned == Some(true),
                                         move || {
-                                            low_window_probe!(
+                                            crate::low_window_probe!(
                                                 if entry.get_untracked().kind
                                                     == super::model::ConversationKind::Group
                                                 {

@@ -96,7 +96,7 @@ fn rail(ui: Presentation, vertical: bool) -> impl IntoElement {
     };
     let tiny =
         move || vertical && data.get().scope.provenance == Provenance::Live && tiny_desktop();
-    let mut bar = low_window_probe!("rail-content", view())
+    let mut bar = crate::low_window_probe!("rail-content", view())
         .items_center()
         .gap(move || px(if short() { 6. } else { 13. }))
         .pt(move || px(if short() { 8. } else { 18. }))
@@ -133,7 +133,7 @@ fn rail(ui: Presentation, vertical: bool) -> impl IntoElement {
     ] {
         let dispatch = ui.intent_dispatch();
         bar = bar.child(
-            low_window_probe!(name, button())
+            crate::low_window_probe!(name, button())
                 .on_press(move || {
                     if let Some(tool) = tool {
                         dispatch(Intent::OpenTool(tool));
@@ -221,7 +221,7 @@ fn rail(ui: Presentation, vertical: bool) -> impl IntoElement {
     let resolver = ui.resolve_asset;
     bar.child(when(move || vertical && !short(), || view().flex_1()))
         .child(
-            low_window_probe!("设置", button())
+            crate::low_window_probe!("设置", button())
                 .accessibility_label("设置")
                 .on_press(move || settings(Intent::OpenTool(Tool::Settings)))
                 .w(move || px(if tiny() { 40. } else { 44. }))
@@ -237,7 +237,7 @@ fn rail(ui: Presentation, vertical: bool) -> impl IntoElement {
             move || vertical,
             move || {
                 let profile = profile.clone();
-                low_window_probe!("个人资料", button())
+                crate::low_window_probe!("个人资料", button())
                     .accessibility_label("个人资料")
                     .on_press(move || profile(Intent::OpenTool(Tool::Profile)))
                     .child(
@@ -280,7 +280,7 @@ fn desktop_navigation(ui: Presentation) -> impl IntoElement {
     when(
         move || data.get().scope.provenance == Provenance::Live && content_height(data) <= 850.,
         move || {
-            low_window_probe!("rail-scroll", scroll())
+            crate::low_window_probe!("rail-scroll", scroll())
                 .min_h(px(0.))
                 .w(move || {
                     px(if tiny_desktop() {
@@ -415,7 +415,7 @@ where
             },
         ))
         .child(
-            low_window_probe!("message-row", view())
+            crate::low_window_probe!("message-row", view())
                 .flex_1()
                 .min_h(px(0.))
                 .flex_row()
@@ -448,7 +448,7 @@ where
                                             && tiny_desktop()
                                     },
                                     move || {
-                                        low_window_probe!("list-viewport", scroll())
+                                        crate::low_window_probe!("list-viewport", scroll())
                                             .flex_1()
                                             .min_h(px(0.))
                                             .min_w(px(0.))
@@ -475,14 +475,14 @@ where
                                 data.get().scope.provenance == Provenance::Live && tiny_desktop()
                             },
                             move || {
-                                low_window_probe!("thread-scroll", scroll())
+                                crate::low_window_probe!("thread-scroll", scroll())
                                     .flex_1()
                                     .min_h(px(0.))
                                     .min_w(px(0.))
                                     .child(
                                         view()
-                                            .h(px(390.))
-                                            .min_h(px(390.))
+                                            .h(px(520.))
+                                            .min_h(px(520.))
                                             .child(tiny_render(tiny_chat.clone())),
                                     )
                             },

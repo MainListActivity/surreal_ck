@@ -35,7 +35,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
             thread.id == target && thread.can_compose && !thread.draft.trim().is_empty()
         })
     };
-    let root = low_window_probe!("composer", view())
+    let root = crate::low_window_probe!("composer", view())
         .flex_shrink_0()
         .min_w(px(0.))
         .mx(gutter)
@@ -91,7 +91,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                     })
                 })
                 .child(
-                    low_window_probe!("composer-input", input())
+                    crate::low_window_probe!("composer-input", input())
                         .disabled(move || {
                             !data
                                 .get()

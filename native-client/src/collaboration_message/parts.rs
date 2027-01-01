@@ -178,7 +178,7 @@ fn icon_control(
 ) -> impl IntoElement {
     let send = ui.intent_dispatch();
     // Time visual probe control.
-    let control = low_window_probe!(label, button());
+    let control = button();
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     let control = if crate::local_time::visual_measure_enabled(label) {
         let reference = element_ref();
@@ -188,6 +188,7 @@ fn icon_control(
         control
     };
     // End time visual probe control.
+    let control = crate::low_window_probe!(label, control);
     control
         .accessibility_label(label)
         .on_press(move || send(intent.clone()))

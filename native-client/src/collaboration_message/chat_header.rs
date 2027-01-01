@@ -16,7 +16,7 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
     let full_tools = move || data.get().selected().is_none_or(|item| !item.text_only);
     let open = ui.intent_dispatch();
     let live = move || data.get().scope.provenance == super::model::Provenance::Live;
-    low_window_probe!("chat-header", view())
+    crate::low_window_probe!("chat-header", view())
         .flex_row()
         .items_center()
         .gap(move || {
@@ -42,7 +42,14 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
         .min_w(px(0.))
         .style_when(
             move || live() && tiny_desktop(),
-            |style| style.flex_wrap().h(px(120.)).px(px(6.)),
+            |style| {
+                style
+                    .flex_col()
+                    .items_stretch()
+                    .gap(px(2.))
+                    .h(move || px(if full_tools() { 182. } else { 112. }))
+                    .px(px(6.))
+            },
         )
         .border_b_1()
         .border_color(rgb(LINE))
@@ -58,13 +65,13 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                 .style_when(live, |s| s.flex_1())
                 .style_when(
                     move || live() && tiny_desktop(),
-                    |style| style.flex_none().w_full(),
+                    |style| style.flex_none().self_stretch().h(px(34.)),
                 )
                 .flex_row()
                 .items_center()
                 .gap_2()
                 .child(
-                    low_window_probe!(
+                    crate::low_window_probe!(
                         "chat-title",
                         text(move || {
                             data.get()
@@ -87,7 +94,7 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                             })
                     },
                     || {
-                        low_window_probe!("group-badge", text("实验功能"))
+                        crate::low_window_probe!("group-badge", text("实验功能"))
                             .text_size(px(12.))
                             .text_color(rgb(MUTED))
                             .flex_shrink_0()

@@ -1384,7 +1384,7 @@ fn render_account_panel(
     onboarding: impl Fn() -> bool + Copy + 'static,
     account_open: Signal<bool>,
 ) -> impl IntoElement {
-    low_window_probe!("account-panel", view())
+    crate::low_window_probe!("account-panel", view())
         .style_when(
             move || !onboarding() && !account_open.get(),
             |style| style.hidden(),
@@ -1529,6 +1529,18 @@ pub fn ensure_android_media_linked() {
     feature = "experimental-enterprise-files"
 ))]
 #[component]
+pub fn CollaborationLowWindowFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::low_window_preview_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+#[component]
 pub fn CollaborationLocalTimeFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::local_time_preview_fixture()
@@ -1544,18 +1556,6 @@ pub fn CollaborationLocalTimeFixture() -> impl IntoElement {
 pub fn CollaborationAccountLayoutFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::account_layout_fixture()
-}
-
-#[cfg(all(
-    debug_assertions,
-    target_os = "linux",
-    feature = "desktop",
-    feature = "experimental-enterprise-files"
-))]
-#[component]
-pub fn CollaborationLowWindowFixture() -> impl IntoElement {
-    apply_theme();
-    identity_ui::low_window_preview_fixture()
 }
 
 // Standalone Linux development fixture for the actual message adapter, never a

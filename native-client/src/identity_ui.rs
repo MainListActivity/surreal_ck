@@ -1587,7 +1587,7 @@ fn message_with_file_transfer(chat: impl IntoElement, files: impl IntoElement) -
         .min_w(px(0.))
         .child(chat)
         .child(
-            low_window_probe!("file-viewport", scroll())
+            crate::low_window_probe!("file-viewport", scroll())
                 .min_h(px(0.))
                 .flex_shrink_0()
                 .keyboard_taps(KeyboardTaps::Handled)
@@ -1619,8 +1619,8 @@ fn message_with_file_transfer(chat: impl IntoElement, files: impl IntoElement) -
     feature = "desktop",
     feature = "experimental-enterprise-files"
 ))]
-pub(crate) fn local_time_preview_fixture() -> impl IntoElement {
-    enterprise_chat::local_time_preview_fixture()
+pub(crate) fn low_window_preview_fixture() -> impl IntoElement {
+    enterprise_chat::low_window_fixture::fixture()
 }
 
 #[cfg(all(
@@ -1629,8 +1629,8 @@ pub(crate) fn local_time_preview_fixture() -> impl IntoElement {
     feature = "desktop",
     feature = "experimental-enterprise-files"
 ))]
-pub(crate) fn low_window_preview_fixture() -> impl IntoElement {
-    enterprise_chat::low_window_fixture::fixture()
+pub(crate) fn local_time_preview_fixture() -> impl IntoElement {
+    enterprise_chat::local_time_preview_fixture()
 }
 
 #[cfg(all(
