@@ -193,10 +193,9 @@ mod windows_host {
                         .iter()
                         .copied()
                         .eq(super::TITLE.encode_utf16())
+                    && let Some(windows) = (argument.0 as *mut Vec<HWND>).as_mut()
                 {
-                    if let Some(windows) = (argument.0 as *mut Vec<HWND>).as_mut() {
-                        windows.push(hwnd);
-                    }
+                    windows.push(hwnd);
                 }
             }
         }

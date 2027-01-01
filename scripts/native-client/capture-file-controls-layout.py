@@ -51,6 +51,25 @@ def current_rect(log, name, w, h):
 def rect(log, name, w, h):
     return poll(lambda: current_rect(log, name, w, h), f"Missing rendered bounds {name}")
 
+def opened_account_geometry(lines, start, w, h):
+    # Hidden controls report a truthy (0,0,0,0) tuple. Only accept newly
+    # measured positive geometry from the current open transition.
+    fresh=lines[start:]
+    events=[(i,line) for i,line in enumerate(fresh)
+            if line in ("low-window:account:true","low-window:account:false")]
+    if not events or events[-1][1]!="low-window:account:true":
+        return None
+    current=fresh[events[-1][0]+1:]
+    def positive(prefix):
+        matches=[line.split(prefix,1)[1] for line in current if prefix in line]
+        if not matches:
+            return None
+        r=tuple(map(float,matches[-1].split(",")))
+        return r if r[2]>0 and r[3]>0 else None
+    panel=positive(f"low-window:bounds:account-panel:{w}x{h}:")
+    close=positive(f"account-layout:bounds:关闭账号面板:{w}x{h}:")
+    return (panel,close) if panel and close else None
+
 def fits(a,b):
     x,y,w,h=a
     ox,oy,ow,oh=b
@@ -193,19 +212,20 @@ for w,h in SIZES:
             need(r[3]>=40 and fits(r,rail()),"Avatar remains clipped")
             before=marker(log,"nav:个人资料")
             image(window,proc,w,h,"avatar-visible",{"avatar":r,"rail":rail()})
+            line_start=len(read(log).splitlines())
             click(window,r)
             poll(lambda:marker(log,"nav:个人资料")>before,"Actual avatar click not dispatched")
-            def close_bounds():
-                key=f"account-layout:bounds:关闭账号面板:{w}x{h}:"
-                rows=[line.split(key,1)[1] for line in read(log).splitlines() if key in line]
-                return tuple(map(float,rows[-1].split(","))) if rows else None
-            close=poll(close_bounds,"Actual account close control missing")
-            need(fits(close,rect(log,"account-panel",w,h)),"Account close clipped")
+            panel,close=poll(lambda:opened_account_geometry(read(log).splitlines(),line_start,w,h),
+                             "Actual opened account panel/close geometry missing")
+            print(f"file-controls:opened-account:{version}:{w}x{h}:panel={panel}:close={close}",flush=True)
+            need(fits(close,panel),f"Account close clipped: {close} / {panel}")
+            need(fits(panel,full),"Actual account panel leaves client")
             prev=marker(log,"account:false")
             click(window,close)
             poll(lambda:marker(log,"account:false")>prev,"Actual account overlay not closed")
             need(initial_full,"Avatar initially clipped by short rail/file split")
-            return {"status":"passed","initial":initial,"fullBounds":r,"initialFull":initial_full}
+            return {"status":"passed","initial":initial,"fullBounds":r,"initialFull":initial_full,
+                    "openedPanel":panel,"closeControl":close}
         record("avatar",avatar_check)
         for label in NAV:
             def navigation(label=label):

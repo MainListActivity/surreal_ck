@@ -95,10 +95,10 @@ try {
     $extra=@(($dec.Right-$dec.Left),($dec.Bottom-$dec.Top))
     $available=@([math]::Floor(($work[0]-$extra[0])*96/$dpi),[math]::Floor(($work[1]-$extra[1])*96/$dpi))
     if ($available[0] -le 0 -or $available[1] -le 0) { throw 'Invalid work area' }
-    $initial=@([math]::Ceiling([math]::Min(1180,$available[0])*$dpi/96)+$extra[0],
-               [math]::Ceiling([math]::Min(760,$available[1])*$dpi/96)+$extra[1])
-    $minimum=@([math]::Ceiling([math]::Min(800,$available[0])*$dpi/96)+$extra[0],
-               [math]::Ceiling([math]::Min(560,$available[1])*$dpi/96)+$extra[1])
+    $initial=@([int]([math]::Ceiling([math]::Min(1180,$available[0])*$dpi/96)+$extra[0]),
+               [int]([math]::Ceiling([math]::Min(760,$available[1])*$dpi/96)+$extra[1]))
+    $minimum=@([int]([math]::Ceiling([math]::Min(800,$available[0])*$dpi/96)+$extra[0]),
+               [int]([math]::Ceiling([math]::Min(560,$available[1])*$dpi/96)+$extra[1]))
     # Wait only for first native host creation/registration. The OS query
     # must return the newly installed minimum, not NSH's original 200×150.
     for($i=0;$i -lt 40;$i++) {
@@ -157,6 +157,9 @@ try {
         actualMaximizedOuter=$large.outer; actualMaximizedClient=$large.client; actualOsMaximized=$true;
     }
     $report | ConvertTo-Json -Depth 5 | Tee-Object -FilePath (Join-Path $Output 'windows-policy.json') | Write-Host
+} catch {
+    Write-Host "Windows window-policy probe failed at script line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
+    throw
 } finally {
     if($p -and !$p.HasExited) {
         if($hwnd -ne [IntPtr]::Zero) { [void][JijiWindow]::PostMessageW($hwnd,0x10,[IntPtr]::Zero,[IntPtr]::Zero) }

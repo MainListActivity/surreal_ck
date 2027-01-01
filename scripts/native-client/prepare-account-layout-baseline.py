@@ -100,7 +100,10 @@ def main():
 
     ui = 'native-client/src/ui/mod.rs'
     ui_before, ui_new = read(old, ui), read(new, ui)
-    witness = region(ui_new, '    let control = button();\n    #[cfg(', '    control\n        .disabled(disabled)')
+    # Restrict the measurement witness to the actual secondary button;
+    # other shared button helpers may have the same constructor prefix.
+    secondary_new = region(ui_new, 'fn secondary_control(', '/// 危险操作的次要按钮')
+    witness = region(secondary_new, '    let control = button();\n    #[cfg(', '    control\n        .disabled(disabled)')
     start = ui_before.index('pub fn secondary(')
     stop = ui_before.index('/// 危险操作的次要按钮', start)
     secondary = ui_before[start:stop]
