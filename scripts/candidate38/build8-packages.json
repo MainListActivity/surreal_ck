@@ -1,0 +1,13 @@
+{
+  "version": "0.1.5",
+  "build": 8,
+  "desktop_run": 53125810845,
+  "android_run": 53125944568,
+  "candidate_sha": "e6bbfca761ddae5512a35f3eef09d45ba2ad42d9",
+  "sha256": {
+    "linux": "33b9e7bc1fe93b2c3a66599974b33afbb1c10b50139fe4249bcdd0a16a120a5e",
+    "windows": "190fd4af58453afa950a1d7e409d78900ba74bb434786d6e66748e36069c072c",
+    "macos": "034b8643c66bf4a0a44ba0c9d89bbec6761677743370b12eaa35c348ca114c0f",
+    "android": "53393eed278052d7f883344aec0f50bf21148384c2bae41c8e7926472148cc78"
+  }
+}

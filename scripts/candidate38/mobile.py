@@ -20,7 +20,7 @@ assert s.count(anchor)==1
 s=s.replace(anchor,anchor+'''
 grep -E 'versionName=|versionCode=|firstInstallTime=|userId=' "$evidence/package.txt"
 grep -q 'versionName=0.1.5' "$evidence/package.txt"
-grep -q 'versionCode=7 ' "$evidence/package.txt"
+grep -q 'versionCode=8 ' "$evidence/package.txt"
 grep -q 'firstInstallTime=' "$evidence/old-meta"
 diff <(grep -E 'firstInstallTime=|userId=' "$evidence/old-meta") <(grep -E 'firstInstallTime=|userId=' "$evidence/package.txt")
 echo "Preserved firstInstallTime"''')

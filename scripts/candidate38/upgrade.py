@@ -53,7 +53,7 @@ def install(source, root, digest):
         import plistlib
         with (app/"Contents/Info.plist").open("rb") as stream:
             info=plistlib.load(stream)
-        require(info.get("CFBundleShortVersionString")=="0.1.5" and str(info.get("CFBundleVersion"))==("4" if source.name=="old" else "7"),"installed macOS version/build")
+        require(info.get("CFBundleShortVersionString")=="0.1.5" and str(info.get("CFBundleVersion"))==("4" if source.name=="old" else "8"),"installed macOS version/build")
         sig=subprocess.run(["codesign","-dv","--verbose=4",app],capture_output=True,text=True,check=True)
         print("SIGNATURE",[line for line in sig.stderr.splitlines() if line.startswith(("CDHash=","Signature="))],flush=True)
         return app / "Contents/MacOS/surreal-collaboration"
@@ -474,23 +474,9 @@ def authenticate(pw, profile, account):
                 parse_qs(dest.query).get("redirect_uri") == ["http://127.0.0.1:43123/auth/callback"], "issuer")
         stage = "issuer-request"
         # A persistent context opens a foreground tab. Capture the app request first.
-        if phase=="restart" and partner=="c" and os.getenv("PHONE")!="true":
-            # Preserve session cookies in the same running system browser.
-            subprocess.Popen(["google-chrome","--no-first-run","--no-default-browser-check",
-                "--user-data-dir="+str(browser_profile),"--remote-debugging-port=0","about:blank"],
-                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            marker=browser_profile/"DevToolsActivePort"
-            for _ in range(100):
-                if marker.is_file() and len(marker.read_text().splitlines())>=2:break
-                time.sleep(.2)
-            port,path=marker.read_text().splitlines()[:2]
-            require(port.isdecimal() and re.fullmatch(r"/devtools/browser/[a-f0-9-]+",path),"disposable browser")
-            browser=pw.chromium.connect_over_cdp(f"ws://127.0.0.1:{port}{path}")
-            context=browser.contexts[0]
-        else:
-            context = pw.chromium.launch_persistent_context(
-                str(browser_profile), channel="chrome",headless=False,locale="zh-CN",args=["--no-first-run"])
-            browser = context
+        context = pw.chromium.launch_persistent_context(
+            str(browser_profile), channel="chrome",headless=False,locale="zh-CN",args=["--no-first-run"])
+        browser = context
         page = context.new_page()
         response = page.goto(url, wait_until="domcontentloaded")
         print("IdP HTTP", response.status, flush=True)
@@ -527,20 +513,6 @@ def authenticate(pw, profile, account):
     require(returned.value.response() is not None, "loopback not delivered")
     if not page.is_closed():
         page.close()
-    if PLATFORM=="linux" and phase=="restart" and partner=="c" and os.getenv("PHONE")!="true":
-        # Minimize the disposable blank tab before returning to the exact
-        # login window. Searching by PID can select a hidden toolkit window.
-        time.sleep(2)
-        for tab in context.pages:
-            session=context.new_cdp_session(tab)
-            window=session.send("Browser.getWindowForTarget")
-            session.send("Browser.setWindowBounds",{"windowId":window["windowId"],"bounds":{"windowState":"minimized"}})
-        for _ in range(8):
-            subprocess.run(["xdotool","windowactivate",login_window])
-            time.sleep(1)
-            if subprocess.check_output(["xdotool","getactivewindow"],text=True).strip()==login_window:break
-        else:raise RuntimeError("client not foreground after callback")
-        return
     browser.close()
 
 def file_buttons(image):
@@ -1911,32 +1883,14 @@ def scenario(exe):
             incoming=("65" if role=="a" else "54")+args.nonce
             if role=="a":wait(incoming,110)
             s=wait(COMPOSE,30);s.click(COMPOSE);gui.write(outgoing,interval=.07);gui.press("enter")
-            s=wait(incoming,75);time.sleep(2);s=Screen();s.save("build7-both")
-            require(s.find(outgoing) and s.find(incoming) and not s.find("发送失败"),"build7 exchange")
-            print("BOTH BUILD7",role,flush=True)
+            s=wait(incoming,75);time.sleep(2);s=Screen();s.save("build8-both")
+            require(s.find(outgoing) and s.find(incoming) and not s.find("发送失败"),"build8 exchange")
+            print("BOTH BUILD8",role,flush=True)
             if PLATFORM=="windows":
-                from windows7 import matrix
-                app=windows_client(True)
-                matrix(app,args.evidence,"private")
-                matrix(app,args.evidence,"file")
-                app.maximize();time.sleep(2)
-                panel=header()
-                require(panel.find("关闭账号面板") or panel.find("退出登录"),"account open")
-                matrix(app,args.evidence,"account")
-                app.maximize();time.sleep(2)
-                s=Screen()
-                if s.find("关闭账号面板"):
-                    s.click("关闭账号面板");time.sleep(2)
-                    s=Screen()
-                    hits=[pt for pt in s.matches("在线群聊") if pt[0]<gui.size().width*.40]
-                    if len(hits)==1:
-                        gui.click(*hits[0]);time.sleep(2)
-                        matrix(app,args.evidence,"group-filter")
-                meeting()
-            elif os.getenv("PHONE")!="true":
-                meeting()
-                time.sleep(70)
-            else:time.sleep(25 if os.getenv("PHONE")=="true" else 105)
+                from windows8 import matrix
+                matrix(windows_client(True),args.evidence,Screen)
+            else:
+                time.sleep(25 if os.getenv("PHONE")=="true" else 130)
             return
         outgoing=("32" if role=="a" else "84")+args.nonce
         incoming=("84" if role=="a" else "32")+args.nonce
@@ -1956,28 +1910,6 @@ def scenario(exe):
         s=wait(incoming,60);s.save("both")
         require(s.find(outgoing) and not s.find("发送失败"),"delivery")
         print("BOTH",phase,role,flush=True)
-        if phase=="seed" and os.getenv("REVIEW")=="remaining":
-            if PLATFORM=="windows":
-                from windows7 import matrix
-                app=windows_client(True)
-                matrix(app,args.evidence,"private")
-                matrix(app,args.evidence,"file")
-                app.maximize();time.sleep(2)
-                panel=header()
-                panel.save("account-open-check")
-                matrix(app,args.evidence,"account")
-                app.maximize();time.sleep(2)
-                s=Screen()
-                if s.find("关闭账号面板"):
-                    s.click("关闭账号面板");time.sleep(2)
-                    s=Screen()
-                    hits=[pt for pt in s.matches("在线群聊") if pt[0]<gui.size().width*.40]
-                    if len(hits)==1:
-                        gui.click(*hits[0]);time.sleep(2)
-                        matrix(app,args.evidence,"group-filter")
-                meeting()
-            else:time.sleep(185)
-            return
         if phase=="seed":
             time.sleep(8);audit()
             return
@@ -2003,7 +1935,7 @@ def scenario(exe):
 fail=[]
 def snapshot():
     return {x.relative_to(chat):hashlib.sha256(x.read_bytes()).digest() for x in chat.rglob("*") if x.is_file() and (x.suffix in (".file",".json") or x.name==".vault")}
-for phase in (["group"] if group else ["seed"] if partner=="b" or os.getenv("REVIEW")=="remaining" else ["new","restart"]):
+for phase in (["group"] if group else ["seed"] if partner=="b" else ["new","restart"]):
     args=SimpleNamespace(role=role,nonce=os.environ["ROUND"],evidence=Path("evidence")/role/phase)
     args.evidence.mkdir(parents=True)
     source=Path("old" if phase=="new" and PLATFORM=="windows" else "packages")

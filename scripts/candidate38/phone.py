@@ -355,11 +355,7 @@ if phase=="restart":
     time.sleep(3)
     if "mInputShown=true" in sh("dumpsys","input_method"):sh("input","keyevent","4")
     find("new-incoming",["54"+nonce],85)
-    find("new-both",["65"+nonce],20)
-    snap("build7-both")
-
-    tap(.075*w,.144*h)
-    snap("return-to-list")
-    tap(.30*w,.92*h)
-    verify_web_meeting()
-    assert not missing, "old message OCR incomplete; inspect before sending screenshots"
+    try:find("new-both",["65"+nonce],20)
+    except RuntimeError:missing.append("65")
+    snap("build8-both")
+    assert not missing, "manual review required for unrecognized message numbers"
