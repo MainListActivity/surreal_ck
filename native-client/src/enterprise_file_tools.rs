@@ -305,7 +305,7 @@ impl FileTools {
         })
     }
     fn surface(self, content: impl IntoElement) -> impl IntoElement {
-        view()
+        let notices = view()
             .style_when(
                 || cfg!(all(feature = "desktop", not(target_os = "android"))),
                 |style| style.flex_shrink_0(),
@@ -317,8 +317,16 @@ impl FileTools {
                         |style| style.flex_shrink_0(),
                     ),
             )
-            .child(self.receipts_view())
-            .child(content)
+            .child(self.receipts_view());
+        if cfg!(all(feature = "desktop", not(target_os = "android"))) {
+            view()
+                .flex_shrink_0()
+                .child(scroll().max_h(px(36.)).flex_shrink_0().child(notices))
+                .child(content)
+                .into_element()
+        } else {
+            notices.child(content).into_element()
+        }
     }
 
     #[cfg(all(

@@ -1500,6 +1500,10 @@ jobs:
           }
           xdotool windowfocus --sync "$window"
           before="$root/before/$scene.png"; after="$root/after/$scene.png"; main="$root/$scene.png"
+          # Flush GTK's initial hover after mapping with a real motion inside
+          # the non-interactive marker. Keep the zero-pixel closure check.
+          move_absolute mapped-marker "$((ox+12))" "$((oy+2))"
+          sleep .3
           capture_at_neutral before 1 "$before"; check_image "$before"
           case "$width" in
             1440) first_y=248; plus_x=392; plus_y=61 ;;
@@ -2512,7 +2516,8 @@ jobs:
           for size in ('desktop','compact','mobile'):
               direct=(root/(size+'-direct.log')).read_text()
               parallel=(root/(size+'-parallel.log')).read_text()
-              assert 'direct=2:true:false' in direct and 'direct=2:true:true' in direct
+              assert direct.count('chat-activity-fixture:direct=0:false:false')==1
+              assert 'direct=0:true:false' in direct and 'direct=0:true:true' in direct
               assert parallel.count('chat-activity-fixture:send=')==2
               assert parallel.count('chat-activity-fixture:join=')==1
               assert parallel.count('chat-activity-fixture:listen=')==1
