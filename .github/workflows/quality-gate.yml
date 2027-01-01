@@ -703,6 +703,7 @@ jobs:
           "$SURREAL_BINARY" validate shared/sql/workspace-template/093-casework-display-metadata.surql
           "$SURREAL_BINARY" validate shared/sql/workspace-template/096-roster-receipt-tally.surql
           "$SURREAL_BINARY" validate shared/sql/workspace-template/127-native-group-control.surql
+          "$SURREAL_BINARY" validate shared/sql/workspace-template/128-native-group-reinvite.surql
           "$SURREAL_BINARY" validate shared/sql/system/053-paddle-billing-webhook.surql
           "$SURREAL_BINARY" validate shared/sql/system/056-paddle-hosted-workspace-quota.surql
           "$SURREAL_BINARY" validate shared/sql/system/057-paddle-billing-country.surql
@@ -737,6 +738,7 @@ jobs:
           pnpm --filter @surreal-ck/server exec bun test ./src/db/root-session-pool-live.integration.test.ts --preload ./test/setup-env.ts
           pnpm --filter @surreal-ck/server exec bun test ./src/db/meeting-response.integration.test.ts --preload ./test/setup-env.ts
           pnpm --filter @surreal-ck/server exec bun test ./src/db/native-group-control.integration.test.ts --preload ./test/setup-env.ts
+          pnpm --filter @surreal-ck/server exec bun test ./src/db/native-group-reinvite.integration.test.ts --preload ./test/setup-env.ts
           pnpm --filter @surreal-ck/server exec bun test ./src/db/meeting-close.integration.test.ts --preload ./test/setup-env.ts
           pnpm --filter @surreal-ck/server exec bun test ./src/db/quota-plan-seed.integration.test.ts \
             ./src/db/workspace-read-only.integration.test.ts \
