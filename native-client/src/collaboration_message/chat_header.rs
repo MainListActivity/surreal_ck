@@ -13,16 +13,16 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
     let ordinary = ui.clone();
     when(
         move || data.get().scope.provenance == super::model::Provenance::Live && tiny_desktop(),
-        move || tiny_header(&tiny),
+        move || tiny_header(&tiny).into_element(),
     )
-    .otherwise(move || ordinary_header(&ordinary))
+    .otherwise(move || ordinary_header(&ordinary).into_element())
 }
 
 // At the platform's extremely small desktop minimum, each actual title and
 // action owns a non-shrinking vertical slot inside the existing thread scroll.
 // Avoid combining competing row/column flex refinements on the title button.
-fn tiny_action_row(label: &'static str, control: impl IntoElement) -> impl IntoElement {
-    crate::low_window_probe!(label, view())
+fn tiny_action_row(_label: &'static str, control: impl IntoElement) -> impl IntoElement {
+    crate::low_window_probe!(_label, view())
         .h(px(34.))
         .min_h(px(34.))
         .flex_shrink_0()
@@ -110,6 +110,7 @@ fn tiny_header(ui: &Presentation) -> impl IntoElement {
                     Intent::OpenTool(Tool::SearchHistory),
                 ),
             )
+            .into_element()
         }))
         .child(when(full_tools, move || {
             tiny_action_row(
@@ -121,6 +122,7 @@ fn tiny_header(ui: &Presentation) -> impl IntoElement {
                     Intent::OpenTool(Tool::Video),
                 ),
             )
+            .into_element()
         }))
         .child(tiny_action_row(
             "header-details-slot",
