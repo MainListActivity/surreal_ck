@@ -753,6 +753,21 @@ test("同房探活合并；慢录制后端不阻塞另一房间，3 秒缓存也
   } finally { slow.resolve(); service.close(); }
 });
 
+test("名册续租只反馈临时发言状态，不用发布令牌复活麦克风", async () => {
+  const { service, host, guest } = rosterTelemetryFixture();
+  try {
+    const room = await service.startRoster(host, 2);
+    const renew = () => service.rosterCredentials(guest, room.id, "guest-session");
+    const grant = await renew();
+    expect(grant.rosterSpeaking).toBe(false);
+    const identity = decodeJwt(grant.token).sub!;
+    await service.moderateRoster(host, room.id, { action: "allow", identity });
+    expect(await renew()).toMatchObject({ role: "listener", rosterSpeaking: true });
+    await service.moderateRoster(host, room.id, { action: "withdraw", identity });
+    expect(await renew()).toMatchObject({ role: "listener", rosterSpeaking: false });
+  } finally { service.close(); }
+});
+
 test("名册出席仅来自签名媒体事件，同一参与者 SID 的信令恢复不重复签到", async () => {
   const { service, host, pass, guest, app, webhook, body, post, now, advance } = rosterTelemetryFixture();
   try {

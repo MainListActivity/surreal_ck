@@ -80,7 +80,7 @@ function meetingMocks(): Plugin {
             TrackMuted: "TrackMuted", TrackUnmuted: "TrackUnmuted", TrackSubscribed: "TrackSubscribed", TrackUnsubscribed: "TrackUnsubscribed",
             ParticipantConnected: "ParticipantConnected", ParticipantDisconnected: "ParticipantDisconnected",
             ActiveSpeakersChanged: "ActiveSpeakersChanged", AudioPlaybackStatusChanged: "AudioPlaybackStatusChanged",
-            LocalTrackUnpublished: "LocalTrackUnpublished", ParticipantPermissionsChanged: "ParticipantPermissionsChanged",
+            LocalTrackPublished: "LocalTrackPublished", LocalTrackUnpublished: "LocalTrackUnpublished", ParticipantPermissionsChanged: "ParticipantPermissionsChanged",
             ParticipantAttributesChanged: "ParticipantAttributesChanged",
             SignalReconnecting: "SignalReconnecting", Reconnecting: "Reconnecting", Reconnected: "Reconnected", Disconnected: "Disconnected",
           };
@@ -91,13 +91,22 @@ function meetingMocks(): Plugin {
           export class Room {
             constructor() {
               this.localParticipant = {
-                identity: "host-subject", isMicrophoneEnabled: false, isCameraEnabled: false, isScreenShareEnabled: false,
+                audioTrackPublications: new Map(), identity: "host-subject", isMicrophoneEnabled: false, isCameraEnabled: false, isScreenShareEnabled: false,
                 permissions: { canPublish: true },
                 getTrackPublication: () => undefined,
+                unpublishTrack: async () => { this.localParticipant.audioTrackPublications.clear(); },
                 setMicrophoneEnabled: async (enabled) => {
                   window.__deviceCalls = window.__deviceCalls ?? [];
                   window.__deviceCalls.push({ kind: "mic", enabled });
                   this.localParticipant.isMicrophoneEnabled = enabled;
+                  if (enabled) this.localParticipant.audioTrackPublications.set("mic", {track: {
+                    mediaStreamTrack: { enabled: true },
+                    stop: () => {
+                      window.__micStops = (window.__micStops ?? 0) + 1;
+                      this.localParticipant.isMicrophoneEnabled = false;
+                    },
+                  }});
+                  else this.localParticipant.audioTrackPublications.clear();
                 },
                 setCameraEnabled: async (enabled) => {
                   window.__deviceCalls = window.__deviceCalls ?? []; window.__deviceCalls.push({ kind: "camera", enabled });

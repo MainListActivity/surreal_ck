@@ -86,6 +86,8 @@ export type MeetingControllerDeps = {
   releaseForHandoff?: () => Promise<void>;
   acknowledgeHandoff?: (room: string, join: string, generation: number) => Promise<unknown>;
   authorizationLeaseMs?: number;
+  onMeshLease?: (seatUntil: number, stopAt: number) => void;
+  onAuthorizationLost?: (reason: "speechRevoked" | "speechUnconfirmed") => void;
   recoverV1Seat?: boolean;
   deferPageExit?(room: MeetingRoom, join: string, attempt: number): boolean;
   /** 心跳节奏覆盖（测试压缩时间用）；缺省 fast 1.5s / steady 10s / warmup 15s。 */
@@ -204,12 +206,13 @@ export class MeetingController {
     if (this.#phase !== "idle") throw new Error(meetingRuntime().alreadyJoined);
     if (resume && this.#deps.recoverV1Seat) {
       // 同一页面刷新后继续原席位，信令序号须超过刷新前的水位。
+      const requested = this.#now();
       const saved = await this.#deps.rpc.join(code.trim(), resume.join).catch(error => {
         if (meetingErrorCode(error) !== "conflict") throw error;
         return null;
       });
       if (saved) {
-        await this.#enter(() => Promise.resolve(saved), resume.join, this.#now(), resume.attempt);
+        await this.#enter(() => Promise.resolve(saved), resume.join, requested, resume.attempt);
         return;
       }
     }
@@ -355,7 +358,7 @@ export class MeetingController {
       this.#liveStartedAt = this.#now();
       this.#lastSeatAck = this.#liveStartedAt;
       this.#phase = "live";
-      this.#applySnapshot(snapshot);
+      this.#applySnapshot(snapshot, authorizedAt);
       for (const peer of this.#peers.values()) {
         if (this.#isOfferer(peer)) peer.lastAttempt = previousAttempt;
       }
@@ -411,8 +414,12 @@ export class MeetingController {
     if (!lease) return;
     if (this.#leaseTimer) clearTimeout(this.#leaseTimer);
     const remaining = started + lease - this.#now();
-    if (remaining <= 0) this.#terminate("removed");
-    else this.#leaseTimer = setTimeout(() => this.#terminate("removed"), remaining);
+    const expire = () => {
+      this.#deps.onAuthorizationLost?.("speechUnconfirmed");
+      this.#terminate("removed");
+    };
+    if (remaining <= 0) expire();
+    else this.#leaseTimer = setTimeout(expire, remaining);
   }
 
   #markRecovery(): void {
@@ -428,6 +435,7 @@ export class MeetingController {
     const joinId = this.#localJoin;
     if (!room || !joinId) return;
     let snapshot: MeetingSnapshot;
+    let requested = this.#now();
     const recovery = this.#pendingRecovery;
     try {
       const renewal = this.#deps.rpc.renew(room.id, joinId, recovery);
@@ -449,11 +457,24 @@ export class MeetingController {
       // V1 短睡期间席位可能已被同伴清扫。只对短时中断重新走正常入会授权。
       const gap = this.#now() - this.#lastSeatAck;
       const code = meetingErrorCode(error);
+      if (code === "denied" && this.#phase === "live") {
+        this.#deps.onAuthorizationLost?.("speechRevoked");
+        this.#terminate("removed");
+        return;
+      }
       if (error === RENEW_INTERRUPTED || code === "unknown" || code === "unavailable") this.#markRecovery();
       if (!this.#deps.recoverV1Seat || this.#phase !== "live" || this.#ending ||
           gap < 35_000 || gap > 150_000 || (code !== "expired" && code !== "not_found")) throw error;
       const next = this.#deps.randomId();
-      snapshot = await this.#deps.rpc.join(room.code, next);
+      requested = this.#now();
+      try {
+        snapshot = await this.#deps.rpc.join(room.code, next);
+      } catch (cause) {
+        if (meetingErrorCode(cause) !== "denied" || this.#phase !== "live") throw cause;
+        this.#deps.onAuthorizationLost?.("speechRevoked");
+        this.#terminate("removed");
+        return;
+      }
       if (this.#phase !== "live" || this.#ending) {
         await this.#deps.rpc.leave(room.id, next).catch(() => undefined);
         return;
@@ -470,16 +491,17 @@ export class MeetingController {
     if (recovery === this.#pendingRecovery && snapshot.room.id === room.id && snapshot.room.status === "open" &&
         snapshot.workspace === this.#snapshot?.workspace && snapshot.local_join === joinId &&
         snapshot.members.some(m => m.join_id === joinId)) this.#pendingRecovery = undefined;
-    this.#applySnapshot(snapshot);
+    this.#applySnapshot(snapshot, requested);
   }
 
-  #applySnapshot(snapshot: MeetingSnapshot): void {
+  #applySnapshot(snapshot: MeetingSnapshot, requested: number): void {
     const local = this.#localJoin;
     if (snapshot.room.status !== "open") {
       this.#terminate("ended");
       return;
     }
     if (!local || !snapshot.members.some((m) => m.join_id === local)) {
+      this.#deps.onAuthorizationLost?.("speechRevoked");
       this.#terminate("removed");
       return;
     }
@@ -513,6 +535,11 @@ export class MeetingController {
       return;
     }
     this.#handoff = undefined;
+    // Use the server's relative lifetime, charged from request start. A V1
+    // reconnect can replace the 45s seat; never transmit while it is missing.
+    const seat = snapshot.members.find(m => m.join_id === local)!;
+    const remaining = (seat.lease_expires_unix - snapshot.server_unix) * 1000;
+    this.#deps.onMeshLease?.(requested + remaining, requested + 60_000);
     const others = snapshot.members
       .filter((m) => m.join_id !== local)
       .sort((a, b) => (a.join_id < b.join_id ? -1 : 1));
