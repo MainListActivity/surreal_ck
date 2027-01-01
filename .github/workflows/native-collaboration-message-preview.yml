@@ -49,6 +49,18 @@ on:
       - 'scripts/native-client/capture-local-time-preview.sh'
       - 'scripts/native-client/test-live-device-timezone.sh'
       - 'scripts/native-client/capture-low-window-layout.py'
+      - 'scripts/native-client/capture-file-controls-layout.py'
+      - 'scripts/native-client/prepare-file-controls-build7.py'
+      - 'scripts/native-client/file-controls-build7-fixture.patch'
+      - 'native-client/examples/collaboration_file_controls_preview.rs'
+      - 'native-client/src/identity_ui/enterprise_chat/file_controls_fixture.rs'
+      - 'native-client/src/enterprise_file_tools.rs'
+      - 'native-client/src/file_ui.rs'
+      - 'native-client/src/ui/mod.rs'
+      - 'native-client/src/main.rs'
+      - 'native-client/src/desktop_window.rs'
+      - 'scripts/native-client/check-desktop-window-windows.ps1'
+      - 'scripts/native-client/check-desktop-window-linux.py'
       - 'scripts/native-client/prepare-low-window-baseline.py'
       - 'native-client/examples/collaboration_low_window_preview.rs'
       - 'native-client/src/identity_ui/enterprise_chat/low_window_fixture.rs'
@@ -2797,5 +2809,147 @@ jobs:
         with:
           name: native-low-window-build6-comparison
           path: ${{ runner.temp }}/low-window/evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+
+  linux-file-controls-layout:
+    name: Linux NSH file controls and avatar (Build 7 comparison)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      BASELINE: 657df20ce48cf72ae9498834fe9e8b4b4406d822
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 657df20ce48cf72ae9498834fe9e8b4b4406d822
+          path: .jiji-build7-baseline
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Install existing fixed native and X11 preview tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+          scripts/ci/retry-network-install.sh candidate-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+          scripts/ci/retry-network-install.sh baseline-rust-preview 2 300 -- cargo fetch --locked --manifest-path .jiji-build7-baseline/native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-file-controls-target" >> "$GITHUB_ENV"
+      - name: Capture old exact Build 7 and preserve actual failures before repair
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/file-controls"
+          mkdir -p "$root/evidence"
+          python3 scripts/native-client/prepare-file-controls-build7.py .jiji-build7-baseline . | tee "$root/evidence/baseline-source.txt"
+          cargo build --locked --offline --manifest-path .jiji-build7-baseline/native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-media,experimental-enterprise-files --example collaboration_file_controls_preview
+          status=0
+          xvfb-run -a -s '-screen 0 1600x1000x24 -noreset' python3 scripts/native-client/capture-file-controls-layout.py "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_file_controls_preview" "$root/evidence" "$BASELINE" before || status=$?
+          printf 'baseline-strict-exit=%s\n' "$status" | tee "$root/evidence/baseline-exit.txt"
+          # 2 means all four old windows really ran and strict layout/click
+          # diagnostics failed. Do not hide or suppress a setup failure.
+          test "$status" = 0 || test "$status" = 2
+      - name: Capture repaired file controls and physically operate every action
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          root="$RUNNER_TEMP/file-controls"
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-media,experimental-enterprise-files --example collaboration_file_controls_preview
+          layout_status=0
+          xvfb-run -a -s '-screen 0 1600x1000x24 -noreset' python3 scripts/native-client/capture-file-controls-layout.py "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_file_controls_preview" "$root/evidence" "$EXPECTED_HEAD" after || layout_status=$?
+          printf 'candidate-strict-exit=%s\n' "$layout_status" | tee "$root/evidence/candidate-exit.txt"
+          test "$layout_status" = 0 || test "$layout_status" = 2
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-media,experimental-enterprise-files --bin surreal-collaboration desktop_window::tests
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-media,experimental-enterprise-files --bin surreal-collaboration
+          xvfb-run -a -s '-screen 0 1600x1000x24 -noreset' python3 scripts/native-client/check-desktop-window-linux.py "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/surreal-collaboration" "$root/evidence"
+          xvfb-run -a -s '-screen 0 900x510x24 -noreset' python3 scripts/native-client/check-desktop-window-linux.py "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/surreal-collaboration" "$root/evidence"
+          test "$layout_status" = 0
+          python3 - "$root/evidence" <<'PY'
+          import hashlib,json,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          sizes={(1180,760),(800,560),(900,510),(1440,900)}
+          cases=[json.loads(x) for x in (root/"results.jsonl").read_text().splitlines()]
+          assert len(cases)==8 and {(r["version"],tuple(r["window"])) for r in cases}=={(v,s) for v in ("before","after") for s in sizes}
+          for row in cases:
+              if row["version"]=="after":
+                  assert row["status"]=="passed" and not row["errors"]
+                  assert all(x["status"]=="passed" for x in row["results"].values())
+                  assert set(row["results"])=={"shared-geometry","keyboard","选择文件","确认发送","avatar","设置","文件","通讯录","会议","消息"}
+          images=[json.loads(x) for x in (root/"manifest.jsonl").read_text().splitlines()]
+          initial=[r for r in images if r["name"]=="initial"]
+          assert len(initial)==8 and {(r["version"],tuple(r["window"])) for r in initial}=={(v,s) for v in ("before","after") for s in sizes}
+          after_names={"initial","choose-visible","confirm-visible","avatar-visible","final"}
+          after=[r for r in images if r["version"]=="after"]
+          assert len(after)==len(sizes)*len(after_names) and {(tuple(r["window"]),r["name"]) for r in after}=={(size,name) for size in sizes for name in after_names}
+          for row in images:
+              path=root/row["file"]
+              assert path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest()==row["sha256"]
+          print("file-controls-evidence:",len(initial),"before/after original windows,",len(images),"total originals")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: native-file-controls-build7-comparison
+          path: ${{ runner.temp }}/file-controls/evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+
+  windows-desktop-window-policy:
+    name: Windows native default/minimum window (isolated)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUST_MIN_STACK: '268435456'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Acquire locked Windows Rust dependencies
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/native-client/check-native-host.sh x86_64-pc-windows-msvc
+          cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Build actual native binary and run size policy tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --features desktop --bin surreal-collaboration desktop_window::tests
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --features desktop --bin surreal-collaboration
+      - name: Measure real native work area, initial client, drag minimum and maximize
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_HEAD) { throw 'Wrong window-policy source' }
+          & scripts/native-client/check-desktop-window-windows.ps1 -Exe native-client/target/debug/surreal-collaboration.exe -Output "$env:RUNNER_TEMP/windows-window-policy"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: native-windows-window-policy
+          path: ${{ runner.temp }}/windows-window-policy/
           if-no-files-found: error
           retention-days: 14
