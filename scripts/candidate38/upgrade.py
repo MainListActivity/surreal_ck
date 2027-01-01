@@ -587,44 +587,48 @@ def client_bounds():
     return tuple(int(fields[k]) for k in ("X","Y","WIDTH","HEIGHT"))
 
 
+def window_text(name):
+    # Use the app window alone, at its original resolution and without the shadow.
+    import Quartz
+    from PIL import Image
+    left,top,w,h=client_bounds()
+    win,=[v for v in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly,0)
+          if v.get("kCGWindowOwnerPID")==current_pid and v["kCGWindowBounds"]["Width"]>300]
+    target=args.evidence/(name+".png")
+    subprocess.run(["screencapture","-x","-o","-l",str(win["kCGWindowNumber"]),str(target)],check=True)
+    with Image.open(target) as im:
+        sx,sy=w/im.width,h/im.height
+    lines=Screen.recognize(io.BytesIO(target.read_bytes()),"11")
+    return [(compact(v["text"]),round(left+(v["left"]+v["width"]/2)*sx),
+             round(top+(v["top"]+v["height"]/2)*sy)) for row in lines.values() for v in row]
+
 def mac_scope():
     left,top,w,h=client_bounds()
-    def title(s,role):
-        return [(x,y) for x,y in s.matches("验收"+role)
-                if left<x<left+230 and top<y<top+82]
     requested=opened=False
-    for i in range(32):
+    for i in range(18):
         time.sleep(1)
-        s=Screen()
-        if i in (0,2,6,15,31):s.save("scope-"+str(i))
-        panel=s.find("关闭账号面板")
-        if title(s,"a"):
-            if panel:
-                s.click("关闭账号面板")
-                time.sleep(2)
-                continue
-            s.save("scope-confirmed")
-            print("WORKSPACE A confirmed",flush=True)
+        lines=window_text("scope-"+str(i))
+        card=[(t,x,y) for t,x,y in lines if x>left+w-362]
+        active=any("成员当前" in t and ("验收a" in t or requested) for t,x,y in card)
+        if active:
+            print("WORKSPACE A current member",flush=True)
+            gui.click(left+w-296,top+116)
+            time.sleep(2)
+            after=window_text("scope-confirmed")
+            require(not any("关闭账号面板" in t or "进入此工作区" in t for t,x,y in after),"account still open")
             return
-        if requested or s.find("正在切换"):continue
-        if not opened and not panel and not s.find("进入此工作区"):
-            require(title(s,"c") or s.find("消息"),"unexpected workspace")
+        if requested or any("正在切换" in t for t,x,y in card):continue
+        if not opened and not any("进入此工作区" in t for t,x,y in card):
             gui.click(left+49,top+46)
             opened=True
             continue
-        targets=[(x,y) for x,y in s.matches("验收a") if x>left+w*.55]
-        if not targets:
-            if i in (5,10,16):gui.scroll(-4,x=left+w-170,y=top+354)
-            continue
-        for label in ("进入此工作区","接受邀请并进入"):
-            pairs=sorted((abs(ty-y),x,y) for x,y in s.matches(label)
-                         for tx,ty in targets if x>tx and abs(ty-y)<38)
-            if pairs and (len(pairs)==1 or pairs[0][0]+9<pairs[1][0]):
-                s.save("scope-select")
-                gui.click(*pairs[0][1:])
-                requested=True
-                time.sleep(4)
-                break
+        targets=[(x,y) for t,x,y in card if "验收a" in t and "成员" in t]
+        pairs=sorted((abs(ty-y),x,y) for t,x,y in card if "进入此工作区" in t
+                     for tx,ty in targets if x>tx and abs(ty-y)<18)
+        if len(pairs)==1:
+            gui.click(*pairs[0][1:])
+            requested=True
+            time.sleep(4)
     raise RuntimeError("A workspace not verified")
 
 def intel_search(marker):
@@ -633,12 +637,9 @@ def intel_search(marker):
         require(NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier()==current_pid,"active client")
     def capture(name):
         active()
-        s=Screen()
-        s.save(name)
-        require((args.evidence/(name+".png")).exists(),"capture")
-        return s
+        return window_text(name)
     def panel(s,label):
-        return [(x,y) for x,y in s.matches(label) if x>left+w*.57 and x<left+w and top<y<top+h]
+        return [(x,y) for t,x,y in s if compact(label) in t and left+w-320<x<left+w and top<y<top+h]
     left,top,w,h=client_bounds()
     require(w>=880,"desktop")
     def open_search(n):
@@ -651,6 +652,9 @@ def intel_search(marker):
         for i in range(6):
             s=capture(f"search-{n}-open-{i}")
             fields=panel(s,"输入关键词")
+            if not fields and panel(s,"查找聊天记录"):
+                tx,ty=panel(s,"查找聊天记录")[0]
+                return tx,ty+43
             if fields:
                 xy=min(fields,key=lambda a:a[1])
                 if panel(s,"查找聊天记录"):
@@ -669,7 +673,7 @@ def intel_search(marker):
             s=capture(f"search-{name}-{i}")
             # Require a hit below the query, distinct from the chat and list.
             hits=[(x,y) for x,y in panel(s,marker) if y>xy[1]+32 and abs(x-xy[0])<245]
-            if panel(s,key) and ((empty and panel(s,"未找到匹配") and not hits) or (not empty and hits)):
+            if any(abs(y-xy[1])<21 for x,y in panel(s,key)) and ((empty and panel(s,"未找到匹配") and not hits) or (not empty and hits)):
                 print("SEARCH",name,"matched",len(hits),"empty",empty,flush=True)
                 return s
             time.sleep(1)
