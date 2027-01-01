@@ -222,7 +222,10 @@ async function readBucket(
     `SELECT total, available FROM ONLY $bucket;`,
     { bucket },
   );
-  const statement = Array.isArray(rows) ? rows[0] : rows;
+  return parseBucket(Array.isArray(rows) ? rows[0] : rows);
+}
+
+function parseBucket(statement: unknown): BucketState | null {
   if (!statement || typeof statement !== "object") return null;
   const row = statement as Record<string, unknown>;
   const total = typeof row.total === "number" ? row.total : Number(row.total);
@@ -239,9 +242,7 @@ type StateRow = {
   events: unknown;
 };
 
-async function readUpgradeState(session: Queryable, state: StringRecordId): Promise<StateRow | null> {
-  const rows = await session.query(`SELECT high_water, r_num, r_den, granted_total, events FROM ONLY $state;`, { state });
-  const statement = Array.isArray(rows) ? rows[0] : rows;
+function parseUpgradeState(statement: unknown): StateRow | null {
   if (!statement || typeof statement !== "object") return null;
   const row = statement as Record<string, unknown>;
   const numberField = (value: unknown): number | null => {
@@ -443,13 +444,20 @@ async function syncUpgradeSupplement(input: {
   );
 
   for (let attempt = 0; ; attempt += 1) {
-    const before = await readBucket(session, supplementBucket);
+    // 一次往返读取三项决策输入。补发事务仍重读并校验，冲突时整组重新获取。
+    const snapshot = await session.query(`
+      SELECT total, available FROM ONLY $supplement;
+      SELECT high_water, r_num, r_den, granted_total, events FROM ONLY $state;
+      SELECT total, available FROM ONLY $base;
+    `, { supplement: supplementBucket, state: stateRow, base: baseBucket });
+    if (!Array.isArray(snapshot) || snapshot.length !== 3) throw new Error("invalid allowance upgrade snapshot");
+    const before = parseBucket(snapshot[0]);
     if (before !== null) {
       // 同一事件已补发过：确定性桶 id 命中即幂等返回。
       return { kind: "none", delta: 0, bucketId: supplementBucket.toString(), ruleVersion: AI_PLAN_CYCLE_RULE_VERSION };
     }
-    const state = await readUpgradeState(session, stateRow);
-    const base = await readBucket(session, baseBucket);
+    const state = parseUpgradeState(snapshot[1]);
+    const base = parseBucket(snapshot[2]);
     if (base === null) {
       return { kind: "none", ruleVersion: AI_PLAN_CYCLE_RULE_VERSION };
     }

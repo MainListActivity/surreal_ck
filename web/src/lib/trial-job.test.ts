@@ -118,3 +118,25 @@ test("前两次进度快速跟进，不缩短错误退避或持续加压", async
   }, undefined, async ms => { waits.push(ms); });
   expect(waits).toEqual([300, 1000, 2000, 300, 1000]);
 });
+
+test("排队估时只在排队阶段展示，激活期间快速轮询有上限", async () => {
+  const wait = { minSeconds: 10, maxSeconds: 15 };
+  const states = [
+    { state: "queued", wait },
+    { state: "queued", wait },
+    ...Array.from({ length: 5 }, () => ({ state: "running", progress: { stage: "activation" } })),
+    { state: "succeeded", result },
+  ];
+  const waits: number[] = [];
+  const estimates: unknown[] = [];
+  await followTrialJob({
+    jobId,
+    post: async () => { throw new Error("unexpected POST"); },
+    get: async () => Response.json(states.shift()),
+    accepted: () => {},
+    progress: (_, estimate) => { estimates.push(estimate); },
+    cancellation: new AbortController().signal,
+  }, undefined, async ms => { waits.push(ms); });
+  expect(estimates.slice(0, 3)).toEqual([wait, wait, undefined]);
+  expect(waits).toEqual([300, 300, 300, 300, 300, 300, 1000]);
+});

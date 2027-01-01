@@ -528,3 +528,32 @@ describe("浏览器 adapter 的 query / liveTable 透传", () => {
     expect(calls.slice(3)).toEqual(["begin", "SELECT * FROM row", "cancel"]);
   });
 });
+
+test("提前握手不验票或暴露连接，正式进入仅认证一次，消费后取消不关连接", async () => {
+  const f = fakeSurreal();
+  const client = createSurrealClient({ factory: () => f.conn });
+  const cancel = client.prepareTransport(input.url);
+  await Promise.resolve();
+  expect(f.authenticateCalls).toEqual([]);
+  expect(f.useCalls).toEqual([]);
+  expect(() => client.getSurreal()).toThrow();
+  await client.connectSurreal(input);
+  cancel();
+  expect(f.connectCalls).toHaveLength(1);
+  expect(f.authenticateCalls).toEqual([input.rawToken]);
+  expect(f.closed).toBe(false);
+  await client.closeSurreal();
+  expect(f.closed).toBe(true);
+});
+
+test("提前握手地址不符时关闭并重新连接，失效预连接不接收用户票", async () => {
+  const old = fakeSurreal(), current = fakeSurreal();
+  const list = [old, current];
+  const client = createSurrealClient({ factory: () => list.shift()!.conn });
+  client.prepareTransport(input.url + "/other");
+  await client.connectSurreal(input);
+  expect(old.closed).toBe(true);
+  expect(old.authenticateCalls).toEqual([]);
+  expect(current.authenticateCalls).toEqual([input.rawToken]);
+  await client.closeSurreal();
+});

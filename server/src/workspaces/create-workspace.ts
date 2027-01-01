@@ -203,13 +203,14 @@ export function createTemplatePhaseGate(maxConcurrent: number) {
     };
   }
 
-  return async function acquire(options?: { signal?: AbortSignal }): Promise<{ release: () => void; waited: boolean }> {
+  return async function acquire(options?: { signal?: AbortSignal; onWait?: (position: number) => void }): Promise<{ release: () => void; waited: boolean }> {
     const signal = options?.signal;
     if (signal?.aborted) throw signal.reason ?? new Error("aborted");
     if (active < maxConcurrent) {
       active += 1;
       return makeHandle(false);
     }
+    options?.onWait?.(waiters.length + 1);
     // 槽位由释放方直接让渡给队首等待者（不再经过 active 计数），避免让渡与
     // 新调用者竞争导致并发数超限。
     let onAbort: (() => void) | undefined;
@@ -1539,7 +1540,6 @@ async function tryCreateWorkspace({
   });
 
   let templateVersion = 0;
-  reportProgress({ stage: "queued" });
   const queueStarted = performance.now();
   // 排队等待计入排队前预算（saga 起算的总开销有界），且随预算超时确定性取消：
   // budget.run 的 withDeadline 中止 signal → 等待者移出 FIFO、永不拿槽也永不写入。
@@ -1550,7 +1550,12 @@ async function tryCreateWorkspace({
   let templateSlot: { release: () => void; waited: boolean };
   try {
     templateSlot = await budget.run(async signal => {
-      const handle = await acquireTemplatePhaseSlot({ signal });
+      const handle = await acquireTemplatePhaseSlot({
+        signal,
+        onWait: position => reportProgress({
+          stage: "queued", waitSeconds: Math.ceil(position / MAX_CONCURRENT_TEMPLATE_PHASES) * 45,
+        }),
+      });
       undeliveredSlot = handle;
       return handle;
     });

@@ -230,8 +230,11 @@ class FakeLedger implements Queryable {
       return [Array.from({ length: count })];
     }
     if (sql.includes("SELECT high_water, r_num, r_den, granted_total, events FROM ONLY $state")) {
-      const row = this.states.get(this.key(params.state));
-      return row ? [row] : [null];
+      return [
+        this.buckets.get(this.key(params.supplement)) ?? null,
+        this.states.get(this.key(params.state)) ?? null,
+        this.buckets.get(this.key(params.base)) ?? null,
+      ];
     }
     if (sql.includes("SELECT total, available FROM ONLY $bucket")) {
       const row = this.buckets.get(this.key(params.bucket));

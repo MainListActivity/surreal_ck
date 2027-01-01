@@ -1,7 +1,7 @@
 import { ReserveAlerts } from "./reserve-alerts";
 import { withProvisioningGate } from "./provisioning-write-gate";
 import { refillPriority } from "./refill-priority";
-import { acknowledgeEmpty, buildOneReserve, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
+import { RESERVE_LIMIT, acknowledgeEmpty, buildOneReserve, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
 import { createProTrialDelivery } from "./pro-trial-delivery";
 import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService } from "./pro-trial";
@@ -568,10 +568,7 @@ describe("workspace provisioning against local SurrealDB", () => {
 
   suite.side()("备用池恢复隔离孤儿、错配和缺失完成标记，淘汰旧版并限制容量", async () => {
     const system = await getDbSession("_system", namespace);
-    const names = [
-      "ws_000000000001", "ws_000000000002", "ws_000000000003",
-      "ws_000000000004", "ws_000000000005", "ws_000000000006",
-    ];
+    const names = Array.from({ length: RESERVE_LIMIT + 1 }, (_, i) => `ws_${String(i + 1).padStart(12, "0")}`);
     for (const [index, name] of names.entries()) {
       const marker = "reserve-" + crypto.randomUUID();
       await system.query(`DEFINE DATABASE ${name} COMMENT $marker;`, { marker });

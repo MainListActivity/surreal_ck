@@ -9,7 +9,7 @@ import {
   type SurrealQueryLogScope,
 } from "@surreal-ck/shared/surreal-query-log";
 import { eq, RecordId, StringRecordId, Surreal, Table } from "surrealdb";
-import { createWorkspaceConnection, type ReconnectEnvironment } from "./surreal-reconnect";
+import { createWorkspaceConnection, dialOptions, type ReconnectEnvironment } from "./surreal-reconnect";
 import { closeSurrealBounded } from "./surreal-close";
 
 export type ConnectionStatus =
@@ -466,6 +466,7 @@ export type SurrealClientOptions = {
 };
 
 export type SurrealClient = {
+  prepareTransport(url: string): () => void;
   connectSurreal(input: SurrealConnectInput): Promise<SurrealConn>;
   getSurreal(): SurrealConn;
   closeSurreal(): Promise<void>;
@@ -481,6 +482,8 @@ export function createSurrealClient(options: SurrealClientOptions = {}): Surreal
   let opening: SurrealConn | null = null;
   let generation = 0;
   let closing = Promise.resolve();
+  let warm: { url: string; conn: SurrealConn; release: () => void } | undefined;
+  let cancelWarm: (() => void) | undefined;
 
   function retire(immediate = false): Promise<void> {
     const previous = opening ?? db;
@@ -494,6 +497,36 @@ export function createSurrealClient(options: SurrealClientOptions = {}): Surreal
   }
 
   return {
+    // 列表与换票期间只握手，不认证、不选库、不向业务暴露。未就绪时走正常拨号。
+    prepareTransport(url) {
+      cancelWarm?.();
+      if (!/^wss?:\/\//i.test(url) || globalThis.document?.hidden) return () => {};
+      const conn = factory();
+      let cancelled = false;
+      const release = () => {
+        clearTimeout(timer);
+        globalThis.document?.removeEventListener("visibilitychange", cancel);
+        globalThis.window?.removeEventListener("pagehide", cancel);
+        if (warm?.conn === conn) warm = undefined;
+        if (cancelWarm === cancel) cancelWarm = undefined;
+      };
+      const cancel = () => {
+        if (cancelWarm !== cancel) return;
+        cancelled = true;
+        release();
+        void closeSurrealBounded(conn);
+      };
+      const timer = setTimeout(cancel, 12_000);
+      cancelWarm = cancel;
+      globalThis.document?.addEventListener("visibilitychange", cancel);
+      globalThis.window?.addEventListener("pagehide", cancel);
+      void (async () => {
+        await conn.connect(url, dialOptions);
+        if (cancelled) await closeSurrealBounded(conn);
+        else warm = { url, conn, release };
+      })().catch(cancel);
+      return cancel;
+    },
     async connectSurreal(input) {
       // Fail fast with an actionable message: when VITE_SURREAL_URL is missing,
       // input.url is undefined/"" and surrealdb's parseEndpoint throws an opaque
@@ -508,14 +541,22 @@ export function createSurrealClient(options: SurrealClientOptions = {}): Surreal
       await retire();
       const superseded = () => new DOMException("Workspace connection superseded", "AbortError");
       if (revision !== generation) throw superseded();
-      const workspace = createWorkspaceConnection(input, () => {
-        const next = factory();
+      const scoped = (next: SurrealConn) => {
         (next as SurrealConn & Partial<BrowserQueryLogController>).setQueryLogScope?.({
           namespace: input.namespace,
           database: input.dbName,
         });
         return next;
-      }, options.environment);
+      };
+      const workspace = createWorkspaceConnection(input, () => scoped(factory()), options.environment, () => {
+        if (!warm || warm.url !== input.url || warm.conn.status !== "connected") {
+          cancelWarm?.();
+          return;
+        }
+        const prepared = warm;
+        prepared.release();
+        return scoped(prepared.conn);
+      });
       opening = workspace.conn;
       try {
         await workspace.open();
@@ -534,6 +575,7 @@ export function createSurrealClient(options: SurrealClientOptions = {}): Surreal
       return db;
     },
     async closeSurreal() {
+      cancelWarm?.();
       generation++;
       await retire(true);
     },
@@ -541,6 +583,8 @@ export function createSurrealClient(options: SurrealClientOptions = {}): Surreal
 }
 
 const defaultClient = createSurrealClient();
+
+export const prepareWorkspaceTransport = defaultClient.prepareTransport;
 
 export function connectSurreal(input: SurrealConnectInput): Promise<SurrealConn> {
   return defaultClient.connectSurreal(input);

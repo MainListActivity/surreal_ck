@@ -753,6 +753,21 @@ describe("withSelectiveConcurrentIndexBuilds", () => {
 describe("createTemplatePhaseGate 取消语义", () => {
   const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
+  test("有空槽不报排队，满槽只报告实际队位", async () => {
+    const acquire = createTemplatePhaseGate(2);
+    const positions: number[] = [];
+    const onWait = (position: number) => positions.push(position);
+    const a = await acquire({ onWait });
+    const b = await acquire({ onWait });
+    const c = acquire({ onWait });
+    const d = acquire({ onWait });
+    expect(positions).toEqual([1, 2]);
+    a.release();
+    b.release();
+    (await c).release();
+    (await d).release();
+  });
+
   test("超时的等待者被移出队列：永不拿槽，槽位让渡给下一个等待者", async () => {
     const acquire = createTemplatePhaseGate(1);
     const first = await acquire();
