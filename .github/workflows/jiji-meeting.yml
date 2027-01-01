@@ -11,7 +11,7 @@ jobs:
     environment: jiji-gui-1227
     if: github.repository == 'MainListActivity/surreal_ck' && github.ref == 'refs/heads/qa/jiji-gui-1227'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 56
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -22,21 +22,24 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q playwright==1.56.0 numpy==2.2.6
           sudo apt-get -o Acquire::Retries=1 -o Acquire::ForceIPv4=true update -q
-          sudo apt-get -o Acquire::ForceIPv4=true install -y pulseaudio pulseaudio-utils espeak-ng iptables
-          sudo mkdir /sys/fs/cgroup/meeting-A /sys/fs/cgroup/meeting-B
+          sudo apt-get -o Acquire::ForceIPv4=true install -y pulseaudio pulseaudio-utils espeak-ng flac
+          sudo mkdir /sys/fs/cgroup/meeting-{A,B,SA,SB}
           pulseaudio --start --exit-idle-time=-1
           pactl unload-module module-suspend-on-idle || true
-          for k in A B; do pactl load-module module-null-sink sink_name=speaker$k rate=48000 channels=1; done
+          for k in A B SA SB; do pactl load-module module-null-sink sink_name=speaker$k rate=48000 channels=1; done
           google-chrome --version
           command -v xvfb-run
       - name: 离开会议后及时更新参会人
         env:
-          JIJI_INTENT_A: ${{ secrets.JIJI_INTENT_A }}
-          JIJI_INTENT_B: ${{ secrets.JIJI_INTENT_B }}
-          EXPECTED_SHA: 86d756d3c0cff3d4b7ae219310899f41a23cf06d
+          MEETING_PASSWORD_A: ${{ secrets.MEETING_PASSWORD_A }}
+          MEETING_PASSWORD_B: ${{ secrets.MEETING_PASSWORD_B }}
+          MEETING_PAIR: jan01live
         run: |
           umask 077
-          xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/native-client/combined_probe.py
+          rc=0
+          xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/release-audio/live.py || rc=$?
+          for file in release*.wav; do if test -f "$file"; then flac -s -1 "$file"; fi; done
+          exit "$rc"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -44,4 +47,4 @@ jobs:
           retention-days: 1
           path: |
             close-events.json
-            *.wav
+            release*.flac
