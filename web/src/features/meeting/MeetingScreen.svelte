@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { createPageExit, refreshedSeat, releaseSeat } from "../../lib/meeting/page-exit";
+  import { createPageExit, refreshedSeat } from "../../lib/meeting/page-exit";
   import { participantId, presentParticipants } from "../../lib/meeting/participant-id";
   import { startIdleRefresh } from "../../lib/idle-refresh";
   import { meetingCatalog, meetingFeedback } from "../../lib/i18n/meeting";
@@ -74,14 +74,14 @@
 
   const support = $derived(checkMeetingSupport(readMeetingSupportEnv(), feedbackCopy));
   const v1Connection = createMeetingV1Connection(getCurrentWorkspace()?.dbName ?? "", getSurreal());
-  const pageExit = createPageExit();
+  const pageExit = createPageExit((sql, bindings) => v1Connection.query(sql, bindings));
   const socketRpc = createMeetingRpc(v1Connection);
   const rpc = {
     ...socketRpc,
     async leave(room: string, join: string) {
       const request = v1Connection.exitRequest(room, join);
       if (!request) return socketRpc.leave(room, join);
-      return releaseSeat(request).catch(() => socketRpc.leave(room, join));
+      return pageExit.leave(request);
     },
   };
   let unloading = false;
@@ -394,8 +394,10 @@
     const next = new MeetingController({
       deferPageExit(room, join, attempt) {
         const request = v1Connection.exitRequest(room.id, join);
-        return !!request && !!presenceNamespace && presenceNamespace === currentDraftNamespace() &&
+        if (request && presenceNamespace && presenceNamespace === currentDraftNamespace()) {
           pageExit.defer(request, presenceNamespace, room.code, attempt);
+        }
+        return true;
       },
       recoverV1Seat: !v2,
       rpc: v2 ? createMeetingV2Rpc("member", undefined, () => controller?.view.media?.generation ?? 0) : rpc,
@@ -411,12 +413,23 @@
       },
     });
     controller = next;
-    unsubscribe = next.subscribe((value) => (view = value));
+    const resume = !v2 && pending.kind === "join"
+      ? refreshedSeat(currentDraftNamespace(), pending.code.trim().toUpperCase()) : undefined;
+    let boundJoin: string | undefined;
+    unsubscribe = next.subscribe(value => {
+      view = value;
+      if (v2 || value.phase !== "live" || !value.room || !value.localJoin || boundJoin === value.localJoin) return;
+      const request = v1Connection.exitRequest(value.room.id, value.localJoin);
+      if (request) {
+        boundJoin = value.localJoin;
+        void pageExit.bind(request, randomMeetingId(), resume);
+      }
+    });
     try {
       if (pending.kind === "create") await next.create();
       else {
         const code = pending.code.trim().toUpperCase();
-        await next.join(code, v2 ? undefined : refreshedSeat(currentDraftNamespace(), code));
+        await next.join(code, resume);
       }
       stage = "room";
     } catch (error) {

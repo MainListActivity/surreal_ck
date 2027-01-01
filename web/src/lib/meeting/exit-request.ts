@@ -9,7 +9,13 @@ export type ExitRequest = {
 export const LEAVE_QUERY = "RETURN fn::meeting_leave($room, $join_id)";
 
 // 复用本人 RECORD 权限和固定的离会函数。关闭页面时不能再异步换票。
-export async function releaseSeat(request: ExitRequest): Promise<void> {
+export const PAGE_QUERY = "RETURN fn::meeting_call('page', $input)";
+export type PageAction = "bind" | "cancel" | "close" | "leave";
+export function pageBindings(request: ExitRequest, page: string, action: PageAction, previous = "") {
+  return { input: { room: request.room, join_id: request.join, action, page, previous } };
+}
+
+export async function releaseSeat(request: ExitRequest, page?: string, action: PageAction = "leave", previous = ""): Promise<boolean> {
   const { endpoint, db, token, room, join } = request;
   const url = new URL(endpoint);
   if (url.protocol === "wss:") url.protocol = "https:";
@@ -23,9 +29,12 @@ export async function releaseSeat(request: ExitRequest): Promise<void> {
       Authorization: `Bearer ${token}`, "surreal-ns": "main", "surreal-db": db,
       "Content-Type": "application/json", Accept: "application/json",
     },
-    body: JSON.stringify({ id: 1, method: "query", params: [LEAVE_QUERY, { room, join_id: join }] }),
+    body: JSON.stringify({ id: 1, method: "query", params: page
+      ? [PAGE_QUERY, pageBindings(request, page, action, previous)]
+      : [LEAVE_QUERY, { room, join_id: join }] }),
   });
   if (!response.ok) throw new Error();
-  const reply: { result?: { status: string }[] } = await response.json();
+  const reply: { result?: { status: string; result?: unknown }[] } = await response.json();
   if (reply.result?.[0]?.status !== "OK") throw new Error();
+  return !page || reply.result[0].result === true;
 }
