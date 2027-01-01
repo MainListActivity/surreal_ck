@@ -587,6 +587,46 @@ def client_bounds():
     return tuple(int(fields[k]) for k in ("X","Y","WIDTH","HEIGHT"))
 
 
+def mac_scope():
+    left,top,w,h=client_bounds()
+    def title(s,role):
+        return [(x,y) for x,y in s.matches("验收"+role)
+                if left<x<left+230 and top<y<top+82]
+    requested=opened=False
+    for i in range(32):
+        time.sleep(1)
+        s=Screen()
+        if i in (0,2,6,15,31):s.save("scope-"+str(i))
+        panel=s.find("关闭账号面板")
+        if title(s,"a"):
+            if panel:
+                s.click("关闭账号面板")
+                time.sleep(2)
+                continue
+            s.save("scope-confirmed")
+            print("WORKSPACE A confirmed",flush=True)
+            return
+        if requested or s.find("正在切换"):continue
+        if not opened and not panel and not s.find("进入此工作区"):
+            require(title(s,"c") or s.find("消息"),"unexpected workspace")
+            gui.click(left+49,top+46)
+            opened=True
+            continue
+        targets=[(x,y) for x,y in s.matches("验收a") if x>left+w*.55]
+        if not targets:
+            if i in (5,10,16):gui.scroll(-4,x=left+w-170,y=top+354)
+            continue
+        for label in ("进入此工作区","接受邀请并进入"):
+            pairs=sorted((abs(ty-y),x,y) for x,y in s.matches(label)
+                         for tx,ty in targets if x>tx and abs(ty-y)<38)
+            if pairs and (len(pairs)==1 or pairs[0][0]+9<pairs[1][0]):
+                s.save("scope-select")
+                gui.click(*pairs[0][1:])
+                requested=True
+                time.sleep(4)
+                break
+    raise RuntimeError("A workspace not verified")
+
 def intel_search(marker):
     from AppKit import NSWorkspace
     def active():
@@ -698,6 +738,7 @@ def scenario(exe):
         print(phase,role,"callback",flush=True)
         marker=chat.parent/".local-chat-notice-dismissed"
         if phase in ("restart","reboot"):print("NOTICE retained",role,marker.is_file(),flush=True)
+        scope_ok=False
         for i in range(22):
             time.sleep(1)
             s=Screen()
@@ -709,6 +750,10 @@ def scenario(exe):
                     gui.click(*names[0]);time.sleep(2)
                     print("NOTICE closed",role,marker.is_file(),flush=True)
                     continue
+            if PLATFORM=="macos" and marker.is_file() and not scope_ok:
+                mac_scope()
+                scope_ok=True
+                continue
             if s.find("连接团队会话"):break
             if PLATFORM=="macos" and marker.is_file():
                 controls=[(x,y) for x,y in s.action_buttons() if x>gui.size().width*.42 and y>gui.size().height*.62]
@@ -765,7 +810,10 @@ def scenario(exe):
                     s.click("邀请此成员",label);break
             else:raise RuntimeError("member")
         else:
-            s=wait("查看邀请详情",165,True)
+            require(scope_ok,"workspace not selected")
+            Screen().save("listening")
+            Path("ready.txt").write_text("workspace verified")
+            s=wait("查看邀请详情",270,False)
             s.save("invitation")
             s.click("查看邀请详情")
             if PLATFORM=="macos":

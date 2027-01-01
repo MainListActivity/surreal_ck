@@ -50,6 +50,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in {1..90}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" -q '.jobs[]|select(.name=="macos_macos")|.conclusion' |grep -Eq 'failure|cancelled'; then exit 1; fi
             if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx macos-ready; then
               exit 0
             fi
@@ -67,7 +68,6 @@ jobs:
           trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
           printf '%s' "$QA" > "$JIJI_FIXTURE_FILE"
           unset QA
-          sleep 18
           xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/candidate38/linux.sh a
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
@@ -117,13 +117,6 @@ jobs:
             sleep 10
           done
           exit 1
-      - shell: bash
-        run: echo ready > ready.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: macos-ready
-          path: ready.txt
-          retention-days: 3
       - if: runner.os == 'macOS'
         env:
           QA: ${{ secrets.JIJI_INTEL_C }}
@@ -134,7 +127,28 @@ jobs:
           trap 'rm -f "$JIJI_FIXTURE_FILE"' EXIT
           printf '%s' "$QA" > "$JIJI_FIXTURE_FILE"
           unset QA
-          "$RUNNER_TEMP/qa/bin/python" scripts/candidate38/upgrade.py b
+          (set +e; "$RUNNER_TEMP/qa/bin/python" scripts/candidate38/upgrade.py b; echo $? > "$RUNNER_TEMP/state") </dev/null >"$RUNNER_TEMP/qa.log" 2>&1 &
+          for i in {1..240}; do
+            if [[ -f ready.txt ]]; then exit 0; fi
+            if [[ -s "$RUNNER_TEMP/state" ]]; then cat "$RUNNER_TEMP/qa.log"; exit 1; fi
+            sleep 2
+          done
+          exit 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-ready
+          path: ready.txt
+          retention-days: 3
+      - name: Verify exchange and Intel history search
+        run: |
+          for i in {1..320}; do
+            if [[ -s "$RUNNER_TEMP/state" ]]; then
+              cat "$RUNNER_TEMP/qa.log"
+              exit "$(cat "$RUNNER_TEMP/state")"
+            fi
+            sleep 2
+          done
+          exit 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
