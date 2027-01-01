@@ -2,289 +2,73 @@ name: Jiji workspace candidates
 on:
   workflow_dispatch:
 permissions:
-  actions: read
   contents: read
 concurrency:
   group: jiji-016-intel38
   cancel-in-progress: false
 jobs:
-  macos_linux:
-    if: always() && !cancelled() && github.ref == 'refs/heads/qa/jiji-016-intel38'
+  linux-diagnostic:
+    if: github.ref == 'refs/heads/qa/jiji-016-intel38'
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     environment: jiji-016-intel38
     env:
-      PAIR: 'true'
-      PAIR_OS: macos
-      PEER: c
+      RUST_MIN_STACK: '268435456'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: jiji-workspace-linux
-          run-id: 53188626166
-          github-token: ${{ github.token }}
-          path: packages
-      - shell: bash
-        run: |
-          cd packages
-          cat SHA256SUMS.txt
-          sha256sum -c SHA256SUMS.txt
-      - name: Verify and prepare
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip zenity xvfb openbox scrot imagemagick python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 gnome-keyring
-          sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq libsecret-tools
-          python3 -m venv "$RUNNER_TEMP/qa"
-          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
-      - run: echo ready > linux-ready.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: macos-linux-ready
-          path: linux-ready.txt
-          retention-days: 3
-      - name: Wait for desktop readiness
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for i in {1..90}; do
-            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" -q '.jobs[]|select(.name=="macos_macos")|.conclusion' |grep -Eq 'failure|cancelled'; then exit 1; fi
-            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx macos-ready; then
-              exit 0
-            fi
-            sleep 10
-          done
-          exit 1
-
-      - name: Start isolated candidate comparison
-        shell: bash
-        env:
-          QA: ${{ secrets.JIJI_INTEL_A }}
-        run: |
-          umask 077
-          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/fixture.json"
-          printf '%s' "$QA" > "$JIJI_FIXTURE_FILE"
-          unset QA
-          (set +e; xvfb-run -n 92 -s "-screen 0 1440x1000x24" dbus-run-session -- bash scripts/candidate38/linux.sh a; echo $? > "$RUNNER_TEMP/state") </dev/null >"$RUNNER_TEMP/qa.log" 2>&1 &
-      - name: new-invited
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh new remote:ready local:invited
-      - name: new-closed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh new remote:done local:done release
-      - name: direct-invited
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh direct remote:ready local:invited
-      - name: direct-closed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh direct remote:done local:done release
-      - name: switch-invited
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh switch remote:ready local:invited
-      - name: switch-closed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh switch remote:done local:done release
-      - name: seed-invited
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh seed remote:ready local:invited
-      - name: seed-closed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh seed remote:done local:done release
-      - name: reboot-invited
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh reboot remote:ready local:invited
-      - name: reboot-closed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh reboot remote:done local:done release
-      - name: restart-invited
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh restart remote:ready local:invited
-      - name: restart-closed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh restart remote:done local:done release
-      - name: Record comparison
-        if: always()
-        shell: bash
-        run: |
-          rm -f "$RUNNER_TEMP/fixture.json"
-          for i in {1..12}; do
-            if [[ -s "$RUNNER_TEMP/state" ]]; then break; fi
-            sleep 1
-          done
-          cat "$RUNNER_TEMP/qa.log"
-          test "$(cat "$RUNNER_TEMP/state")" = 0
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: ${{ github.job }}-views
-          path: evidence/
-          retention-days: 3
-  macos_macos:
-    if: always() && !cancelled() && github.ref == 'refs/heads/qa/jiji-016-intel38'
-    runs-on: macos-15-intel
-    timeout-minutes: 65
-    environment: jiji-016-intel38
-    env:
-      PAIR: 'true'
-      PAIR_OS: macos
-      PEER: c
-    steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: e6bbfca761ddae5512a35f3eef09d45ba2ad42d9
+          path: control
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          name: jiji-workspace-macos
-          run-id: 53188626166
-          github-token: ${{ github.token }}
-          path: packages
-      - shell: bash
+          ref: 6b6e9684a70764d8b074dd77d560560293a271b5
+          path: candidate
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - name: Prepare isolated desktops
         run: |
-          cd packages
-          cat SHA256SUMS.txt
-          shasum -a 256 -c SHA256SUMS.txt
-      - if: runner.os == 'macOS'
-        run: |
-          clang -Wall -Werror scripts/candidate38/key-thread.c -o "$RUNNER_TEMP/key-thread"
-          uname -m
-          test "$(uname -m)" = x86_64
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb openbox fonts-noto-cjk dbus-x11 gnome-keyring libsecret-tools
           python3 -m venv "$RUNNER_TEMP/qa"
-          "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-Vision pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
-      - name: Wait for the other runner before opening either account
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
+          "$RUNNER_TEMP/qa/bin/pip" install playwright==1.56.0
+          grep '^SURREAL_CK_' candidate/native-client/config/enterprise-public.env >> "$GITHUB_ENV"
+      - name: Build disposable instrumented clients
         run: |
-          for i in {1..90}; do
-            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' |grep -qx macos-linux-ready; then
-              exit 0
-            fi
-            sleep 10
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/build"
+          for src in control candidate; do
+            git -C "$src" rev-parse HEAD
+            python3 scripts/qa38/inject.py "$src"
+            (
+              cd "$src"
+              features=$(python3 scripts/native-client/package_features.py --platform linux --candidate)
+              SURREAL_CK_CUSTOMER_PACKAGE=1 cargo build --release --locked --manifest-path native-client/Cargo.toml --bin surreal-collaboration --features "$features"
+              cp "$CARGO_TARGET_DIR/release/surreal-collaboration" "$RUNNER_TEMP/$src"
+            )
           done
-          exit 1
-      - name: Verify official 0.1.5 build 8
-        run: |
-          mkdir old
-          cd old
-          curl --retry 3 -fsSL https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.5/Jiji-macos-universal.dmg -o Jiji-macos-universal.dmg
-          echo '034b8643c66bf4a0a44ba0c9d89bbec6761677743370b12eaa35c348ca114c0f  Jiji-macos-universal.dmg' > SHA256SUMS.txt
-          shasum -a 256 -c SHA256SUMS.txt
-      - run: echo ready > ready.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: macos-ready
-          path: ready.txt
-          retention-days: 2
-      - name: Start isolated candidate comparison
-        shell: bash
+          ! cmp -s "$RUNNER_TEMP/control" "$RUNNER_TEMP/candidate" || exit 1
+      - name: Compare entry paths and restore on two desktops
         env:
-          QA: ${{ secrets.JIJI_INTEL_C }}
+          QA_A: ${{ secrets.JIJI_INTEL_A }}
+          QA_C: ${{ secrets.JIJI_INTEL_C }}
         run: |
           umask 077
-          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/fixture.json"
-          printf '%s' "$QA" > "$JIJI_FIXTURE_FILE"
-          unset QA
-          (set +e; "$RUNNER_TEMP/qa/bin/python" -u scripts/candidate38/upgrade.py b; echo $? > "$RUNNER_TEMP/state") </dev/null >"$RUNNER_TEMP/qa.log" 2>&1 &
-      - name: new-ready
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh new local:ready
-      - name: new-done
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh new remote:invited local:done
-      - name: new-release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh new remote:closed release
-      - name: direct-ready
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh direct local:ready
-      - name: direct-done
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh direct remote:invited local:done
-      - name: direct-release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh direct remote:closed release
-      - name: switch-ready
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh switch local:ready
-      - name: switch-done
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh switch remote:invited local:done
-      - name: switch-release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh switch remote:closed release
-      - name: seed-ready
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh seed local:ready
-      - name: seed-done
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh seed remote:invited local:done
-      - name: seed-release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh seed remote:closed release
-      - name: reboot-ready
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh reboot local:ready
-      - name: reboot-done
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh reboot remote:invited local:done
-      - name: reboot-release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh reboot remote:closed release
-      - name: restart-ready
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh restart local:ready
-      - name: restart-done
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh restart remote:invited local:done
-      - name: restart-release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/candidate38/rendezvous.sh restart remote:closed release
-      - name: Record comparison
-        if: always()
-        shell: bash
-        run: |
-          rm -f "$RUNNER_TEMP/fixture.json"
-          for i in {1..12}; do
-            if [[ -s "$RUNNER_TEMP/state" ]]; then break; fi
-            sleep 1
-          done
-          cat "$RUNNER_TEMP/qa.log"
-          test "$(cat "$RUNNER_TEMP/state")" = 0
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: ${{ github.job }}-views
-          path: evidence/
-          retention-days: 3
+          mkdir "$RUNNER_TEMP/fixtures"
+          trap 'rm -f "$RUNNER_TEMP/fixtures/a" "$RUNNER_TEMP/fixtures/c"' EXIT
+          printf %s "$QA_A" > "$RUNNER_TEMP/fixtures/a"
+          printf %s "$QA_C" > "$RUNNER_TEMP/fixtures/c"
+          unset QA_A QA_C
+          xvfb-run -n 91 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/qa38/linux.sh a &
+          a=$!
+          xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/qa38/linux.sh c &
+          c=$!
+          status=0
+          wait "$a" || status=1
+          wait "$c" || status=1
+          exit "$status"
