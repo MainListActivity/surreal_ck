@@ -24,7 +24,9 @@ export async function releaseSeat(request: ExitRequest, page?: string, action: P
   url.search = "";
   const response = await fetch(url, {
     method: "POST", keepalive: true, redirect: "error", credentials: "omit",
-    cache: "no-store", referrerPolicy: "no-referrer",
+    // POST 每次都要送达。沿用默认缓存模式，允许 Chrome 复用 bind 时的 CORS 预检。
+    // no-store 会在关窗时重新发 OPTIONS，最后一个进程可能在 POST 发出前退出。
+    referrerPolicy: "no-referrer",
     headers: {
       Authorization: `Bearer ${token}`, "surreal-ns": "main", "surreal-db": db,
       "Content-Type": "application/json", Accept: "application/json",
