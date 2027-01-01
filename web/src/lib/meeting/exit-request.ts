@@ -49,5 +49,5 @@ export async function closeMeetingPage(request: ExitRequest, page: string): Prom
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ db, room, join, page }),
   });
-  if (response.status !== 204) throw new Error("meeting-close-unconfirmed");
+  if (response.status !== 204) throw new Error();
 }
