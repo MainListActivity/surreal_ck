@@ -147,6 +147,9 @@ export class MeetingController {
   #ending = false;
   #ice: MeetingIce | null = null;
   #liveStartedAt = 0;
+  #answerTimer?: ReturnType<typeof setTimeout>;
+  #answerChecks: number[] = [];
+  #checkedOffers = new WeakSet<EdgeEntry>();
   #timer: ReturnType<typeof setTimeout> | null = null;
   #leaseTimer: ReturnType<typeof setTimeout> | null = null;
   #ticking = false;
@@ -792,6 +795,42 @@ export class MeetingController {
     if (!pending) return;
     const rows = this.#snapshot?.answers ?? await this.#deps.rpc.pollAnswers(room.id, joinId);
     for (const row of rows) await this.#acceptAnswer(row, joinId);
+    if (this.#snapshot?.answers === undefined) this.#scheduleAnswerCheck(room.id, joinId);
+  }
+
+  // 恢复时第一轮查询可能略早于应答落库。仅补读应答，不提前续租或重发 offer。
+  // 全会话共享预算，每次协商最多补一次，滚动 90 秒最多两次。
+  #scheduleAnswerCheck(room: string, joinId: string): void {
+    if (!this.#deps.recoverV1Seat || this.#deps.autoTick === false || this.#answerTimer ||
+        this.#phase !== "live" || this.#ending) return;
+    const now = this.#now();
+    this.#answerChecks = this.#answerChecks.filter(at => now - at < 90_000);
+    if (this.#answerChecks.length >= 2) return;
+    const pending = new Set<EdgeEntry>();
+    for (const peer of this.#peers.values()) {
+      const entry = peer.edge;
+      if (entry?.offerHash && !entry.answered && !this.#checkedOffers.has(entry) &&
+          this.#isOfferer(peer) && this.#recentMedia.has(peer.member) && this.#recovering(peer) &&
+          (peer.fastRecoveryUsed || !peer.everConnected)) pending.add(entry);
+    }
+    if (!pending.size) return;
+    const current = (peer: PeerEntry | undefined) => peer?.edge && pending.has(peer.edge) &&
+      !peer.edge.answered && this.#recovering(peer) && this.#now() - peer.edge.startedAt < 6000;
+    const active = () => this.#phase === "live" && !this.#ending && this.#meshActive() &&
+      this.#localJoin === joinId && [...this.#peers.values()].some(current);
+    this.#answerTimer = setTimeout(() => {
+      this.#answerTimer = undefined;
+      if (this.#ticking || !active()) return;
+      this.#answerChecks.push(this.#now());
+      for (const edge of pending) this.#checkedOffers.add(edge);
+      void this.#deps.rpc.pollAnswers(room, joinId).then(async rows => {
+        for (const row of rows) {
+          if (active() && current(this.#peers.get(row.recipient_join))) await this.#acceptAnswer(row, joinId);
+        }
+      }).catch(() => {
+        // 补查可能横跨下一次断网或换席，仍由常规续租和轮询处理错误及终态。
+      }).finally(() => this.#emit());
+    }, 350);
   }
 
   async #acceptAnswer(row: MeetingSdpRow, joinId: string): Promise<void> {
@@ -800,13 +839,13 @@ export class MeetingController {
     if (!peer || !entry || entry.answered || row.sender_join !== joinId) return;
     if (row.attempt !== entry.attempt || row.nonce !== entry.nonce || row.offer_hash !== entry.offerHash) return;
     if (!row.answer || !row.answer_hash || (await sha256Hex(row.answer)) !== row.answer_hash ||
-        !this.#meshActive() || this.#localJoin !== joinId || this.#peers.get(peer.joinId) !== peer || peer.edge !== entry) return;
+        entry.answered || !this.#meshActive() || this.#localJoin !== joinId || this.#peers.get(peer.joinId) !== peer || peer.edge !== entry) return;
     entry.answered = true;
     try {
       await entry.edge.acceptAnswer(row.answer);
       if (!peer.recoveringRelay) entry.startedAt = this.#now();
     } catch {
-      this.#failEdge(peer);
+      if (peer.edge === entry) this.#failEdge(peer);
     }
   }
 
@@ -862,6 +901,7 @@ export class MeetingController {
       return false;
     }
     // 主持人散会期间，房间失效 / 本端被移除都是散会本身的结果。
+    clearTimeout(this.#answerTimer);
     this.#phase = this.#ending && phase === "removed" ? "ended" : phase;
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
