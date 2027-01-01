@@ -58,8 +58,8 @@ DEFINE FUNCTION OVERWRITE fn::group_control_actor() {
   RETURN $actor;
 } PERMISSIONS FULL;
 
-DEFINE FUNCTION OVERWRITE fn::group_control_hex($value: string) {
-  RETURN string::matches($value, '^[0-9a-f]{64}$');
+DEFINE FUNCTION OVERWRITE fn::group_control_hex($hex_text: string) {
+  RETURN string::matches($hex_text, '^[0-9a-f]{64}$');
 } PERMISSIONS FULL;
 
 DEFINE FUNCTION OVERWRITE fn::group_control_rate($actor: record<user>, $bucket: string, $limit: int, $window: duration) {
@@ -390,24 +390,24 @@ DEFINE FUNCTION OVERWRITE fn::group_control_view_current($actor: record<user>, $
     AND $current.own_state = $view.own_state AND $current.outgoing = $view.outgoing;
 } PERMISSIONS FULL;
 
-DEFINE FUNCTION OVERWRITE fn::group_control_receipt_visible($actor: record<user>, $op: string, $value: any) {
+DEFINE FUNCTION OVERWRITE fn::group_control_receipt_visible($actor: record<user>, $op: string, $receipt_value: any) {
   IF session::ac() != 'participant' OR $actor != $auth.id OR !fn::signal_member_active($actor) OR !fn::workspace_writes_allowed()
-    OR !type::is_object($value) { RETURN false; };
+    OR !type::is_object($receipt_value) { RETURN false; };
   IF $op IN ['create', 'join', 'revoke'] {
-    RETURN fn::group_control_view_current($actor, $value);
+    RETURN fn::group_control_view_current($actor, $receipt_value);
   };
   IF $op = 'sync' {
-    IF !type::is_array($value.presence) OR array::len($value.presence) > 100
-      OR !type::is_array($value.invites) OR array::len($value.invites) > 64
-      OR !type::is_array($value.groups) OR array::len($value.groups) > 8 { RETURN false; };
-    FOR $p IN $value.presence {
+    IF !type::is_array($receipt_value.presence) OR array::len($receipt_value.presence) > 100
+      OR !type::is_array($receipt_value.invites) OR array::len($receipt_value.invites) > 64
+      OR !type::is_array($receipt_value.groups) OR array::len($receipt_value.groups) > 8 { RETURN false; };
+    FOR $p IN $receipt_value.presence {
       IF !type::is_object($p) OR !type::is_string($p.member) OR !string::matches($p.member, '^[A-Za-z0-9_]{1,128}$')
         OR !type::is_bool($p.online) { RETURN false; };
       LET $member = type::record('user', $p.member);
       LET $row = SELECT * FROM ONLY type::record('native_group_online', $member);
       IF !fn::signal_member_active($member) OR $p.online != ($row != NONE AND $row.expires_at > time::now()) { RETURN false; };
     };
-    FOR $i IN $value.invites {
+    FOR $i IN $receipt_value.invites {
       IF !type::is_object($i) OR !type::is_object($i.group) OR !type::is_string($i.group.id)
         OR !fn::group_control_hex($i.group.id) OR !type::is_array($i.group.roster) OR array::len($i.group.roster) > 8 { RETURN false; };
       LET $room = SELECT * FROM ONLY type::record('native_group_room', $i.group.id);
@@ -415,21 +415,21 @@ DEFINE FUNCTION OVERWRITE fn::group_control_receipt_visible($actor: record<user>
         OR fn::group_control_meta($room) != $i.group
         OR array::len(fn::group_control_live($room)) = 0 OR array::find($room.members, |$m| $m.member = $actor AND $m.state = 'pending') = NONE { RETURN false; };
     };
-    FOR $g IN $value.groups {
+    FOR $g IN $receipt_value.groups {
       IF !type::is_object($g) { RETURN false; };
       IF $g.status != 'unavailable' AND !fn::group_control_view_current($actor, $g) { RETURN false; };
     };
     RETURN true;
   };
   IF $op = 'poll' {
-    IF !type::is_object($value.group) OR !type::is_array($value.signals) OR array::len($value.signals) > 7
-      OR !fn::group_control_view_current($actor, $value.group) { RETURN false; };
-    FOR $s IN $value.signals {
-      IF !type::is_object($s) OR $s.room != $value.group.group.id
+    IF !type::is_object($receipt_value.group) OR !type::is_array($receipt_value.signals) OR array::len($receipt_value.signals) > 7
+      OR !fn::group_control_view_current($actor, $receipt_value.group) { RETURN false; };
+    FOR $s IN $receipt_value.signals {
+      IF !type::is_object($s) OR $s.room != $receipt_value.group.group.id
         OR !type::is_string($s.sender) OR !string::matches($s.sender, '^[A-Za-z0-9_]{1,128}$')
         OR !type::is_string($s.recipient) OR !string::matches($s.recipient, '^[A-Za-z0-9_]{1,128}$')
-        OR array::find($value.group.joined, |$m| $m.member = $s.sender AND $m.epoch = $s.sender_epoch) = NONE
-        OR array::find($value.group.joined, |$m| $m.member = $s.recipient AND $m.epoch = $s.recipient_epoch) = NONE { RETURN false; };
+        OR array::find($receipt_value.group.joined, |$m| $m.member = $s.sender AND $m.epoch = $s.sender_epoch) = NONE
+        OR array::find($receipt_value.group.joined, |$m| $m.member = $s.recipient AND $m.epoch = $s.recipient_epoch) = NONE { RETURN false; };
       LET $sender = type::record('user', $s.sender);
       LET $recipient = type::record('user', $s.recipient);
       IF $actor NOT IN [$sender, $recipient] { RETURN false; };
@@ -461,8 +461,8 @@ DEFINE INDEX OVERWRITE native_group_command_expiry ON native_group_command FIELD
 DEFINE EVENT OVERWRITE native_group_command_gate ON native_group_command WHEN $event = 'CREATE' THEN {
   LET $actor = fn::group_control_actor();
   IF $after.id != type::record('native_group_command', [$actor, $after.op]) OR $after.receipt != NONE { THROW 'group:denied'; };
-  LET $value = fn::group_control_dispatch($actor, $after.op, $after.input);
-  UPDATE $after.id SET input = NONE, receipt = { value: $value };
+  LET $response = fn::group_control_dispatch($actor, $after.op, $after.input);
+  UPDATE $after.id SET input = NONE, receipt = { value: $response };
 };
 
 DEFINE FUNCTION OVERWRITE fn::group_control_call($op: string, $input: object) {

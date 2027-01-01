@@ -163,7 +163,7 @@ localTest("127 群控制：真实成员、短租约、独立群及同意、撤�
     expect(await root.query("SELECT VALUE name FROM ONLY type::record('native_group_room', $room);", { room }).collect()).toEqual(["合成小组"]);
     await expect(b.query("RETURN fn::group_control_gc();").collect()).rejects.toThrow();
     await expect(b.query("RETURN fn::group_control_rate($auth.id, 'sync', 6, 30s);").collect()).rejects.toThrow();
-    expect(await b.query("RETURN fn::group_control_receipt_visible($auth.id, 'sync', $value);", { value: { presence: Array.from({ length: 101 }, () => ({ member: "a", online: true })), invites: [], groups: [] } }).collect()).toEqual([false]);
+    expect(await b.query("RETURN fn::group_control_receipt_visible($auth.id, 'sync', $receipt_input);", { receipt_input: { presence: Array.from({ length: 101 }, () => ({ member: "a", online: true })), invites: [], groups: [] } }).collect()).toEqual([false]);
     expect((await sync(otherB, [], [{ room, proof: hex() }])).groups).toEqual([{ id: room, status: "unavailable" }]);
     expect(await rpc(c, "reject", { room, proof: hex() })).toEqual({ status: "rejected" });
     expect(status(await rpc<View>(a, "revoke", { room, proof: ap, recipient: "d" }), "d")).toBe("revoked");
