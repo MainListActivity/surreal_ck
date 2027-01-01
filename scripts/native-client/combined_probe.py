@@ -1,7 +1,7 @@
 import time,json,os,sys,subprocess,traceback,re,hashlib
 from pathlib import Path
 from playwright.sync_api import sync_playwright
-from close_probe import lobby,mark,events,enter
+from close_probe import lobby,mark,events,enter,stable
 from meeting_audio import signal,score,save,rate
 import numpy as np, wave
 
@@ -198,60 +198,64 @@ def stop_test():
     stop.wait_for()
     r=guest()
     publish(r)
-    cap={'A':capture('A','stop')}
+    cap={'A':capture('A','cycle')}
     try:
+        def silence(stage):
+            check(r)
+            mark('stop-click',stage=stage)
+            stop.click()
+            host.get_by_text('已停止对方发言。',exact=True).first.wait_for(timeout=16000)
+            mark('stop-confirmed',stage=stage)
+            wait(9500)
+            check(r)
         wait(10000)
+        silence(1)
+        allow=button(host,'允许发言')
+        allow.wait_for()
+        mark('allow-click')
+        allow.click()
+        button(r,'开启麦克风').wait_for(timeout=30000)
+        mark('allowed',host=host.get_by_text('已允许对方发言。',exact=True).first.is_visible(),
+             guest=r.get_by_text('主持人已允许你发言，请自己打开麦克风。',exact=True).first.is_visible())
         check(r)
-        mark('stop-click')
-        stop.click()
-        try:
-            host.get_by_text('已停止对方发言。',exact=True).first.wait_for(timeout=14000)
-            mark('stop-confirmed')
-        except Exception as e:err('stop-notice',e)
+        wait(9500)
+        mark('before-mic',off=button(r,'开启麦克风').is_visible(),audio=host.locator('.media audio').count())
+        button(r,'开启麦克风').click()
+        button(r,'关闭麦克风').wait_for(timeout=30000)
+        host.locator('.media audio').first.wait_for(state='attached',timeout=20000)
+        if button(host,'开启声音').is_visible():button(host,'开启声音').click()
+        mark('republished')
         wait(10500)
-        check(r)
+        silence(2)
     finally:finish(cap)
-    mark('reenter')
-    if button(r,'离开').is_visible():button(r,'离开').click()
-    wait(2000)
-    r=guest()
-    cap={'A':capture('A','restricted')}
-    try:
-        check(r)
-        wait(8500)
-        check(r)
-    finally:finish(cap)
-    mark('regrant')
-    invite()
-    try:stop.wait_for(timeout=14000)
-    except Exception as e:
-        mark('regrant-unconfirmed',alert=host.get_by_role('alert').count())
-        raise
-    wait(2000)
-    if not button(r,'开启麦克风').is_visible():
-        if button(r,'离开').is_visible():button(r,'离开').click()
-        wait(2000)
-        r=guest()
-    publish(r)
-    cap={'A':capture('A','resumed')}
-    try:
-        wait(10000)
-        check(r)
-    finally:finish(cap)
+
+def mesh_case(label,relay):
+    try:meeting(label,relay)
+    finally:
+        try:cleanup()
+        except Exception as e:err('cleanup',e)
+
+def private_case():
+    try:stop_test()
+    finally:
+        end=button(pages['A'].get_by_test_id('private-meeting'),'结束大会')
+        if end.is_visible():
+            end.click()
+            end.wait_for(state='hidden')
+            mark('private-ended')
 
 with sync_playwright() as pw:
     browsers=[]
     try:
         for k in 'AB':browsers.append(launch(pw,k))
-        for i in range(1):
+        for i in range(6):
             label=('relay' if i>=3 else 'direct')+str(i%3+1)
             mark('begin',label=label)
-            try:meeting(label,i>=3)
+            try:stable(label,lambda:mesh_case(label,i>=3))
             except Exception as e:err(label,e)
-            finally:
-                try:cleanup()
-                except Exception as e:err('cleanup',e)
-            if i==1 and not any(x['name']=='joined' for x in events):break
+        mark('private-start')
+        try:stable('cycle',private_case)
+        except Exception as e:err('private',e)
     except Exception as e:err('run',e)
     finally:
         for browser in browsers:browser.close()

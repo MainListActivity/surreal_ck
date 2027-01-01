@@ -13,6 +13,35 @@ accounts={} if local else {k:json.loads(os.environ.pop("JIJI_INTENT_"+k)) for k 
 for k,account in accounts.items():
     assert account["email"]=="qa-jiji-real-1231i-"+k.lower()+"@qa.maplayer.top"
 url="https://l.maplayer.top/w/jiji-real-1231i-a/meeting"
+def live():
+    for attempt in range(3):
+        try:
+            data=json.loads(subprocess.check_output(['curl','-4','-fsS','--max-time','12','https://l.maplayer.top/runtime-version.json?qa='+str(time.time_ns())],stderr=subprocess.DEVNULL))
+            assert re.fullmatch('[a-f0-9]{40}',data['sha'])
+            return (data['sha'],str(data.get('deploymentId','')))
+        except Exception:
+            if attempt==2:raise
+
+def stable(label,run):
+    for attempt in range(3):
+        before=live()
+        os.environ['EXPECTED_SHA']=before[0]
+        start=len(events)
+        mark('start-version',case=label,attempt=attempt,live=before)
+        problem=None
+        try:run()
+        except Exception as e:problem=e
+        after=live()
+        changed=before!=after or any(x['name']=='version' and (not x['match'] or x['version']!=before[0] or x.get('deployment')!=before[1]) for x in events[start:])
+        if changed:
+            mark('discard-version',case=label,live=after)
+            time.sleep(8)
+            continue
+        mark('end-version',case=label,attempt=attempt,live=after)
+        if problem:raise problem
+        return
+    raise RuntimeError('deployment-changed')
+
 def lobby(page,k):
     test=page.get_by_test_id
     page.goto(url,wait_until="domcontentloaded",timeout=90000)
@@ -39,7 +68,11 @@ def lobby(page,k):
             page.wait_for_timeout(1000)
         assert page.url==url and test("meeting-code-input").is_visible()
     ensure_lobby()
-    version=page.evaluate("async()=> (await (await fetch('/runtime-version.json',{cache:'no-store'})).json()).sha")
+    check_version(page,k)
+
+def check_version(page,k):
+    data=page.evaluate("async()=> (await fetch('/runtime-version.json',{cache:'no-store'})).json()")
+    version=data['sha']
     assert re.fullmatch("[a-f0-9]{40}",version)
     entry,match=page.evaluate("""async()=>{
       const src=document.querySelector('script[type=module][src*="/assets/main-"]').src;
@@ -47,7 +80,7 @@ def lobby(page,k):
       return [new URL(src).pathname,html.includes(new URL(src).pathname)];
     }""")
     assert re.fullmatch(r"/assets/main-[a-zA-Z0-9_-]+[.]js",entry)
-    mark("version",side=k,version=version,entry=entry,match=match)
+    mark("version",side=k,deployment=str(data.get("deploymentId","")),version=version,entry=entry,match=match)
     assert match and version==os.environ["EXPECTED_SHA"]
 
 def enter(page):
@@ -83,7 +116,7 @@ def exercise(host,ctx,proc):
     target.locator("input").check(timeout=30000)
     host.locator(".invite-box button.primary").click()
     host.locator(".invite-box").wait_for(state="hidden")
-    for mode in ("last",):
+    for mode in (scenario,):
         guest.get_by_test_id("meeting-code-input").fill(code)
         guest.get_by_test_id("meeting-join").click()
         assert enter(guest)==code
@@ -93,7 +126,33 @@ def exercise(host,ctx,proc):
         except Exception:
             mark("media-timeout",mode=mode)
         host.wait_for_timeout(300 if local else 10000)
+        if mode=="click":
+            mark("refresh",state=host.evaluate("()=>window.rows.at(-1)"))
+            guest.reload(wait_until="domcontentloaded",timeout=90000)
+            guest.get_by_test_id("meeting-code-input").wait_for(timeout=45000)
+            host.wait_for_timeout(400 if local else 8500)
+            check_version(guest,"B")
+            mark("refresh-grace",rows=host.evaluate("()=>window.rows"))
+            restore=guest.get_by_test_id("meeting-restore-join")
+            mark("restore",available=restore.is_visible())
+            if restore.is_visible():
+                restore.click()
+            else:
+                guest.get_by_test_id("meeting-code-input").fill(code)
+                guest.get_by_test_id("meeting-join").click()
+            assert enter(guest)==code
+            host.get_by_test_id("meeting-members").locator("li").nth(1).wait_for(timeout=35000)
+            try:
+                host.wait_for_function("()=>['direct','relay'].includes(window.rows.at(-1).route)",timeout=55000)
+            except Exception:
+                mark("media-timeout",mode="refresh")
+            host.wait_for_timeout(300 if local else 12000)
+            mark("refreshed",rows=host.evaluate("()=>window.rows"),guest_count=guest.get_by_test_id("meeting-members").locator("li").count())
         if mode=="last": anchor.close()
+        def observed(response):
+            if urlsplit(response.url).path=="/api/meeting/page-close":
+                mark("close-response",status=response.status)
+        guest.on("response",observed)
         guest.bring_to_front()
         assert len(ctx.pages)==(1 if mode=="last" else 2)
         worker=guest.evaluate("async()=>!!navigator.serviceWorker && (await navigator.serviceWorker.getRegistrations()).some(r=>r.active?.state==='activated')")
@@ -116,12 +175,15 @@ def exercise(host,ctx,proc):
         host.wait_for_timeout(400 if local else (25000 if mode=="last" else 14000))
         mark("settled",mode=mode,rows=host.evaluate("()=>window.rows"),exit=proc.poll())
         if mode!="last": assert proc.poll() is None and not anchor.is_closed()
-    assert proc.poll()==0
-    before=next(x for x in events if x["name"]=="before")
+    if scenario=="last":assert proc.poll()==0
+    before=next(x for x in reversed(events) if x["name"]=="before")
     assert before["state"]["count"]==2
     rows=host.evaluate("()=>window.rows")
     elapsed=next(x["t"]-before["time"] for x in rows if x["t"]>=before["time"] and x["count"]==1)
     mark("complete",elapsed=elapsed)
+    if scenario=="click":
+        refresh=next(x for x in reversed(events) if x["name"]=="refresh")
+        assert refresh["state"]["count"]==2 and all(x["count"]==2 and not x["left"] for x in rows if refresh["time"]<=x["t"]<before["time"])
     assert elapsed<=10000
 
 def main():
@@ -148,11 +210,11 @@ def main():
             if proc.poll() is None: proc.terminate();proc.wait(timeout=10)
             a.close()
 if __name__=="__main__":
-    try:
-        if local:
-            from fixture_close import serve
-            url=serve()
-        main()
-    except Exception as e:
-        mark("failed",error=type(e).__name__,lines=[x.lineno for x in traceback.extract_tb(e.__traceback__) if x.filename==__file__])
-        sys.exit(1)
+    failed=False
+    for case in ["last1","last2","click-refresh"]:
+        scenario="click" if case=="click-refresh" else "last"
+        try:stable(case,main)
+        except Exception as e:
+            failed=True
+            mark("failed",case=case,error=type(e).__name__,lines=[x.lineno for x in traceback.extract_tb(e.__traceback__) if x.filename==__file__])
+    sys.exit(int(failed))

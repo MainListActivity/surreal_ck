@@ -20,20 +20,33 @@ jobs:
         run: |
           set -eu
           python3 -m venv "$RUNNER_TEMP/qa"
-          "$RUNNER_TEMP/qa/bin/pip" install -q playwright==1.56.0
+          "$RUNNER_TEMP/qa/bin/pip" install -q playwright==1.56.0 numpy==2.2.6
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::ForceIPv4=true update -q
+          sudo apt-get -o Acquire::ForceIPv4=true install -y pulseaudio pulseaudio-utils espeak-ng iptables
+          sudo mkdir /sys/fs/cgroup/meeting-A /sys/fs/cgroup/meeting-B
+          pulseaudio --start --exit-idle-time=-1
+          pactl unload-module module-suspend-on-idle || true
+          for k in A B; do pactl load-module module-null-sink sink_name=speaker$k rate=48000 channels=1; done
           google-chrome --version
           command -v xvfb-run
       - name: 离开会议后及时更新参会人
         env:
           JIJI_INTENT_A: ${{ secrets.JIJI_INTENT_A }}
           JIJI_INTENT_B: ${{ secrets.JIJI_INTENT_B }}
-          EXPECTED_SHA: 7f41a99462c04b1a74158c0a041af645a8c2d1bf
+          EXPECTED_SHA: 86d756d3c0cff3d4b7ae219310899f41a23cf06d
         run: |
           umask 077
-          xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/native-client/close_probe.py
+          close_rc=0
+          xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/native-client/close_probe.py || close_rc=$?
+          if test -f close-events.json; then mv close-events.json exit-events.json; fi
+          xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/native-client/combined_probe.py
+          exit "$close_rc"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: meeting-close
           retention-days: 1
-          path: close-events.json
+          path: |
+            exit-events.json
+            close-events.json
+            *.wav
