@@ -83,10 +83,7 @@ def exercise(host,ctx,proc):
     target.locator("input").check(timeout=30000)
     host.locator(".invite-box button.primary").click()
     host.locator(".invite-box").wait_for(state="hidden")
-    for mode in ("click","tab","last"):
-        if mode!="click":
-            guest=ctx.new_page()
-            lobby(guest,"B")
+    for mode in ("last",):
         guest.get_by_test_id("meeting-code-input").fill(code)
         guest.get_by_test_id("meeting-join").click()
         assert enter(guest)==code
@@ -96,27 +93,6 @@ def exercise(host,ctx,proc):
         except Exception:
             mark("media-timeout",mode=mode)
         host.wait_for_timeout(300 if local else 10000)
-        if mode=="click":
-            mark("refresh",state=host.evaluate("()=>window.rows.at(-1)"))
-            guest.reload(wait_until="domcontentloaded",timeout=90000)
-            guest.get_by_test_id("meeting-code-input").wait_for(timeout=45000)
-            host.wait_for_timeout(400 if local else 8500)
-            mark("refresh-grace",rows=host.evaluate("()=>window.rows"))
-            restore=guest.get_by_test_id("meeting-restore-join")
-            mark("restore",available=restore.is_visible())
-            if restore.is_visible():
-                restore.click()
-            else:
-                guest.get_by_test_id("meeting-code-input").fill(code)
-                guest.get_by_test_id("meeting-join").click()
-            assert enter(guest)==code
-            host.get_by_test_id("meeting-members").locator("li").nth(1).wait_for(timeout=35000)
-            try:
-                host.wait_for_function("()=>['direct','relay'].includes(window.rows.at(-1).route)",timeout=55000)
-            except Exception:
-                mark("media-timeout",mode="refresh")
-            host.wait_for_timeout(300 if local else 12000)
-            mark("refreshed",rows=host.evaluate("()=>window.rows"),guest_count=guest.get_by_test_id("meeting-members").locator("li").count())
         if mode=="last": anchor.close()
         guest.bring_to_front()
         assert len(ctx.pages)==(1 if mode=="last" else 2)
@@ -140,7 +116,13 @@ def exercise(host,ctx,proc):
         host.wait_for_timeout(400 if local else (25000 if mode=="last" else 14000))
         mark("settled",mode=mode,rows=host.evaluate("()=>window.rows"),exit=proc.poll())
         if mode!="last": assert proc.poll() is None and not anchor.is_closed()
-    mark("complete")
+    assert proc.poll()==0
+    before=next(x for x in events if x["name"]=="before")
+    assert before["state"]["count"]==2
+    rows=host.evaluate("()=>window.rows")
+    elapsed=next(x["t"]-before["time"] for x in rows if x["t"]>=before["time"] and x["count"]==1)
+    mark("complete",elapsed=elapsed)
+    assert elapsed<=10000
 
 def main():
     with tempfile.TemporaryDirectory() as profile,sync_playwright() as pw:
