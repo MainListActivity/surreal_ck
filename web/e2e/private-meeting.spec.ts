@@ -320,9 +320,9 @@ test("English meeting lobby has no untranslated UI", async ({ page, context, bas
 
 
 const stopCopy = {
-  zh: { create: "创建私有大会", stop: "停止其发布", confirmed: "已停止对方发言。",
+  zh: { create: "创建私有大会", stop: "停止发言", confirmed: "已停止对方发言。",
     pending: "已禁止对方再次发言，但暂时无法确认声音已停止，请重试；如仍能听到，可将对方移出会议。" },
-  en: { create: "Create private meeting", stop: "Stop their media", confirmed: "Their speech has been stopped.",
+  en: { create: "Create private meeting", stop: "Stop speaking", confirmed: "Their speech has been stopped.",
     pending: "They have been blocked from speaking again, but we cannot yet confirm that their audio has stopped. Please try again. If you can still hear them, you can remove them from the meeting." },
 };
 
@@ -974,5 +974,148 @@ for (const locale of ["zh","en"]) {
     await expect(withdraw).toHaveCount(0);
     await page.goto(url);
     await expect(page.getByText(/暂无待办委托|No open assignments/)).toBeVisible();
+  });
+}
+
+const allowCopy = {
+  zh: { allow: "允许发言", allowed: "已允许对方发言。", notice: "主持人已允许你发言，请自己打开麦克风。", join: "加入大会", id: "大会编号", mic: "开启麦克风", mute: "关闭麦克风" },
+  en: { allow: "Allow speaking", allowed: "They can speak again.", notice: "The host has allowed you to speak. Turn on your microphone when you're ready.", join: "Join meeting", id: "Meeting ID", mic: "Unmute microphone", mute: "Mute microphone" },
+};
+
+for (const locale of ["zh", "en"] as const) {
+  test(`Private publication allow: ${locale} changes the same host row only after durable confirmation`, async ({ page, context, baseURL }) => {
+    await context.addCookies([{ name: "mp_lang", value: locale, url: baseURL! }]);
+    await page.clock.install({ time: new Date() });
+    await mockSfuApi(page, {});
+    const labels = allowCopy[locale];
+    const person = { id: "fixture-speaker", memberSubject: "fixture-speaker", name: "Fixture speaker", role: "listener", revoked: false };
+    let stop: "pending" | "unpersisted" | "confirmed" | undefined = "pending";
+    let epoch = 1;
+    let host = true;
+    let allows = 0;
+    let serverNow = Date.now();
+    const advance = async () => { serverNow += 81_000; await page.clock.fastForward(81_000); };
+    const calls: unknown[] = [];
+    await page.route("**/api/meeting/sfu/rooms/**/credentials", route => route.fulfill({ json: {
+      url: "ws://fixture.invalid/rtc", token: fixtureMediaToken, role: host ? "host" : "listener", leaseExpiresAt: serverNow + 120_000,
+    } }));
+    await page.route("**/api/meeting/sfu/rooms/**/participants", route => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({ json: [{ ...person, role: stop ? "listener" : "speaker", ...(stop ? { publicationStop: stop } : {}), publicationEpoch: epoch }] });
+    });
+    await page.route("**/api/meeting/sfu/rooms/**/participants/*/allow-publishing", route => {
+      expect(new URL(route.request().url()).pathname.endsWith("/participants/fixture-speaker/allow-publishing")).toBe(true);
+      calls.push(route.request().postDataJSON());
+      allows++;
+      stop = undefined;
+      epoch = 2;
+      return route.fulfill({ status: 204, body: "" });
+    });
+    await page.goto("/e2e/private-meeting-harness.html");
+    await page.getByRole("button", { name: stopCopy[locale].create, exact: true }).click();
+    const allow = page.getByRole("button", { name: labels.allow, exact: true });
+    const stopButton = page.getByRole("button", { name: stopCopy[locale].stop, exact: true });
+    await expect(stopButton).toBeVisible();
+    await expect(allow).toHaveCount(0);
+    stop = "unpersisted";
+    await advance();
+    await expect(stopButton).toBeVisible();
+    await expect(allow).toHaveCount(0);
+    stop = "confirmed";
+    await advance();
+    await expect(allow).toBeEnabled();
+    await expect(stopButton).toHaveCount(0);
+    await allow.click();
+    await expect(page.getByText(labels.allowed, { exact: true })).toBeVisible();
+    await expect(allow).toHaveCount(0);
+    await expect(stopButton).toBeEnabled();
+    expect(calls).toEqual([{ expectedEpoch: 1 }]);
+    await advance();
+    await expect(stopButton).toBeEnabled();
+    expect(allows).toBe(1);
+    // A different server-authoritative role on a fresh credentials read cannot
+    // retain another user's host controls. No ordinary-room host-transfer API is simulated.
+    host = false;
+    await advance();
+    await expect(stopButton).toHaveCount(0);
+    await expect(allow).toHaveCount(0);
+    expect(allows).toBe(1);
+  });
+  test(`Private publication allow: ${locale} notice alone never opens microphone; explicit click uses a fresh Room`, async ({ page, context, baseURL }) => {
+    await context.addCookies([{ name: "mp_lang", value: locale, url: baseURL! }]);
+    await mockSfuApi(page, {});
+    const labels = allowCopy[locale];
+    let allowed = false;
+    let credentialReads = 0;
+    let holdNext = false;
+    const staleGate: { release?: () => void } = {};
+    await page.route("**/api/meeting/sfu/rooms/**/credentials", async route => {
+      credentialReads++;
+      const observed = allowed;
+      if (holdNext) {
+        holdNext = false;
+        await new Promise<void>((release) => { staleGate.release = release; });
+      }
+      return route.fulfill({ json: {
+        url: "ws://fixture.invalid/rtc", token: fixtureMediaToken, role: observed ? "speaker" : "listener",
+        ...(observed ? { publicationEpoch: 2 } : {}), leaseExpiresAt: Date.now() + 120_000,
+      } });
+    });
+    await page.goto("/e2e/private-meeting-harness.html");
+    const join = async () => {
+      await page.getByLabel(labels.id, { exact: true }).fill(roomId);
+      await page.getByRole("button", { name: labels.join, exact: true }).click();
+    };
+    await join();
+    const mic = page.getByRole("button", { name: labels.mic, exact: true });
+    await expect(mic).toHaveCount(0);
+    await expect(page.getByRole("button", { name: labels.allow, exact: true })).toHaveCount(0);
+    const witness = () => page.evaluate(() => {
+      const w = window as unknown as { __roomConnected?: number; __deviceCalls?: { kind: string; enabled: boolean }[] };
+      return { rooms: w.__roomConnected ?? 0, calls: w.__deviceCalls ?? [] };
+    });
+    await expect.poll(witness).toEqual({ rooms: 1, calls: [] });
+    // A notification with no server authorization is only a nudge.
+    const nudge = (epoch: string) => page.evaluate((e) => {
+      const w = window as unknown as { __roomInstances: { localParticipant: unknown; __handlers: Map<string, ((...args: unknown[]) => void)[]> }[] };
+      const current = w.__roomInstances.at(-1)!;
+      for (const h of current.__handlers.get("ParticipantAttributesChanged") ?? []) h({ "ck.publicationAllowed": e }, current.localParticipant);
+    }, epoch);
+    const before = credentialReads;
+    await nudge("1");
+    await expect.poll(() => credentialReads).toBe(before + 1);
+    await expect(mic).toHaveCount(0);
+    allowed = true;
+    await nudge("2");
+    await expect(page.getByText(labels.notice, { exact: true })).toBeVisible();
+    await expect(mic).toBeEnabled();
+    expect(await witness()).toEqual({ rooms: 1, calls: [] });
+    await mic.click();
+    await expect(page.getByRole("button", { name: labels.mute, exact: true })).toBeVisible();
+    expect(await witness()).toEqual({ rooms: 2, calls: [{ kind: "mic", enabled: true }] });
+    // A page reload/re-entry retains only permissions, never a device's former state.
+    await page.reload();
+    await join();
+    await expect(page.getByText(labels.notice, { exact: true })).toBeVisible();
+    await expect(mic).toBeEnabled();
+    expect(await witness()).toEqual({ rooms: 1, calls: [] });
+    // Hold a permitted credential reply across a newer real demotion event.
+    // The stale response cannot reopen the prompt; the existing authenticated read reconciles.
+    holdNext = true;
+    const beforeLate = credentialReads;
+    await nudge("2");
+    await expect.poll(() => Boolean(staleGate.release)).toBe(true);
+    allowed = false;
+    await page.evaluate(() => {
+      const w = window as unknown as { __roomInstances: { localParticipant: { permissions: { canPublish: boolean } }; __handlers: Map<string, ((...args: unknown[]) => void)[]> }[] };
+      const current = w.__roomInstances.at(-1)!;
+      current.localParticipant.permissions.canPublish = false;
+      for (const h of current.__handlers.get("ParticipantPermissionsChanged") ?? []) h({}, current.localParticipant);
+    });
+    staleGate.release?.();
+    await expect.poll(() => credentialReads).toBe(beforeLate + 2);
+    await expect(mic).toHaveCount(0);
+    await expect(page.getByText(labels.notice, { exact: true })).toHaveCount(0);
+    expect(await witness()).toEqual({ rooms: 1, calls: [] });
   });
 }

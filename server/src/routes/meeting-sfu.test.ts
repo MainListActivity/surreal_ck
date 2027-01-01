@@ -1211,6 +1211,83 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
     }
   }, 15_000);
 
+
+  test("真实 LiveKit：同一成员停止、允许、自行重新发布、再次停止", async () => {
+    const host = "host|workspace1", speaker = "allow-cycle-speaker|workspace1";
+    const admin = new RoomServiceClient(privateAddress, key, secret, { requestTimeout: 3 });
+    const created = await control("/rooms", host, "POST", { seats: 2, large: true });
+    expect(created.status).toBe(201);
+    const { id } = await created.json() as MeetingSfuRoom;
+    const path = `/rooms/${id}`;
+    let original: SignalProbe | undefined, listener: SignalProbe | undefined, resumed: SignalProbe | undefined;
+    const phases: Record<string, number> = { created: created.status };
+    try {
+      const invited = await control(`${path}/participants`, host, "POST", { subject: "allow-cycle-speaker", role: "speaker" });
+      expect(invited.status).toBe(201);
+      const member = await invited.json() as MeetingSfuParticipant;
+      const memberPath = `${path}/participants/${member.id}`;
+      const grant = await (await control(`${path}/credentials`, speaker, "POST")).json() as MeetingSfuCredentials;
+      original = new SignalProbe(grant);
+      expect(await original.find("join")).toBeDefined();
+      original.addTrack(TrackSource.MICROPHONE, TrackType.AUDIO);
+      expect(await original.find("trackPublished")).toBeDefined();
+      phases.originalPublished = 1;
+      const first = await control(`${memberPath}/stop-publishing`, host, "POST", { expectedEpoch: 0 });
+      expect(first.status).toBe(204);
+      phases.firstStop = first.status;
+      await original.closed;
+      const stopped = (await admin.listParticipants(`ck-meeting-${id}`)).find((person) => person.identity === member.id);
+      if (stopped) { expect(stopped.permission?.canPublish).toBe(false); expect(stopped.tracks).toHaveLength(0); }
+      const list = await (await control(`${path}/participants`, host)).json() as MeetingSfuParticipant[];
+      expect(list.find((person) => person.id === member.id)).toMatchObject({ role: "listener", publicationStop: "confirmed", publicationEpoch: 1 });
+      const listenerGrant = await (await control(`${path}/credentials`, speaker, "POST")).json() as MeetingSfuCredentials;
+      expect(listenerGrant.role).toBe("listener");
+      listener = new SignalProbe(listenerGrant);
+      expect(await listener.find("join")).toBeDefined();
+      expect((await control(`${memberPath}/allow-publishing`, speaker, "POST", { expectedEpoch: 1 })).status).toBe(403);
+      const allowed = await control(`${memberPath}/allow-publishing`, host, "POST", { expectedEpoch: 1 });
+      expect(allowed.status).toBe(204);
+      phases.allow = allowed.status;
+      const stillListening = (await admin.listParticipants(`ck-meeting-${id}`)).find((person) => person.identity === member.id);
+      expect(stillListening?.permission?.canPublish).toBe(false);
+      expect(stillListening?.tracks).toHaveLength(0);
+      expect(stillListening?.attributes["ck.publicationAllowed"]).toBe("2");
+      phases.noticeWithoutPublication = 1;
+      expect((await control(`${memberPath}/allow-publishing`, host, "POST", { expectedEpoch: 1 })).status).toBe(204);
+      expect((await admin.listParticipants(`ck-meeting-${id}`)).some((person) => person.identity === member.id)).toBe(true);
+      const fresh = await (await control(`${path}/credentials`, speaker, "POST")).json() as MeetingSfuCredentials;
+      expect(fresh).toMatchObject({ role: "speaker", publicationEpoch: 2 });
+      expect(await media.authorizeSignal(grant.token)).toBeUndefined();
+      expect((await control(`${memberPath}/stop-publishing`, host, "POST")).status).toBe(409);
+      expect(await media.authorizeSignal(listenerGrant.token)).toMatchObject({ publisher: false });
+      // Explicit fixture owner action: only now replace their listener connection
+      // and request publication. Never open a physical microphone or send RTP.
+      listener.close(); await listener.closed;
+      resumed = new SignalProbe(fresh);
+      expect(await resumed.find("join")).toBeDefined();
+      resumed.addTrack(TrackSource.MICROPHONE, TrackType.AUDIO);
+      expect(await resumed.find("trackPublished")).toBeDefined();
+      phases.explicitPublished = 1;
+      const second = await control(`${memberPath}/stop-publishing`, host, "POST", { expectedEpoch: 2 });
+      expect(second.status).toBe(204);
+      phases.secondStop = second.status;
+      await resumed.closed;
+      const restopped = (await admin.listParticipants(`ck-meeting-${id}`)).find((person) => person.identity === member.id);
+      if (restopped) { expect(restopped.permission?.canPublish).toBe(false); expect(restopped.tracks).toHaveLength(0); }
+      expect(await media.authorizeSignal(fresh.token)).toBeUndefined();
+      expect((await control(`${memberPath}/allow-publishing`, host, "POST", { expectedEpoch: 1 })).status).toBe(409);
+      const again = await (await control(`${path}/credentials`, speaker, "POST")).json() as MeetingSfuCredentials;
+      expect(again.role).toBe("listener");
+      phases.finalListener = 1;
+    } finally {
+      original?.close(); listener?.close(); resumed?.close();
+      const ended = await control(path, host, "DELETE");
+      expect(ended.status).toBe(204);
+      phases.cleanup = ended.status;
+    }
+    console.info("[publication-allow-livekit]", JSON.stringify(phases));
+  }, 15_000);
+
   test("rejects forged/cross-workspace grants, enforces listener permission, and revokes active signals", async () => {
     const host = "host|workspace1";
     const listener = "listener|workspace1";

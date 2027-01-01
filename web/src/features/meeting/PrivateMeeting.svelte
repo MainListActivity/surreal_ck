@@ -8,7 +8,7 @@
   import {
     DisconnectReason, Room, RoomEvent, Track, type RemoteTrack, type RemoteTrackPublication,
   } from "livekit-client";
-  import type { MeetingSfuCredentials, MeetingSfuParticipant, MeetingSfuRole } from "@surreal-ck/shared";
+  import { MEETING_SFU_PUBLICATION_NOTICE, type MeetingSfuCredentials, type MeetingSfuParticipant, type MeetingSfuRole } from "@surreal-ck/shared";
   import { loadMemberRows } from "../../lib/members-data";
   import { getSurreal } from "../../lib/surreal";
   import { createAdaptivePoller, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
@@ -47,6 +47,13 @@
   let consentRequired = $state(false);
   let role = $state<MeetingSfuRole>("listener");
   const canSpeak = $derived(role === "host" || role === "speaker");
+  // A durable re-authorization is not a live microphone or a transport grant.
+  let publicationPromptEpoch = $state<number | undefined>(undefined);
+  let publicationNeedsReconnect = $state(false);
+  let publicationRevision = 0;
+  let lastPublicationNudge: string | undefined;
+  let queuedPublicationNudge = false;
+  let attendeeReadRevision = 0;
   let status = $state<"idle" | "connected" | "reconnecting">("idle");
   let leaseNudge: ReturnType<typeof setInterval> | undefined;
   let busy = $state(false);
@@ -373,8 +380,13 @@
     return { destroy: () => track.detach(element) };
   }
 
-  function applyLease(grant: MeetingSfuCredentials) {
-    role = grant.role;
+  function applyLease(grant: MeetingSfuCredentials, existing = false) {
+    const allowed = grant.role === "speaker" && grant.publicationEpoch !== undefined;
+    // The existing transport was admitted as listener. Merely reading a new
+    // speaker grant cannot enable a device or grant publishing on that transport.
+    publicationNeedsReconnect = allowed && existing && role === "listener";
+    publicationPromptEpoch = allowed ? grant.publicationEpoch : undefined;
+    role = publicationNeedsReconnect ? "listener" : grant.role;
     leaseUntil = grant.leaseExpiresAt;
     if (grant.recoveredAt) mediaRecovered = true;
   }
@@ -388,10 +400,16 @@
     const current = room;
     if (!current || renewing) return;
     renewing = true;
+    const revision = publicationRevision;
     try {
       const grant = await meetingSfuApi.credentials(roomId, recording && consentRoom === roomId);
       if (current !== room) return;
-      applyLease(grant);
+      if (revision !== publicationRevision) {
+        // A newer real permission event won; re-read instead of applying a late grant.
+        queuedPublicationNudge = true;
+        return;
+      }
+      applyLease(grant, true);
       if (leaseNudge) { clearInterval(leaseNudge); leaseNudge = undefined; }
       scheduleLease();
       if (role === "host" && !rosterManaged) void refreshAttendees();
@@ -403,6 +421,10 @@
       } else if (!leaseNudge) scheduleLease(true);
     } finally {
       renewing = false;
+      if (queuedPublicationNudge) {
+        queuedPublicationNudge = false;
+        if (current === room) void refreshLease();
+      }
     }
   }
 
@@ -427,6 +449,7 @@
     room = current;
     roomId = id;
     applyLease(grant);
+    lastPublicationNudge = undefined;
     const receiveNotice = (metadata: string | undefined) => {
       if (current !== room) return;
       const notice = recordingNotice(metadata);
@@ -451,10 +474,23 @@
       .on(RoomEvent.AudioPlaybackStatusChanged, () => { needsAudio = !current.canPlaybackAudio; })
       .on(RoomEvent.LocalTrackUnpublished, () => syncDevices(current))
       .on(RoomEvent.ParticipantPermissionsChanged, (_previous, participant) => {
-        if (participant === current.localParticipant && participant.permissions?.canPublish === false) {
+        if (room === current && participant === current.localParticipant && participant.permissions?.canPublish === false) {
+          publicationRevision++;
+          publicationPromptEpoch = undefined;
+          publicationNeedsReconnect = false;
           role = "listener";
           syncDevices(current);
         }
+      })
+      .on(RoomEvent.ParticipantAttributesChanged, (changed, participant) => {
+        if (room !== current || participant !== current.localParticipant) return;
+        const notice = changed[MEETING_SFU_PUBLICATION_NOTICE];
+        if (!notice || notice === lastPublicationNudge) return;
+        lastPublicationNudge = notice;
+        // A signal only nudges the existing authenticated credential read.
+        // A stale notice can never change the local publishing role.
+        if (renewing) queuedPublicationNudge = true;
+        else void refreshLease();
       })
       .on(RoomEvent.Reconnecting, () => {
         status = "reconnecting";
@@ -597,12 +633,18 @@
     noting = false;
     const current = room;
     publicationNotice = undefined;
+    publicationPromptEpoch = undefined;
+    publicationNeedsReconnect = false;
+    publicationRevision++;
+    queuedPublicationNudge = false;
+    lastPublicationNudge = undefined;
+    attendeeReadRevision++;
     room = undefined;
     status = "idle";
     tracks = [];
     attendees = [];
     mic = camera = screen = false;
-    void current?.disconnect(true).catch(() => undefined);
+    return current?.disconnect(true).catch(() => undefined);
   }
 
   onDestroy(() => {
@@ -629,6 +671,10 @@
         } else if (publicationStopIdentity && cause instanceof SfuRequestError && cause.code === "meeting-sfu-publication-stop-unconfirmed") {
           const confirmed = attendees.some((person) => person.id === publicationStopIdentity && person.publicationStop === "confirmed");
           publicationNotice = { identity: publicationStopIdentity, state: confirmed ? "confirmed" : "pending" };
+        } else if (cause instanceof SfuRequestError && cause.code === "meeting-sfu-publication-changed") {
+          error = copy.publicationChanged;
+        } else if (cause instanceof SfuRequestError && cause.code === "meeting-sfu-publication-not-stopped") {
+          error = copy.publicationNotStopped;
         } else {
           error = cause instanceof Error && ($meetingCatalog.language === "zh" || !(cause instanceof SfuRequestError)) ? cause.message : copy.actionFailed;
         }
@@ -638,14 +684,19 @@
 
   async function refreshAttendees() {
     const current = room;
+    const readRevision = ++attendeeReadRevision;
     const list = await meetingSfuApi.list(roomId).catch(() => undefined);
-    if (list && room === current) {
+    if (list && room === current && role === "host" && readRevision === attendeeReadRevision) {
       attendees = list;
+      if (publicationNotice && list.some((person) => person.id === publicationNotice?.identity && person.role === "speaker")) {
+        publicationNotice = undefined;
+      }
       // 使用现有名单刷新，不新增轮询。只有同一身份的实际确认才能收回此前未确认提示。
       if (publicationNotice?.state === "pending" && list.some((person) => person.id === publicationNotice?.identity && person.publicationStop === "confirmed")) {
         publicationNotice = { ...publicationNotice, state: "confirmed" };
       }
       recorder?.participants(noteParticipants());
+      return list;
     }
   }
 
@@ -655,9 +706,28 @@
     screen = current.localParticipant.isScreenShareEnabled;
   }
 
+  function publicationRoom(expected: number, id: string, prior: Room): Room | undefined {
+    return !destroyed && status === "connected" && role === "speaker" && publicationPromptEpoch === expected &&
+      roomId === id && room !== prior ? room : undefined;
+  }
+
   function device(kind: "mic" | "camera" | "screen") {
     return run(async () => {
-      const current = room;
+      let current = room;
+      if (kind === "mic" && current && publicationNeedsReconnect && publicationPromptEpoch !== undefined) {
+        const expected = publicationPromptEpoch;
+        const id = roomId;
+        const prior = current;
+        // Only this explicit microphone click reconnects the listener with a
+        // fresh speaker grant. The newly entered Room has no old local tracks.
+        const closing = disconnect();
+        const closingAttempt = attempt;
+        await closing;
+        if (destroyed || attempt !== closingAttempt) return;
+        await enter(id);
+        current = publicationRoom(expected, id, prior);
+        if (!current) return;
+      }
       if (!current || (kind === "screen" ? role === "listener" : !canSpeak)) return;
       const local = current.localParticipant;
       try {
@@ -733,6 +803,9 @@
     <RecordingIndicator active={recording} interrupted={recordingInterrupted} activeLabel={copy.recording} interruptedLabel={copy.recordingInterrupted} />
     {#if transcribing}<p class="transcribing" role="status">{copy.transcribing}</p>{/if}
     <p aria-live="polite">{status === "reconnecting" ? copy.reconnecting : copy.connected}{role === "listener" ? copy.listenOnlySuffix : role === "cohost" ? copy.cohostSuffix : ""}</p>
+    {#if publicationPromptEpoch !== undefined && !mic}
+      <p role="status">{copy.publicationAllowed}</p>
+    {/if}
     <div class="media">
       {#each tracks as track (track)}
         {#if track.kind === Track.Kind.Video}
@@ -773,7 +846,9 @@
         <button onclick={() => void run(() => room?.startAudio() ?? Promise.resolve())}>{copy.enableSound}</button>
       {/if}
       <button aria-pressed={audioOnly} onclick={() => void run(toggleAudio)}>{audioOnly ? copy.resumeVideo : copy.audioOnly}</button>
-      {#if canSpeak}
+      {#if publicationNeedsReconnect}
+        <button disabled={busy || status !== "connected"} onclick={() => device("mic")}>{copy.unmuteMic}</button>
+      {:else if canSpeak}
         <button disabled={busy} onclick={() => device("mic")}>{mic ? copy.muteMic : copy.unmuteMic}</button>
         <button disabled={busy || audioOnly} onclick={() => device("camera")}>{camera ? copy.turnCameraOff : copy.turnCameraOn}</button>
       {/if}
@@ -884,13 +959,31 @@
                 <button disabled={busy} onclick={() => void run(async () => {
                   const current = room;
                   const id = roomId;
+                  attendeeReadRevision++;
                   try {
-                    await meetingSfuApi.stopPublishing(id, person.id);
+                    await meetingSfuApi.stopPublishing(id, person.id, person.publicationEpoch ?? 0);
                     if (room === current && roomId === id) publicationNotice = { identity: person.id, state: "confirmed" };
                   } finally {
                     if (room === current && roomId === id) await refreshAttendees();
                   }
                 }, person.id)}>{copy.stopPublishing}</button>
+              {:else if person.role === "listener" && person.publicationStop === "confirmed"}
+                <button disabled={busy} onclick={() => void run(async () => {
+                  const current = room;
+                  const id = roomId;
+                  attendeeReadRevision++;
+                  try {
+                    await meetingSfuApi.allowPublishing(id, person.id, person.publicationEpoch ?? 0);
+                  } catch (cause) {
+                    if (room === current && roomId === id) await refreshAttendees();
+                    throw cause;
+                  }
+                  if (room === current && roomId === id) {
+                    const confirmed = await refreshAttendees();
+                    if (room === current && role === "host" && confirmed?.some((p) => p.id === person.id &&
+                      p.role === "speaker" && p.publicationEpoch === (person.publicationEpoch ?? 0) + 1)) feedback = copy.allowPublishingConfirmed;
+                  }
+                }, person.id)}>{copy.allowPublishing}</button>
               {/if}
               {#if person.publicationStop === "pending" && publicationNotice?.identity !== person.id}
                 <span>{copy.stopPublishingUnconfirmed}</span>

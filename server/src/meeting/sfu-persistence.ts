@@ -1,4 +1,5 @@
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RosterMeetingFocus } from "@surreal-ck/shared";
 
@@ -47,6 +48,7 @@ export type PersistedSfuParticipant = {
   leaseUntil?: number;
   recordingConsent?: boolean;
   publicationStop?: "pending" | "confirmed";
+  publicationEpoch?: number;
 };
 
 export type PersistedSfuPresence = {
@@ -108,6 +110,8 @@ export function structureValid(parsed: unknown): parsed is SfuStateSnapshot {
         if (m.leaseUntil !== undefined && !isNum(m.leaseUntil)) return false;
         if (m.name !== undefined && typeof m.name !== "string") return false;
         if (m.recordingConsent !== undefined && typeof m.recordingConsent !== "boolean") return false;
+        if (m.publicationEpoch !== undefined && (!Number.isSafeInteger(m.publicationEpoch) || Number(m.publicationEpoch) <= 0 ||
+          (m.role !== "listener" && m.role !== "speaker") || (m.role === "listener" && m.publicationStop === undefined))) return false;
         if (m.publicationStop !== undefined && (m.role !== "listener" ||
           (m.publicationStop !== "pending" && m.publicationStop !== "confirmed"))) return false;
       }
@@ -150,6 +154,19 @@ export class SfuStateStore {
 
   get isReadonly(): boolean {
     return this.readonly;
+  }
+
+  /** Rolling-release readonly bridge only. The normal durable writer never
+   * reads the snapshot on a credential or signaling request. An atomic fresh
+   * read prevents a pre-stop bridge snapshot from backing an obsolete grant. */
+  readonlyPublicationParticipant(roomId: string, identity: string): PersistedSfuParticipant | undefined {
+    if (!this.readonly) return;
+    try {
+      const state: unknown = JSON.parse(readFileSync(join(this.directory, STATE_FILE), "utf8"));
+      if (!structureValid(state)) return;
+      const room = state.rooms.find((item) => item.id === roomId && !item.managed && !item.bridged);
+      return room?.participants?.find((member) => member.id === identity);
+    } catch { return; }
   }
 
   /**
@@ -225,8 +242,10 @@ export class SfuStateStore {
       }
       const tmp = `${target}.tmp`;
       await writeFileIo(tmp, serialized, { mode: 0o600 });
+      // Establish final mode before the atomic commit; no fallible file operation
+      // after rename can turn an already committed authorization into a failed write.
+      await chmod(tmp, 0o600);
       await renameIo(tmp, target);
-      await chmod(target, 0o600);
       this.lastWritten = serialized;
     });
     this.writing = write.catch(() => undefined);

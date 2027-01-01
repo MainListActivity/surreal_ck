@@ -111,7 +111,7 @@ test("20 paired order-sensitive timeouts: close-first reference versus real paus
       catch { revisedFailures++; }
       expect(next.events).toEqual(["pause", "update", "close"]);
       expect(next.counts()).toEqual({ updates: 1, removals: 0, closes: 1 });
-      expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "confirmed" });
+      expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "confirmed", publicationEpoch: 1 });
       const renewed = await h.service.credentials(h.guest, h.room.id);
       expect(decodeJwt(renewed.token).video).toMatchObject({ canPublish: false });
       const listener = await h.service.authorizeSignal(renewed.token);
@@ -202,7 +202,7 @@ test("dual-control failure is explicitly unconfirmed, durable across recovery, a
     // Host read reconstructs the same persisted member; old publishing grants and
     // fresh credentials continue to be refused while the upstream result is unknown.
     await expect(recovered.participants(h.host, h.room.id)).rejects.toMatchObject({ status: 503 });
-    expect(await recovered.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "pending" });
+    expect(await recovered.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "pending", publicationEpoch: 1 });
     expect(await recovered.authorizeSignal(h.grant.token)).toBeUndefined();
     await expect(recovered.credentials(h.guest, h.room.id)).rejects.toMatchObject({ status: 403 });
     await expect(recovered.stopPublishing(h.guest, h.room.id, h.member.id)).rejects.toMatchObject({ status: 403 });
@@ -222,11 +222,11 @@ test("existing maintenance sweep confirms a previously pending stop without auth
   const h = await setup(p, new SfuStateStore(dir));
   try {
     await expect(h.service.stopPublishing(h.host, h.room.id, h.member.id)).rejects.toMatchObject({ status: 503 });
-    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "pending" });
+    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "pending", publicationEpoch: 1 });
     p.setFailure(false, false);
     // Drive one existing maintenance step deterministically; no timer or new schedule.
     await (h.service as unknown as { sweep(): Promise<void> }).sweep();
-    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "confirmed" });
+    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "confirmed", publicationEpoch: 1 });
     expect(await h.service.authorizeSignal(h.grant.token)).toBeUndefined();
     await h.service.stopPublishing(h.host, h.room.id, h.member.id);
     expect(p.counts().updates).toBe(1);
@@ -244,7 +244,7 @@ test("readonly bridge with stale pending snapshot never removes a listener confi
     bridge = new PrivateMeetingSfu(config, p.admin, Date.now, undefined, undefined, undefined, new SfuStateStore(dir, true));
     await bridge.whenReady();
     await expect(bridge.participants(h.host, h.room.id)).rejects.toMatchObject({ status: 503 });
-    expect(await bridge.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "pending" });
+    expect(await bridge.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "pending", publicationEpoch: 1 });
     p.setFailure(false, false);
     await h.service.stopPublishing(h.host, h.room.id, h.member.id);
     const grant = await h.service.credentials(h.guest, h.room.id);
@@ -260,7 +260,7 @@ test("readonly bridge with stale pending snapshot never removes a listener confi
     expect(p.counts()).toEqual(before);
     expect(listenerClosed).toBe(0);
     expect(await h.service.authorizeSignal(grant.token)).toEqual(listener);
-    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "confirmed" });
+    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "confirmed", publicationEpoch: 1 });
   } finally { h.service.close(); bridge?.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -275,13 +275,14 @@ test("durability failure is generic 503, refuses publication and never claims ac
   try {
     failWrite = true;
     await expect(h.service.stopPublishing(h.host, h.room.id, h.member.id)).rejects.toMatchObject({ status: 503, code: "meeting-sfu-unavailable" });
-    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "unpersisted" });
+    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "unpersisted", publicationEpoch: 1 });
+    await expect(h.service.allowPublishing(h.host, h.room.id, h.member.id, 1)).rejects.toMatchObject({ status: 409 });
     expect(await h.service.authorizeSignal(h.grant.token)).toBeUndefined();
     await expect(h.service.credentials(h.guest, h.room.id)).rejects.toMatchObject({ status: 403 });
     expect(p.events).toEqual(["pause", "remove", "close"]);
     failWrite = false;
     await h.service.stopPublishing(h.host, h.room.id, h.member.id);
-    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "confirmed" });
+    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "confirmed", publicationEpoch: 1 });
     expect(p.counts()).toEqual({ updates: 0, removals: 1, closes: 1 });
     expect(await h.service.authorizeSignal(h.grant.token)).toBeUndefined();
   } finally { h.service.close(); await rm(dir, { recursive: true, force: true }); }
@@ -319,4 +320,172 @@ test("ordinary publication control does not claim V2 bridged revocation; existin
     expect(await service.participants(controller, room.id)).not.toContainEqual(member);
     expect(p.counts()).toEqual({ updates: 0, removals: 1, closes: 0 });
   } finally { service.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("confirmed stop can be durably allowed once; former grants and late operations never regain publication", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sfu-allow-cycle-"));
+  const store = new SfuStateStore(dir);
+  const p = probe(); p.setConditional(false);
+  const h = await setup(p, store);
+  let recovered: PrivateMeetingSfu | undefined;
+  try {
+    expect(h.grant.publicationEpoch).toBeUndefined();
+    const pureListener = { ...h.guest, subject: "only-listener" };
+    const originalListener = await h.service.invite(h.host, h.room.id, pureListener.subject, "listener");
+    await h.service.stopPublishing(h.host, h.room.id, originalListener.id, 0);
+    expect(await h.service.participants(h.host, h.room.id)).toContainEqual(originalListener);
+    await expect(h.service.allowPublishing(h.host, h.room.id, originalListener.id, 0)).rejects.toMatchObject({ status: 409 });
+    expect((await h.service.credentials(pureListener, h.room.id)).role).toBe("listener");
+    expect(p.counts()).toEqual({ updates: 0, removals: 0, closes: 0 });
+    await expect(h.service.allowPublishing(h.guest, h.room.id, h.member.id, 0)).rejects.toMatchObject({ status: 403 });
+    await expect(h.service.allowPublishing(h.host, h.room.id, h.member.id, 0)).rejects.toMatchObject({ status: 409 });
+    await h.service.stopPublishing(h.host, h.room.id, h.member.id, 0);
+    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "confirmed", publicationEpoch: 1 });
+    const heard = await h.service.credentials(h.guest, h.room.id);
+    const listener = await h.service.authorizeSignal(heard.token);
+    if (!listener || listener === "unavailable") throw new Error("synthetic-listener-not-established");
+    let listenerClosed = 0;
+    h.service.attachSignal(listener, () => { listenerClosed++; });
+    await expect(h.service.allowPublishing({ ...h.host, workspace: "other" }, h.room.id, h.member.id, 1)).rejects.toMatchObject({ status: 403 });
+    await expect(h.service.allowPublishing({ ...h.host, expiresAt: 0 }, h.room.id, h.member.id, 1)).rejects.toMatchObject({ status: 401 });
+    await expect(h.service.allowPublishing(h.guest, h.room.id, h.member.id, 1)).rejects.toMatchObject({ status: 403 });
+    await Promise.all([h.service.allowPublishing(h.host, h.room.id, h.member.id, 1),
+      h.service.allowPublishing(h.host, h.room.id, h.member.id, 1)]);
+    expect(listenerClosed).toBe(0);
+    expect(p.counts()).toEqual({ updates: 2, removals: 0, closes: 1 });
+    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "speaker", publicationEpoch: 2 });
+    const loaded = await store.load();
+    expect(loaded.kind).toBe("ok");
+    if (loaded.kind !== "ok") throw new Error("synthetic-durable-witness-missing");
+    const persisted = loaded.snapshot.rooms[0]!.participants!.find((m) => m.id === h.member.id);
+    expect(persisted).toMatchObject({ role: "speaker", publicationEpoch: 2 });
+    expect(persisted?.publicationStop).toBeUndefined();
+    expect(await h.service.authorizeSignal(h.grant.token)).toBeUndefined();
+    expect(h.service.attachSignal(h.lease, () => {})).toBeUndefined();
+    expect(await h.service.authorizeSignal(heard.token)).toMatchObject({ publisher: false });
+    await expect(h.service.stopPublishing(h.host, h.room.id, h.member.id)).rejects.toMatchObject({ status: 409 });
+    await expect(h.service.stopPublishing(h.host, h.room.id, h.member.id, 0)).rejects.toMatchObject({ status: 409 });
+    const grant = await h.service.credentials(h.guest, h.room.id);
+    expect(grant).toMatchObject({ role: "speaker", publicationEpoch: 2 });
+    expect(decodeJwt(grant.token).video).toMatchObject({ canPublish: true });
+    const fresh = await h.service.authorizeSignal(grant.token);
+    if (!fresh || fresh === "unavailable") throw new Error("synthetic-fresh-publication-not-established");
+    expect(fresh.publicationEpoch).toBe(2);
+    // Cold recovery keeps the same identity and generation; renewing is still
+    // required to establish a live lease, never reactivating the initial grant.
+    h.service.close();
+    recovered = new PrivateMeetingSfu(config, p.admin, Date.now, undefined, undefined, undefined, store);
+    await recovered.whenReady();
+    await expect(recovered.participants(h.host, h.room.id)).rejects.toMatchObject({ status: 503 });
+    expect(await recovered.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "speaker", publicationEpoch: 2 });
+    expect(await recovered.authorizeSignal(h.grant.token)).toBeUndefined();
+    const restored = await recovered.credentials(h.guest, h.room.id);
+    expect(restored.publicationEpoch).toBe(2);
+    expect(await recovered.authorizeSignal(restored.token)).toMatchObject({ identity: h.member.id, publicationEpoch: 2, publisher: true });
+    await recovered.stopPublishing(h.host, h.room.id, h.member.id, 2);
+    expect(await recovered.authorizeSignal(grant.token)).toBeUndefined();
+    expect(recovered.attachSignal(fresh, () => {})).toBeUndefined();
+    expect(await recovered.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "confirmed", publicationEpoch: 3 });
+    const afterStop = p.counts();
+    await recovered.stopPublishing(h.host, h.room.id, h.member.id);
+    expect(p.counts()).toEqual(afterStop);
+    await expect(recovered.allowPublishing(h.host, h.room.id, h.member.id, 1)).rejects.toMatchObject({ status: 409 });
+    expect((await recovered.credentials(h.guest, h.room.id)).role).toBe("listener");
+    await recovered.allowPublishing(h.host, h.room.id, h.member.id, 3);
+    const again = await recovered.credentials(h.guest, h.room.id);
+    expect(again.publicationEpoch).toBe(4);
+    expect(await recovered.authorizeSignal(grant.token)).toBeUndefined();
+    expect(await recovered.authorizeSignal(h.grant.token)).toBeUndefined();
+    expect(await recovered.authorizeSignal(again.token)).toMatchObject({ publicationEpoch: 4, publisher: true });
+  } finally { h.service.close(); recovered?.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("pending or unpersisted stop cannot be allowed, and failed allow never restores publication", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sfu-allow-failure-"));
+  let failWrite = false;
+  const store = new SfuStateStore(dir, false, { writeFile: async (...args) => {
+    if (failWrite) throw new Error("simulated-write-failure");
+    return writeFile(...args);
+  } });
+  const p = probe(); p.setConditional(false); p.setFailure(true, true);
+  const h = await setup(p, store);
+  try {
+    await expect(h.service.stopPublishing(h.host, h.room.id, h.member.id, 0)).rejects.toMatchObject({ status: 503 });
+    await expect(h.service.allowPublishing(h.host, h.room.id, h.member.id, 1)).rejects.toMatchObject({ status: 409 });
+    await expect(h.service.credentials(h.guest, h.room.id)).rejects.toMatchObject({ status: 403 });
+    p.setFailure(false, false);
+    await h.service.stopPublishing(h.host, h.room.id, h.member.id, 1);
+    failWrite = true;
+    await expect(h.service.allowPublishing(h.host, h.room.id, h.member.id, 1)).rejects.toMatchObject({ status: 503 });
+    expect(await h.service.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "confirmed", publicationEpoch: 1 });
+    expect((await h.service.credentials(h.guest, h.room.id)).role).toBe("listener");
+    expect(await h.service.authorizeSignal(h.grant.token)).toBeUndefined();
+    failWrite = false;
+    await h.service.allowPublishing(h.host, h.room.id, h.member.id, 1);
+    expect((await h.service.credentials(h.guest, h.room.id)).publicationEpoch).toBe(2);
+  } finally { h.service.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("legacy confirmed stop works with epoch zero and readonly re-authorized seats cannot mint old publishing grants", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sfu-allow-legacy-"));
+  const store = new SfuStateStore(dir);
+  const p = probe(); p.setConditional(false);
+  const h = await setup(p, store);
+  let recovered: PrivateMeetingSfu | undefined;
+  let bridge: PrivateMeetingSfu | undefined;
+  try {
+    await h.service.stopPublishing(h.host, h.room.id, h.member.id);
+    h.service.close();
+    const state = await store.load();
+    if (state.kind !== "ok") throw new Error("synthetic-durable-witness-missing");
+    const prior = state.snapshot.rooms[0]!.participants!.find((m) => m.id === h.member.id)!;
+    // This is the already deployed #1465 snapshot shape, with no generation.
+    delete prior.publicationEpoch;
+    store.schedule(JSON.stringify(state.snapshot));
+    await store.flush();
+    recovered = new PrivateMeetingSfu(config, p.admin, Date.now, undefined, undefined, undefined, store);
+    await recovered.whenReady();
+    await expect(recovered.participants(h.host, h.room.id)).rejects.toMatchObject({ status: 503 });
+    expect(await recovered.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "listener", publicationStop: "confirmed" });
+    await recovered.allowPublishing(h.host, h.room.id, h.member.id, 0);
+    const fresh = await recovered.credentials(h.guest, h.room.id);
+    expect(fresh.publicationEpoch).toBe(1);
+    expect(await recovered.authorizeSignal(h.grant.token)).toBeUndefined();
+    bridge = new PrivateMeetingSfu(config, p.admin, Date.now, undefined, undefined, undefined, new SfuStateStore(dir, true));
+    await bridge.whenReady();
+    await expect(bridge.participants(h.host, h.room.id)).rejects.toMatchObject({ status: 503 });
+    expect(await bridge.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "speaker", publicationEpoch: 1 });
+    await expect(bridge.credentials(h.guest, h.room.id)).rejects.toMatchObject({ status: 503 });
+    await expect(bridge.allowPublishing(h.host, h.room.id, h.member.id, 0)).rejects.toMatchObject({ status: 503 });
+    expect(await bridge.authorizeSignal(h.grant.token)).toBeUndefined();
+    expect(await bridge.authorizeSignal(fresh.token)).toBe("unavailable");
+  } finally { h.service.close(); recovered?.close(); bridge?.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("readonly ordinary bridge cannot reuse a pre-stop snapshot; unchanged legacy speaker still works", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sfu-allow-stale-bridge-"));
+  const store = new SfuStateStore(dir);
+  const p = probe(); p.setConditional(false);
+  const h = await setup(p, store);
+  let bridge: PrivateMeetingSfu | undefined;
+  try {
+    bridge = new PrivateMeetingSfu(config, p.admin, Date.now, undefined, undefined, undefined, new SfuStateStore(dir, true));
+    await bridge.whenReady();
+    await expect(bridge.participants(h.host, h.room.id)).rejects.toMatchObject({ status: 503 });
+    expect(await bridge.participants(h.host, h.room.id)).toContainEqual(h.member);
+    const prior = await bridge.credentials(h.guest, h.room.id);
+    const priorLease = await bridge.authorizeSignal(prior.token);
+    if (!priorLease || priorLease === "unavailable") throw new Error("synthetic-legacy-bridge-unavailable");
+    expect(priorLease.publisher).toBe(true);
+    await h.service.stopPublishing(h.host, h.room.id, h.member.id, 0);
+    await expect(bridge.credentials(h.guest, h.room.id)).rejects.toMatchObject({ status: 503 });
+    expect(await bridge.authorizeSignal(prior.token)).toBe("unavailable");
+    expect(bridge.attachSignal(priorLease, () => {})).toBeUndefined();
+    await h.service.allowPublishing(h.host, h.room.id, h.member.id, 1);
+    await expect(bridge.credentials(h.guest, h.room.id)).rejects.toMatchObject({ status: 503 });
+    expect(await bridge.authorizeSignal(prior.token)).toBe("unavailable");
+    expect(bridge.attachSignal(priorLease, () => {})).toBeUndefined();
+    const fresh = await h.service.credentials(h.guest, h.room.id);
+    expect(await h.service.authorizeSignal(fresh.token)).toMatchObject({ publicationEpoch: 2, publisher: true });
+  } finally { h.service.close(); bridge?.close(); await rm(dir, { recursive: true, force: true }); }
 });
