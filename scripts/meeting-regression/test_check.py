@@ -67,3 +67,28 @@ class Checks(unittest.TestCase):
         rows[-1]["exit"] = None
         with self.assertRaises(ValueError):
             check.leave(rows, "last1")
+
+    def test_release(self):
+        baseline = ["a" * 40, "1-1"]
+        final = ["b" * 40, "2-1"]
+        rows = [dict(name="version", side=k, version=baseline[0], deployment=baseline[1], match=True)
+                for k in "AB"]
+        rows += [dict(name="release-ready", time=9000, live=baseline),
+                 dict(name="release-end", time=80000, live=baseline, publishing=True),
+                 dict(name="private-ended")]
+        self.assertIn("未覆盖", check.release(rows, baseline[0]))
+        rows[-2]["live"] = final
+        rows.insert(-2, dict(name="release-change", live=final, time=20000))
+        samples = {"release" + k: np.tile(signal(other, "46532567")[1], 14)
+                   for k, other in [("A", "b"), ("B", "a")]}
+        # Straddle the streaming analysis boundary.
+        samples["releaseB"][59 * rate : 61 * rate] = 0
+        with patch.object(check, "recording", side_effect=lambda _, key: (0, samples[key])):
+            self.assertIn("2.00", check.release(rows, baseline[0]))
+            rows.append(dict(name="mic-click", time=40000))
+            with self.assertRaisesRegex(ValueError, "手动干预"):
+                check.release(rows, baseline[0])
+            rows.pop()
+            samples["releaseB"][61 * rate : 61 * rate + 480] = 0
+            with self.assertRaisesRegex(ValueError, "2.01"):
+                check.release(rows, baseline[0])

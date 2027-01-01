@@ -727,6 +727,17 @@ describe("WorkspaceScopeModule.resolveCollaborationScope", () => {
     expect(db.useCalls.at(-1)?.database).toBe("_system");
   });
 
+  test("only requested workspace labels are returned, excluding default identifiers", async () => {
+    for (const label of [" 合成用户 ", "ada@example.test", "user-123", "  "]) {
+      const db = adminIndexDb([{ ...adminUser, display_name: label }]);
+      const service = createWorkspaceScopeModule(db);
+      const target = { subject: "user-123", dbName: "ws_abc" };
+      expect(await service.resolveCollaborationScope(target)).not.toHaveProperty("displayName");
+      const result = await service.resolveCollaborationScope({ ...target, includeDisplayName: true });
+      expect(result.kind === "participant" && result.displayName).toBe(label.trim() === "合成用户" ? "合成用户" : undefined);
+    }
+  });
+
   test("index lookup binds strictly by subject, never the email invite path", async () => {
     const db = adminIndexDb([adminUser]);
 
