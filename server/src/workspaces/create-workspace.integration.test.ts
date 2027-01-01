@@ -1,6 +1,6 @@
 import { ReserveAlerts } from "./reserve-alerts";
 import { withProvisioningGate } from "./provisioning-write-gate";
-import { refillPriority } from "./refill-priority";
+import { RefillPriority, refillPriority } from "./refill-priority";
 import { RESERVE_LIMIT, acknowledgeEmpty, buildOneReserve, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
 import { createProTrialDelivery } from "./pro-trial-delivery";
 import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
@@ -1101,7 +1101,7 @@ describe("workspace provisioning against local SurrealDB", () => {
       } finally {
         await systemDb.query("REMOVE EVENT fixture_trial_activation_failure ON workspace;");
       }
-      const jobs = new ProTrialJobs(new SurrealTrialJobStore(async () => systemDb), store, creator);
+      const jobs = new ProTrialJobs(new SurrealTrialJobStore(async () => systemDb), store, creator, undefined, undefined, new RefillPriority());
       const { jobId } = await jobs.submit(input);
       const grant = { accountKey: input.accountKey, reason: "local fixture", subject: "test" };
       await setTrialEligibility(systemDb, { ...grant, enabled: false });
