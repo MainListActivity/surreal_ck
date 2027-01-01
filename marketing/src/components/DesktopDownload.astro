@@ -14,6 +14,16 @@ interface Props {
 const { locale, webUrl, compact = false } = Astro.props;
 const t = chromeCopy[locale].download;
 const release = desktopReleaseCopy[locale];
+// Only keep the final word/short phrase and decorative icon together. The
+// preceding label can still wrap on narrow screens.
+const splitLinkLabel = (label: string) => {
+  const start = label.lastIndexOf(" ") + 1;
+  return { before: label.slice(0, start), end: label.slice(start) };
+};
+const checksumLabel = splitLinkLabel(release.checksumsLink);
+const appleLabel = splitLinkLabel(release.appleHelp);
+const windowsLabel = splitLinkLabel(release.microsoftHelp);
+const androidLabel = splitLinkLabel(release.androidHelp);
 ---
 <section id="download" class:list={["desktop-download", {compact}]} aria-labelledby="download-title" data-locale={locale}>
   <div class="container download-inner">
@@ -97,10 +107,10 @@ const release = desktopReleaseCopy[locale];
             </li>
           ))}
         </ul>
-        <p><a data-release-checksums-link href={desktopRelease.checksumsUrl} target="_blank" rel="noopener noreferrer">{release.checksumsLink} <ArrowUpRight size={12} /></a></p>
-        <p>{release.macInstall} <a href={locale === "zh" ? "https://support.apple.com/zh-cn/102445" : "https://support.apple.com/en-us/102445"} target="_blank" rel="noopener noreferrer">{release.appleHelp} <ArrowUpRight size={12} /></a></p>
-        <p>{release.windowsInstall} <a href="https://support.microsoft.com/en-us/windows/security/windows-security/app-browser-control-in-the-windows-security-app" target="_blank" rel="noopener noreferrer">{release.microsoftHelp} <ArrowUpRight size={12} /></a></p>
-        <p>{release.androidInstall} <a href="https://support.google.com/android/answer/2812853" target="_blank" rel="noopener noreferrer">{release.androidHelp} <ArrowUpRight size={12} /></a></p>
+        <p><a data-release-checksums-link href={desktopRelease.checksumsUrl} target="_blank" rel="noopener noreferrer">{checksumLabel.before}<span class="install-link-tail"><span data-install-link-tail-text>{checksumLabel.end}</span><ArrowUpRight size={12} aria-hidden="true" /></span></a></p>
+        <p>{release.macInstall} <a href={locale === "zh" ? "https://support.apple.com/zh-cn/102445" : "https://support.apple.com/en-us/102445"} target="_blank" rel="noopener noreferrer">{appleLabel.before}<span class="install-link-tail"><span data-install-link-tail-text>{appleLabel.end}</span><ArrowUpRight size={12} aria-hidden="true" /></span></a></p>
+        <p>{release.windowsInstall} <a href="https://support.microsoft.com/en-us/windows/security/windows-security/app-browser-control-in-the-windows-security-app" target="_blank" rel="noopener noreferrer">{windowsLabel.before}<span class="install-link-tail"><span data-install-link-tail-text>{windowsLabel.end}</span><ArrowUpRight size={12} aria-hidden="true" /></span></a></p>
+        <p>{release.androidInstall} <a href="https://support.google.com/android/answer/2812853" target="_blank" rel="noopener noreferrer">{androidLabel.before}<span class="install-link-tail"><span data-install-link-tail-text>{androidLabel.end}</span><ArrowUpRight size={12} aria-hidden="true" /></span></a></p>
         <strong>{release.keychainTitle}</strong>
         <p>{release.keychain}</p>
       </div>
@@ -399,7 +409,13 @@ const release = desktopReleaseCopy[locale];
     text-underline-offset: 3px;
     white-space: normal;
   }
-  .install-guide a svg { vertical-align: middle; }
+  .install-link-tail {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .install-link-tail svg { flex: none; }
 
   .desktop-download.compact {
     padding: 64px 0;

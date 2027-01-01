@@ -13,17 +13,19 @@ const devices = {
   linux: { userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", asset: "Jiji-linux-x64.tar.gz", sizeBytes: 25788538, sizeLabel: "25,788,538 B", sha256: "33b9e7bc1fe93b2c3a66599974b33afbb1c10b50139fe4249bcdd0a16a120a5e", label: "Linux" },
 } as const;
 const cases = [
-  { name: "zh-desktop", path: "/zh/", locale: "zh-CN", device: "mac", mobile: false, timeZone: "America/Phoenix", capture: true },
-  { name: "en-desktop", path: "/", locale: "en-US", device: "windows", mobile: false, timeZone: "Asia/Shanghai", capture: true },
-  { name: "zh-mobile", path: "/zh/", locale: "zh-CN", device: "android", mobile: true, timeZone: "Asia/Shanghai", capture: true },
-  { name: "en-mobile", path: "/", locale: "en-US", device: "iphone", mobile: true, timeZone: "America/Phoenix", capture: true },
-  { name: "zh-bankruptcy", path: "/zh/bankruptcy/", locale: "zh-CN", device: "linux", mobile: false, timeZone: "America/Phoenix", capture: false },
+  { name: "zh-desktop", path: "/zh/", locale: "zh-CN", device: "mac", mobile: false, width: 1440, timeZone: "America/Phoenix", capture: true },
+  { name: "en-desktop", path: "/", locale: "en-US", device: "windows", mobile: false, width: 1440, timeZone: "Asia/Shanghai", capture: true },
+  { name: "zh-mobile", path: "/zh/", locale: "zh-CN", device: "android", mobile: true, width: 390, timeZone: "Asia/Shanghai", capture: true },
+  { name: "en-mobile", path: "/", locale: "en-US", device: "iphone", mobile: true, width: 390, timeZone: "America/Phoenix", capture: true },
+  { name: "zh-bankruptcy", path: "/zh/bankruptcy/", locale: "zh-CN", device: "linux", mobile: false, width: 1440, timeZone: "America/Phoenix", capture: false },
+  { name: "zh-narrow", path: "/zh/", locale: "zh-CN", device: "android", mobile: true, width: 320, timeZone: "Asia/Shanghai", capture: false },
+  { name: "en-narrow", path: "/", locale: "en-US", device: "iphone", mobile: true, width: 320, timeZone: "America/Phoenix", capture: false },
 ] as const;
 
 for (const entry of cases) {
   test(`download release: ${entry.name} device matching and release-ready metadata`, async ({ browser }, testInfo) => {
     const device = devices[entry.device];
-    const viewport = entry.mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 };
+    const viewport = { width: entry.width, height: entry.mobile ? 844 : 900 };
     const context = await browser.newContext({
       userAgent: device.userAgent, viewport, deviceScaleFactor: 1, isMobile: entry.mobile, hasTouch: entry.mobile,
       locale: entry.locale, timezoneId: entry.timeZone, reducedMotion: "reduce",
@@ -106,8 +108,58 @@ for (const entry of cases) {
       const geometry = await section.evaluate((element) => ({ width: element.clientWidth, scroll: element.scrollWidth }));
       expect(geometry.scroll).toBeLessThanOrEqual(geometry.width + 1);
 
+      // The arrow must stay attached to the final word/phrase, even when the
+      // preceding label wraps. Measure the real text range, not just CSS.
+      await page.evaluate(() => document.fonts.ready);
+      const installLinks = notes.locator(".install-guide a");
+      await expect(installLinks).toHaveCount(4);
+      const expectedLinks = [
+        [release + "SHA256SUMS.txt", zh ? "下载校验清单 SHA256SUMS.txt" : "Download the SHA256SUMS.txt checksum list"],
+        [zh ? "https://support.apple.com/zh-cn/102445" : "https://support.apple.com/en-us/102445", zh ? "Apple 安全打开指引" : "Apple safe opening guidance"],
+        ["https://support.microsoft.com/en-us/windows/security/windows-security/app-browser-control-in-the-windows-security-app", zh ? "Microsoft 安全保护说明" : "Microsoft security guidance"],
+        ["https://support.google.com/android/answer/2812853", zh ? "Google Play Protect 说明" : "Google Play Protect guidance"],
+      ] as const;
+      for (const [href, label] of expectedLinks) {
+        const link = notes.getByRole("link", { name: label, exact: true });
+        await expect(link).toHaveAttribute("href", href);
+      }
+      const arrowGeometry = await installLinks.evaluateAll(links => links.map(link => {
+        const tail = link.querySelector("[data-install-link-tail-text]");
+        const svg = link.querySelector("svg");
+        const guide = link.closest(".install-guide");
+        if (!tail || !svg || !guide) throw new Error("missing link text, icon or container");
+        const range = document.createRange();
+        range.selectNodeContents(tail);
+        const textRects = Array.from(range.getClientRects());
+        const last = textRects.at(-1);
+        if (!last) throw new Error("missing final text rect");
+        const icon = svg.getBoundingClientRect();
+        const bounds = guide.getBoundingClientRect();
+        return {
+          textLineCount: textRects.length, textWidth: last.width, textHeight: last.height,
+          iconWidth: icon.width, iconHeight: icon.height,
+          gap: icon.left - last.right,
+          centerDelta: (icon.top + icon.height / 2) - (last.top + last.height / 2),
+          fullyContained: last.left >= bounds.left - 1 && icon.right <= bounds.right + 1
+            && Math.min(last.top, icon.top) >= bounds.top - 1
+            && Math.max(last.bottom, icon.bottom) <= bounds.bottom + 1,
+        };
+      }));
+      expect(arrowGeometry).toHaveLength(4);
+      for (const arrow of arrowGeometry) {
+        expect(arrow.textLineCount).toBe(1);
+        expect(arrow.textWidth).toBeGreaterThan(0);
+        expect(arrow.textHeight).toBeGreaterThan(0);
+        expect(arrow.iconWidth).toBe(12);
+        expect(arrow.iconHeight).toBe(12);
+        expect(arrow.gap).toBeGreaterThanOrEqual(0);
+        expect(arrow.gap).toBeLessThanOrEqual(8);
+        expect(Math.abs(arrow.centerDelta)).toBeLessThanOrEqual(3);
+        expect(arrow.fullyContained).toBe(true);
+      }
+
+      console.log(`download link arrow geometry (${entry.name} ${viewport.width}px): ${JSON.stringify(arrowGeometry)}`);
       if (entry.capture) {
-        await page.evaluate(() => document.fonts.ready);
         const imageName = `download-${entry.name}.png`;
         const image = await section.screenshot({ path: testInfo.outputPath(imageName), animations: "disabled" });
         await writeFile(testInfo.outputPath(`download-${entry.name}.json`), JSON.stringify({
@@ -124,6 +176,7 @@ for (const entry of cases) {
           timezone: entry.timeZone, downloadAvailability: "public-release-links-checked-separately",
           checksumListUrl: await checksumsLink.getAttribute("href"),
           visibleChecksumRows: await checksums.locator("[data-checksum-asset]").count(),
+          arrowGeometry,
         }, null, 2) + "\n");
       }
     } finally {
