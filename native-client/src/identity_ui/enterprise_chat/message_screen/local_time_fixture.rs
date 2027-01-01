@@ -185,6 +185,7 @@ mod tests {
             "message and conversation list both display the real instant"
         );
         app.press("查找聊天记录")?;
+        app.wait_for("text:输入关键词")?;
         app.type_text("text:输入关键词", "zone")?;
         app.wait_for("text:示例同事 · 01:58")?;
         app.wait_for("text:合成时间查询:1:0:0:0")?;
