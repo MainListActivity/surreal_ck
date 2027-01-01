@@ -460,7 +460,7 @@ def authenticate(pw, profile, account):
     if PLATFORM == "linux":
         import select
         from urllib.parse import parse_qs
-        require(phase in ("new","restart","old","old_restart","reboot","group","seed"),"isolated browser phase")
+        require(phase in ("new","restart","old","old_restart","reboot","group","seed","direct","switch"),"isolated browser phase")
         (Path.home()/"current-browser-profile").write_text(phase)
         browser_profile=Path(os.environ["JIJI_TEST_PROFILE"]+"-"+phase)
         require(not browser_profile.exists(),"fresh phase browser profile required")
@@ -607,34 +607,76 @@ def window_text(name):
     return [(compact(v["text"]),round(left+(v["left"]+v["width"]/2)*sx),
              round(top+(v["top"]+v["height"]/2)*sy)) for row in lines.values() for v in row]
 
+def buttons(im):
+    from PIL import ImageChops
+    r,g,b=im.convert("RGB").split()
+    mask=ImageChops.multiply(r.point(lambda v:255 if v>235 else 0),b.point(lambda v:255 if v<110 else 0))
+    mask=ImageChops.multiply(mask,g.point(lambda v:255 if 185<v<236 else 0))
+    def runs(values):
+        start=None
+        for i,on in enumerate(list(values)+[0]):
+            if on and start is None:start=i
+            if not on and start is not None:
+                yield start,i
+                start=None
+    for y,end in runs(mask.getprojection()[1]):
+        for x,right in runs(mask.crop((0,y,im.width,end)).getprojection()[0]):
+            if right-x>=80:yield ((x+right)//2,(y+end)//2,right-x,end-y)
+
 def mac_scope():
     left,top,w,h=client_bounds()
-    requested=opened=False
-    for i in range(18):
+    via=None
+    need_c=phase=="switch"
+    opened=False
+    for i in range(26):
         time.sleep(1)
         lines=window_text("scope-"+str(i))
-        card=[(t,x,y) for t,x,y in lines if x>left+w-362]
-        active=any("成员当前" in t and ("验收a" in t or requested) for t,x,y in card)
-        if active:
-            print("WORKSPACE A current member",flush=True)
-            gui.click(left+w-296,top+116)
-            time.sleep(2)
-            after=window_text("scope-confirmed")
-            require(not any("关闭账号面板" in t or "进入此工作区" in t for t,x,y in after),"account still open")
-            return
-        if requested or any("正在切换" in t for t,x,y in card):continue
-        if not opened and not any("进入此工作区" in t for t,x,y in card):
+        rows=[(t,x,y) for t,x,y in lines if "验收" in t and ("成员" in t or "管理员" in t)]
+        current=next((t for t,x,y in rows if "当前" in t),None)
+        if current:
+            if "管理员" in current:
+                via="C-to-A"
+                need_c=False
+            elif "成员" in current and not need_c:
+                print("WORKSPACE A current member",phase,via or "login-A",flush=True)
+                gui.click(left+w-296,top+116)
+                time.sleep(2)
+                after=window_text("scope-confirmed")
+                require(not any("关闭账号面板" in t or "进入此工作区" in t for t,x,y in after),"account still open")
+                return
+        options=[(x,y) for t,x,y in lines if "进入此工作区" in t]
+        if not options and not opened and not current and any("消息" in t for t,x,y in lines):
             gui.click(left+49,top+46)
             opened=True
             continue
-        targets=[(x,y) for t,x,y in card if "验收a" in t and "成员" in t]
-        pairs=sorted((abs(ty-y),x,y) for t,x,y in card if "进入此工作区" in t
-                     for tx,ty in targets if x>tx and abs(ty-y)<18)
+        if any("正在切换" in t for t,x,y in lines):continue
+        target="管理员" if need_c else "成员"
+        pairs=sorted((abs(ty-y),x,y) for x,y in options for t,tx,ty in rows if target in t and x>tx and abs(ty-y)<18)
         if len(pairs)==1:
+            if not current and via is None:via="choose-C" if need_c else "choose-A"
             gui.click(*pairs[0][1:])
-            requested=True
+            opened=False
             time.sleep(4)
     raise RuntimeError("A workspace not verified")
+
+def invite_button():
+    from PIL import Image
+    left,top,w,h=client_bounds()
+    start=time.monotonic()
+    for i in range(40):
+        name="inbox-"+str(i)
+        lines=window_text(name)
+        with Image.open(args.evidence/(name+".png")) as im:
+            scale=w/im.width
+            hits=[(x*scale,y*scale) for x,y,b,a in buttons(im)
+                  if 68<x*scale<83 and 105<b*scale<125 and 26<a*scale<39 and 285<y*scale<h-120]
+        if len(hits)==1:
+            print("INVITE CONTROL",phase,round(time.monotonic()-start,2),flush=True)
+            gui.click(left+hits[0][0],top+hits[0][1])
+            return
+        if time.monotonic()-start>80:break
+        time.sleep(2)
+    raise RuntimeError("invite button absent")
 
 def intel_search(marker):
     from AppKit import NSWorkspace
@@ -807,6 +849,10 @@ def scenario(exe):
             else:raise RuntimeError("phone not ready")
         if PLATFORM=="macos":
             require(scope_ok,"scope")
+            if phase in ("direct","switch"):
+                s.click("使用会议中继")
+                time.sleep(5)
+                Screen().save("before-invite")
             mark("ready")
             peer("invited")
             s=Screen()
@@ -814,7 +860,7 @@ def scenario(exe):
             peer("ready")
             s=Screen()
         sync("ready")
-        s.click("使用会议中继" if paired else "连接团队会话")
+        if not (role=="b" and phase in ("direct","switch")):s.click("使用会议中继" if paired else "连接团队会话")
         if os.getenv("PHONE")=="true":
             wait("邀请此成员",55,True)
             (Path(os.environ["RUNNER_TEMP"])/("linux-"+phase)).touch()
@@ -832,14 +878,13 @@ def scenario(exe):
         else:
             require(scope_ok,"workspace not selected")
             Screen().save("listening")
-            s=wait("查看邀请详情",80,False)
-            s.save("invitation")
-            s.click("查看邀请详情")
+            invite_button()
             if PLATFORM=="macos":
                 time.sleep(3)
                 s=Screen()
                 s.save("confirm")
-                require(any(s.find(n) for n in ("吉吉验收a","intel38a","验收a")),"sender")
+                sender_lines=window_text("sender")
+                require(any("intel38a" in t or "验收a" in t for t,x,y in sender_lines),"sender")
                 # The macOS keychain note and pending member extend the panel.
                 # Scroll on the outer card, outside the nested member list.
                 left,top,width,height=client_bounds()
@@ -849,6 +894,16 @@ def scenario(exe):
                     time.sleep(1.2)
                     s=Screen()
                     s.save("invite-scroll-"+str(attempt))
+                    from PIL import Image
+                    window_text("actions-"+str(attempt))
+                    with Image.open(args.evidence/("actions-"+str(attempt)+".png")) as im:
+                        k=width/im.width
+                        actions=[(x*k,y*k) for x,y,b,a in buttons(im) if 105<b*k<126 and 26<a*k<40]
+                    pairs=[(x,y) for x,y in actions for xx,yy in actions if abs(y-yy)<4 and 116<xx-x<132 and 68<x<83]
+                    if len(pairs)==1:
+                        gui.click(left+pairs[0][0],top+pairs[0][1])
+                        print("ACCEPT",phase,time.time_ns(),flush=True)
+                        break
                     accept=list(s.matches("接受已选邀请"))
                     reject=list(s.matches("拒绝已选邀请"))
                     if len(accept)==len(reject)==1:
@@ -875,7 +930,8 @@ def scenario(exe):
             elif PLATFORM=="windows" and phase!="old":
                 time.sleep(4)
                 s=Screen()
-                require(any(s.find(n) for n in ("吉吉验收a","intel38a","验收a")),"sender")
+                sender_lines=window_text("sender")
+                require(any("intel38a" in t or "验收a" in t for t,x,y in sender_lines),"sender")
                 require(s.image.size[0]==1024,"layout")
                 def yellow(xx,yy):
                     r,g,b=s.image.getpixel((xx,yy))[:3]
@@ -917,12 +973,13 @@ def scenario(exe):
                 if i in (0,3,7,14,22,31):s.save("readback-"+str(i))
                 if s.find("763421") and s.find("825631") and s.find(COMPOSE):
                     s.save("history-visible")
-                    print("RESTORED",phase,role,"2/2",flush=True)
+                    print("RESTORED",phase,role,"2/2",time.time_ns(),flush=True)
                     if PLATFORM=="macos":intel_search("763421")
                     return
             raise RuntimeError("old messages not visible")
         s=wait(COMPOSE,125,True)
         s.save("connected")
+        print("CONNECTED",phase,role,time.time_ns(),flush=True)
         outgoing="763421" if role=="a" else "825631"
         incoming="825631" if role=="a" else "763421"
         s.click(COMPOSE)
@@ -1000,16 +1057,17 @@ def snapshot():
             for f in chat.rglob("*") if f.is_file() and (f.name==".vault" or f.suffix==".json")}
 failed=[]
 prior=None
-for phase in ("new","seed","reboot","restart"):
+for phase in ("new","direct","switch","seed","reboot","restart"):
     stage="install"
+    print("START",phase,time.time_ns(),flush=True)
     args=SimpleNamespace(evidence=Path("evidence")/role/phase)
     args.evidence.mkdir(parents=True,exist_ok=False)
     try:
         if phase=="new":
             require(not chat.exists(),"dedicated fresh QA profile required")
-        if phase=="seed" and chat.exists():
+        if phase in ("direct","switch","seed") and chat.exists():
             # Fresh 0.1.5 seed. Preserve the isolated candidate-only profile separately.
-            chat.rename(chat.with_name("fresh-qa-chat"))
+            chat.rename(chat.with_name("saved-before-"+phase))
         if phase in ("reboot","restart"):
             require(prior is not None and snapshot()==prior,"seed archive missing or changed")
         source=Path("old" if PLATFORM=="macos" and phase in ("seed","reboot") else "packages")
@@ -1034,7 +1092,7 @@ for phase in ("new","seed","reboot","restart"):
         print("QA stopped",phase,stage,type(error).__name__,flush=True)
     finally:
         now=snapshot()
-        if phase in ("new","seed"):
+        if phase in ("new","direct","switch","seed"):
             valid=len(now)==3 and (chat/".vault").is_file() and all(x.open("rb").read(4)==b"JJH2" for x in chat.rglob("*.json"))
             if not valid:failed.append(phase)
             if valid and phase=="seed":prior=now

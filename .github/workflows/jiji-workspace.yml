@@ -76,6 +76,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/candidate38/rendezvous.sh new remote:done local:done release
+      - name: direct-invited
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/candidate38/rendezvous.sh direct remote:ready local:invited
+      - name: direct-closed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/candidate38/rendezvous.sh direct remote:done local:done release
+      - name: switch-invited
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/candidate38/rendezvous.sh switch remote:ready local:invited
+      - name: switch-closed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/candidate38/rendezvous.sh switch remote:done local:done release
       - name: seed-invited
         env:
           GH_TOKEN: ${{ github.token }}
@@ -195,6 +211,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/candidate38/rendezvous.sh new remote:closed release
+      - name: direct-ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/candidate38/rendezvous.sh direct local:ready
+      - name: direct-done
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/candidate38/rendezvous.sh direct remote:invited local:done
+      - name: direct-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/candidate38/rendezvous.sh direct remote:closed release
+      - name: switch-ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/candidate38/rendezvous.sh switch local:ready
+      - name: switch-done
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/candidate38/rendezvous.sh switch remote:invited local:done
+      - name: switch-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/candidate38/rendezvous.sh switch remote:closed release
       - name: seed-ready
         env:
           GH_TOKEN: ${{ github.token }}

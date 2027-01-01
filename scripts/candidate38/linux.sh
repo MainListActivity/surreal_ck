@@ -24,7 +24,7 @@ set -eu
 # from the installed application's OS browser-open request, not a test goto.
 if [[ "$1" == https://o.maplayer.top/t/ck/logout || "$1" == https://l.maplayer.top/w/*/meeting ]]; then
   profile=$(cat "$HOME/current-browser-profile")
-  [[ "$profile" =~ ^(new|restart|old|old_restart|reboot|group|seed)$ ]] || exit 1
+  [[ "$profile" =~ ^(new|restart|old|old_restart|reboot|group|seed|direct|switch)$ ]] || exit 1
   exec google-chrome --user-data-dir="$JIJI_TEST_PROFILE-$profile" --no-first-run --remote-debugging-port=0 "$1" >/dev/null 2>&1
 fi
 [[ "$1" == https://o.maplayer.top/* ]] || exit 1
