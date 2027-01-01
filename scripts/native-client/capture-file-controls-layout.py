@@ -60,7 +60,7 @@ def rail_containers(version, w, h):
     # asynchronously sampled probe happened to report first.
     need(version in ("before", "after") and (w,h) in SIZES,
          "Unknown file-control layout scene")
-    if version=="after" and h<=600:
+    if version=="after" and h<=850:
         return "rail-viewport", "rail-scroll"
     if h<=850:
         return "rail-scroll", "rail-scroll"
@@ -271,7 +271,11 @@ for w,h in SIZES:
         record("keyboard",input_check)
         for label, expected in zip(BUTTONS,("file:selection-ready","file:offer-intent")):
             def action(label=label,expected=expected):
-                r=reachable(window,log,label,w,h,file,44. if version=="after" else 32.)
+                if version=="after":
+                    r=rect(log,label,w,h)
+                    need(fits(r,file()) and r[3]>=44.,f"{label} clipped without scrolling")
+                else:
+                    r=reachable(window,log,label,w,h,file,32.)
                 before=marker(log,expected)
                 selected=version=="after" and label==BUTTONS[1]
                 if selected:
@@ -305,6 +309,7 @@ for w,h in SIZES:
         def avatar_check():
             initial=bounds["avatar"]
             initial_full=fits(initial,bounds["rail"]) and initial[3]>=40.
+            if version=="after": need(initial_full,"Avatar clipped on initial display")
             r=rect(log,"个人资料",w,h)
             if not fits(r,rail()):
                 r=reachable(window,log,"个人资料",w,h,nav,40.)

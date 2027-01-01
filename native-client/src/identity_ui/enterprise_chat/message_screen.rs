@@ -771,6 +771,10 @@ fn formal_panel_impl(
                     screen::Presentation::new(data, send, no_asset)
                         .with_history_cap(compact_history_cap)
                         .with_history_ref(panels.history_ref())
+                        .with_read_visibility(move || visible() && allow_submit() && !account_open.get()
+                            && !setup_open.get() && new_dialog.get().is_none()
+                            && assistant_open.get().is_none() && menu.get().is_none()
+                            && pane_data.get().kind.is_none())
                         .with_input_menu_hooks(menu_hooks),
                     move || {
                         let current = data.get();
@@ -1798,15 +1802,13 @@ mod tests {
                 nsh_testing::Headless::start(EngineConfig::new(Root::of::<ActivityUiFixture>()))
                     .map_err(|e| e.to_string())?;
             app.set_viewport(Size::new(px(1440.), px(900.)))?;
-            app.wait_for("text:活动实证:0:2:false:false:Some(2)")?;
+            app.wait_for("text:活动实证:1:0:false:false:Some(0)")?;
             app.wait_for("text:真实隔离收件 2")?;
             app.press("会话详情")?;
             app.press("置顶")?;
-            app.wait_for("text:活动实证:1:2:true:false:Some(2)")?;
+            app.wait_for("text:活动实证:2:0:true:false:Some(0)")?;
             app.press("免打扰")?;
-            app.wait_for("text:活动实证:2:2:true:true:Some(0)")?;
             app.press("关闭侧栏")?;
-            app.press("标为已读")?;
             app.wait_for("text:活动实证:3:0:true:true:Some(0)")?;
         }
         drop(actor);

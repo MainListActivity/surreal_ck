@@ -362,7 +362,13 @@ pub(in crate::identity_ui) fn fixture(is_parallel: bool) -> impl IntoElement {
     effect(move || eprintln!("chat-activity-fixture:lifecycle={}", lifecycle().name()));
     if !is_parallel {
         let mut source = super::super::fixture();
-        source.chat.activity = Some(activity(&source.chat.messages[0], 2, false, false));
+        // Keep both incoming rows in the initial viewport, including on phones.
+        source.chat.messages.truncate(1);
+        let mut latest = source.chat.messages[0].clone();
+        latest.id = source.chat.direct.as_ref().unwrap().message_id(false, 2);
+        latest.text = "第二条未读示例消息".into();
+        source.chat.activity = Some(activity(&latest, 2, false, false));
+        source.chat.messages.push(latest);
         let state = signal(source);
         let (commands, input) = async_channel::unbounded();
         spawn(async move {

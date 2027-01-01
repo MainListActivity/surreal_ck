@@ -378,7 +378,7 @@ impl Files {
         let accept = commands.clone();
         let reject = commands.clone();
         let cancel = commands;
-        crate::low_window_probe!("file-panel", view())
+        let panel = crate::low_window_probe!("file-panel", view())
             .style_when(
                 || cfg!(all(feature = "desktop", not(target_os = "android"))),
                 |style| style.flex_shrink_0(),
@@ -387,9 +387,13 @@ impl Files {
             .p_3()
             .border_1()
             .border_color(move || theme().border)
-            .rounded(move || theme().radius)
+            .rounded(move || theme().radius);
+        let details = view()
+            .gap_2()
             .child(text("文件传输").text_size(px(16.0)))
-            .child(text("每个文件最多 1 GiB，涉及 Android 时最多 256 MiB。断线后请重新发送。"))
+            .child(text(
+                "每个文件最多 1 GiB，涉及 Android 时最多 256 MiB。断线后请重新发送。",
+            ))
             .child(when(
                 || crate::file_dialogs::available() && !crate::file_dialogs::can_receive(),
                 || text(crate::file_dialogs::RECEIVE_UNAVAILABLE),
@@ -404,8 +408,9 @@ impl Files {
                         "Android 文件收发即将推出。"
                     })
                 },
-            ))
-            .child(
+            ));
+        let actions = view()
+.child(
                 view()
                     .flex_row()
                     .flex_wrap()
@@ -484,8 +489,8 @@ impl Files {
                             }
                         },
                     ))
-                    .child(when(move || self.selected.get().is_some(), move || {
-                        ui::file_panel_secondary("取消选择", move || self.requesting.get(), move || {
+                    .child(when(move || cfg!(all(feature = "desktop", not(target_os = "android"))) || self.selected.get().is_some(), move || {
+                        ui::file_panel_secondary("取消选择", move || self.selected.get().is_none() || self.requesting.get(), move || {
                             if !self.permitted() || self.requesting.get_untracked() { return; }
                             if let Some(path) = self.selected.get_untracked() {
                                 self.selected.set(None);
@@ -498,7 +503,9 @@ impl Files {
                             }
                         })
                     })),
-            )
+            );
+        let records = view()
+            .gap_2()
             .child(text(move || {
                 self.selected
                     .get()
@@ -543,7 +550,9 @@ impl Files {
                                             })
                                     },
                                     move || {
-                                        if !self.permitted() { return; }
+                                        if !self.permitted() {
+                                            return;
+                                        }
                                         if !crate::file_dialogs::can_receive() {
                                             self.status.set(
                                                 crate::file_dialogs::RECEIVE_UNAVAILABLE.into(),
@@ -563,11 +572,19 @@ impl Files {
                                             let scope = self.scope();
                                             self.choosing.set(true);
                                             self.dialog(async move {
-                                                let destination = crate::file_dialogs::receive_destination(&offer.id, &offer.name).await;
-                                                if !current(&scope) { return; }
+                                                let destination =
+                                                    crate::file_dialogs::receive_destination(
+                                                        &offer.id,
+                                                        &offer.name,
+                                                    )
+                                                    .await;
+                                                if !current(&scope) {
+                                                    return;
+                                                }
                                                 self.choosing.set(false);
                                                 if !connected.get_untracked()
-                                                    || self.pending.get_untracked().as_ref() != Some(&offer)
+                                                    || self.pending.get_untracked().as_ref()
+                                                        != Some(&offer)
                                                 {
                                                     return;
                                                 }
@@ -581,7 +598,8 @@ impl Files {
                                                             .is_ok()
                                                         {
                                                             self.accepting.set(Some(offer.id));
-                                                            self.status.set("正在准备接收文件…".into());
+                                                            self.status
+                                                                .set("正在准备接收文件…".into());
                                                         } else {
                                                             self.status.set(
                                                                 "操作队列已满，请重试。".into(),
@@ -599,9 +617,15 @@ impl Files {
                                 ))
                                 .child(ui::action(
                                     "拒绝",
-                                    move || self.pending.get().is_none() || self.choosing.get() || self.accepting.get().is_some() || !connected.get(),
                                     move || {
-                                        if self.permitted() && let Some(offer) = self.pending.get_untracked()
+                                        self.pending.get().is_none()
+                                            || self.choosing.get()
+                                            || self.accepting.get().is_some()
+                                            || !connected.get()
+                                    },
+                                    move || {
+                                        if self.permitted()
+                                            && let Some(offer) = self.pending.get_untracked()
                                             && reject
                                                 .try_send(Command::RejectFile(offer.id))
                                                 .is_ok()
@@ -621,13 +645,19 @@ impl Files {
                         "导出已接收文件",
                         move || self.choosing.get(),
                         move || {
-                            if self.permitted() && let Some(path) = self.last_received.get_untracked() {
+                            if self.permitted()
+                                && let Some(path) = self.last_received.get_untracked()
+                            {
                                 self.choosing.set(true);
                                 let scope = self.scope();
                                 self.dialog(async move {
-                                    if !current(&scope) { return; }
+                                    if !current(&scope) {
+                                        return;
+                                    }
                                     let result = crate::file_dialogs::export(path).await;
-                                    if !current(&scope) { return; }
+                                    if !current(&scope) {
+                                        return;
+                                    }
                                     match result {
                                         Ok(true) => self
                                             .status
@@ -654,16 +684,46 @@ impl Files {
                         "取消传输",
                         move || self.accepting.get().is_none() && self.active.get().is_none(),
                         move || {
-                            if self.permitted() && let Some(id) = self.accepting.get_untracked().or_else(|| self.active.get_untracked())
+                            if self.permitted()
+                                && let Some(id) = self
+                                    .accepting
+                                    .get_untracked()
+                                    .or_else(|| self.active.get_untracked())
                                 && cancel.try_send(Command::CancelFile(id)).is_err()
                             {
-                                if let Some(scope) = self.scope() { scope.invalidate(); self.status.set("取消队列已满，文件会话已请求停止；等待真实关闭回执。".into()); }
-                                else { self.status.set("取消队列已满，请重试。".into()); }
+                                if let Some(scope) = self.scope() {
+                                    scope.invalidate();
+                                    self.status.set(
+                                        "取消队列已满，文件会话已请求停止；等待真实关闭回执。"
+                                            .into(),
+                                    );
+                                } else {
+                                    self.status.set("取消队列已满，请重试。".into());
+                                }
                             }
                         },
                     )
                 },
-            ))
+            ));
+        if cfg!(all(feature = "desktop", not(target_os = "android"))) {
+            // The source name and transfer state take precedence over the help text.
+            panel
+                .child(actions)
+                .child(
+                    scroll()
+                        .h(|| px((window().height.0 * 0.10).clamp(52., 104.)))
+                        .flex_shrink_0()
+                        .keyboard_taps(KeyboardTaps::Handled)
+                        .child(view().flex_shrink_0().gap_2().child(records).child(details)),
+                )
+                .into_element()
+        } else {
+            panel
+                .child(details)
+                .child(actions)
+                .child(records)
+                .into_element()
+        }
     }
 }
 

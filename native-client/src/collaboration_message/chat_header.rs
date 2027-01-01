@@ -132,6 +132,7 @@ fn tiny_header(ui: &Presentation) -> impl IntoElement {
 
 fn ordinary_header(ui: &Presentation) -> impl IntoElement {
     let data = ui.data;
+    let mark_read = ui.intent_dispatch();
     let members_ui = ui.clone();
     let history_ui = ui.clone();
     let phone_ui = ui.clone();
@@ -313,6 +314,44 @@ fn ordinary_header(ui: &Presentation) -> impl IntoElement {
                         .is_some_and(|item| item.member_count.is_some_and(|n| n > 2))
             },
             || view().w(px(1.)).h(px(19.)).bg(rgb(LINE)),
+        ))
+        .child(when(
+            move || {
+                live()
+                    && data.with(|snapshot| {
+                        snapshot.selected().is_some_and(|item| {
+                            item.activity_writable
+                                && item.unread.is_some_and(|n| n > 0)
+                                && item.latest_received.is_some()
+                        })
+                    })
+            },
+            move || {
+                let send = mark_read.clone();
+                button()
+                    .accessibility_label("标为已读")
+                    .on_press(move || {
+                        let snapshot = data.get_untracked();
+                        if lifecycle().name() == "active"
+                            && let Some(item) = snapshot.selected()
+                            && let Some(id) = item.latest_received.clone()
+                        {
+                            send(Intent::ReadThrough {
+                                conversation: item.id.clone(),
+                                id,
+                            });
+                        }
+                    })
+                    .h(px(44.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        text(|| if narrow() { "已读" } else { "标为已读" })
+                            .text_size(px(13.))
+                            .text_color(rgb(MUTED)),
+                    )
+            },
         ))
         .child(when(full_tools, move || {
             icon_button(

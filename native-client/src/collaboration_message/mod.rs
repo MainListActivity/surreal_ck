@@ -33,6 +33,7 @@ pub struct Presentation {
     pub resolve_asset: AssetResolver,
     history_cap: Option<fn() -> Points>,
     history_ref: Option<ElementRef>,
+    read_visible: Option<Rc<dyn Fn() -> bool>>,
     input_menu_hooks: Option<input_menus::Hooks>,
     scope: ScreenScope,
 }
@@ -50,6 +51,7 @@ impl Presentation {
             resolve_asset,
             history_cap: None,
             history_ref: None,
+            read_visible: None,
             input_menu_hooks: None,
             scope,
         }
@@ -66,6 +68,12 @@ impl Presentation {
     /// after the host verifies a search hit belongs to this exact mount.
     pub fn with_history_ref(mut self, history_ref: ElementRef) -> Self {
         self.history_ref = Some(history_ref);
+        self
+    }
+
+    /// The host owns overlays, foreground state and the active session.
+    pub fn with_read_visibility(mut self, visible: impl Fn() -> bool + 'static) -> Self {
+        self.read_visible = Some(Rc::new(visible));
         self
     }
 
@@ -92,7 +100,7 @@ impl Presentation {
 fn rail(ui: Presentation, vertical: bool, include_profile: bool) -> impl IntoElement {
     let data = ui.data;
     let short = move || {
-        vertical && data.get().scope.provenance == Provenance::Live && content_height(data) <= 600.
+        vertical && data.get().scope.provenance == Provenance::Live && content_height(data) <= 850.
     };
     let tiny =
         move || vertical && data.get().scope.provenance == Provenance::Live && tiny_desktop();
@@ -286,7 +294,7 @@ fn desktop_navigation(ui: Presentation) -> impl IntoElement {
     when(
         move || {
             data.get().scope.provenance == Provenance::Live
-                && content_height(data) <= 600.
+                && content_height(data) <= 850.
                 && !tiny_desktop()
         },
         move || {

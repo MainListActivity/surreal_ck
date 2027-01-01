@@ -1079,6 +1079,14 @@ impl Controller {
         let panel_key = key.clone();
         screen::screen_with_live_panel_slot(
             screen::Presentation::new(data, dispatch, no_asset)
+                .with_read_visibility(move || {
+                    visible()
+                        && allow_submit()
+                        && !detail.get()
+                        && !account_open.get()
+                        && !self.settings.get()
+                        && menu.get().is_none()
+                })
                 .with_history_cap(compact_history_cap)
                 .with_input_menu_hooks(hooks),
             move || visible() && detail.get() && !self.settings.get(),
