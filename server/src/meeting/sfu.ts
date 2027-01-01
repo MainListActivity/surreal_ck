@@ -1340,7 +1340,8 @@ export class PrivateMeetingSfu {
           if (!presence.active || presence.generation === generation) presence.generation = generation;
         }
       }
-      return this.mintCredentials(room, participant, actor, consent);
+      const grant = await this.mintCredentials(room, participant, actor, consent);
+      return { ...grant, rosterSpeaking: participant.speaking === true };
     });
   }
 

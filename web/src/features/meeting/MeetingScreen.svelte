@@ -7,6 +7,7 @@
   import { clearMeetingPresenceDrafts as clearPresenceDrafts, saveMeetingPresence } from "../../lib/meeting-presence-draft";
   import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { shellCatalog } from "../../lib/i18n/shell";
+  import { PublicationDeadline, type MuteReason } from "../../lib/meeting/publication-guard";
   import { onDestroy, onMount } from "svelte";
   import { refreshBusyAttribute } from "../../lib/meeting/meeting-refresh-guard";
   import {
@@ -90,6 +91,28 @@
       ? navigator.mediaDevices
       : { getUserMedia: () => Promise.reject(Object.assign(new Error("unsupported"), { name: "NotSupportedError" })) },
   );
+
+  let audioNotice = $state<MuteReason | "speechPaused">();
+  const seat = new PublicationDeadline(() => {
+    media.setAudioState("paused");
+    if (!audioNotice) audioNotice = "speechPaused";
+  });
+  const cutoff = new PublicationDeadline(() => {
+    media.setAudioState("stopped");
+    audioNotice = "speechUnconfirmed";
+  });
+  function clearSeat() {
+    seat.clear();
+    cutoff.clear();
+  }
+  function confirmSeat(until: number, stopAt: number) {
+    // Check overdue timers before accepting a late response after sleep.
+    cutoff.check();
+    seat.check();
+    if (!cutoff.arm(stopAt) || !seat.arm(until)) return;
+    media.setAudioState("active");
+    if (audioNotice === "speechPaused") audioNotice = undefined;
+  }
 
   let stage = $state<Stage>("lobby");
   let pending = $state<Pending | null>(null);
@@ -224,6 +247,8 @@
   v1Connection.onReconnect(networkRestored);
 
   function wakeMeeting(): void {
+    seat.check();
+    cutoff.check();
     if (document.visibilityState === "visible") controller?.wake();
   }
 
@@ -247,6 +272,7 @@
   });
 
   onDestroy(() => {
+    clearSeat();
     stopInvitations?.();
     if (typeof window !== "undefined") window.removeEventListener("pagehide", onPageHide);
     void (controller?.leave() ?? Promise.resolve()).finally(() => v1Connection.close());
@@ -286,7 +312,9 @@
       media.stop(source);
       return;
     }
+    if (source === "microphone" && stage === "room" && (!seat.check() || !cutoff.check())) return;
     const error = await media.start(source);
+    if (source === "microphone" && media.has(source)) audioNotice = undefined;
     deviceErrors = { ...deviceErrors, [source]: error ?? undefined };
   }
 
@@ -400,13 +428,16 @@
         return true;
       },
       recoverV1Seat: !v2,
+      onMeshLease: confirmSeat,
+      onAuthorizationLost: reason => { audioNotice = reason; },
       rpc: v2 ? createMeetingV2Rpc("member", undefined, () => controller?.view.media?.generation ?? 0) : rpc,
       fetchIce: fetchMeetingIce,
-      ...(v2 ? { releaseForHandoff: () => media.releaseForHandoff(), acknowledgeHandoff: (room: string, join: string, gen: number) => dailyMediaApi("member", room, join).ack(gen) } : {}),
+      ...(v2 ? { releaseForHandoff: () => { clearSeat(); return media.releaseForHandoff(); }, acknowledgeHandoff: (room: string, join: string, gen: number) => dailyMediaApi("member", room, join).ack(gen) } : {}),
       createEdge: (options) => new BrowserMeetingEdge(options),
       localTrack: (source) => media.track(source),
       randomId: randomMeetingId,
       onTerminated: (phase) => {
+        clearSeat();
         media.stopAll();
         finishedPhase = phase;
         stage = "finished";
@@ -469,6 +500,7 @@
     view = null;
     pending = null;
     finishedPhase = null;
+    audioNotice = undefined;
     chatText = "";
     stage = "lobby";
     void refreshInvitations();
@@ -701,6 +733,7 @@
         {#if peers.some((peer) => peer.reconnecting) || view.absent?.some((row) => row.reconnecting)}
           <span class="warn" role="status" data-testid="meeting-reconnecting">{copy.reconnectingAudio}</span>
         {/if}
+        {#if audioNotice}<span role="status">{$meetingCatalog.messages.privateMeeting[audioNotice]}</span>{/if}
         {#if view.error}<span class="error">{meetingFeedback(view.error, meetingZh.feedback.rpc, feedbackCopy.rpc)}</span>{/if}
       </div>
       {#if view.media && view.media.topology !== "mesh" && view.room && view.localJoin}
@@ -809,6 +842,7 @@
   {:else if stage === "finished"}
     <div class="notice-card" data-testid="meeting-finished">
       <h2>{FINISHED_MESSAGES[finishedPhase ?? "left"] ?? copy.ended}</h2>
+      {#if audioNotice && audioNotice !== "speechPaused"}<p role="status">{$meetingCatalog.messages.privateMeeting[audioNotice]}</p>{/if}
       <p>{copy.releasedDevices}</p>
       <button class="primary" onclick={backToLobby}>{copy.backToMeetings}</button>
     </div>
