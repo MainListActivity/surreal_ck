@@ -32,6 +32,8 @@ export type MeetingSnapshot = {
   local_join: string | null;
   members: MeetingMember[];
   server_unix: number;
+  /** Opt-in V1 renewal: recovery epochs scoped to the authorized live seats. */
+  recovery_epochs?: { join_id: string; epoch: number }[];
   /** 心跳捎带：发给本端未应答的 offer 与发给本端的 answer。字段存在时客户端不再单独轮询信令。 */
   offers?: MeetingSdpRow[];
   answers?: MeetingSdpRow[];
@@ -105,7 +107,7 @@ export type MeetingRpc = {
   invitations(): Promise<MeetingInvitation[]>;
   join(code: string, joinId: string): Promise<MeetingSnapshot>;
   snapshot(room: string, joinId: string): Promise<MeetingSnapshot>;
-  renew(room: string, joinId: string): Promise<MeetingSnapshot>;
+  renew(room: string, joinId: string, recoveryFromEpoch?: number): Promise<MeetingSnapshot>;
   leave(room: string, joinId: string): Promise<unknown>;
   end(room: string, joinId: string): Promise<unknown>;
   postOffer(input: PostOfferInput): Promise<MeetingSdpRow>;
@@ -167,7 +169,11 @@ export function createMeetingRpc(conn: QueryConn): MeetingRpc {
     join: (code, joinId) => call("RETURN fn::meeting_join($code, $join_id)", { code, join_id: joinId }),
     snapshot: (room, joinId) =>
       call("RETURN fn::meeting_snapshot($room, $join_id)", { room, join_id: joinId }),
-    renew: (room, joinId) => call("RETURN fn::meeting_renew($room, $join_id)", { room, join_id: joinId }),
+    // Same authorized renew operation and one round trip. Older databases ignore the optional input.
+    renew: (room, joinId, recoveryFromEpoch) => call(
+      "RETURN fn::meeting_call('renew', { room: $room, join_id: $join_id, include_recovery: true, recovery_from_epoch: $recovery_from_epoch })",
+      { room, join_id: joinId, recovery_from_epoch: recoveryFromEpoch ?? null },
+    ),
     leave: (room, joinId) => call(LEAVE_QUERY, { room, join_id: joinId }),
     end: (room, joinId) => call("RETURN fn::meeting_end($room, $join_id)", { room, join_id: joinId }),
     postOffer: (input) =>
