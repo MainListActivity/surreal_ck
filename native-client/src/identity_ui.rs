@@ -3395,10 +3395,10 @@ mod enterprise_chat {
         let card = ui::card();
         #[cfg(target_os = "macos")]
         let card = card.child(when(
-            move || state.get().directory.can_chat && state.get().chat.phase != ChatPhase::Connected,
-            || ui::note(|| {
-                "升级后若 macOS 请求访问聊天密钥，请核对请求来自吉吉。仅在系统弹窗要求时输入钥匙串密码（通常是 Mac 登录密码）。可允许本次访问或选「始终允许」。拒绝后原记录保留，可重新连接。".into()
-            }),
+            move || {
+                state.get().directory.can_chat && state.get().chat.phase != ChatPhase::Connected
+            },
+            || ui::note(|| crate::collaboration::history::keychain_notice().into()),
         ));
         card.child(when(move || !typing(), || ui::page_title("团队会话")))
             .child(ui::note(move || {

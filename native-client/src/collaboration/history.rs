@@ -16,6 +16,8 @@ pub(crate) mod search;
 mod vault;
 use vault::Vault;
 pub(crate) use vault::restore_error;
+#[cfg(target_os = "macos")]
+pub(crate) use vault::{keychain_notice, set_keychain_locale};
 
 #[cfg(feature = "experimental-enterprise-files")]
 pub(crate) mod files;
