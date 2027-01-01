@@ -15,6 +15,7 @@ export function makeRuntimeUpdateNotice(refresh: () => void): (failed: boolean) 
   notice.append(message, button);
   return failed => {
     const en = document.documentElement.lang.startsWith("en");
+    notice.toggleAttribute("data-release-ready", !failed);
     message.textContent = failed
       ? (en ? "Page resources failed to load. Refresh to retry." : "页面资源加载失败，请刷新重试")
       : (en ? "A new version is available. Refresh to update." : "有新版本，刷新后生效");

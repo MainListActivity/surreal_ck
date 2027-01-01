@@ -4,6 +4,8 @@
 set -euo pipefail
 binary=$1; output=$2; prefix=$3; width=$4; content_height=$5; mode=$6
 height=$((content_height + 22))
+startup_diagnostic=${7:-}
+[[ -z "$startup_diagnostic" || ( "$startup_diagnostic" == --startup-diagnostic && "$width" == 1440 && "$content_height" == 900 && "$mode" == on ) ]]
 [[ $(basename "$binary") == collaboration_meeting_formal_preview ]]
 [[ $(basename "$(dirname "$binary")") == examples ]]
 app_home=$(mktemp -d "$RUNNER_TEMP/first-chat-meeting-home.XXXXXX")
@@ -50,7 +52,13 @@ record() {
   local name=$1 state=$2
   local file="$output/$prefix-$name.png"
   neutral
+  # Preserve the original .8s neutral/capture sequence. Record the actual
+  # time, rather than assuming that window readiness is image readiness.
+  read -r captured_start _ </proc/uptime
+  captured_utc_start=$EPOCHREALTIME
   import -silent -window "$window" "$file"
+  captured_utc_end=$EPOCHREALTIME
+  read -r captured_end _ </proc/uptime
   test "$(identify -format '%w %h' "$file")" = "$width $height" || fail 'Wrong PNG size'
   read -r a b c d <<< "$(identify -format "%[hex:p{0,0}] %[hex:p{0,21}] %[hex:p{$((width-1)),21}] %[hex:p{$((width-5)),22}]" "$file")"
   for p in "$a" "$b" "$c"; do [[ "$p" == FFE7A2* ]] || fail 'Missing 22px marker'; done
@@ -69,9 +77,9 @@ PY
 # with the real #1432 surface color and preserve all raw screenshots.
 measure() {
   local png=$1 action=$2
-  convert "$png" -depth 8 rgb:"$app_home/pixels.rgb"
+  convert "$png" -depth 8 rgb:"$app_home/pixels.rgb" || return 1
   python3 - "$app_home/pixels.rgb" "$width" "$height" "$action" <<'PY'
-import hashlib,sys
+import hashlib,json,sys
 from collections import deque
 path,w,h,action=sys.argv[1:]; w,h=int(w),int(h)
 raw=open(path,'rb').read(); assert len(raw)==w*h*3
@@ -124,6 +132,21 @@ else:
     raise AssertionError(action)
 assert 0<=tx<tx+58<=w and 22<=ty<ty+bh<=h, ('target outside window',tx,ty)
 pixels=[rgb(xx,yy) for yy in range(ty,ty+bh) for xx in range(tx,tx+58)]
+# Diagnostic numbers use the exact existing bands and threshold below. On
+# desktop Messages, also report three adjacent rail image bands separately;
+# these are observations, never substitutes for the target's assertion.
+metrics={'action':action,'banner':banner,'target':[tx,ty,58,bh],
+         'background':pixels.count(bytes.fromhex('f5f6f8')),
+         'iconInk':sum(max(p)<180 for p in pixels[:(bh//2+7)*58]),
+         'labelInk':sum(max(p)<180 for p in pixels[(bh//2+7)*58:])}
+if action=='meeting' and w!=360:
+    metrics['railImageBands']=[]
+    for i in range(4):
+        yy=y+i*(54 if short else 74)
+        if 22<=yy and yy+bh<=h:
+            metrics['railImageBands'].append({'index':i,'rect':[x,yy,58,bh//2+7],
+                 'darkInk':sum(max(rgb(xx,yy2))<180 for yy2 in range(yy,yy+bh//2+7) for xx in range(x,x+58))})
+print('navigation-image-metrics '+json.dumps(metrics),file=sys.stderr,flush=True)
 assert pixels.count(bytes.fromhex('f5f6f8'))>2000, ('real navigation background not visible',tx,ty)
 # The unchanged native glyph is antialiased against SURFACE: measure actual
 # dark ink separately in its icon and label bands rather than exact RGB.
@@ -131,6 +154,94 @@ assert sum(max(p)<180 for p in pixels[:(bh//2+7)*58])>=50, ('real navigation ico
 assert sum(max(p)<180 for p in pixels[(bh//2+7)*58:])>=30, ('real navigation label not visible',tx,ty)
 print(tx+29,ty+bh//2)
 PY
+}
+# This is evidence collection, not a second chance to pass. A first failed
+# frame stays failed. Capture fixed times in the SAME process/window without
+# moving the mouse, resizing, refocusing, clicking, or restarting. Analyze
+# only after the last capture so pixel analysis does not shift the schedule.
+diagnose_frames() {
+  local initial=$1 initial_result=$2
+  local dir="$output/navigation-diagnostic/$prefix" status=0 frame a b c d marker
+  mkdir -p "$dir" || return 1
+  python3 - "$dir" "$initial" "$initial_result" "$pid" "$window" "$width" "$height" \
+    "$captured_start" "$captured_end" "$captured_utc_start" "$captured_utc_end" <<'PY' || status=1
+import datetime, hashlib, json, os, pathlib, re, subprocess, sys, time
+root,initial,initial_result,pid,window,width,height,start,end,utc_start,utc_end=sys.argv[1:]
+root=pathlib.Path(root); initial=pathlib.Path(initial)
+pid,width,height=map(int,(pid,width,height)); window=int(window)
+def utc(): return datetime.datetime.now(datetime.timezone.utc).isoformat()
+def boot(): return time.clock_gettime(time.CLOCK_BOOTTIME)
+def query(args):
+    try:
+        result=subprocess.run(args,capture_output=True,text=True,timeout=2)
+        return result.stdout.strip() if result.returncode==0 else None
+    except (OSError,subprocess.TimeoutExpired): return None
+def state():
+    actual_pid=query(['xdotool','getwindowpid',str(window)])
+    focus=query(['xdotool','getwindowfocus'])
+    geometry=query(['xwininfo','-id',str(window)]) or ''
+    w=re.search(r'^\s*Width: (\d+)$',geometry,re.M)
+    h=re.search(r'^\s*Height: (\d+)$',geometry,re.M)
+    try:
+        os.kill(pid,0); alive=True
+    except OSError: alive=False
+    return {'pid':int(actual_pid) if actual_pid and actual_pid.isdigit() else None,
+            'processAlive':alive,
+            'focus':int(focus) if focus and focus.isdigit() else None,
+            'size':[int(w[1]),int(h[1])] if w and h else None,
+            'viewable':'Map State: IsViewable' in geometry}
+expected={'pid':pid,'processAlive':True,'focus':window,'size':[width,height],'viewable':True}
+original={'kind':'original','file':os.path.relpath(initial,root),
+       'sha256':hashlib.sha256(initial.read_bytes()).hexdigest(),
+       'originalResult':initial_result,'startBootSeconds':float(start),
+       'endBootSeconds':float(end),'utcStartEpochSeconds':utc_start,'utcEndEpochSeconds':utc_end}
+manifest=root/'frames.jsonl'
+def append(row):
+    with manifest.open('a') as f: f.write(json.dumps(row,sort_keys=True)+'\n')
+    print('navigation-diagnostic '+json.dumps(row,sort_keys=True),flush=True)
+append(original); origin=boot(); bad=False
+for index,offset in enumerate((0.,.4,1.2,2.5)):
+    time.sleep(max(0.,origin+offset-boot()))
+    before=state(); image=root/f'frame-{index}.png'; began=boot(); began_utc=utc()
+    try:
+        result=subprocess.run(['import','-silent','-window',str(window),str(image)],timeout=5)
+        rc=result.returncode
+    except (OSError,subprocess.TimeoutExpired): rc=-1
+    ended=boot(); ended_utc=utc(); actual=state()
+    captured=rc==0 and image.is_file()
+    # A changed focus/window is evidence, not permission to refocus.
+    valid=captured and before==expected and actual==expected
+    append({'kind':'follow-up','file':image.name,'requestedOffsetSeconds':offset,
+            'actualStartOffsetSeconds':began-origin,'elapsedFromOriginalCaptureSeconds':began-float(start),
+            'actualEndOffsetSeconds':ended-origin,'utcStart':began_utc,'utcEnd':ended_utc,
+            'captureStatus':rc,'sha256':hashlib.sha256(image.read_bytes()).hexdigest() if captured else None,
+            'expectedWindow':expected,'observedBefore':before,'observedAfter':actual,'windowVerified':valid})
+    bad |= not valid
+raise SystemExit(1 if bad else 0)
+PY
+  # Run the unchanged original banner and target assertions on every fixed
+  # frame, including later negative frames. No follow-up frame drives a click.
+  for frame in "$initial" "$dir"/frame-{0,1,2,3}.png; do
+    if [[ ! -f "$frame" ]] || [[ "$(identify -format '%w %h' "$frame" 2>/dev/null)" != "$width $height" ]]; then
+      printf '%s capture missing or wrong size\n' "$(basename "$frame")" | tee -a "$dir/measurements.log"
+      status=1
+      continue
+    fi
+    printf '%s\n' "$(basename "$frame")" >> "$dir/measurements.log"
+    if marker=$(identify -format "%[hex:p{0,0}] %[hex:p{0,21}] %[hex:p{$((width-1)),21}] %[hex:p{$((width-5)),22}]" "$frame"); then
+      read -r a b c d <<< "$marker"
+      if [[ "$a" != FFE7A2* || "$b" != FFE7A2* || "$c" != FFE7A2* || "$d" == FFE7A2* ]]; then
+        printf 'Wrong original marker extent\n' >> "$dir/measurements.log"
+        status=1
+      fi
+    else
+      status=1
+    fi
+    if ! measure "$frame" banner >> "$dir/measurements.log" 2>&1; then status=1; fi
+    if ! measure "$frame" meeting >> "$dir/measurements.log" 2>&1; then status=1; fi
+  done
+  cat "$dir/measurements.log" || status=1
+  return "$status"
 }
 check_zero() {
   expect_latest meeting-navigation chat-commands 0
@@ -163,8 +274,23 @@ if [[ "$width" == 360 ]]; then
 fi
 record messages-first-chat live-first-chat-and-real-meeting-rail
 before="$output/$prefix-messages-first-chat.png"
-first=$(measure "$before" banner) || fail 'First-chat notice missing before navigation'
-target=$(measure "$before" meeting) || fail 'Real meeting rail missing or obscured'
+first=$(measure "$before" banner) || {
+  diagnose_frames "$before" failed-banner || true
+  fail 'First-chat notice missing before navigation'
+}
+target=$(measure "$before" meeting) || {
+  diagnose_frames "$before" failed-meeting || true
+  fail 'Real meeting rail missing or obscured'
+}
+if [[ "$startup_diagnostic" == --startup-diagnostic ]]; then
+  # A cold-start comparison uses the same initial checks; never substitutes
+  # for the six original real navigation runs and never performs a click.
+  diagnose_frames "$before" passed || fail 'Cold-start diagnostic frame failed'
+  expect_latest meeting-navigation page Messages
+  check_zero
+  cat "$app_home/app.log" "$app_home/actions.log" > "$output/$prefix-witness.log"
+  exit 0
+fi
 click "$target" actual-message-meeting-rail
 expect_latest meeting-navigation chat-route Meeting
 expect_latest meeting-navigation page Meeting

@@ -6,6 +6,10 @@ on:
         description: 已发布的会议版本完整 SHA
         required: true
         type: string
+      cross_release:
+        description: 单独等待下一次自然发布，验证大会双向音频
+        type: boolean
+        default: false
       pair:
         description: 专用合成账号组后缀（4–18 位小写字母或数字）
         required: true
@@ -21,7 +25,9 @@ jobs:
     environment: meeting-regression
     if: github.repository == 'MainListActivity/surreal_ck' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 38
+    timeout-minutes: ${{ inputs.cross_release && 130 || 38 }}
+    env:
+      CROSS_RELEASE: ${{ inputs.cross_release && '1' || '0' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -56,7 +62,9 @@ jobs:
           umask 077
           cd "$RUNNER_TEMP"
           result=0
-          for probe in close_probe combined_probe; do
+          probes=(combined_probe)
+          if [[ "$CROSS_RELEASE" == 0 ]]; then probes=(close_probe combined_probe); fi
+          for probe in "${probes[@]}"; do
             xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" "$GITHUB_WORKSPACE/scripts/meeting-regression/$probe.py" || result=1
             mv close-events.json "$probe.json" || result=1
           done

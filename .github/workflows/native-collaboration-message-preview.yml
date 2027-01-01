@@ -2411,6 +2411,29 @@ jobs:
             done
           done
           test "$(wc -l < "$output/manifest.jsonl")" -eq 20
+          # Original six navigation scenarios above stay strict. Four new
+          # independent cold processes below diagnose startup timing once;
+          # each first negative frame fails, even if every later frame draws.
+          diagnosis="$output/cold-start-comparison"
+          mkdir -p "$diagnosis"
+          failed=0
+          for run in 1 2 3 4; do
+            if ! timeout --kill-after=5s 120s xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' bash scripts/native-client/capture-first-chat-meeting-navigation.sh "$RUNNER_TEMP/first-chat-meeting-on/examples/collaboration_meeting_formal_preview" "$diagnosis" "desktop-1440x900-on-cold-$run" 1440 900 on --startup-diagnostic; then
+              failed=1
+            fi
+          done
+          test "$failed" -eq 0
+          test "$(wc -l < "$diagnosis/manifest.jsonl")" -eq 4
+          test "$(find "$diagnosis" -name '*.png' -type f | wc -l)" -eq 20
+          for run in 1 2 3 4; do
+            dir="$diagnosis/navigation-diagnostic/desktop-1440x900-on-cold-$run"
+            test "$(wc -l < "$dir/frames.jsonl")" -eq 5
+            test -s "$diagnosis/desktop-1440x900-on-cold-$run-witness.log"
+            if grep -q 'meeting-navigation:click=' "$diagnosis/desktop-1440x900-on-cold-$run-witness.log"; then
+              echo "Cold-start diagnostic unexpectedly clicked: $run" >&2
+              exit 1
+            fi
+          done
       - name: Upload original first-chat meeting navigation evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

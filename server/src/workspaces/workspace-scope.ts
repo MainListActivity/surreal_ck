@@ -75,6 +75,7 @@ export type CollaborationScopeInput = {
 export type CollaborationScopeResult =
   | {
       kind: "participant";
+      displayName?: string;
       scope: { db: string; ac: "participant" };
     }
   | {
@@ -86,7 +87,7 @@ export type CollaborationScopeResult =
     };
 
 type LiveScopeResult =
-  | { kind: "active"; scope: SurrealTokenScope }
+  | { kind: "active"; scope: SurrealTokenScope; displayName?: string }
   | Exclude<CollaborationScopeResult, { kind: "participant" }>;
 
 /** `_system.system_admin` 表是否已有任意行决定 `canCreate`；有行即允许创建 workspace。 */
@@ -104,7 +105,7 @@ export interface WorkspaceScopeModule {
   getDefaultScope(input: DefaultScopeInput): Promise<DefaultScopeResult>;
   listWorkspaces(input: { subject: string; email?: string }): Promise<ListWorkspacesResult>;
   switchWorkspace(input: SwitchWorkspaceInput): Promise<SwitchWorkspaceResult>;
-  resolveCollaborationScope(input: CollaborationScopeInput): Promise<CollaborationScopeResult>;
+  resolveCollaborationScope(input: CollaborationScopeInput & { includeDisplayName?: true }): Promise<CollaborationScopeResult>;
   /**
    * 静默续期专用只读重签：保留成员真实角色（admin 不降级），
    * 不写 membership / last_selected_at——默认工作区排序不受续期影响。
@@ -438,7 +439,7 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
   const getSystemDb = async () =>
     db ? await useInjectedDb(db, namespace, SYSTEM_DATABASE) : await getDbSession(SYSTEM_DATABASE, namespace);
 
-  async function resolveLiveScope(input: CollaborationScopeInput, admin: boolean, onlyBoundRole?: "renewal" | "startup", allowReadOnly = false): Promise<LiveScopeResult> {
+  async function resolveLiveScope(input: CollaborationScopeInput, admin: boolean, onlyBoundRole?: "renewal" | "startup", allowReadOnly = false, includeName = false): Promise<LiveScopeResult> {
     const renewal = onlyBoundRole === "renewal";
     const subject = input.subject.trim();
     if (!subject || (onlyBoundRole && !input.dbName)
@@ -490,12 +491,13 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
       return { kind: "forbidden" };
     }
 
+    let displayName: string | undefined;
     const targetClient = db ? await useInjectedDb(db, namespace, scope.db) : await getDbSession(scope.db, namespace);
     try {
       // participant ACCESS 按 $token.sub 查 user 并 RETURN 该记录；这里先确认它存在且可用，
       // 避免 AUTHENTICATE 走首次 CREATE 分支给管理员另造一条成员记录。
       const userResult = await targetClient.query(
-        `SELECT id, subject, kind, disabled_at, is_admin FROM user WHERE kind = 'human' AND subject = $subject AND disabled_at = NONE;`,
+        `SELECT id, subject, kind, disabled_at, is_admin${includeName ? ", display_name" : ""} FROM user WHERE kind = 'human' AND subject = $subject AND disabled_at = NONE;`,
         { subject },
       );
       const users = Array.isArray(userResult) && Array.isArray(userResult[0]) ? userResult[0] : [];
@@ -513,13 +515,18 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
       if (live.length !== 1) return { kind: "member-missing" };
       if (onlyBoundRole && live[0]?.is_admin !== (row.role === "admin")) return { kind: "forbidden" };
       if (admin && live[0]?.is_admin !== true) return { kind: "forbidden" };
+      // Workspace defaults can be an email or subject. Never promote those to a media identity.
+      const label = live[0]?.display_name;
+      if (includeName && typeof label === "string" && label.trim() !== subject && !label.includes("@")) {
+        displayName = label.trim().slice(0, 96);
+      }
     } finally {
       if (db) {
         await useInjectedDb(client, namespace, SYSTEM_DATABASE);
       }
     }
 
-    return { kind: "active", scope };
+    return { kind: "active", scope, ...(displayName ? { displayName } : {}) };
   }
 
   return {
@@ -645,9 +652,10 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
     },
 
     async resolveCollaborationScope(input) {
-      const result = await resolveLiveScope(input, false);
+      const result = await resolveLiveScope(input, false, undefined, false, input.includeDisplayName);
       if (result.kind !== "active") return result;
-      return { kind: "participant", scope: { db: result.scope.db, ac: "participant" } };
+      return { kind: "participant", scope: { db: result.scope.db, ac: "participant" },
+        ...(result.displayName ? { displayName: result.displayName } : {}) };
     },
 
     async resolveRenewalScope(input) {
