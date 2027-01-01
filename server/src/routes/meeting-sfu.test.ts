@@ -102,9 +102,10 @@ const topologyFixture = (service?: PrivateMeetingSfu, routeConfig = config,
     async hasCurrentAdminScope({ subject }) {
       return subject === "roster-host" || subject === "roster-admin2";
     },
-    async resolveCollaborationScope({ subject, dbName }) {
+    async resolveCollaborationScope({ subject, dbName, includeDisplayName }) {
       if (subject === "disabled") return { kind: "member-missing" };
-      return { kind: "participant", scope: { ac: "participant", db: dbName! } };
+      return { kind: "participant", scope: { ac: "participant", db: dbName! },
+        ...(includeDisplayName && subject.startsWith("named-") ? { displayName: "工作区" + subject } : {}) };
     },
   },
   requireUser: () => async (c, next) => {
@@ -117,6 +118,25 @@ const topologyFixture = (service?: PrivateMeetingSfu, routeConfig = config,
     await next();
   },
   checkTokenActivity: async (rawToken) => rawToken !== "expired|workspace1",
+});
+
+test("大会主持人和来宾使用工作区姓名，取票后不会退回令牌名", async () => {
+  const { app, service } = rosterTelemetryFixture();
+  const base = "/api/meeting/sfu/rooms";
+  const post = (path: string, data: object, subject = "named-host") => app.request(path, {
+    method: "POST", headers: { authorization: subject + "|workspace1", "content-type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  try {
+    const { id } = await (await post(base, { seats: 2, large: true })).json() as { id: string };
+    const list = base + "/" + id + "/participants";
+    expect(await (await post(list, { subject: "named-guest", role: "speaker" })).json()).toMatchObject({ name: "工作区named-guest" });
+    for (const subject of ["named-host", "named-guest"]) {
+      expect((await post(base + "/" + id + "/credentials", {}, subject)).status).toBe(200);
+    }
+    const response = await app.request(list, { headers: { authorization: "named-host|workspace1" } });
+    expect(await response.json()).toMatchObject([{ name: "工作区named-host" }, { name: "工作区named-guest" }]);
+  } finally { service.close(); }
 });
 
 test("移除听众先暂停信令，上游完成或失败均关闭，失败保持拒绝", async () => {

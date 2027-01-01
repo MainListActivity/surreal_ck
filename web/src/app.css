@@ -416,6 +416,12 @@
   box-shadow: 0 4px 18px #0003;
   font: 14px/1.5 system-ui, sans-serif;
 }
+/* Keep the pending notice mounted so it appears after the last call ends.
+   Resource failures retain their independent recovery action. */
+body:has(:is(.meeting, .private-meeting, .meeting-shell, .roster-page)[data-refresh-busy="true"])
+  > .runtime-update[data-release-ready] {
+  display: none;
+}
 .runtime-update button {
   background: white;
   color: #172337;

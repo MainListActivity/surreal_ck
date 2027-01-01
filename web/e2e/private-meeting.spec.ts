@@ -1135,3 +1135,30 @@ for (const locale of ["zh", "en"] as const) {
     expect(await witness()).toEqual({ rooms: 1, calls: [] });
   });
 }
+
+for (const lang of ["zh", "en"]) {
+  test(`release notice waits for the last active meeting in ${lang}`, async ({ page }) => {
+    await page.goto("/e2e/private-meeting-harness.html");
+    await page.addStyleTag({ path: "src/app.css" });
+    await page.evaluate(async (locale) => {
+      document.documentElement.lang = locale;
+      const modulePath = "/src/lib/runtime-update-notice.ts";
+      const { makeRuntimeUpdateNotice } = await import(modulePath);
+      const show = makeRuntimeUpdateNotice(() => {});
+      show(false);
+      for (const name of ["meeting", "private-meeting", "roster-page", "meeting-shell"]) {
+        const active = document.createElement("section");
+        active.className = name;
+        active.dataset.refreshBusy = "true";
+        document.body.append(active);
+      }
+    }, lang);
+    const notice = page.locator(".runtime-update");
+    await expect(notice).toContainText(lang === "zh" ? "有新版本" : "A new version");
+    for (const name of ["meeting", "private-meeting", "roster-page", "meeting-shell"]) {
+      await expect(notice).toBeHidden();
+      await page.locator(`body > .${name}[data-refresh-busy]`).evaluate(node => node.remove());
+    }
+    await expect(notice).toBeVisible();
+  });
+}
