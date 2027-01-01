@@ -4,9 +4,11 @@ from pathlib import Path
 from contextlib import contextmanager
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
+import statistics
 import sys
 import tempfile
 import time
@@ -17,6 +19,7 @@ out.mkdir(parents=True, exist_ok=True)
 assert version in ("before", "after")
 SIZES = [(1180, 760), (800, 560), (900, 510), (1440, 900)]
 BUTTONS = ("选择文件", "确认发送")
+SELECTED_BUTTONS = (*BUTTONS, "取消选择")
 NAV = ("设置", "文件", "通讯录", "会议", "消息")
 
 def need(ok, reason):
@@ -51,6 +54,21 @@ def current_rect(log, name, w, h):
 def rect(log, name, w, h):
     return poll(lambda: current_rect(log, name, w, h), f"Missing rendered bounds {name}")
 
+def rail_containers(version, w, h):
+    # The repaired short desktop puts the avatar outside the inner scroll.
+    # Select the actual container for this fixed scene, not whichever
+    # asynchronously sampled probe happened to report first.
+    need(version in ("before", "after") and (w,h) in SIZES,
+         "Unknown file-control layout scene")
+    if version=="after" and h<=600:
+        return "rail-viewport", "rail-scroll"
+    if h<=850:
+        return "rail-scroll", "rail-scroll"
+    return "rail-content", "rail-content"
+
+def positive_rect(r):
+    return r if r is not None and r[2]>0 and r[3]>0 else None
+
 def opened_account_geometry(lines, start, w, h):
     # Hidden controls report a truthy (0,0,0,0) tuple. Only accept newly
     # measured positive geometry from the current open transition.
@@ -74,6 +92,60 @@ def fits(a,b):
     x,y,w,h=a
     ox,oy,ow,oh=b
     return w>0 and h>0 and x>=ox-.8 and y>=oy-.8 and x+w<=ox+ow+.8 and y+h<=oy+oh+.8
+
+def selected_geometry(log,w,h):
+    previous=None
+    def settled():
+        nonlocal previous
+        area=positive_rect(current_rect(log,"file-viewport",w,h))
+        controls={label:positive_rect(current_rect(log,label,w,h)) for label in SELECTED_BUTTONS}
+        if area is None or not all(controls.values()):
+            previous=None
+            return None
+        observed=(area,controls)
+        if observed==previous:
+            return observed
+        previous=observed
+        return None
+    # Wait for two identical positive measurements, not for the alignment
+    # assertions to become true. A stable wrong layout must still fail.
+    return poll(settled,"Selected controls have no stable rendered geometry")
+
+def label_ink(path,button):
+    # Read the captured DPR1 pixels only. Exclude the actual button's
+    # rounded/bordered edges; contrast is relative to the interior median
+    # so a pale secondary border or dark theme does not become glyph ink.
+    x,y,w,h=button
+    left,top=math.ceil(x+12),math.ceil(y+4)
+    right,bottom=math.floor(x+w-12),math.floor(y+h-4)
+    iw,ih=right-left,bottom-top
+    need(iw>0 and ih>0,"No real label interior to examine")
+    raw=subprocess.check_output(["convert",str(path),"-crop",f"{iw}x{ih}+{left}+{top}",
+                                 "+repage","-alpha","off","-depth","8","rgb:-"])
+    need(len(raw)==iw*ih*3,"Unexpected raw label pixel count")
+    luminance=[(54*raw[i]+183*raw[i+1]+19*raw[i+2])/256 for i in range(0,len(raw),3)]
+    background=statistics.median(luminance)
+    ink=[(i%iw+left,i//iw+top) for i,v in enumerate(luminance) if abs(v-background)>=70]
+    need(20<=len(ink)<=iw*ih*.35,"No distinct label ink (or sampled the surrounding control)")
+    ink_left,ink_right=min(a for a,_ in ink),max(a for a,_ in ink)+1
+    ink_top,ink_bottom=min(b for _,b in ink),max(b for _,b in ink)+1
+    need(ink_right-ink_left>=20 and 8<=ink_bottom-ink_top<=24,"Unexpected label ink extent")
+    delta=(ink_top+ink_bottom)/2-(y+h/2)
+    return {"inkBounds":[ink_left,ink_top,ink_right-ink_left,ink_bottom-ink_top],
+            "verticalDelta":delta,"backgroundLuminance":background,"inkPixels":len(ink)}
+
+def selected_alignment(path,area,controls):
+    anchor=controls[BUTTONS[0]]
+    metrics={}
+    for label,r in controls.items():
+        need(r[3]>=43.2 and fits(r,area),f"Selected {label} is clipped or below 44px: {r} / {area}")
+        need(abs(r[1]-anchor[1])<=.8 and abs(r[3]-anchor[3])<=.8,
+             f"Selected file controls do not have aligned heights: {label} {r} / {anchor}")
+        metric=label_ink(path,r)
+        need(abs(metric["verticalDelta"])<=3.,
+             f"{label} visible text not vertically centered: {metric}")
+        metrics[label]={"button":r,**metric}
+    return metrics
 
 def click(window, r):
     x,y,w,h=r
@@ -147,21 +219,29 @@ def image(window, proc, w,h, name, geometry):
           "bytes":path.stat().st_size,"geometry":geometry}
     with (out/"manifest.jsonl").open("a") as f: f.write(json.dumps(info,ensure_ascii=False)+"\n")
     print(f"file-controls:original:{version}:{w}x{h}:{name}:{info['sha256']}",flush=True)
+    return path
 
 failures=[]
 for w,h in SIZES:
     with launch(w,h) as (window,proc,log):
         full=(0,0,w,h)
         file=lambda: rect(log,"file-viewport",w,h)
-        nav=lambda: current_rect(log,"rail-scroll",w,h) or rect(log,"rail-content",w,h)
-        rail=lambda: current_rect(log,"rail-viewport",w,h) or nav()
+        rail_label,nav_label=rail_containers(version,w,h)
+        # Wait for each named, measurable container. Fit is checked only
+        # by the original assertions, never used as a readiness condition.
+        def measured_container(label):
+            return poll(lambda: positive_rect(current_rect(log,label,w,h)),
+                        f"Missing positive bounds for actual {label}")
+        nav=lambda: measured_container(nav_label)
+        rail=lambda: measured_container(rail_label)
         bounds={"fileViewport":file(),"boundStatus":rect(log,"file-bound-status",w,h),
                 "panel":rect(log,"file-panel",w,h),"row":rect(log,"message-row",w,h),
                 "rail":rail(),"avatar":rect(log,"个人资料",w,h),
                 "composer":rect(log,"composer",w,h),"input":rect(log,"composer-input",w,h)}
         bounds.update({label:rect(log,label,w,h) for label in BUTTONS})
         image(window,proc,w,h,"initial",bounds)
-        print("file-controls:initial:"+json.dumps({"version":version,"window":[w,h],"bounds":bounds},
+        print("file-controls:initial:"+json.dumps({"version":version,"window":[w,h],"bounds":bounds,
+                                                  "railContainer":rail_label,"navigationContainer":nav_label},
                                                   ensure_ascii=False),flush=True)
         errors=[]
         results={}
@@ -193,15 +273,34 @@ for w,h in SIZES:
             def action(label=label,expected=expected):
                 r=reachable(window,log,label,w,h,file,44. if version=="after" else 32.)
                 before=marker(log,expected)
-                image(window,proc,w,h,"choose-visible" if label==BUTTONS[0] else "confirm-visible",
-                      {"control":r,"fileViewport":file()})
+                selected=version=="after" and label==BUTTONS[1]
+                if selected:
+                    area,controls=selected_geometry(log,w,h)
+                    r=controls[label]
+                else:
+                    area,controls=file(),None
+                geometry={"control":r,"fileViewport":area}
+                if controls:
+                    geometry["selectedControls"]=controls
+                path=image(window,proc,w,h,"choose-visible" if label==BUTTONS[0] else "confirm-visible",
+                           geometry)
+                metrics=None
+                if selected:
+                    need((file(),{item:rect(log,item,w,h) for item in SELECTED_BUTTONS})==(area,controls),
+                         "Selected geometry changed during the captured native frame")
+                    metrics=selected_alignment(path,area,controls)
+                    print("file-controls:selected-alignment:"+json.dumps({"window":[w,h],"controls":metrics},
+                                                                          ensure_ascii=False),flush=True)
                 click(window,r)
                 poll(lambda:marker(log,expected)>before,f"Actual {label} did not dispatch")
                 if label==BUTTONS[0]:
                     need(marker(log,"file:choose-intent")==1,"Expected one synthetic picker intent")
                 else:
                     need(marker(log,"file:offer-intent")==1,"Expected one local offer intent")
-                return {"status":"passed","fullBounds":r,"viewport":file(),"witness":expected}
+                result={"status":"passed","fullBounds":r,"viewport":file(),"witness":expected}
+                if metrics is not None:
+                    result["selectedAlignment"]=metrics
+                return result
             record(label,action)
         def avatar_check():
             initial=bounds["avatar"]
@@ -238,6 +337,7 @@ for w,h in SIZES:
         need(proc.poll() is None,"Native fixture did not survive")
         image(window,proc,w,h,"final",{})
         case={"version":version,"window":[w,h],"initial":bounds,"results":results,"errors":errors,
+              "railContainer":rail_label,"navigationContainer":nav_label,
               "status":"failed" if errors else "passed"}
         with (out/"results.jsonl").open("a") as f: f.write(json.dumps(case,ensure_ascii=False)+"\n")
         failures.extend((w,h,name,reason) for name,reason in errors)

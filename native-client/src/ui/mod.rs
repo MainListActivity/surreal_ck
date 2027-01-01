@@ -67,7 +67,13 @@ fn action_control(
     control
         .style_when(
             move || probe.is_some() && cfg!(all(feature = "desktop", not(target_os = "android"))),
-            |style| style.min_h(px(44.)).flex_shrink_0(),
+            |style| {
+                style
+                    .min_h(px(44.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+            },
         )
         .disabled(move || gate())
         .on_press(press)
@@ -404,12 +410,31 @@ pub(crate) fn fixed_secondary(
     secondary_control(label, disabled, press, true)
 }
 
+// Keep file selection controls aligned without changing the width,
+// appearance or behavior of other secondary actions.
+pub(crate) fn file_panel_secondary(
+    label: &'static str,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    crate::low_window_probe!(label, secondary_control(label, disabled, press, false)).style_when(
+        || cfg!(all(feature = "desktop", not(target_os = "android"))),
+        |style| {
+            style
+                .min_h(px(44.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+        },
+    )
+}
+
 fn secondary_control(
     label: &'static str,
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
     fixed: bool,
-) -> impl IntoElement {
+) -> nsh_base::ButtonElement {
     let control = button();
     #[cfg(all(
         debug_assertions,

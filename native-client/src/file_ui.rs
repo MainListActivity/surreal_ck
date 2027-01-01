@@ -485,7 +485,7 @@ impl Files {
                         },
                     ))
                     .child(when(move || self.selected.get().is_some(), move || {
-                        ui::secondary("取消选择", move || self.requesting.get(), move || {
+                        ui::file_panel_secondary("取消选择", move || self.requesting.get(), move || {
                             if !self.permitted() || self.requesting.get_untracked() { return; }
                             if let Some(path) = self.selected.get_untracked() {
                                 self.selected.set(None);
