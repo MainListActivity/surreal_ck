@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { listRetries, slowListMessage } from "./lib/workspace-list-progress";
+  import { listTimeout } from "./lib/workspace-read-request";
   import { cancelExitOnReload } from "./lib/meeting/resume-exit";
   import { hostedProviderEnabled } from "./lib/provider-links";
   import { booksReady, openingBook } from "./lib/startup-rum";
@@ -91,7 +93,7 @@
   const shellCopy = $derived($shellCatalog.messages);
   const shellLanguage = $derived($shellCatalog.language);
   const shellLang = $derived(localeTag(shellLanguage));
-  const wsErrorText = $derived(wsError
+  const wsErrorText = $derived(wsError?.detail === listTimeout ? slowListMessage(shellLanguage, true) : wsError
     ? (shellLanguage === "zh" ? wsError.detail : undefined) ?? shellCopy[wsError.key]
     : null);
 
@@ -454,7 +456,7 @@
   {:else if wsState === "connecting" || wsState === "idle"}
     {#if preview.length && (route.kind === "home" || (route.kind === "workspace" && route.page === "home"))}
       <main class="book-preview" use:booksReady lang={shellLang}>
-        <p role="status">{shellCopy.connectingWorkspace}</p>
+        <p role="status">{$listRetries ? slowListMessage(shellLanguage) : shellCopy.connectingWorkspace}</p>
         {#each preview as book}
           <button class="list-row" aria-pressed={requested === book.id} onclick={() => {
             openingBook();
@@ -465,7 +467,7 @@
         {/each}
       </main>
     {:else}
-      <main class="loading" lang={shellLang} aria-live="polite">{shellCopy.connectingWorkspace}</main>
+      <main class="loading" lang={shellLang} aria-live="polite">{$listRetries ? slowListMessage(shellLanguage) : shellCopy.connectingWorkspace}</main>
     {/if}
   {:else if wsState === "empty"}
     <LazyScreen load={() => import("./screens/NoWorkspaceScreen.svelte")}>

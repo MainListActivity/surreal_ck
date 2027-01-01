@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { listRetries, slowListMessage } from "../lib/workspace-list-progress";
+  import { listTimeout } from "../lib/workspace-read-request";
   import { hostedProviderLink } from "../lib/provider-links";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { api, authFetch } from "../lib/api";
@@ -101,7 +103,7 @@
   const dialogLifetime = new AbortController();
   onDestroy(() => dialogLifetime.abort());
   let error = $state<WorkspaceIssue | null>(null);
-  const errorText = $derived(error ? issueText(error, language, copy) : "");
+  const errorText = $derived(error?.detail === listTimeout ? slowListMessage(language, true) : error ? issueText(error, language, copy) : "");
   /** 非空时表示 workspace 已建但 token scope 没切，展示「重试进入」按钮。 */
   let pendingEnter = $state<string | null>(null);
   let retrying = $state(false);
@@ -316,6 +318,7 @@
         <p class="error" role="alert">{errorText}</p>
       {/if}
 
+      {#if retrying && $listRetries}<p role="status">{slowListMessage(language)}</p>{/if}
       <div class="actions">
         {#if pendingEnter}
           <button type="button" class="retry" disabled={retrying} onclick={retryEnter}>
