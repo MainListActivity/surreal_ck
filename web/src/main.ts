@@ -208,12 +208,13 @@ function mountCallback() {
           if (path !== "/") void preload();
         },
         onselect() { void preload(); },
-        onready(initialStartup: InitialStartup, current: () => boolean, stale: () => void) {
+        onready(initialStartup: InitialStartup, current: () => boolean, stale: () => void, empty: boolean) {
           if (sessionRetired) return;
           if (!current()) { stale(); return; }
           const route = parseRoute(window.location.pathname);
           // 选库通过后即可加载首页静态代码。连接、业务读取仍由 App 消费本次交接后启动。
-          const workspaceScreen = route.kind === "home" || route.kind === "workspace"
+          if (empty) void import("./screens/NoWorkspaceScreen.svelte").catch(() => {});
+          const workspaceScreen = !empty && (route.kind === "home" || route.kind === "workspace")
             ? import("./screens/WorkspaceScreen.svelte") : undefined;
           void workspaceScreen?.catch(() => {});
           void preload().then(async ({ default: App }) => {

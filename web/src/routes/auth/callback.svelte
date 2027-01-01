@@ -23,7 +23,7 @@
     exchange?: ReturnType<typeof handleCallback>;
     onprepare?: (path: string) => void;
     onselect?: () => void;
-    onready?: (startup: InitialStartup, current: () => boolean, stale: () => void) => void;
+    onready?: (startup: InitialStartup, current: () => boolean, stale: () => void, empty: boolean) => void;
   } = $props();
 
   let loginHref = $state("/auth/login");
@@ -72,7 +72,7 @@
     handingOff = true;
     // Store no scoped ticket in the callback; App consumes it only on this exact route.
     const finalPath = landing;
-    onready(startup.handoff(result, slug, () => path() === finalPath), current, expire);
+    onready(startup.handoff(result, slug, () => path() === finalPath), current, expire, result.kind === "empty");
   }
 
   async function start(returnTo: string): Promise<void> {

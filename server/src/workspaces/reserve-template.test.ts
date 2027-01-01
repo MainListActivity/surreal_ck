@@ -48,3 +48,19 @@ test("只保留最后一次同名覆盖，保留非覆盖语句", () => {
   expect(access).toContain("admin NEW");
   expect(access).toContain("IF NOT EXISTS employee X");
 });
+
+test("新库批次保留独立运行时迁移、删除索引和未审核版本的边界", async () => {
+  const { canBatchNewTemplate, installReserveTemplate } = await import("./reserve-template");
+  const scripts = await loadTemplateScripts();
+  const commits: number[] = [];
+  const stop = new Error("reached runtime migration");
+  await expect(installReserveTemplate({
+    query: async () => { throw stop; },
+  }, scripts, async (_sql, version) => { commits.push(version); }, async () => {})).rejects.toThrow(stop.message);
+  expect(commits[0]).toBe(1);
+  expect(commits.some((v, i) => v - (commits[i - 1] ?? 0) > 1)).toBe(true);
+  for (const version of [1, 84, 104, 106, 107, 119, 122, 125, 126]) {
+    expect(canBatchNewTemplate(scripts[version - 1]!)).toBe(false);
+  }
+  expect(canBatchNewTemplate(scripts[120]!)).toBe(true);
+});
