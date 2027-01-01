@@ -79,7 +79,7 @@ impl KeychainFailure {
 #[cfg(any(target_os = "macos", test))]
 static ENGLISH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 pub(crate) fn set_keychain_locale(tag: &str) {
     ENGLISH.store(
         tag.split('-')
