@@ -462,12 +462,14 @@ describe("workspace provisioning against local SurrealDB", () => {
   localTest("迁移已提交而检查点未写入时中断：正式模板逐条重跑后仍能完成开通", async () => {
     let previous: { sql: string; params?: Record<string, unknown> } | undefined;
     const replayed: number[] = [];
+    let checkpointReads = 0;
     const result = await createWorkspaceCreator({
       namespace, generateId: () => "replayed_templates", loadTemplatePackScripts: async () => [],
       async getDbSession(database, ns) {
         const db = await getDbSession(database, ns);
         if (database === "_system") return db;
         return { async query(sql, params) {
+          if (sql.includes("SELECT version, applied_at FROM schema_version:current")) checkpointReads++;
           const checkpoint = sql.includes("UPSERT schema_version:current") && !/^\s*(?:DEFINE|ALTER|REMOVE)\b/mu.test(sql);
           // 单独执行的迁移与检查点是两笔事务；写检查点前把迁移再执行一遍，等同于在两者之间中断后恢复。
           if (checkpoint && previous) {
@@ -481,6 +483,7 @@ describe("workspace provisioning against local SurrealDB", () => {
       },
     }).createWorkspace(manual("replayed-templates"));
     expect(result).toMatchObject({ kind: "created", dbName: "ws_replayed_templates" });
+    expect(checkpointReads).toBe(0);
     expect(replayed).toContain(1);
     expect(replayed).toContain(84);
     expect(replayed).toContain(WORKSPACE_TEMPLATE_VERSION);

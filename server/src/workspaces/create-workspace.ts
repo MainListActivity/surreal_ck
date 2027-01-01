@@ -1631,6 +1631,14 @@ async function tryCreateWorkspace({
 
     const canRunAtomically = (script: WorkspaceTemplateScript) => useAtomicTemplates
       && canBatchNewTemplate(script);
+    // 只复用本次开通已提交的 UPSERT 回执。下笔事务仍用版本和时间戳校验，
+    // 回执缺失或提交结果不明时重新读库，避免复用拆批前的旧围栏。
+    let lastCheckpoint: Record<string, unknown> | null = null;
+    const takeCheckpoint = () => {
+      const row = lastCheckpoint;
+      lastCheckpoint = null;
+      return row?.version === templateVersion && row.applied_at instanceof DateTime ? row : null;
+    };
     const applySingleMigration = async (script: WorkspaceTemplateScript) => {
       const sql = await materializeWorkspaceMigrationSql(workspaceDb, script);
       // 非 injectedControlPlane 路径由 fencedWrite 统一包裹为单笔 BEGIN..COMMIT 事务，
@@ -1640,7 +1648,7 @@ async function tryCreateWorkspace({
         : 1;
       await runProvisioningTransaction(workspaceDb, sql, undefined, attempts);
       if (useAtomicTemplates) await waitForDefinedIndexes(session, sql);
-      await runProvisioningTransaction(workspaceDb, WRITE_TEMPLATE_CHECKPOINT, { version: script.version });
+      lastCheckpoint = firstRow(await runProvisioningTransaction(workspaceDb, WRITE_TEMPLATE_CHECKPOINT, { version: script.version }));
       templateVersion = script.version;
     };
 
@@ -1710,7 +1718,7 @@ async function tryCreateWorkspace({
       const version = batch[batch.length - 1]!.version;
       const readCheckpoint = async () =>
         firstRow(await runProvisioningTransaction(workspaceDb, READ_TEMPLATE_CHECKPOINT));
-      const previous = await readCheckpoint();
+      const previous = takeCheckpoint() ?? await readCheckpoint();
       if (previous?.version !== templateVersion || !(previous.applied_at instanceof DateTime)) {
         throw new Error("workspace template batch checkpoint unavailable");
       }
@@ -1724,11 +1732,13 @@ async function tryCreateWorkspace({
       let recovered = false;
       const completed = await guarded("batch", async () => {
         try {
-          await runProvisioningTransaction(workspaceDb,
+          const result = await runProvisioningTransaction(workspaceDb,
             ["BEGIN TRANSACTION;", REQUIRE_TEMPLATE_CHECKPOINT, ...batch.map(({ sql }) => sql),
               WRITE_TEMPLATE_CHECKPOINT, "COMMIT TRANSACTION;"].join("\n"),
             { ...guard, version }, PROVISIONING_MAX_ATTEMPTS,
           );
+          // 最后一条语句是 COMMIT，前一条是检查点 UPSERT。
+          if (Array.isArray(result)) lastCheckpoint = firstRow([result.at(-2)]);
         } catch (cause) {
           if (isAtomicConflict(cause) || isFenceLost(cause) || isDatabaseUnverified(cause)) throw cause;
           let checkpoint = await readCheckpoint();
