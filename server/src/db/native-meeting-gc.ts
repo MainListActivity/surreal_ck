@@ -11,16 +11,34 @@ type SweepSession = {
 const SWEEP_INTERVAL_MS = 30_000;
 const MAX_BATCHES_PER_WORKSPACE = 8;
 const MEETING_DATA_PROBE_CACHE_MS = 60_000;
-const MEETING_DATA_PROBE = `
-  SELECT VALUE id FROM roster_meeting LIMIT 1;
-  SELECT VALUE id FROM native_meeting_room LIMIT 1;
-  SELECT VALUE id FROM meeting_v2_room LIMIT 1;
-`;
-const SWEEP_WORKSPACE = `
-  RETURN IF (SELECT VALUE version FROM ONLY schema_version:current) >= 64 {
-    fn::meeting_gc()
-  } ELSE { false };
-`;
+function meetingDataProbeSql(allowMeeting: boolean): string {
+  // 只读工作区只检查127控制数据；旧会议探测/清理保持禁用。
+  const meeting = allowMeeting ? `
+    SELECT VALUE id FROM roster_meeting LIMIT 1;
+    SELECT VALUE id FROM native_meeting_room LIMIT 1;
+    SELECT VALUE id FROM meeting_v2_room LIMIT 1;
+  ` : "RETURN []; RETURN []; RETURN [];";
+  return `${meeting}
+    RETURN IF (SELECT VALUE version FROM ONLY schema_version:current) >= 127 {
+      fn::group_control_has_data()
+    } ELSE { false };
+  `;
+}
+type SweepData = { meeting: boolean; group: boolean };
+
+function sweepWorkspaceSql(data: SweepData): string {
+  return `
+    RETURN IF true {
+      LET $meeting_more = IF ${data.meeting ? "true" : "false"} AND (SELECT VALUE version FROM ONLY schema_version:current) >= 64 {
+        fn::meeting_gc()
+      } ELSE { false };
+      LET $group_more = IF ${data.group ? "true" : "false"} AND (SELECT VALUE version FROM ONLY schema_version:current) >= 127 {
+        fn::group_control_gc()
+      } ELSE { false };
+      $meeting_more OR $group_more;
+    } ELSE { false };
+  `;
+}
 
 export function createNativeMeetingBatchRunner(
   surrealUrl: string,
@@ -37,7 +55,7 @@ export function createNativeMeetingBatchRunner(
   url.search = "";
   url.hash = "";
 
-  return async (namespace: string, database: string, cancel?: AbortSignal): Promise<boolean> => {
+  return async (namespace: string, database: string, cancel?: AbortSignal, data: SweepData = { meeting: true, group: true }): Promise<boolean> => {
     const token = getAccessToken();
     if (!token) throw new Error("Missing root session access token");
 
@@ -53,7 +71,7 @@ export function createNativeMeetingBatchRunner(
         "content-type": "text/plain",
         accept: "application/json",
       },
-      body: SWEEP_WORKSPACE,
+      body: sweepWorkspaceSql(data),
     });
     if (!response.ok) throw new Error(`Meeting sweep HTTP status ${response.status}`);
     const rows: unknown = await response.json();
@@ -66,8 +84,9 @@ export function createNativeMeetingBatchRunner(
 }
 
 /**
- * 只探测会议表是否有数据，不执行 meeting_gc。空库结果会缓存 60 秒，避免
- * 每个 30 秒 sweep 都对没有会议的工作区发起 GC 调用。探测失败按“有数据”处理，
+ * 同一个 HTTP 探测分别记录原会议和127群控的是否有数据，不执行 GC。
+ * 空数据结果缓存60秒，群控有数据也不会额外调用空的 meeting_gc。
+ * 探测失败按“有数据”处理，
  * 不能因为探针异常而跳过清理。
  */
 export function createNativeMeetingDataProbeRunner(
@@ -85,7 +104,7 @@ export function createNativeMeetingDataProbeRunner(
   url.search = "";
   url.hash = "";
 
-  return async (namespace: string, database: string, cancel?: AbortSignal): Promise<boolean> => {
+  return async (namespace: string, database: string, cancel?: AbortSignal, allowMeeting = true): Promise<SweepData> => {
     const token = getAccessToken();
     if (!token) throw new Error("Missing root session access token");
     const response = await fetcher(url, {
@@ -99,21 +118,26 @@ export function createNativeMeetingDataProbeRunner(
         "content-type": "text/plain",
         accept: "application/json",
       },
-      body: MEETING_DATA_PROBE,
+      body: meetingDataProbeSql(allowMeeting),
     });
     if (!response.ok) throw new Error(`Meeting data probe HTTP status ${response.status}`);
     const rows: unknown = await response.json();
-    if (!Array.isArray(rows) || rows.length !== 3) throw new Error("Meeting data probe response invalid");
-    for (const statement of rows) {
+    if (!Array.isArray(rows) || rows.length !== 4) throw new Error("Meeting data probe response invalid");
+    const group = rows[3];
+    if (group?.status !== "OK" || typeof group.result !== "boolean") {
+      throw new Error("Group control data probe statement failed");
+    }
+    let meeting = false;
+    for (const statement of rows.slice(0, 3)) {
       if (typeof statement !== "object" || statement === null || !("status" in statement) || statement.status !== "OK") {
         throw new Error("Meeting data probe statement failed");
       }
       if (!("result" in statement) || !Array.isArray(statement.result)) {
         throw new Error("Meeting data probe result invalid");
       }
-      if (statement.result.length > 0) return true;
+      if (statement.result.length > 0) meeting = true;
     }
-    return false;
+    return { meeting, group: group.result };
   };
 }
 
@@ -123,7 +147,7 @@ export async function sweepNativeMeetingWorkspaces(
   runBatch: ReturnType<typeof createNativeMeetingBatchRunner>,
   onError: (database: string) => void,
   shouldContinue = () => true,
-  hasMeetingData?: (namespace: string, database: string, cancel?: AbortSignal) => Promise<boolean>,
+  hasMeetingData?: (namespace: string, database: string, cancel?: AbortSignal, allowMeeting?: boolean) => Promise<SweepData>,
 ): Promise<void> {
   // 先监听再取快照，覆盖列举期间已完成的删除。每轮结束即释放，不保留历史库名。
   const removed = new Set<string>();
@@ -134,22 +158,32 @@ export async function sweepNativeMeetingWorkspaces(
   });
   try {
     await session.use({ namespace, database: "_system" });
-    // 保留失效工作区的会议记录；清理仅在恢复可写后继续。
-    const result = await session.query(`SELECT VALUE db_name FROM workspace
-      WHERE status IN ['active', 'archived'] AND !fn::hosted_workspace_write_state(id).read_only;
+    // 旧会议清理仅限可写库，127过期的短期群控记录还须覆盖只读库。
+    // 同一目录查询与物理存在核验；不恢复只读业务权限。
+    const result = await session.query(`SELECT db_name, fn::hosted_workspace_write_state(id).read_only AS read_only FROM workspace
+      WHERE status IN ['active', 'archived'];
       RETURN object::keys((INFO FOR NS).databases);`);
     const databases = Array.isArray(result) ? result[0] : undefined;
     if (!Array.isArray(result) || !Array.isArray(databases) || !Array.isArray(result[1])) throw new Error("invalid meeting sweep catalog");
     const physical = new Set<unknown>(result[1]);
     let swept = 0;
-    for (const database of databases) {
+    for (const entry of databases) {
       if (!shouldContinue()) return;
-      if (typeof database !== "string" || removed.has(database) || !physical.has(database)) continue;
+      if (!entry || typeof entry.db_name !== "string") continue;
+      const database = entry.db_name;
+      if (removed.has(database) || !physical.has(database)) continue;
+      if (typeof entry.read_only !== "boolean") {
+        onError(database);
+        continue; // 不把未知权益当可写，也不阻塞其他库。
+      }
+      const allowMeeting = !entry.read_only;
       current = { database, controller: new AbortController() };
       try {
-        if (hasMeetingData && !await hasMeetingData(namespace, database, current.controller.signal)) continue;
+        const probed = hasMeetingData ? await hasMeetingData(namespace, database, current.controller.signal, allowMeeting) : { meeting: allowMeeting, group: true };
+        const data = { meeting: probed.meeting && allowMeeting, group: probed.group };
+        if (!data.meeting && !data.group) continue;
         for (let i = 0; i < MAX_BATCHES_PER_WORKSPACE && shouldContinue(); i += 1) {
-          if (removed.has(database) || !await runBatch(namespace, database, current.controller.signal)) break;
+          if (removed.has(database) || !await runBatch(namespace, database, current.controller.signal, data)) break;
         }
       } catch {
         if (!removed.has(database)) onError(database);
@@ -167,7 +201,7 @@ export async function sweepNativeMeetingWorkspaces(
 export function startNativeMeetingGc(): { stop(): Promise<void> } {
   let stopped = false;
   let running: Promise<void> | undefined;
-  const meetingDataProbeCache = new Map<string, { checkedAt: number; hasData: boolean }>();
+  const meetingDataProbeCache = new Map<string, { checkedAt: number; allowMeeting: boolean; data: SweepData }>();
   const tick = () => {
     if (stopped || running) return;
     running = (async () => {
@@ -177,19 +211,18 @@ export function startNativeMeetingGc(): { stop(): Promise<void> } {
         const probe = createNativeMeetingDataProbeRunner(env.SURREAL_URL, () => session.accessToken);
         await sweepNativeMeetingWorkspaces(session, env.SURREAL_NS, runBatch, (database) => {
           console.warn("[native-meeting-gc] workspace sweep failed; will retry", { database });
-        }, () => !stopped, async (namespace, database, cancel) => {
+        }, () => !stopped, async (namespace, database, cancel, allowMeeting = true) => {
           const cached = meetingDataProbeCache.get(database);
           const now = Date.now();
-          if (cached && now - cached.checkedAt < MEETING_DATA_PROBE_CACHE_MS) return cached.hasData;
-          let hasData = true;
+          if (cached && cached.allowMeeting === allowMeeting && now - cached.checkedAt < MEETING_DATA_PROBE_CACHE_MS) return cached.data;
+          let data = { meeting: allowMeeting, group: true };
           try {
-            hasData = await probe(namespace, database, cancel);
+            data = await probe(namespace, database, cancel, allowMeeting);
           } catch {
             // 探针失败不能阻止 GC，下一轮仍会重试探针。
-            hasData = true;
           }
-          meetingDataProbeCache.set(database, { checkedAt: now, hasData });
-          return hasData;
+          meetingDataProbeCache.set(database, { checkedAt: now, allowMeeting, data });
+          return data;
         });
       } finally {
         await closeRootSessionBounded(session);
