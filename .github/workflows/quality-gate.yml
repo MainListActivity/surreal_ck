@@ -6,6 +6,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      livekit_lifecycle_20:
+        description: "Run the strict LiveKit participant lifecycle in 20 independent synthetic rooms (default: one)"
+        type: boolean
+        default: false
 
 concurrency:
   group: quality-gate-${{ github.event.pull_request.number || github.ref }}
@@ -504,6 +509,9 @@ jobs:
           LIVEKIT_BIN: /tmp/livekit-server
           # meeting-sfu.test.ts 读取另一个变量名；缺失会静默跳过真实 LiveKit 用例。
           LIVEKIT_SERVER_BIN: /tmp/livekit-server
+          # Every ordinary gate runs the same strict lifecycle once. Only
+          # an explicitly selected manual run requests the 20-room comparison.
+          LIVEKIT_LIFECYCLE_TRIALS: ${{ github.event_name == 'workflow_dispatch' && inputs.livekit_lifecycle_20 == true && '20' || '1' }}
         run: |
           set -euo pipefail
           cd server
