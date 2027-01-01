@@ -14,6 +14,7 @@ import { withConcurrentIndexBuilds } from "./reserve-template";
 import { createWorkspaceCreator } from "./create-workspace";
 import { runTrialDeliveryStage } from "./pro-trial-delivery-stage";
 import { SurrealTrialJobStore } from "./pro-trial-job-store";
+import { RefillPriority } from "./refill-priority";
 import { ProTrialJobs } from "./pro-trial-jobs";
 import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService, type TrialOffer } from "./pro-trial";
@@ -353,7 +354,7 @@ localTest("异步试用任务在内部重试；续跑满 10 分钟仍冲突才�
     let clock = 0;
     const alerts: string[] = [];
     const jobs = new ProTrialJobs(new SurrealTrialJobStore(async () => db), trialStore, creator, () => clock,
-      async alert => { alerts.push(alert.key); });
+      async alert => { alerts.push(alert.key); }, new RefillPriority());
     const input = { subject: "owner", email: "fixture@example.invalid", accountKey, name: "Async Trial",
       slug: `trial-${accountKey}`, key: "original", offerRevision: jobOffer.revision };
     const { jobId } = await jobs.submit(input);
@@ -613,9 +614,11 @@ async function interruptibleTrial(slug: string) {
     await session.connect(rpcUrl, { authentication: { username: "root", password: "local-test" }, namespace: "main", database });
     return session;
   };
+  // 同一场景的 worker 共用让行窗口，交付成功后的延时不能影响下一场测试。
+  const priority = new RefillPriority();
   const worker = (options: Parameters<typeof createWorkspaceCreator>[0]) => new ProTrialJobs(jobs, trials, createWorkspaceCreator({
     namespace: "main", getDbSession: connect, loadTemplatePackScripts: async () => [], deliverTrial: async () => {}, ...options,
-  })).startWorker();
+  }), undefined, undefined, priority).startWorker();
   const resubmit = async () => { expect(await jobs.enqueue(input)).toBe(id); };
   return { slug, trialOffer, shown, resubmit, waitFor, expire, records, connect, worker,
     close: () => Promise.allSettled(connections.map((connection) => connection.close())) };
