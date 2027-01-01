@@ -1581,6 +1581,13 @@ pub(crate) fn enterprise_identity(
 // the message header, composer and navigation retain a real layout region.
 #[cfg(feature = "experimental-enterprise-files")]
 fn message_with_file_transfer(chat: impl IntoElement, files: impl IntoElement) -> impl IntoElement {
+    // Resize only the scroll viewport. Keep the status/receipts/actions at
+    // their intrinsic heights so scrolling reveals whole controls.
+    let files = if cfg!(all(feature = "desktop", not(target_os = "android"))) {
+        view().flex_shrink_0().child(files).into_element()
+    } else {
+        files.into_element()
+    };
     view()
         .flex_1()
         .min_h(px(0.))
@@ -1611,6 +1618,16 @@ fn message_with_file_transfer(chat: impl IntoElement, files: impl IntoElement) -
                 )
                 .child(files),
         )
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+pub(crate) fn file_controls_preview_fixture() -> impl IntoElement {
+    enterprise_chat::file_controls_fixture::fixture()
 }
 
 #[cfg(all(
@@ -2046,6 +2063,13 @@ mod enterprise_chat {
     use super::*;
     #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
     pub(super) mod account_fixture;
+    #[cfg(all(
+        debug_assertions,
+        target_os = "linux",
+        feature = "desktop",
+        feature = "experimental-enterprise-files"
+    ))]
+    pub(super) mod file_controls_fixture;
     #[cfg(feature = "experimental-enterprise-files")]
     pub(super) mod files;
     pub(super) mod local_clear;

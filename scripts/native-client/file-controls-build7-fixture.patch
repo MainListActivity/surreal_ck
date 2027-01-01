@@ -1,0 +1,300 @@
+diff --git a/native-client/examples/collaboration_file_controls_preview.rs b/native-client/examples/collaboration_file_controls_preview.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba383484791a72341d7406b8f65a86135fb56de7
+--- /dev/null
++++ b/native-client/examples/collaboration_file_controls_preview.rs
+@@ -0,0 +1,31 @@
++//! Real Linux X11 file controls of the explicitly synthetic layout.
++#[cfg(all(
++    debug_assertions,
++    target_os = "linux",
++    feature = "desktop",
++    feature = "experimental-enterprise-files"
++))]
++fn main() -> impl std::process::Termination {
++    assert!(std::env::args().any(|arg| arg == "--file-controls-fixture"));
++    assert!(std::env::args().any(|arg| arg == "--low-window-fixture"));
++    nsh_platform_linux::run_app(
++        nsh_platform_linux::AppSource::Rust(nsh_platform_linux::Root::of::<
++            nsh_app_native_client::CollaborationFileControlsFixture,
++        >()),
++        nsh_platform_linux::AppOptions {
++            title: "吉吉文件控件 · 合成隔离".into(),
++            app_id: "local.jiji.file-controls-fixture".into(),
++            size: (1180, 760),
++            ..Default::default()
++        },
++    )
++}
++#[cfg(not(all(
++    debug_assertions,
++    target_os = "linux",
++    feature = "desktop",
++    feature = "experimental-enterprise-files"
++)))]
++fn main() -> std::process::ExitCode {
++    std::process::ExitCode::FAILURE
++}
+diff --git a/native-client/src/enterprise_file_tools.rs b/native-client/src/enterprise_file_tools.rs
+index 8a92e244993995c15ab456658150df697182d10f..4f27617b36a63802682fdd471e57b761a6eaa41c 100644
+--- a/native-client/src/enterprise_file_tools.rs
++++ b/native-client/src/enterprise_file_tools.rs
+@@ -16,0 +17 @@ const MAX_PRIVATE_RECEIPTS: usize = 16;
++const BOUND_STATUS: &str = "企业文件 · 实验功能；文件发送和接收都需要明确确认。";
+@@ -196,2 +197 @@ impl FileTools {
+-        self.status
+-            .set("企业文件 · 实验功能；文件发送和接收都需要明确确认。".into());
++        self.status.set(BOUND_STATUS.into());
+@@ -307 +307 @@ impl FileTools {
+-    pub(crate) fn view(self) -> impl IntoElement {
++    fn surface(self, content: impl IntoElement) -> impl IntoElement {
+@@ -309 +309,4 @@ impl FileTools {
+-            .child(text(move || self.status.get()))
++            .child(crate::low_window_probe!(
++                "file-bound-status",
++                text(move || self.status.get())
++            ))
+@@ -311 +314,21 @@ impl FileTools {
+-            .child(dynamic(move || {
++            .child(content)
++    }
++
++    #[cfg(all(
++        debug_assertions,
++        target_os = "linux",
++        feature = "desktop",
++        feature = "experimental-enterprise-files"
++    ))]
++    pub(crate) fn isolated_bound_surface(content: impl IntoElement) -> impl IntoElement {
++        assert!(std::env::args().any(|arg| arg == "--file-controls-fixture"));
++        let tools = Self::new();
++        tools.status.set(BOUND_STATUS.into());
++        // Empty real receipt view for an identified synthetic account, with
++        // no transport binding or session created.
++        tools.identity.set(Some(7));
++        tools.surface(content)
++    }
++
++    pub(crate) fn view(self) -> impl IntoElement {
++        self.surface(dynamic(move || {
+diff --git a/native-client/src/file_ui.rs b/native-client/src/file_ui.rs
+index 8f3413d9ae37d49ad52751e607972c291b3ff46d..a934f8f00f2907bc74f0a9a7e2668ee94c29a9c4 100644
+--- a/native-client/src/file_ui.rs
++++ b/native-client/src/file_ui.rs
+@@ -359,0 +360,16 @@ impl Files {
++        self.panel_with_source(commands, connected, crate::file_dialogs::select_source)
++    }
++
++    // The production caller always supplies the native selector. The isolated
++    // fixture supplies only a synthetic selection to the same real handler.
++    fn panel_with_source<F, Fut>(
++        self,
++        commands: async_channel::Sender<Command>,
++        connected: Signal<bool>,
++        picker: F,
++    ) -> impl IntoElement
++    where
++        F: Fn() -> Fut + 'static,
++        Fut: Future<Output = Result<Option<PathBuf>, String>> + 'static,
++    {
++        let picker = std::rc::Rc::new(picker);
+@@ -393 +409 @@ impl Files {
+-                    .child(ui::action(
++                    .child(ui::file_panel_action(
+@@ -405,0 +422 @@ impl Files {
++                            let picker = picker.clone();
+@@ -407 +424 @@ impl Files {
+-                                let picked = crate::file_dialogs::select_source().await;
++                                let picked = picker().await;
+@@ -436 +453 @@ impl Files {
+-                    .child(ui::action(
++                    .child(ui::file_panel_action(
+@@ -644,0 +662,29 @@ impl Files {
++#[cfg(all(
++    debug_assertions,
++    target_os = "linux",
++    feature = "desktop",
++    feature = "experimental-enterprise-files"
++))]
++impl Files {
++    pub(crate) fn isolated_controls(
++        self,
++        commands: async_channel::Sender<Command>,
++        synthetic: PathBuf,
++    ) -> impl IntoElement {
++        assert!(std::env::args().any(|arg| arg == "--file-controls-fixture"));
++        let expected = synthetic.clone();
++        effect(move || {
++            if self.selected.get().as_ref() == Some(&expected) {
++                eprintln!("low-window:file:selection-ready");
++            }
++        });
++        self.panel_with_source(commands, signal(true), move || {
++            let path = synthetic.clone();
++            async move {
++                eprintln!("low-window:file:choose-intent");
++                Ok(Some(path))
++            }
++        })
++    }
++}
++
+diff --git a/native-client/src/identity_ui.rs b/native-client/src/identity_ui.rs
+index 3537a49c6b6dde717b062b450497d1c0446cb9c0..95ba8d9173dcd830abd66701f3816260d7e9a10d 100644
+--- a/native-client/src/identity_ui.rs
++++ b/native-client/src/identity_ui.rs
+@@ -1615,0 +1616,10 @@ fn message_with_file_transfer(chat: impl IntoElement, files: impl IntoElement) -
++#[cfg(all(
++    debug_assertions,
++    target_os = "linux",
++    feature = "desktop",
++    feature = "experimental-enterprise-files"
++))]
++pub(crate) fn file_controls_preview_fixture() -> impl IntoElement {
++    enterprise_chat::file_controls_fixture::fixture()
++}
++
+@@ -2048,0 +2059,7 @@ mod enterprise_chat {
++    #[cfg(all(
++        debug_assertions,
++        target_os = "linux",
++        feature = "desktop",
++        feature = "experimental-enterprise-files"
++    ))]
++    pub(super) mod file_controls_fixture;
+diff --git a/native-client/src/identity_ui/enterprise_chat/file_controls_fixture.rs b/native-client/src/identity_ui/enterprise_chat/file_controls_fixture.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b2ce9662efb336e423fbb35b8a1080c78d28d593
+--- /dev/null
++++ b/native-client/src/identity_ui/enterprise_chat/file_controls_fixture.rs
+@@ -0,0 +1,26 @@
++//! Actual shared file controls, with only an isolated synthetic picker result
++//! and a local command witness. No file I/O, transport, login or real receipt.
++use super::*;
++use std::path::PathBuf;
++
++pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
++    assert!(std::env::args().any(|arg| arg == "--file-controls-fixture"));
++    low_window_fixture::fixture_with_files(false, |group| {
++        assert!(!group);
++        let synthetic = PathBuf::from("/__jiji_isolated_layout_selection__.txt");
++        let expected = synthetic.clone();
++        let (commands, input) = async_channel::unbounded();
++        spawn(async move {
++            while let Ok(command) = input.recv().await {
++                match command {
++                    crate::bridge::Command::OfferFile(path) if path == expected => {
++                        eprintln!("low-window:file:offer-intent");
++                    }
++                    _ => panic!("Unexpected isolated file command"),
++                }
++            }
++        });
++        let panel = crate::file_ui::Files::new().isolated_controls(commands, synthetic);
++        crate::enterprise_file_tools::FileTools::isolated_bound_surface(panel)
++    })
++}
+diff --git a/native-client/src/identity_ui/enterprise_chat/low_window_fixture.rs b/native-client/src/identity_ui/enterprise_chat/low_window_fixture.rs
+index 55a87926de844eb07eacc288427aabe145684cf1..373123edce3b6a247505d52e79b7afecc8121255 100644
+--- a/native-client/src/identity_ui/enterprise_chat/low_window_fixture.rs
++++ b/native-client/src/identity_ui/enterprise_chat/low_window_fixture.rs
+@@ -76,0 +77,15 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
++    fixture_with_files(true, |group| {
++        // The original Build 6 comparison uses the original isolated panel.
++        let (file_commands, file_in) = async_channel::unbounded();
++        let _file_in = stored(file_in);
++        when(
++            move || !group,
++            move || crate::file_ui::Files::new().panel(file_commands.clone(), signal(false)),
++        )
++    })
++}
++
++pub(super) fn fixture_with_files<E: IntoElement>(
++    show_marker: bool,
++    file_surface: impl FnOnce(bool) -> E,
++) -> impl IntoElement {
+@@ -154,9 +169 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
+-    // The same real scroll host and genuine file-transfer panel used by App;
+-    // the synthetic panel has no bound transfer, so file actions are disabled.
+-    let (file_commands, file_in) = async_channel::unbounded();
+-    let _file_in = stored(file_in);
+-    let file_panel = when(
+-        move || !group,
+-        move || crate::file_ui::Files::new().panel(file_commands.clone(), signal(false)),
+-    );
+-    let chat = message_with_file_transfer(chat, file_panel);
++    let chat = message_with_file_transfer(chat, file_surface(group));
+@@ -196 +203 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
+-    view()
++    let root = view()
+@@ -199,2 +206,3 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
+-        .bg(move || nsh_base::theme().background)
+-        .child(
++        .bg(move || nsh_base::theme().background);
++    let root = if show_marker {
++        root.child(
+@@ -208,0 +217,4 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
++    } else {
++        root
++    };
++    root
+diff --git a/native-client/src/lib.rs b/native-client/src/lib.rs
+index 60e5212571a9ce6af0fa825529208bc30dae3657..47aae29c19694a526d33b51c7d302be3bcac1b2a 100644
+--- a/native-client/src/lib.rs
++++ b/native-client/src/lib.rs
+@@ -1524,0 +1525,12 @@ pub fn ensure_android_media_linked() {
++#[cfg(all(
++    debug_assertions,
++    target_os = "linux",
++    feature = "desktop",
++    feature = "experimental-enterprise-files"
++))]
++#[component]
++pub fn CollaborationFileControlsFixture() -> impl IntoElement {
++    apply_theme();
++    identity_ui::file_controls_preview_fixture()
++}
++
+diff --git a/native-client/src/ui/mod.rs b/native-client/src/ui/mod.rs
+index 82da2aad2ffdeee52ed37293dccb01f967f7c1e7..563d4fba917c467d0c9c3755a0b95cc1b7e2b383 100644
+--- a/native-client/src/ui/mod.rs
++++ b/native-client/src/ui/mod.rs
+@@ -30,0 +31,19 @@ pub fn reactive_action(
++) -> impl IntoElement {
++    action_control(label, disabled, press, None)
++}
++
++// The two file controls use the same real action; the name only attaches
++// a geometry witness in the isolated Linux fixture.
++pub(crate) fn file_panel_action(
++    label: &'static str,
++    disabled: impl Fn() -> bool + 'static,
++    press: impl Fn() + 'static,
++) -> impl IntoElement {
++    action_control(move || label, disabled, press, Some(label))
++}
++
++fn action_control(
++    label: impl Fn() -> &'static str + 'static,
++    disabled: impl Fn() -> bool + 'static,
++    press: impl Fn() + 'static,
++    probe: Option<&'static str>,
+@@ -34 +53,16 @@ pub fn reactive_action(
+-    button()
++    let control = button();
++    #[cfg(all(
++        debug_assertions,
++        target_os = "linux",
++        feature = "desktop",
++        feature = "experimental-enterprise-files"
++    ))]
++    let control = if let Some(name) = probe.filter(|_| crate::low_window_probe::enabled()) {
++        let reference = element_ref();
++        crate::low_window_probe::measure(name, reference);
++        control.element_ref(&reference)
++    } else {
++        control
++    };
++    let _ = probe;
++    control

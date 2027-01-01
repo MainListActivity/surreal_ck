@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { listRetries, slowListMessage } from "../lib/workspace-list-progress";
+  import { listTimeout } from "../lib/workspace-read-request";
   import { hostedProviderLink } from "../lib/provider-links";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { api, authFetch } from "../lib/api";
@@ -6,6 +8,8 @@
   import { parseUserFromToken, getToken, refresh } from "../lib/auth";
   import { onDestroy, onMount } from "svelte";
   import { switchWorkspace } from "../lib/switch-workspace.svelte";
+  import { getWebRuntimeConfig } from "../runtime-config";
+  import { prepareWorkspaceTransport } from "../lib/surreal";
   import { followTrialJob } from "../lib/trial-job";
   import type { TrialJobProgress } from "@surreal-ck/shared/pro-trial-job";
   import { localeTag } from "../lib/i18n/locale";
@@ -94,6 +98,7 @@
   let name = $state(savedRequest?.name ?? "");
   let slug = $state(savedRequest?.slug ?? "");
   let submitting = $state(false);
+  let queueEstimate = $state<{ minSeconds: number; maxSeconds: number }>();
   let progress = $state<TrialJobProgress | "queued" | null>(null);
   const progressText = $derived(progress === null ? "" : progress === "queued" ? copy.provisioning.queued
     : progress.stage === "templates" ? copy.provisioning.templates(format.number(progress.completed), format.number(progress.total))
@@ -101,7 +106,7 @@
   const dialogLifetime = new AbortController();
   onDestroy(() => dialogLifetime.abort());
   let error = $state<WorkspaceIssue | null>(null);
-  const errorText = $derived(error ? issueText(error, language, copy) : "");
+  const errorText = $derived(error?.detail === listTimeout ? slowListMessage(language, true) : error ? issueText(error, language, copy) : "");
   /** 非空时表示 workspace 已建但 token scope 没切，展示「重试进入」按钮。 */
   let pendingEnter = $state<string | null>(null);
   let retrying = $state(false);
@@ -178,7 +183,7 @@
         accepted: id => {
           jobId = id;
         },
-        progress: value => { progress = value; },
+        progress: (value, wait) => { progress = value; queueEstimate = wait; },
         cancellation: dialogLifetime.signal,
       });
       progress = null;
@@ -226,8 +231,10 @@
   async function retryEnter(): Promise<void> {
     if (!pendingEnter) return;
     retrying = true;
+    const cancel = prepareWorkspaceTransport(getWebRuntimeConfig()?.surrealUrl ?? "");
+    dialogLifetime.signal.addEventListener("abort", cancel, { once: true });
     try {
-      const result = await switchWorkspace(pendingEnter);
+      const result = await switchWorkspace(pendingEnter, { afterTrial: true });
       if (result.ok) {
         oncreated?.();
         onclose?.();
@@ -237,6 +244,8 @@
         error = { key: "enterFailed", detail: result.message };
       }
     } finally {
+      dialogLifetime.signal.removeEventListener("abort", cancel);
+      cancel();
       retrying = false;
     }
   }
@@ -307,6 +316,11 @@
 
       {#if progressText}
         <p role="status">{progressText}</p>
+        {#if progress === "queued" && queueEstimate}
+          <p>{copy.provisioning.queueEstimate(format.number(queueEstimate.minSeconds), format.number(queueEstimate.maxSeconds))}</p>
+        {:else if progress && progress !== "queued" && progress.stage === "queued" && progress.waitSeconds}
+          <p>{copy.provisioning.templateQueue(format.number(progress.waitSeconds))}</p>
+        {/if}
         {#if progress && progress !== "queued" && progress.stage === "templates" && progress.total > 0}
           <progress value={progress.completed} max={progress.total} aria-label={progressText}></progress>
           {#if progress.remainingSeconds && progress.completed < progress.total}
@@ -318,6 +332,7 @@
         <p class="error" role="alert">{errorText}</p>
       {/if}
 
+      {#if retrying && $listRetries}<p role="status">{slowListMessage(language)}</p>{/if}
       <div class="actions">
         {#if pendingEnter}
           <button type="button" class="retry" disabled={retrying} onclick={retryEnter}>

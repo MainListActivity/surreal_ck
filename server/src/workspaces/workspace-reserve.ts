@@ -11,8 +11,8 @@ import type { CreateWorkspaceClient, CreateWorkspaceSessionFactory } from "./cre
 import { installReserveTemplate, waitForDefinedIndexes } from "./reserve-template";
 
 /** 备用池目标与低水位是发布契约，调整前需经过容量评估。 */
-export const RESERVE_LIMIT = 5;
-export const RESERVE_LOW_WATERMARK = 2;
+export const RESERVE_LIMIT = 10;
+export const RESERVE_LOW_WATERMARK = 8;
 export const RESERVE_RETRY_INTERVAL_MS = 15_000;
 export const reserveEnabled = () => env.NODE_ENV === "production" && env.DEPLOYMENT_MODE === "saas"
   && env.WORKSPACE_RESERVE_ENABLED === "on";
@@ -32,6 +32,9 @@ export function shouldRefillReserve(count: number, refillActive: boolean) {
   return (refillActive || count <= RESERVE_LOW_WATERMARK) && count < RESERVE_LIMIT;
 }
 
+// 同进程的并发申请错开首选库，冲突时仍尝试完整清单，归属只由认领事务决定。
+let nextSlot = 0;
+
 export async function reservationSnapshot(system: Db, slug: string, subject: string, dbName: string) {
   // 同一次往返读取候选、幂等记录、测试标记和备用名称。认领事务内仍重新验证物理身份。
   const result = await system.query(`
@@ -41,7 +44,13 @@ export async function reservationSnapshot(system: Db, slug: string, subject: str
     ${candidateSql}
   `, { version, slug, subject, dbName });
   if (!Array.isArray(result) || result.length !== 4 || !result.every(Array.isArray)) throw new Error("invalid reservation snapshot");
-  return { existing: [result[0]], testSubjects: [result[1]], conflicts: [result[2]], slots: parseCandidates([result[3]]) };
+  const slots = parseCandidates([result[3]]);
+  if (slots.length > 1) {
+    const offset = nextSlot % slots.length;
+    nextSlot = (offset + 1) % slots.length;
+    slots.push(...slots.splice(0, offset));
+  }
+  return { existing: [result[0]], testSubjects: [result[1]], conflicts: [result[2]], slots };
 }
 
 export async function candidates(system: Db) {
@@ -328,7 +337,7 @@ export function startReserveWorker() {
   reportBackupVisibility();
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // 目标从 3 提到 5 后，首次启动必须把旧池补到新目标；之后才由低水位触发。
+  // 目标提高后，首次启动必须把旧池补到新目标；之后才由低水位触发。
   let refillActive = true;
   const alerts = new ReserveAlerts();
   // 即使补池在等备份目录消失或没有下一次建库，也独立观察并补投。

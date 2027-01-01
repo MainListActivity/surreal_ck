@@ -41,6 +41,41 @@ test("LiveKit lifecycle count requires an explicit supported mode", () => {
     expect(() => lifecycleTrialCount(invalid)).toThrow("LIVEKIT_LIFECYCLE_TRIALS must be 1 or 20");
   }
 });
+
+test("locked Twirp SDK preserves the value while normalizing nested participant attribute keys", async () => {
+  // Synthetic codec regression only; the real lifecycle below still checks
+  // both actual ListParticipants wire bodies and live signal events.
+  const client = new RoomServiceClient(privateAddress, key, secret, { requestTimeout: 3 });
+  const raw = { sid: "fixture-session", identity: "fixture-seat", version: 3,
+    attributes: { "ck.publicationAllowed": "2" }, permission: { canPublish: false }, tracks: [] };
+  const originalFetch = globalThis.fetch;
+  const requests: string[] = [];
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+    const url = input instanceof URL ? input : new URL(typeof input === "string" ? input : input.url);
+    const method = url.pathname.split("/").at(-1);
+    if (url.origin !== privateAddress || (method !== "ListParticipants" && method !== "UpdateParticipant")) {
+      throw new Error("unexpected-synthetic-sdk-request");
+    }
+    requests.push(method);
+    return new Response(JSON.stringify(method === "ListParticipants" ? { participants: [raw] } : raw),
+      { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    const listed = (await client.listParticipants("synthetic-room"))[0]!;
+    const updated = await client.updateParticipant("synthetic-room", raw.identity, { attributes: raw.attributes });
+    expect(requests).toEqual(["ListParticipants", "UpdateParticipant"]);
+    expect(raw.attributes["ck.publicationAllowed"]).toBe("2");
+    for (const result of [listed, updated]) {
+      expect(result.attributes["ck.publicationAllowed"]).toBeUndefined();
+      expect(result.attributes.ckPublicationAllowed).toBe("2");
+      expect(result.sid).toBe(raw.sid);
+      expect(result.version).toBe(raw.version);
+      expect(result.permission?.canPublish).toBe(false);
+      expect(result.tracks).toHaveLength(0);
+    }
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 const appOrigin = "https://test.example";
 const privateAddress = "http://127.0.0.1:18780";
 const signalAddress = "http://127.0.0.1:18783";
@@ -884,13 +919,27 @@ class SignalProbe {
 
   /** Observe the actual notice on the existing listener's signal, with the same
    * bounded wait as find(). No request is repeated to acquire the witness. */
-  async publicationNotice(identity: string, expected: string, waitMs = 2500): Promise<number | undefined> {
+  async publicationNotice(identity: string, expected: string, waitMs = 2500): Promise<{
+    receivedAt: number; participant: ParticipantInfo; notOlderThanPriorSessionMessages: boolean;
+  } | undefined> {
     const end = Date.now() + waitMs;
     while (Date.now() < end) {
-      const message = this.messages.find((item) => item.message.case === "update" &&
+      const index = this.messages.findIndex((item) => item.message.case === "update" &&
         item.message.value.participants.some((participant) => participant.identity === identity &&
           participant.attributes["ck.publicationAllowed"] === expected));
-      if (message) return this.receivedAt.get(message);
+      const message = this.messages[index];
+      if (message?.message.case === "update") {
+        const participant = message.message.value.participants.find((p) => p.identity === identity &&
+          p.attributes["ck.publicationAllowed"] === expected)!;
+        const receivedAt = this.receivedAt.get(message);
+        if (receivedAt !== undefined) {
+          const prior = this.messages.slice(0, index).flatMap((item) => item.message.case === "update"
+            ? item.message.value.participants : item.message.case === "join" && item.message.value.participant
+              ? [item.message.value.participant] : []);
+          return { receivedAt, participant, notOlderThanPriorSessionMessages: prior
+            .filter((p) => p.sid === participant.sid).every((p) => p.version <= participant.version) };
+        }
+      }
       await Bun.sleep(20);
     }
   }
@@ -1261,7 +1310,12 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
       const listenerGrant = await (await control(`${path}/credentials`, speaker, "POST")).json() as MeetingSfuCredentials;
       expect(listenerGrant.role).toBe("listener");
       listener = new SignalProbe(listenerGrant);
-      expect(await listener.find("join")).toBeDefined();
+      const listenerJoin = await listener.find("join");
+      expect(listenerJoin).toBeDefined();
+      if (listenerJoin?.message.case !== "join" || !listenerJoin.message.value.participant) throw new Error("synthetic-listener-join-witness-missing");
+      const joined = listenerJoin.message.value.participant;
+      expect(joined.identity === member.id).toBe(true);
+      expect(joined.sid.length > 0).toBe(true);
       expect((await control(`${memberPath}/allow-publishing`, speaker, "POST", { expectedEpoch: 1 })).status).toBe(403);
       // One authorized host action, observing its real upstream call without
       // logging credentials, identities, request/response bodies or paths.
@@ -1272,18 +1326,22 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
       const elapsed = (at = performance.now()) => Math.round((at - startedAllow) * 1000) / 1000;
       type NoticeRpc = { requestMs: number; responseMs?: number; status?: number; noResponse?: boolean;
         requestAttrMatches?: boolean; requestPermissionPresent?: boolean; replyIdentityMatches?: boolean;
-        replyAttrMatches?: boolean; replyExplicitPublishTrue?: boolean };
-      const noticeCalls: NoticeRpc[] = [];
+        replyAttrMatches?: boolean; replyExplicitPublishTrue?: boolean; replySameSession?: boolean;
+        replyNoPublish?: boolean; replyTracksEmpty?: boolean; version?: number };
+      type ListRpc = { requestMs: number; responseMs?: number; status?: number; noResponse?: boolean;
+        rawPresent?: boolean; rawAttrMatches?: boolean; rawSameSession?: boolean;
+        rawNoPublish?: boolean; rawTracksEmpty?: boolean; version?: number };
+      const noticeCalls: NoticeRpc[] = [], listCalls: ListRpc[] = [];
       const inspecting: Promise<void>[] = [];
       const originalFetch = globalThis.fetch;
       const observedFetch = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
         const url = input instanceof URL ? input : new URL(typeof input === "string" ? input : input.url);
-        if (url.origin !== privateAddress || url.pathname !== "/twirp/livekit.RoomService/UpdateParticipant") {
-          return originalFetch(input, init);
-        }
-        const rpc: NoticeRpc = { requestMs: elapsed() };
-        noticeCalls.push(rpc);
-        if (typeof init?.body === "string") {
+        const update = url.pathname === "/twirp/livekit.RoomService/UpdateParticipant";
+        const list = url.pathname === "/twirp/livekit.RoomService/ListParticipants";
+        if (url.origin !== privateAddress || !(update || list)) return originalFetch(input, init);
+        const rpc: NoticeRpc & ListRpc = { requestMs: elapsed() };
+        if (update) noticeCalls.push(rpc); else listCalls.push(rpc);
+        if (update && typeof init?.body === "string") {
           try {
             const body = JSON.parse(init.body) as { attributes?: Record<string, unknown>; permission?: unknown };
             rpc.requestAttrMatches = body.attributes?.["ck.publicationAllowed"] === "2";
@@ -1294,50 +1352,109 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
           rpc.responseMs = elapsed();
           rpc.status = response.status;
           inspecting.push(response.clone().json().then((body: unknown) => {
-            const record = body as { identity?: unknown; attributes?: Record<string, unknown>; permission?: { canPublish?: unknown } };
-            rpc.replyIdentityMatches = record?.identity === member.id;
-            rpc.replyAttrMatches = record?.attributes?.["ck.publicationAllowed"] === "2";
-            rpc.replyExplicitPublishTrue = record?.permission?.canPublish === true;
+            // Read the actual wire spelling before the SDK's deep camelcaseKeys
+            // step. Do not retain or log the body or any participant identifiers.
+            type WireParticipant = { identity?: unknown; attributes?: Record<string, unknown>; permission?: { canPublish?: unknown } };
+            const wire = update ? body as WireParticipant :
+              (body as { participants?: WireParticipant[] })?.participants?.find((p) => p.identity === member.id);
+            if (update) {
+              rpc.replyIdentityMatches = wire?.identity === member.id;
+              rpc.replyAttrMatches = wire?.attributes?.["ck.publicationAllowed"] === "2";
+              rpc.replyExplicitPublishTrue = wire?.permission?.canPublish === true;
+            } else {
+              rpc.rawPresent = wire !== undefined;
+              rpc.rawAttrMatches = wire?.attributes?.["ck.publicationAllowed"] === "2";
+            }
+            if (wire) {
+              const decoded = SdkParticipantInfo.fromJson(wire as Parameters<typeof SdkParticipantInfo.fromJson>[0], { ignoreUnknownFields: true });
+              rpc.version = decoded.version;
+              if (update) {
+                rpc.replySameSession = decoded.sid === joined.sid;
+                rpc.replyNoPublish = decoded.permission?.canPublish === false;
+                rpc.replyTracksEmpty = decoded.tracks.length === 0;
+              } else {
+                rpc.rawSameSession = decoded.sid === joined.sid;
+                rpc.rawNoPublish = decoded.permission?.canPublish === false;
+                rpc.rawTracksEmpty = decoded.tracks.length === 0;
+              }
+            }
           }).catch(() => undefined));
           return response;
         }, (cause: unknown) => { rpc.noResponse = true; rpc.responseMs = elapsed(); throw cause; });
       };
       globalThis.fetch = observedFetch as typeof fetch;
-      let allowed: Response;
-      try { allowed = await control(`${memberPath}/allow-publishing`, host, "POST", { expectedEpoch: 1 }); }
-      finally { globalThis.fetch = originalFetch; }
-      const allowMs = elapsed();
-      phases.allow = allowed.status;
-      // Preserve the original immediate authoritative list read before waiting
-      // for any signal witness. A later read is diagnostic, not a substitute.
-      const stillListening = (await admin.listParticipants(`ck-meeting-${id}`)).find((person) => person.identity === member.id);
-      const immediateListMs = elapsed();
-      const received = await listener.publicationNotice(member.id, "2");
-      const afterSignal = received === undefined ? undefined :
-        (await admin.listParticipants(`ck-meeting-${id}`)).find((person) => person.identity === member.id);
-      const afterSignalListMs = received === undefined ? undefined : elapsed();
+      let allowed: Response, allowMs: number, immediateListMs: number, afterSignalListMs: number | undefined;
+      let stillListening: SdkParticipantInfo | undefined, afterSignal: SdkParticipantInfo | undefined;
+      let received: Awaited<ReturnType<SignalProbe["publicationNotice"]>>;
+      try {
+        allowed = await control(`${memberPath}/allow-publishing`, host, "POST", { expectedEpoch: 1 });
+        allowMs = elapsed();
+        phases.allow = allowed.status;
+        // Keep both original list reads at their exact positions. No extra RPC,
+        // retry or delay; raw inspection runs alongside the SDK's decode.
+        stillListening = (await admin.listParticipants(`ck-meeting-${id}`)).find((person) => person.identity === member.id);
+        immediateListMs = elapsed();
+        received = await listener.publicationNotice(member.id, "2");
+        afterSignal = received === undefined ? undefined :
+          (await admin.listParticipants(`ck-meeting-${id}`)).find((person) => person.identity === member.id);
+        afterSignalListMs = received === undefined ? undefined : elapsed();
+      } finally { globalThis.fetch = originalFetch; }
       await Promise.all(inspecting);
+      const versionRelation = (version: number | undefined, reference: number | undefined) =>
+        version === undefined || reference === undefined ? null : version < reference ? "older" : version > reference ? "newer" : "same";
+      const safeRpc = <T extends { version?: number }>(rpc: T) => {
+        const { version, ...safe } = rpc;
+        return { ...safe, versionVsJoin: versionRelation(version, joined.version), versionVsSignal: versionRelation(version, received?.participant.version) };
+      };
       console.info("[publication-allow-notice-witness]", JSON.stringify({
-        attachedBefore, allowStatus: allowed.status, allowMs, noticeCalls,
+        attachedBefore, allowStatus: allowed.status, allowMs,
+        noticeCalls: noticeCalls.map(safeRpc), listCalls: listCalls.map(safeRpc),
         immediateListMs, immediatePresent: stillListening !== undefined,
-        immediateAttrMatches: stillListening?.attributes["ck.publicationAllowed"] === "2",
+        immediateOldDottedLookupMatches: stillListening?.attributes["ck.publicationAllowed"] === "2",
+        immediateSdkCamelMatches: stillListening?.attributes.ckPublicationAllowed === "2",
+        immediateSdkSameSession: stillListening?.sid === joined.sid,
+        immediateSdkVersionMatchesRaw: stillListening !== undefined && stillListening.version === listCalls[0]?.version,
         immediateNoPublish: stillListening?.permission?.canPublish === false,
         immediateTracksEmpty: stillListening?.tracks.length === 0,
-        signalReceived: received !== undefined, signalMs: received === undefined ? null : elapsed(received),
+        signalReceived: received !== undefined, signalMs: received === undefined ? null : elapsed(received.receivedAt),
+        signalSameSession: received?.participant.sid === joined.sid,
+        signalVersionNotOlder: received?.notOlderThanPriorSessionMessages,
+        signalNoPublish: received?.participant.permission?.canPublish === false,
+        signalTracksEmpty: received?.participant.tracks.length === 0,
         afterSignalListMs: afterSignalListMs ?? null, afterSignalPresent: afterSignal !== undefined,
-        afterSignalAttrMatches: afterSignal?.attributes["ck.publicationAllowed"] === "2",
+        afterSignalOldDottedLookupMatches: afterSignal?.attributes["ck.publicationAllowed"] === "2",
+        afterSignalSdkCamelMatches: afterSignal?.attributes.ckPublicationAllowed === "2",
+        afterSignalSdkSameSession: afterSignal?.sid === joined.sid,
+        afterSignalSdkVersionMatchesRaw: afterSignal !== undefined && afterSignal.version === listCalls[1]?.version,
       }));
-      // No weakening of the original assertions; even when a later notice is
-      // observed, an immediate list mismatch remains this diagnostic run's red.
+      // The locked TwirpRPC SDK camelcases nested response keys. On both
+      // original List reads the actual wire attribute must still equal "2",
+      // and its correctly decoded key must also equal "2". A missing or stale
+      // wire value remains a strict red, never replaced by the signal alone.
       expect(allowed.status).toBe(204);
+      expect(listCalls).toHaveLength(2);
+      expect(listCalls[0]).toMatchObject({ status: 200, rawPresent: true, rawAttrMatches: true,
+        rawSameSession: true, rawNoPublish: true, rawTracksEmpty: true });
+      expect(stillListening?.sid === joined.sid).toBe(true);
+      expect(stillListening !== undefined && stillListening.version === listCalls[0]!.version).toBe(true);
       expect(stillListening?.permission?.canPublish).toBe(false);
       expect(stillListening?.tracks).toHaveLength(0);
-      expect(stillListening?.attributes["ck.publicationAllowed"]).toBe("2");
+      expect(stillListening?.attributes.ckPublicationAllowed).toBe("2");
       expect(noticeCalls).toHaveLength(1);
       expect(noticeCalls[0]).toMatchObject({ status: 200, requestAttrMatches: true, requestPermissionPresent: false,
-        replyIdentityMatches: true, replyAttrMatches: true, replyExplicitPublishTrue: false });
+        replyIdentityMatches: true, replyAttrMatches: true, replyExplicitPublishTrue: false,
+        replySameSession: true, replyNoPublish: true, replyTracksEmpty: true });
       expect(received).toBeDefined();
-      expect(afterSignal?.attributes["ck.publicationAllowed"]).toBe("2");
+      expect(received?.participant.sid === joined.sid).toBe(true);
+      expect(received?.notOlderThanPriorSessionMessages).toBe(true);
+      expect(received?.participant.attributes["ck.publicationAllowed"]).toBe("2");
+      expect(received?.participant.permission?.canPublish).toBe(false);
+      expect(received?.participant.tracks).toHaveLength(0);
+      expect(listCalls[1]).toMatchObject({ status: 200, rawPresent: true, rawAttrMatches: true,
+        rawSameSession: true, rawNoPublish: true, rawTracksEmpty: true });
+      expect(afterSignal?.sid === joined.sid).toBe(true);
+      expect(afterSignal !== undefined && afterSignal.version === listCalls[1]!.version).toBe(true);
+      expect(afterSignal?.attributes.ckPublicationAllowed).toBe("2");
       expect(afterSignal?.permission?.canPublish).toBe(false);
       expect(afterSignal?.tracks).toHaveLength(0);
       phases.noticeWithoutPublication = 1;

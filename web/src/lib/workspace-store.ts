@@ -48,7 +48,7 @@ export type WorkspaceState = {
   readonly currentUser: CurrentUser | null;
   readonly currentWorkspace: CurrentWorkspace | null;
   readonly connectionState: ConnectionState;
-  enterWorkspace(input: EnterWorkspaceInput): Promise<void>;
+  enterWorkspace(input: EnterWorkspaceInput, deferProfile?: (load: () => void) => void): Promise<void>;
   endSession(): void;
   /** 个人中心保存 display_name 后回写，让首页和侧栏同步刷新。 */
   setCurrentUserDisplayName(displayName: string | null): void;
@@ -91,7 +91,7 @@ export function createWorkspaceState(options: WorkspaceStateOptions): WorkspaceS
     get connectionState() {
       return connectionState;
     },
-    async enterWorkspace(input) {
+    async enterWorkspace(input, deferProfile) {
       if (input.current && !input.current()) throw new DOMException("Workspace entry superseded", "AbortError");
       const workspace: CurrentWorkspace = {
         dbName: input.dbName,
@@ -116,11 +116,17 @@ export function createWorkspaceState(options: WorkspaceStateOptions): WorkspaceS
       const revision = ++profileRevision;
       setConnectionState("open");
       options.onAuthenticatedEntry?.();
-      void options.loadCurrentUser?.(conn).then((profile) => {
-        if (!profile || revision !== profileRevision || (input.current && !input.current())) return;
-        currentUser = { ...currentUser, email: profile.email, displayName: profile.displayName };
-        emitChange();
-      }).catch(() => { /* 读取失败时继续使用登录身份派生默认名。 */ });
+      const valid = () => revision === profileRevision && (!input.current || input.current());
+      const load = () => {
+        if (!valid()) return;
+        void options.loadCurrentUser?.(conn).then((profile) => {
+          if (!profile || !valid()) return;
+          currentUser = { ...currentUser, email: profile.email, displayName: profile.displayName };
+          emitChange();
+        }).catch(() => { /* 读取失败时继续使用登录身份派生默认名。 */ });
+      };
+      if (deferProfile) deferProfile(load);
+      else load();
     },
     endSession() {
       profileRevision++;

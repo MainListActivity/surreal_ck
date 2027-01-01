@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { listRetries, slowListMessage } from "./lib/workspace-list-progress";
+  import { listTimeout } from "./lib/workspace-read-request";
   import { cancelExitOnReload } from "./lib/meeting/resume-exit";
   import { hostedProviderEnabled } from "./lib/provider-links";
   import { booksReady, openingBook } from "./lib/startup-rum";
@@ -20,7 +22,7 @@
   import { startWorkbookRead, type InitialWorkbooks } from "./lib/initial-workbooks";
   import { freshSessionToken, isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
   import { contentReaderPath, editorPath, isPublicRoute, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
-  import { bootstrapWorkspace } from "./lib/switch-workspace.svelte";
+  import { bootstrapWorkspace, takeNavigationList } from "./lib/switch-workspace.svelte";
   import { reportWorkspaceEntryFailure, workspaceEntryFailureCategory } from "./lib/workspace-entry-error";
   import { buildRiskReminderAiContext } from "./lib/risk-reminder-context";
   import type { RiskNotification } from "./lib/risk-notifications";
@@ -91,7 +93,7 @@
   const shellCopy = $derived($shellCatalog.messages);
   const shellLanguage = $derived($shellCatalog.language);
   const shellLang = $derived(localeTag(shellLanguage));
-  const wsErrorText = $derived(wsError
+  const wsErrorText = $derived(wsError?.detail === listTimeout ? slowListMessage(shellLanguage, true) : wsError
     ? (shellLanguage === "zh" ? wsError.detail : undefined) ?? shellCopy[wsError.key]
     : null);
 
@@ -166,6 +168,7 @@
     const home = r.kind === "home" || (r.kind === "workspace" && r.page === "home");
     let incoming: InitialWorkbooks | undefined;
     const ticket = freshSessionToken();
+    if (home && slug && !initial && !startup) initial = takeNavigationList(slug);
     if (home && !initial && !startup && !bootstrappedSlug) {
       const saved = await reopen(slug, freshSessionToken);
       if (!current()) return;
@@ -454,7 +457,7 @@
   {:else if wsState === "connecting" || wsState === "idle"}
     {#if preview.length && (route.kind === "home" || (route.kind === "workspace" && route.page === "home"))}
       <main class="book-preview" use:booksReady lang={shellLang}>
-        <p role="status">{shellCopy.connectingWorkspace}</p>
+        <p role="status">{$listRetries ? slowListMessage(shellLanguage) : shellCopy.connectingWorkspace}</p>
         {#each preview as book}
           <button class="list-row" aria-pressed={requested === book.id} onclick={() => {
             openingBook();
@@ -465,7 +468,7 @@
         {/each}
       </main>
     {:else}
-      <main class="loading" lang={shellLang} aria-live="polite">{shellCopy.connectingWorkspace}</main>
+      <main class="loading" lang={shellLang} aria-live="polite">{$listRetries ? slowListMessage(shellLanguage) : shellCopy.connectingWorkspace}</main>
     {/if}
   {:else if wsState === "empty"}
     <LazyScreen load={() => import("./screens/NoWorkspaceScreen.svelte")}>

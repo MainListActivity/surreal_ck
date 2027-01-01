@@ -58,6 +58,11 @@ export const workspaceZh = {
   close: "关闭",
   starting: "正在开通试用…",
   provisioning: {
+    templateQueue: (seconds: string) => `正在等待模板安装。按入队时的顺序估算，约需等待 ${seconds} 秒。`,
+    queueEstimate: (min: string, max: string) => {
+      const range = min === max ? min : `${min}–${max}`;
+      return `预计还要排队约 ${range} 秒，开始处理后另需开通时间。`;
+    },
     queued: "正在等待开通…",
     quota: "正在配置试用配额…",
     templates: (completed: string, total: string) => `正在安装模板：已完成 ${completed}/${total} 项迁移`,

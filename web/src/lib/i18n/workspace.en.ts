@@ -56,6 +56,11 @@ export const workspaceEn = {
   close: "Close",
   starting: "Setting up your trial…",
   provisioning: {
+    templateQueue: (seconds: string) => `Waiting for template installation. Estimated wait when queued: about ${seconds} seconds.`,
+    queueEstimate: (min: string, max: string) => {
+      const range = min === max ? min : `${min}–${max}`;
+      return `Estimated queue wait: about ${range} seconds. Setup time is additional.`;
+    },
     queued: "Waiting to start setup…",
     quota: "Setting trial quotas…",
     templates: (completed: string, total: string) => `Installing templates: ${completed}/${total} migrations complete`,

@@ -3,7 +3,7 @@ import { startupIntent, workspaceRequest, type ReadIntent } from "./workspace-re
 
 const limits = { firstMs: 20, totalMs: 200 };
 function fixture(intent: ReadIntent, send: (signal: AbortSignal, n: number) => Promise<Response>,
-  cfg: Partial<Pick<Parameters<typeof workspaceRequest>[0], "signal" | "current">> = {}, time = limits) {
+  cfg: Partial<Pick<Parameters<typeof workspaceRequest>[0], "signal" | "current" | "onRetry">> = {}, time: typeof limits & { secondMs?: number } = limits) {
   const ends: string[] = [], phases: string[] = [], signals: AbortSignal[] = [];
   const run = workspaceRequest({
     intent, current: () => true, ...cfg,
@@ -106,4 +106,38 @@ test("no retry for known business errors even with a slow error body, or for imm
   const slow = fixture("list-get", async signal => partial(signal, 403), {}, { firstMs: 10, totalMs: 100 });
   await expect(slow.run).rejects.toThrow(); expect(slow.signals).toHaveLength(1); expect(slow.ends).toEqual(["deadline"]);
   expect(slow.phases).toEqual(["after_headers"]);
+});
+
+const slowList = { firstMs: 20, secondMs: 35, totalMs: 240 };
+test("slow list GET retries twice and reports progress until the confirmed list arrives", async () => {
+  const progress: string[] = [];
+  const b = fixture("list-get", async (signal, n) => {
+    if (n === 1) return stalled();
+    if (n === 2) return partial(signal);
+    expect(progress).toEqual(["retrying"]);
+    return new Response("confirmed");
+  }, { onRetry() { progress.push("retrying"); return () => { progress.push("done"); }; } }, slowList);
+  expect(await b.run).toEqual([200, "confirmed"]);
+  expect(progress).toEqual(["retrying", "done"]);
+  expect(b.signals.map(s => s.aborted)).toEqual([true, true, false]);
+  expect(b.phases).toEqual(["before_headers", "after_headers"]);
+});
+
+test("extended list waits stop at denial, session change or the final deadline", async () => {
+  let current = true;
+  const changed = fixture("list-get", async (_, n) => {
+    if (n === 2) current = false;
+    return stalled();
+  }, { current: () => current }, slowList);
+  const denied = fixture("list-get", async (_, n) => n === 1 ? stalled() : new Response("", {status: 403}), {}, slowList);
+  const timeout = fixture("list-get", stalled, {}, slowList);
+  const receipt = fixture("selection-receipt", stalled, {}, slowList);
+  const results = await Promise.allSettled([changed.run, denied.run, timeout.run, receipt.run]);
+  expect(results.map(r => r.status)).toEqual(["rejected", "fulfilled", "rejected", "rejected"]);
+  expect(results[1]).toEqual({status: "fulfilled", value: [403, ""]});
+  expect(results[2]).toMatchObject({status: "rejected", reason: {message: "Workspace list timed out"}});
+  expect(changed.ends).toEqual(["read_retry", "session_changed"]);
+  expect(denied.signals).toHaveLength(2);
+  expect(timeout.ends).toEqual(["read_retry", "read_retry", "deadline"]);
+  expect(receipt.signals).toHaveLength(2);
 });

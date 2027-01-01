@@ -89,7 +89,7 @@ impl Presentation {
     }
 }
 
-fn rail(ui: Presentation, vertical: bool) -> impl IntoElement {
+fn rail(ui: Presentation, vertical: bool, include_profile: bool) -> impl IntoElement {
     let data = ui.data;
     let short = move || {
         vertical && data.get().scope.provenance == Provenance::Live && content_height(data) <= 600.
@@ -216,9 +216,7 @@ fn rail(ui: Presentation, vertical: bool) -> impl IntoElement {
                 )),
         );
     }
-    let profile = ui.intent_dispatch();
     let settings = ui.intent_dispatch();
-    let resolver = ui.resolve_asset;
     bar.child(when(move || vertical && !short(), || view().flex_1()))
         .child(
             crate::low_window_probe!("设置", button())
@@ -234,49 +232,94 @@ fn rail(ui: Presentation, vertical: bool) -> impl IntoElement {
                 .child(glyph(Icon::Settings, 24.)),
         )
         .child(when(
-            move || vertical,
-            move || {
-                let profile = profile.clone();
-                crate::low_window_probe!("个人资料", button())
-                    .accessibility_label("个人资料")
-                    .on_press(move || profile(Intent::OpenTool(Tool::Profile)))
-                    .child(
-                        view()
-                            .child(avatar_circle(
-                                move || {
-                                    let account = data.get().account;
-                                    (account.name, account.picture)
-                                },
-                                resolver,
-                                42.,
-                            ))
-                            // Display the design's dot only in the explicitly marked
-                            // sample. A live green presence requires a real source.
-                            .child(when(
-                                move || data.get().scope.provenance == Provenance::Example,
-                                || {
-                                    view()
-                                        .absolute()
-                                        .right(px(-1.))
-                                        .bottom(px(0.))
-                                        .w(px(13.))
-                                        .h(px(13.))
-                                        .rounded_full()
-                                        .border_2()
-                                        .border_color(rgb(SURFACE))
-                                        .bg(rgb(0x33be82))
-                                },
-                            )),
-                    )
-            },
+            move || vertical && include_profile,
+            move || rail_profile(ui.clone(), false),
         ))
+}
+
+fn rail_profile(ui: Presentation, fixed: bool) -> impl IntoElement {
+    let data = ui.data;
+    let profile = ui.intent_dispatch();
+    let resolver = ui.resolve_asset;
+    crate::low_window_probe!("个人资料", button())
+        .accessibility_label("个人资料")
+        .on_press(move || profile(Intent::OpenTool(Tool::Profile)))
+        .style_when(
+            move || fixed,
+            |style| style.w(px(42.)).h(px(42.)).min_h(px(42.)).flex_shrink_0(),
+        )
+        .child(
+            view()
+                .child(avatar_circle(
+                    move || {
+                        let account = data.get().account;
+                        (account.name, account.picture)
+                    },
+                    resolver,
+                    42.,
+                ))
+                // A live green presence requires a real source.
+                .child(when(
+                    move || data.get().scope.provenance == Provenance::Example,
+                    || {
+                        view()
+                            .absolute()
+                            .right(px(-1.))
+                            .bottom(px(0.))
+                            .w(px(13.))
+                            .h(px(13.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(rgb(SURFACE))
+                            .bg(rgb(0x33be82))
+                    },
+                )),
+        )
 }
 
 fn desktop_navigation(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
+    let fixed = ui.clone();
+    // For an ordinary short desktop, the profile has its own bottom slot:
+    // scrolling navigation cannot let the file panel slice the avatar.
+    // The extremely small case retains the original whole-rail scroll.
+    when(
+        move || {
+            data.get().scope.provenance == Provenance::Live
+                && content_height(data) <= 600.
+                && !tiny_desktop()
+        },
+        move || {
+            let nav = fixed.clone();
+            crate::low_window_probe!("rail-viewport", view())
+                .w(px(72.))
+                .min_h(px(0.))
+                .flex_shrink_0()
+                .bg(rgb(SURFACE))
+                .child(
+                    crate::low_window_probe!("rail-scroll", scroll())
+                        .flex_1()
+                        .min_h(px(0.))
+                        .child(rail(nav, true, false)),
+                )
+                .child(
+                    view()
+                        .h(px(50.))
+                        .min_h(px(50.))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .child(rail_profile(fixed.clone(), true)),
+                )
+                .into_element()
+        },
+    )
+    .otherwise(move || ordinary_desktop_navigation(ui.clone()).into_element())
+}
+
+fn ordinary_desktop_navigation(ui: Presentation) -> impl IntoElement {
+    let data = ui.data;
     let short = ui.clone();
-    // The live host can reserve up to 220 points below the chat for file
-    // transfer. Keep the rail inside its row and all destinations reachable.
     when(
         move || data.get().scope.provenance == Provenance::Live && content_height(data) <= 850.,
         move || {
@@ -293,10 +336,10 @@ fn desktop_navigation(ui: Presentation) -> impl IntoElement {
                 })
                 .flex_shrink_0()
                 .bg(rgb(SURFACE))
-                .child(rail(short.clone(), true))
+                .child(rail(short.clone(), true, true))
         },
     )
-    .otherwise(move || rail(ui.clone(), true))
+    .otherwise(move || rail(ui.clone(), true, true))
 }
 
 fn thread(ui: Presentation) -> impl IntoElement {
@@ -498,7 +541,7 @@ where
                     && (data.get().scope.provenance == Provenance::Example
                         || keyboard_height().0 == 0.)
             },
-            move || rail(mobile_rail.clone(), false),
+            move || rail(mobile_rail.clone(), false, true),
         ))
         .child(when(
             move || data.get().notice.is_some(),

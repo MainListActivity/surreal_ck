@@ -128,10 +128,13 @@ function rejectedCredentials(error: unknown): boolean {
     /(?:invalid|expired|rejected).{0,24}(?:authenticat|credentials|token|jwt)|(?:authenticat|token|jwt).{0,24}(?:invalid|expired|rejected)|problem with authentication|not authenticated/i.test(error.message);
 }
 
+export const dialOptions = { reconnect: false, pingInterval: 30_000, pongTimeout: 30_000 } as const;
+
 export function createWorkspaceConnection(
   input: SurrealConnectInput,
   factory: () => SurrealConn,
   env = browserEnvironment(),
+  takePrepared?: () => SurrealConn | undefined,
 ) {
   const scope = { namespace: input.namespace, database: input.dbName };
   // token 会被 IdP silent refresh 轮换：重连必须用最新 token，否则 session 过期后
@@ -248,7 +251,9 @@ export function createWorkspaceConnection(
   }
 
   async function dial() {
-    const conn = factory();
+    const prepared = takePrepared?.();
+    takePrepared = undefined;
+    const conn = prepared ?? factory();
     inheritWorkspaceWriteState(conn, workspaceConnection);
     const attempt: Transport = { conn, operations: new Set(), liveTasks: new Set(), off: conn.subscribe("disconnected", () => loseConnection(attempt)) };
     transports.add(attempt);
@@ -257,7 +262,7 @@ export function createWorkspaceConnection(
     let transportConnected = false;
     const stillDialing = () => dialing === attempt && !closed && visible();
     try {
-      await conn.connect(input.url, { reconnect: false, pingInterval: 30_000, pongTimeout: 30_000 });
+      if (!prepared) await conn.connect(input.url, dialOptions);
       transportConnected = true;
       if (!stillDialing()) return;
       // token 自带 ns/db scope；不做认证前 use()——guest 被禁用时 USE RPC 不可认证前调用。

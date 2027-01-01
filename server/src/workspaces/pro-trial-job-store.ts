@@ -1,4 +1,4 @@
-import { RecordId } from "surrealdb";
+import { type DateTime, RecordId } from "surrealdb";
 import type { TrialJobProgress, TrialJobResult, TrialJobStatus } from "@surreal-ck/shared/pro-trial-job";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
@@ -17,11 +17,40 @@ type Row = {
   name: string;
   slug: string;
   state: TrialJobStatus["state"];
+  available_at?: DateTime;
   progress?: TrialJobProgress;
   result?: TrialJobResult;
   error?: JobError;
 };
 type Query = { query(sql: string, vars?: Record<string, unknown>): Promise<unknown> };
+
+// 与新库模板槽数一致。排队只估到领取时刻，未认领时不知道会否命中备用库。
+export const TRIAL_CONCURRENCY = 2;
+
+export function queueWait(active: TrialJobProgress[], ahead: number, deferred: number) {
+  const lanes = Array.from({ length: TRIAL_CONCURRENCY }, (_, i) => {
+    const p = active[i];
+    if (!p) return [0, 0];
+    if (p.stage === "templates" && p.remainingSeconds && p.completed < p.total) {
+      const remaining = Math.ceil(p.remainingSeconds);
+      return [remaining, remaining + 5];
+    }
+    if (["members", "entitlements", "activation"].includes(p.stage)) return [1, 5];
+    return [5, 50];
+  });
+  const estimate = (index: number, seconds: number) => {
+    const ends = lanes.map(l => l[index]!);
+    // 两个槽先填平时间差，剩余整轮可直接折算。
+    ends.sort((a, b) => a - b);
+    const first = Math.min(ahead, Math.ceil((ends[1]! - ends[0]!) / seconds));
+    ends[0] = ends[0]! + first * seconds;
+    ends.sort((a, b) => a - b);
+    const rest = ahead - first;
+    return Math.max(deferred, ends[rest % TRIAL_CONCURRENCY]! + Math.floor(rest / TRIAL_CONCURRENCY) * seconds);
+  };
+  const maxSeconds = estimate(1, 50);
+  return maxSeconds ? { minSeconds: estimate(0, 5), maxSeconds } : undefined;
+}
 
 const table = "pro_trial_job";
 const record = (id: string) => new RecordId(table, id);
@@ -34,7 +63,7 @@ export type LeasedTrialJob = { id: string; lease: string; input: TrialStart };
 export interface TrialJobStore {
   enqueue(input: TrialStart): Promise<string>;
   status(subject: string, id: string): Promise<TrialJobStatus | null>;
-  take(): Promise<LeasedTrialJob | null>;
+  take(active?: readonly string[]): Promise<LeasedTrialJob | null>;
   heartbeat(job: LeasedTrialJob): Promise<boolean>;
   progress(job: LeasedTrialJob, progress: TrialJobProgress): Promise<void>;
   finish(job: LeasedTrialJob, status: Extract<TrialJobStatus, { state: "succeeded" | "failed" }>): Promise<void>;
@@ -85,7 +114,18 @@ export class SurrealTrialJobStore implements TrialJobStore {
     const row = first(await db.query("SELECT * FROM ONLY $id WHERE subject = $subject;", { id: record(id), subject }));
     if (!row) return null;
     switch (row.state) {
-      case "queued": return { state: "queued" };
+      case "queued": {
+        // 先核验发起人，仅返回时间范围。排队期间才读取队列，不向浏览器暴露其他任务。
+        const [running, counts, delay] = await db.query(`
+          SELECT progress FROM pro_trial_job WHERE state = "running" AND available_at > time::now()
+            LIMIT ${TRIAL_CONCURRENCY};
+          SELECT count() AS ahead FROM pro_trial_job WHERE state INSIDE ["queued", "running"]
+            AND available_at <= time::now() AND available_at < $available GROUP ALL;
+          RETURN IF $available > time::now() { duration::secs($available - time::now()) + 1 } ELSE { 0 };
+        `, { available: row.available_at }) as [{ progress?: TrialJobProgress }[], { ahead: number }[], number];
+        const wait = queueWait(running.map(r => r.progress ?? { stage: "quota" }), counts[0]?.ahead ?? 0, delay);
+        return wait ? { state: "queued", wait } : { state: "queued" };
+      }
       case "running": return { state: "running", progress: row.progress ?? { stage: "quota" } };
       case "succeeded":
         if (!row.result) throw new Error("trial job missing result");
@@ -96,21 +136,24 @@ export class SurrealTrialJobStore implements TrialJobStore {
     }
   }
 
-  async take(): Promise<LeasedTrialJob | null> {
+  async take(active: readonly string[] = []): Promise<LeasedTrialJob | null> {
     const lease = crypto.randomUUID();
     const response = await this.write(`
       BEGIN;
-      LET $next = (SELECT id FROM pro_trial_job
-        WHERE state INSIDE ["queued", "running"] AND available_at <= time::now()
+      LET $next = (SELECT id, available_at FROM pro_trial_job
+        WHERE state INSIDE ["queued", "running"] AND available_at <= time::now() AND id NOT IN $active
         ORDER BY available_at LIMIT 1)[0];
       IF $next != NONE {
         UPDATE $next.id SET state = "running", lease = $lease, available_at = time::now() + ${leaseDuration};
       };
-      RETURN { job: IF $next = NONE { NONE } ELSE { SELECT * FROM ONLY $next.id } };
+      RETURN { job: IF $next = NONE { NONE } ELSE { SELECT * FROM ONLY $next.id },
+        waitMs: IF $next != NONE { duration::millis(time::now() - $next.available_at) } ELSE { NONE } };
       COMMIT;
-    `, { lease });
-    const row = (response as { job?: Row }[]).find(value => value?.job)?.job;
+    `, { lease, active: active.map(record) });
+    const taken = (response as { job?: Row; waitMs?: number }[]).find(value => value?.job);
+    const row = taken?.job;
     if (!row) return null;
+    console.info("[pro-trial] queue timing", { slug: row.slug, waitMs: taken?.waitMs });
     return { id: row.id.id, lease, input: {
       subject: row.subject, email: row.email ?? "", accountKey: row.account_key, name: row.name,
       slug: row.slug, key: row.request_key, offerRevision: row.offer_revision,

@@ -148,7 +148,8 @@ export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> 
   // 先用登录身份显示默认名，连接建立后再读取工作区昵称。
   const user = input.user ?? (await getUserClaims(input.rawToken)) ?? undefined;
   assertCurrent();
-  await state.enterWorkspace({ ...input, user, current });
+  let loadProfile: (() => void) | undefined;
+  await state.enterWorkspace({ ...input, user, current }, load => { loadProfile = load; });
   assertCurrent();
   referenceCache.reset();
   const conn = getSurreal();
@@ -165,6 +166,8 @@ export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> 
   entered = {conn, dbName: input.dbName, slug: input.slug};
   activateRecordDraftSession(browserTabSession?.draftRevision() ?? null);
   completed = true;
+  // 写状态与成员监听优先，显示名使用登录信息，进入后再补读工作区昵称。
+  setTimeout(() => { if (entered?.conn === conn && current()) loadProfile?.(); }, 0);
   membershipChange = null;
   if (user?.subject && (input.role === "admin" || input.role === "participant")) {
     memberMonitor = monitorMembership(conn, user.subject, input.role, (reason) => {
