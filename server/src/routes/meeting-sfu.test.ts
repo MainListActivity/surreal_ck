@@ -853,6 +853,7 @@ function signalEndpoint(credentials: MeetingSfuCredentials, validation = false):
 class SignalProbe {
   readonly socket: WebSocket;
   readonly messages: SignalResponse[] = [];
+  private readonly receivedAt = new WeakMap<SignalResponse, number>();
   readonly closed: Promise<void>;
 
   constructor(grant: MeetingSfuCredentials, native = false) {
@@ -863,7 +864,11 @@ class SignalProbe {
       : new WebSocket(url);
     this.socket.binaryType = "arraybuffer";
     this.socket.addEventListener("message", ({ data }) => {
-      if (data instanceof ArrayBuffer) this.messages.push(SignalResponse.fromBinary(new Uint8Array(data)));
+      if (data instanceof ArrayBuffer) {
+        const message = SignalResponse.fromBinary(new Uint8Array(data));
+        this.receivedAt.set(message, performance.now());
+        this.messages.push(message);
+      }
     });
     this.closed = new Promise((resolve) => this.socket.addEventListener("close", () => resolve(), { once: true }));
   }
@@ -873,6 +878,19 @@ class SignalProbe {
     while (Date.now() < end) {
       const message = this.messages.find((item) => item.message.case === caseName);
       if (message) return message;
+      await Bun.sleep(20);
+    }
+  }
+
+  /** Observe the actual notice on the existing listener's signal, with the same
+   * bounded wait as find(). No request is repeated to acquire the witness. */
+  async publicationNotice(identity: string, expected: string, waitMs = 2500): Promise<number | undefined> {
+    const end = Date.now() + waitMs;
+    while (Date.now() < end) {
+      const message = this.messages.find((item) => item.message.case === "update" &&
+        item.message.value.participants.some((participant) => participant.identity === identity &&
+          participant.attributes["ck.publicationAllowed"] === expected));
+      if (message) return this.receivedAt.get(message);
       await Bun.sleep(20);
     }
   }
@@ -1245,13 +1263,83 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
       listener = new SignalProbe(listenerGrant);
       expect(await listener.find("join")).toBeDefined();
       expect((await control(`${memberPath}/allow-publishing`, speaker, "POST", { expectedEpoch: 1 })).status).toBe(403);
-      const allowed = await control(`${memberPath}/allow-publishing`, host, "POST", { expectedEpoch: 1 });
-      expect(allowed.status).toBe(204);
+      // One authorized host action, observing its real upstream call without
+      // logging credentials, identities, request/response bodies or paths.
+      const attachedBefore = Boolean((media as unknown as {
+        rooms: Map<string, { participants: Map<string, { closeSignal?: () => void }> }>;
+      }).rooms.get(id)?.participants.get(member.id)?.closeSignal);
+      const startedAllow = performance.now();
+      const elapsed = (at = performance.now()) => Math.round((at - startedAllow) * 1000) / 1000;
+      type NoticeRpc = { requestMs: number; responseMs?: number; status?: number; noResponse?: boolean;
+        requestAttrMatches?: boolean; requestPermissionPresent?: boolean; replyIdentityMatches?: boolean;
+        replyAttrMatches?: boolean; replyExplicitPublishTrue?: boolean };
+      const noticeCalls: NoticeRpc[] = [];
+      const inspecting: Promise<void>[] = [];
+      const originalFetch = globalThis.fetch;
+      const observedFetch = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        const url = input instanceof URL ? input : new URL(typeof input === "string" ? input : input.url);
+        if (url.origin !== privateAddress || url.pathname !== "/twirp/livekit.RoomService/UpdateParticipant") {
+          return originalFetch(input, init);
+        }
+        const rpc: NoticeRpc = { requestMs: elapsed() };
+        noticeCalls.push(rpc);
+        if (typeof init?.body === "string") {
+          try {
+            const body = JSON.parse(init.body) as { attributes?: Record<string, unknown>; permission?: unknown };
+            rpc.requestAttrMatches = body.attributes?.["ck.publicationAllowed"] === "2";
+            rpc.requestPermissionPresent = Object.hasOwn(body, "permission");
+          } catch { /* witness is absent if an actual body cannot be examined */ }
+        }
+        return originalFetch(input, init).then((response) => {
+          rpc.responseMs = elapsed();
+          rpc.status = response.status;
+          inspecting.push(response.clone().json().then((body: unknown) => {
+            const record = body as { identity?: unknown; attributes?: Record<string, unknown>; permission?: { canPublish?: unknown } };
+            rpc.replyIdentityMatches = record?.identity === member.id;
+            rpc.replyAttrMatches = record?.attributes?.["ck.publicationAllowed"] === "2";
+            rpc.replyExplicitPublishTrue = record?.permission?.canPublish === true;
+          }).catch(() => undefined));
+          return response;
+        }, (cause: unknown) => { rpc.noResponse = true; rpc.responseMs = elapsed(); throw cause; });
+      };
+      globalThis.fetch = observedFetch as typeof fetch;
+      let allowed: Response;
+      try { allowed = await control(`${memberPath}/allow-publishing`, host, "POST", { expectedEpoch: 1 }); }
+      finally { globalThis.fetch = originalFetch; }
+      const allowMs = elapsed();
       phases.allow = allowed.status;
+      // Preserve the original immediate authoritative list read before waiting
+      // for any signal witness. A later read is diagnostic, not a substitute.
       const stillListening = (await admin.listParticipants(`ck-meeting-${id}`)).find((person) => person.identity === member.id);
+      const immediateListMs = elapsed();
+      const received = await listener.publicationNotice(member.id, "2");
+      const afterSignal = received === undefined ? undefined :
+        (await admin.listParticipants(`ck-meeting-${id}`)).find((person) => person.identity === member.id);
+      const afterSignalListMs = received === undefined ? undefined : elapsed();
+      await Promise.all(inspecting);
+      console.info("[publication-allow-notice-witness]", JSON.stringify({
+        attachedBefore, allowStatus: allowed.status, allowMs, noticeCalls,
+        immediateListMs, immediatePresent: stillListening !== undefined,
+        immediateAttrMatches: stillListening?.attributes["ck.publicationAllowed"] === "2",
+        immediateNoPublish: stillListening?.permission?.canPublish === false,
+        immediateTracksEmpty: stillListening?.tracks.length === 0,
+        signalReceived: received !== undefined, signalMs: received === undefined ? null : elapsed(received),
+        afterSignalListMs: afterSignalListMs ?? null, afterSignalPresent: afterSignal !== undefined,
+        afterSignalAttrMatches: afterSignal?.attributes["ck.publicationAllowed"] === "2",
+      }));
+      // No weakening of the original assertions; even when a later notice is
+      // observed, an immediate list mismatch remains this diagnostic run's red.
+      expect(allowed.status).toBe(204);
       expect(stillListening?.permission?.canPublish).toBe(false);
       expect(stillListening?.tracks).toHaveLength(0);
       expect(stillListening?.attributes["ck.publicationAllowed"]).toBe("2");
+      expect(noticeCalls).toHaveLength(1);
+      expect(noticeCalls[0]).toMatchObject({ status: 200, requestAttrMatches: true, requestPermissionPresent: false,
+        replyIdentityMatches: true, replyAttrMatches: true, replyExplicitPublishTrue: false });
+      expect(received).toBeDefined();
+      expect(afterSignal?.attributes["ck.publicationAllowed"]).toBe("2");
+      expect(afterSignal?.permission?.canPublish).toBe(false);
+      expect(afterSignal?.tracks).toHaveLength(0);
       phases.noticeWithoutPublication = 1;
       expect((await control(`${memberPath}/allow-publishing`, host, "POST", { expectedEpoch: 1 })).status).toBe(204);
       expect((await admin.listParticipants(`ck-meeting-${id}`)).some((person) => person.identity === member.id)).toBe(true);

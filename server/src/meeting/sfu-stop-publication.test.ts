@@ -456,7 +456,7 @@ test("legacy confirmed stop works with epoch zero and readonly re-authorized sea
     await expect(bridge.participants(h.host, h.room.id)).rejects.toMatchObject({ status: 503 });
     expect(await bridge.participants(h.host, h.room.id)).toContainEqual({ ...h.member, role: "speaker", publicationEpoch: 1 });
     await expect(bridge.credentials(h.guest, h.room.id)).rejects.toMatchObject({ status: 503 });
-    await expect(bridge.allowPublishing(h.host, h.room.id, h.member.id, 0)).rejects.toMatchObject({ status: 503 });
+    await expect((async () => bridge!.allowPublishing(h.host, h.room.id, h.member.id, 0))()).rejects.toMatchObject({ status: 503, code: "meeting-sfu-readonly" });
     expect(await bridge.authorizeSignal(h.grant.token)).toBeUndefined();
     expect(await bridge.authorizeSignal(fresh.token)).toBe("unavailable");
   } finally { h.service.close(); recovered?.close(); bridge?.close(); await rm(dir, { recursive: true, force: true }); }

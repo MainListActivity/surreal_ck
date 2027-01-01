@@ -971,17 +971,21 @@
                 <button disabled={busy} onclick={() => void run(async () => {
                   const current = room;
                   const id = roomId;
+                  // The keyed row is reactive: retain the clicked identity and
+                  // revision before the authoritative list replaces its value.
+                  const targetIdentity = person.id;
+                  const expectedEpoch = person.publicationEpoch ?? 0;
                   attendeeReadRevision++;
                   try {
-                    await meetingSfuApi.allowPublishing(id, person.id, person.publicationEpoch ?? 0);
+                    await meetingSfuApi.allowPublishing(id, targetIdentity, expectedEpoch);
                   } catch (cause) {
                     if (room === current && roomId === id) await refreshAttendees();
                     throw cause;
                   }
                   if (room === current && roomId === id) {
                     const confirmed = await refreshAttendees();
-                    if (room === current && role === "host" && confirmed?.some((p) => p.id === person.id &&
-                      p.role === "speaker" && p.publicationEpoch === (person.publicationEpoch ?? 0) + 1)) feedback = copy.allowPublishingConfirmed;
+                    if (room === current && roomId === id && role === "host" && confirmed?.some((p) => p.id === targetIdentity &&
+                      p.role === "speaker" && p.publicationEpoch === expectedEpoch + 1)) feedback = copy.allowPublishingConfirmed;
                   }
                 }, person.id)}>{copy.allowPublishing}</button>
               {/if}
