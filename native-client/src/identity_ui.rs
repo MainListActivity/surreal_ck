@@ -3397,7 +3397,7 @@ mod enterprise_chat {
         let card = card.child(when(
             move || state.get().directory.can_chat && state.get().chat.phase != ChatPhase::Connected,
             || ui::note(|| {
-                "升级后，若 macOS 提示访问聊天密钥，请确认请求来自吉吉。仅在系统弹窗中输入这台 Mac 的登录密码，再点「始终允许」。选「拒绝」会保留记录，稍后可重新连接重试。".into()
+                "升级后若 macOS 请求访问聊天密钥，请核对请求来自吉吉。仅在系统弹窗要求时输入钥匙串密码（通常是 Mac 登录密码）。可允许本次访问或选「始终允许」。拒绝后原记录保留，可重新连接。".into()
             }),
         ));
         card.child(when(move || !typing(), || ui::page_title("团队会话")))

@@ -489,3 +489,19 @@ fn mac_keychain_failure_preserves_reference_and_rows() {
     assert_eq!(fs::read(reference).unwrap(), b"existing");
     assert_eq!(fs::read(row).unwrap(), b"JJH2fixture");
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mac_keychain_existing_restore_explains_recovery() {
+    for (error, reason) in [
+        (KeychainFailure::from_status(-128).error(), "授权"),
+        (KeychainFailure::from_status(-25293).error(), "授权"),
+        (platform_error(io::ErrorKind::TimedOut.into()), "超时"),
+        (KeychainFailure::from_status(-25300).error(), "未找到"),
+    ] {
+        let text = restore_error(&error);
+        assert!(
+            text.contains(reason) && text.contains("重新连接") && text.contains("原记录已保留")
+        );
+    }
+}
