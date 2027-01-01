@@ -580,8 +580,7 @@ fn frame(
             || true,
             |_| {},
             || {},
-            (|| true, false, false, false, true),
-            None,
+            super::super::PanelOptions::legacy(|| true, false, false, false, true),
         ))
 }
 

@@ -269,7 +269,7 @@ impl Controller {
                 self.mobile.set(true);
                 self.setup.set(false);
             }
-            Ok(v2::Response::Queued(_)) => {
+            Ok(v2::Response::Queued) => {
                 if let Some((id, body)) = submitted {
                     self.drafts.update(|drafts| {
                         if drafts.get(&id) == Some(&body) {

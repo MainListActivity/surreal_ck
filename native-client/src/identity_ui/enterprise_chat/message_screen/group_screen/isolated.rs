@@ -225,7 +225,7 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
                         .unwrap()
                         .group_message("user:a", &nonce);
                     let row = Message {
-                        id: rowid.clone(),
+                        id: rowid,
                         mine: true,
                         text,
                         delivery: Delivery::Sent,
@@ -242,7 +242,7 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
                             targets: BTreeSet::from(["b".into()]),
                             confirmed: BTreeSet::from(["b".into()]),
                         });
-                    v2::Response::Queued(rowid)
+                    v2::Response::Queued
                 }
                 v2::Request::Revoke(id, member) => {
                     assert_eq!(id, existing_id);

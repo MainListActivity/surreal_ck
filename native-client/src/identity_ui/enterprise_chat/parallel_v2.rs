@@ -142,7 +142,7 @@ pub(crate) enum Request {
 pub(crate) enum Response {
     Accepted,
     Joined(ConversationId),
-    Queued(MessageId),
+    Queued,
 }
 type Call = (Request, oneshot::Sender<Result<Response, String>>);
 pub(crate) struct Handle {
@@ -458,17 +458,14 @@ impl Room {
                         if self.live(actor, Instant::now())
                             && self.peer_live(peer, &binding.peer_epoch, Instant::now())
                             && !chat.termination_observer().is_terminated()
-                        {
-                            if let Ok(ack) = encode(&Wire::Ack {
+                            && let Ok(ack) = encode(&Wire::Ack {
                                 room: wire_room,
                                 id,
-                            }) {
-                                let _ = tokio::time::timeout(
-                                    Duration::from_secs(2),
-                                    chat.send_text(&ack),
-                                )
-                                .await;
-                            }
+                            })
+                        {
+                            let _ =
+                                tokio::time::timeout(Duration::from_secs(2), chat.send_text(&ack))
+                                    .await;
                         }
                     }
                     Err(_) => return Err(HISTORY.into()),
@@ -566,7 +563,7 @@ impl Room {
         // Failed/unacknowledged targets are never counted as received or retried.
         let id = row.id.clone();
         self.pending.insert(
-            id.clone(),
+            id,
             Pending {
                 row: row.clone(),
                 body,
@@ -627,7 +624,7 @@ impl Room {
             }
         }
         while sends.join_next().await.is_some() {}
-        Ok(Response::Queued(id))
+        Ok(Response::Queued)
     }
     /// Poll has no server clock. It can immediately remove authority, but may
     /// never extend a seat deadline or activate a newly observed epoch. Keep
@@ -1370,19 +1367,18 @@ impl Hub {
                 for group in snapshot.groups {
                     let id = group.id().to_owned();
                     if self.join_flights.contains_key(&id) {
-                        if let gc::GroupStatus::View(view) = group {
-                            if let Some((expected, _, proof, original_deadline)) =
+                        if let gc::GroupStatus::View(view) = group
+                            && let Some((expected, _, proof, original_deadline)) =
                                 self.join_flights.remove(&id)
-                            {
-                                if view.group == expected {
-                                    let deadline = view
-                                        .seat(&self.actor)
-                                        .and_then(|seat| clock.deadline(seat.lease_expires_unix))
-                                        .map_or(Instant::now(), |d| d.min(original_deadline));
-                                    recovered.push((view, proof, deadline));
-                                } else {
-                                    self.state.error = Some(UNAVAILABLE.into());
-                                }
+                        {
+                            if view.group == expected {
+                                let deadline = view
+                                    .seat(&self.actor)
+                                    .and_then(|seat| clock.deadline(seat.lease_expires_unix))
+                                    .map_or(Instant::now(), |d| d.min(original_deadline));
+                                recovered.push((view, proof, deadline));
+                            } else {
+                                self.state.error = Some(UNAVAILABLE.into());
                             }
                         }
                         continue;
@@ -2072,24 +2068,20 @@ impl Hub {
         };
         let confirmed = pending.body.confirmed.clone();
         let targets = pending.body.targets.clone();
-        if !confirmed.is_empty() {
-            match room
+        if !confirmed.is_empty()
+            && let Ok((row, activity)) = room
                 .store
                 .group_ack(&room.meta, pending.row.clone(), pending.body)
                 .await
-            {
-                Ok((row, activity)) => {
-                    room.activity = Some(activity);
-                    room.append(MessageView {
-                        sender: room.store.direct.local.trim_start_matches("user:").into(),
-                        row,
-                        targets,
-                        confirmed,
-                    });
-                    return true;
-                }
-                Err(_) => {}
-            }
+        {
+            room.activity = Some(activity);
+            room.append(MessageView {
+                sender: room.store.direct.local.trim_start_matches("user:").into(),
+                row,
+                targets,
+                confirmed,
+            });
+            return true;
         }
         pending.row.delivery = Delivery::Failed;
         let preserved = confirmed.is_empty();
@@ -3109,7 +3101,7 @@ mod tests {
             for i in 0..MAX_PENDING_PER_ROOM {
                 // C's actual data channel remains open, but only B consumes
                 // and acknowledges. Earlier C receipts cannot block B.
-                assert!(matches!(a.send_text("a",format!("message-{i}")).await.unwrap(),Response::Queued(_)));
+                assert!(matches!(a.send_text("a",format!("message-{i}")).await.unwrap(),Response::Queued));
                 route_message(&mut a,"a",&mut b,"b").await;
                 assert_eq!(a.pending.len(),i+1);
                 assert_eq!(b.messages.len(),i+1);
@@ -3150,7 +3142,7 @@ mod tests {
             assert!(after_late.iter().all(|(_,body)|body.confirmed==BTreeSet::from(["b".into()])));
             // Ninth submission was rejected by the unchanged bound. B now
             // genuinely receives and acknowledges the tenth submission.
-            assert!(matches!(a.send_text("a","tenth after expiry".into()).await.unwrap(),Response::Queued(_)));
+            assert!(matches!(a.send_text("a","tenth after expiry".into()).await.unwrap(),Response::Queued));
             route_message(&mut a,"a",&mut b,"b").await;
             assert_eq!(b.messages.len(),MAX_PENDING_PER_ROOM+1);
             assert_eq!(b.messages.last().unwrap().row.text,"tenth after expiry");
@@ -3162,14 +3154,14 @@ mod tests {
             assert!(a.pending.is_empty());
             // A confirmed negative membership update drops only C. Sending
             // again targets B alone, and B's real ACK releases it immediately.
-            assert!(matches!(a.send_text("a","after C leaves".into()).await.unwrap(),Response::Queued(_)));
+            assert!(matches!(a.send_text("a","after C leaves".into()).await.unwrap(),Response::Queued));
             route_message(&mut a,"a",&mut b,"b").await;
             assert_eq!(b.messages.last().unwrap().row.text,"after C leaves");
             assert_eq!(a.messages.last().unwrap().confirmed,BTreeSet::from(["b".into()]));
             assert_eq!(a.messages.last().unwrap().targets,BTreeSet::from(["b".into()]));
             assert!(a.pending.is_empty());
             assert_eq!(a.recipients("a",Instant::now()),BTreeSet::from(["b".into()]));
-            assert!(a.edges.get("c").is_none());
+            assert!(!a.edges.contains_key("c"));
             for room in [&mut a,&mut b,&mut c]{room.disconnect().await;}
             for r in [r1,r2]{r.lock().await.stop().await.unwrap();}
         }).await.expect("bounded independent group receipt test timed out");
@@ -3183,7 +3175,7 @@ mod tests {
                 synthetic_room(root.path(),&group,"b",&["a","b"]).await);
             let(ab,ba,r1)=vnet_pair("a","b",21).await;a.edges.insert("b".into(),ab);b.edges.insert("a".into(),ba);
             assert_eq!(a.recipients("a",Instant::now()),BTreeSet::from(["b".into()]));
-            assert!(matches!(a.send_text("a","before C joins".into()).await.unwrap(),Response::Queued(_)));
+            assert!(matches!(a.send_text("a","before C joins".into()).await.unwrap(),Response::Queued));
             route_message(&mut a,"a",&mut b,"b").await;
             assert_eq!(a.messages[0].confirmed,BTreeSet::from(["b".into()]));
             assert_eq!(a.messages[0].targets,BTreeSet::from(["b".into()]));
@@ -3339,7 +3331,15 @@ mod tests {
             let old_chat=ab.chat.as_ref().unwrap().clone();let old_binding=ab.target_binding().unwrap();
             a.edges.insert("b".into(),ab);b.edges.insert("a".into(),ba);
             a.edges.insert("c".into(),ac);c.edges.insert("a".into(),ca);
-            let id=match a.send_text("a","old send".into()).await.unwrap(){Response::Queued(id)=>id,_=>panic!("expected queued")};
+            assert!(matches!(a.send_text("a","old send".into()).await.unwrap(),Response::Queued));
+            assert_eq!(a.pending.len(),1);
+            let (id,pending)=a.pending.iter().next().unwrap();
+            assert_eq!(pending.row.id,*id);
+            assert_eq!(pending.row.text,"old send");
+            assert_eq!(pending.body.text,"old send");
+            assert_eq!(pending.body.targets,BTreeSet::from(["b".into(),"c".into()]));
+            assert!(pending.body.confirmed.is_empty());
+            let id=id.clone();
             let frame=next_text(b.edges.get_mut("a").unwrap()).await;
             let received=b.edges["a"].target_binding().unwrap();
             b.handle_frame("b","a",&received,&frame).await.unwrap();
@@ -3362,7 +3362,7 @@ mod tests {
             let mut next=synthetic_view(&group,"a",&["a","b","c"]);
             next.joined.iter_mut().find(|s|s.member=="b").unwrap().epoch="e".repeat(64);
             assert!(a.apply_poll_view("a",next.clone()).await);
-            assert!(a.edges.get("b").is_none());
+            assert!(!a.edges.contains_key("b"));
             // Only an authenticated sync can authorize the new seat. The
             // fixture supplies that explicit positive view before attaching
             // the independently negotiated replacement data channel.

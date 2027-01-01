@@ -620,16 +620,15 @@ impl GroupWorker {
                         .is_some_and(|s| s.ensure_current().is_ok())
                     && d.view.selected_slug.is_some()
             });
-            if eligible {
-                if let Some(actor) = self.actor.as_mut()
-                    && actor.stop().await.is_ok()
-                {
-                    self.actor = None;
-                    abort(&mut self.watch);
-                    abort(&mut self.reply);
-                    self.start(epoch, directory, out).await;
-                    return;
-                }
+            if eligible
+                && let Some(actor) = self.actor.as_mut()
+                && actor.stop().await.is_ok()
+            {
+                self.actor = None;
+                abort(&mut self.watch);
+                abort(&mut self.reply);
+                self.start(epoch, directory, out).await;
+                return;
             }
             let _ = out
                 .send((
@@ -758,11 +757,9 @@ fn start(
                             Command::Chat(id, generation, action) => {
                                 if id == gate.epoch && !gate.accepting {
                                     let clear=matches!(&action,enterprise_chat::Action::ClearLocal(_));
-                                    if clear {
-                                        if let Err(error)=group_worker.stop(id,&out).await {
-                                            let _=out.send((id,Event::Chat(generation,enterprise_chat::Update::Stopped(format!("群聊关闭未确认，未清除：{error}"),false)))).await;
-                                            continue;
-                                        }
+                                    if clear && let Err(error)=group_worker.stop(id,&out).await {
+                                        let _=out.send((id,Event::Chat(generation,enterprise_chat::Update::Stopped(format!("群聊关闭未确认，未清除：{error}"),false)))).await;
+                                        continue;
                                     }
                                     enterprise_chat::dispatch(id, generation, action, directory.as_ref(), &mut chat_worker, &out).await;
                                     if clear {group_worker.start(id,directory.as_ref(),&out).await;}
@@ -1627,7 +1624,6 @@ pub(crate) fn enterprise_identity(
         commands,
         account_open,
         move || message_visible() && !group_ui.active(),
-        move || allow_submit() && member_dialog.get_untracked().is_none(),
         navigate,
         move || {
             #[cfg(feature = "experimental-enterprise-files")]
@@ -1635,7 +1631,10 @@ pub(crate) fn enterprise_identity(
             #[cfg(feature = "experimental-enterprise-media")]
             media.invalidate();
         },
-        group_ui,
+        (
+            move || allow_submit() && member_dialog.get_untracked().is_none(),
+            group_ui,
+        ),
     );
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
     let chat_panel = view();
