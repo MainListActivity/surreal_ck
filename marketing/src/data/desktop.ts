@@ -2,15 +2,16 @@ const tag = "v0.1.5";
 const releases = "https://github.com/MainListActivity/surreal_ck/releases";
 export const desktopRelease = {
   version: tag,
-  // 真正的 GitHub 发布时间尚未提供。发布后填写带时区的正式时刻，不使用打包时间。
-  publishedAt: null as string | null,
+  // GitHub Release API 的真实 published_at；显示时转换为访客设备时区。
+  publishedAt: "2027-01-01T11:50:24Z",
   releaseUrl: `${releases}/tag/${tag}`,
+  checksumsUrl: `${releases}/download/${tag}/SHA256SUMS.txt`,
 } as const;
 export const downloads = [
-  { id: "macos", name: "macOS", detail: "Apple Silicon + Intel · DMG", asset: "Jiji-macos-universal.dmg", sizeBytes: 56148964, sha256: "b12ac1e5959c8b1bf6cc038f9d0d53f9a0389a5f41d641dc69e778a0e51717d7" },
-  { id: "windows", name: "Windows", detail: "x64 · EXE", asset: "Jiji-windows-x64.exe", sizeBytes: 67902464, sha256: "acbd06b52c93b32120cdea38351f688918595c5d58ace32bc21fafffa907f1a0" },
-  { id: "linux", name: "Linux", detail: "x86_64 · GTK 4.14+ · tar.gz", asset: "Jiji-linux-x64.tar.gz", sizeBytes: 25759803, sha256: "c33054681ef268f22d65d7cc1da9d5ee4948e8de00a6077300e888ccb7d743bc" },
-  { id: "android", name: "Android", detail: "arm64-v8a + x86_64 · APK", asset: "Jiji-android.apk", sizeBytes: 155519080, sha256: "f381ad8e1ac35af94890fc721864912a64002a4e6f4ef4073ccf613ba77a282f" },
+  { id: "macos", name: "macOS", detail: "Apple Silicon + Intel · DMG", asset: "Jiji-macos-universal.dmg", sizeBytes: 56224483, sha256: "034b8643c66bf4a0a44ba0c9d89bbec6761677743370b12eaa35c348ca114c0f" },
+  { id: "windows", name: "Windows", detail: "x64 · EXE", asset: "Jiji-windows-x64.exe", sizeBytes: 68039168, sha256: "190fd4af58453afa950a1d7e409d78900ba74bb434786d6e66748e36069c072c" },
+  { id: "linux", name: "Linux", detail: "x86_64 · GTK 4.14+ · tar.gz", asset: "Jiji-linux-x64.tar.gz", sizeBytes: 25788538, sha256: "33b9e7bc1fe93b2c3a66599974b33afbb1c10b50139fe4249bcdd0a16a120a5e" },
+  { id: "android", name: "Android", detail: "arm64-v8a + x86_64 · APK", asset: "Jiji-android.apk", sizeBytes: 156244072, sha256: "53393eed278052d7f883344aec0f50bf21148384c2bae41c8e7926472148cc78" },
 ] as const;
 type Download = (typeof downloads)[number];
 const approved: ReadonlySet<Download["id"]> = new Set(["macos", "windows", "linux", "android"]);

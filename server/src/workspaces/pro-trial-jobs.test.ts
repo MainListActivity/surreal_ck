@@ -59,7 +59,7 @@ function harness(lease: string | null = "claim-lease", interruption?: Error, now
       return delivery.promise;
     },
   }, now, alert);
-  return { service, firstProgress, delivery, finished, deferredJob, starts: () => starts };
+  return { service, store, firstProgress, delivery, finished, deferredJob, starts: () => starts };
 }
 
 test("登记不启动交付；worker 独立交付，期间可读阶段且不得被其他用户读取", async () => {
@@ -172,3 +172,24 @@ test("空闲消费者收到提交立即领取，重复通知不并发启动交�
     h.delivery.resolve({ kind: "created", slug: input.slug, dbName: "ws_test", accessToken: null, expiresIn: null });
   }
 }, 1500);
+
+test("两项开通同时进入交付，第三项在释放一个槽后才能开始", async () => {
+  const h = harness();
+  const queue = ["a", "b", "c"];
+  h.store.take = async () => {
+    const id = queue.shift();
+    return id ? { id, lease: id, input: { ...input, key: id } } : null;
+  };
+  const worker = h.service.startWorker();
+  try {
+    await h.firstProgress.promise;
+    await Bun.sleep(20);
+    expect(h.starts()).toBe(2);
+    expect(queue).toEqual(["c"]);
+    h.delivery.resolve({ kind: "created", slug: input.slug, dbName: "ws_test", accessToken: null, expiresIn: null });
+    for (let i = 0; i < 100 && h.starts() < 3; i++) await Bun.sleep(5);
+    expect(h.starts()).toBe(3);
+  } finally {
+    worker.stop();
+  }
+});

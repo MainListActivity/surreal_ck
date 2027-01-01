@@ -223,3 +223,20 @@ test("retiring a workspace clears its identity and ignores a late profile update
   expect(state.currentUser).toBeNull();
   expect(state.connectionState).toBe("closed");
 });
+
+test("可先完成进入再读昵称，退出后不再启动已排队的读取", async () => {
+  let calls = 0;
+  let load: (() => void) | undefined;
+  const state = createWorkspaceState({
+    surrealUrl: "ws://localhost:8000/rpc", namespace: "main", connect: async () => fakeConn().conn,
+    loadCurrentUser: async () => { calls++; return null; },
+  });
+  await state.enterWorkspace(workspaceInput, run => { load = run; });
+  expect(calls).toBe(0);
+  load?.();
+  expect(calls).toBe(1);
+  await state.enterWorkspace(workspaceInput, run => { load = run; });
+  state.endSession();
+  load?.();
+  expect(calls).toBe(1);
+});

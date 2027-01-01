@@ -30,15 +30,16 @@ describe("客户端下载", () => {
       expect(detectDownload(ua, touch, platform)).toBe(expected);
     });
   }
-  test("四个平台直链和元数据精确匹配 0.1.5 发布资料（不访问尚未公开的文件）", () => {
+  test("四个平台直链和元数据精确匹配已发布的 0.1.5（本地静态检查）", () => {
     expect(new Set(downloads.map((item) => item.id)).size).toBe(4);
     expect(desktopRelease.version).toBe("v0.1.5");
     expect(desktopRelease.releaseUrl).toBe("https://github.com/MainListActivity/surreal_ck/releases/tag/v0.1.5");
+    expect(desktopRelease.checksumsUrl).toBe("https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.5/SHA256SUMS.txt");
     const expected = {
-      macos: ["Jiji-macos-universal.dmg", 56148964, "b12ac1e5959c8b1bf6cc038f9d0d53f9a0389a5f41d641dc69e778a0e51717d7"],
-      windows: ["Jiji-windows-x64.exe", 67902464, "acbd06b52c93b32120cdea38351f688918595c5d58ace32bc21fafffa907f1a0"],
-      linux: ["Jiji-linux-x64.tar.gz", 25759803, "c33054681ef268f22d65d7cc1da9d5ee4948e8de00a6077300e888ccb7d743bc"],
-      android: ["Jiji-android.apk", 155519080, "f381ad8e1ac35af94890fc721864912a64002a4e6f4ef4073ccf613ba77a282f"],
+      macos: ["Jiji-macos-universal.dmg", 56224483, "034b8643c66bf4a0a44ba0c9d89bbec6761677743370b12eaa35c348ca114c0f"],
+      windows: ["Jiji-windows-x64.exe", 68039168, "190fd4af58453afa950a1d7e409d78900ba74bb434786d6e66748e36069c072c"],
+      linux: ["Jiji-linux-x64.tar.gz", 25788538, "33b9e7bc1fe93b2c3a66599974b33afbb1c10b50139fe4249bcdd0a16a120a5e"],
+      android: ["Jiji-android.apk", 156244072, "53393eed278052d7f883344aec0f50bf21148384c2bae41c8e7926472148cc78"],
     } as const;
     for (const item of downloads) {
       expect([item.asset, item.sizeBytes, item.sha256]).toEqual([...expected[item.id]]);
@@ -46,10 +47,17 @@ describe("客户端下载", () => {
       expect(assetUrl(item)).toBe(`https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.5/${item.asset}`);
     }
   });
-  test("真实发布时间未知时不伪造日期", () => {
-    expect(desktopRelease.publishedAt).toBeNull();
-    expect(formatDesktopReleaseTime(desktopRelease.publishedAt, "zh", "America/Phoenix")).toBeUndefined();
-    expect(formatDesktopReleaseTime(desktopRelease.publishedAt, "en", "Asia/Shanghai")).toBeUndefined();
+  test("正式发布时间按访客设备时区显示", () => {
+    expect(desktopRelease.publishedAt).toBe("2027-01-01T11:50:24Z");
+    const phoenix = formatDesktopReleaseTime(desktopRelease.publishedAt, "zh", "America/Phoenix");
+    const shanghai = formatDesktopReleaseTime(desktopRelease.publishedAt, "en", "Asia/Shanghai");
+    expect(phoenix).toContain("2027年1月1日");
+    expect(phoenix).toContain("04:50");
+    expect(phoenix).toEndWith("(America/Phoenix)");
+    expect(shanghai).toContain("Jan 1, 2027");
+    expect(shanghai).toContain("19:50");
+    expect(shanghai).toEndWith("(Asia/Shanghai)");
+    expect(formatDesktopReleaseTime(null, "en", "Asia/Shanghai")).toBeUndefined();
   });
   test("显式合成时刻按访客时区跨午夜显示，缺值和无时区值不显示", () => {
     // 仅为时区算法的合成瞬间，不是 v0.1.5 的发布时间。

@@ -186,7 +186,9 @@ export const meetingSfuApi = {
   invite: (id: string, subject: string, role: "speaker" | "listener" | "cohost") =>
     request<MeetingSfuParticipant>(`${roomPath(id)}/participants`, "POST", { subject, role }),
   kick: (id: string, identity: string) => request<void>(`${roomPath(id)}/participants/${encodeURIComponent(identity)}`, "DELETE"),
-  stopPublishing: (id: string, identity: string) =>
-    request<void>(`${roomPath(id)}/participants/${encodeURIComponent(identity)}/stop-publishing`, "POST"),
+  stopPublishing: (id: string, identity: string, expectedEpoch: number) =>
+    request<void>(`${roomPath(id)}/participants/${encodeURIComponent(identity)}/stop-publishing`, "POST", { expectedEpoch }),
+  allowPublishing: (id: string, identity: string, expectedEpoch: number) =>
+    request<void>(`${roomPath(id)}/participants/${encodeURIComponent(identity)}/allow-publishing`, "POST", { expectedEpoch }),
   end: (id: string) => request<void>(roomPath(id), "DELETE"),
 };

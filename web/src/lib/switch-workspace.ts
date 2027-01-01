@@ -1,4 +1,4 @@
-import type { InitialWorkspaces } from "./initial-workspaces";
+import { readInitialWorkspaces, type InitialWorkspaces } from "./initial-workspaces";
 import type { InitialStartup } from "./startup-workspace";
 import type {
   ListWorkspacesResponse,
@@ -49,7 +49,8 @@ export type SwitchDeps = {
 
 export type WorkspaceSwitcher = {
   loadWorkspaces(): Promise<LoadWorkspacesResult>;
-  switchWorkspace(slug: string): Promise<SwitchResult>;
+  takeNavigationList(slug: string): InitialWorkspaces | undefined;
+  switchWorkspace(slug: string, prepareList?: boolean): Promise<SwitchResult>;
   /**
    * 页面加载/刷新后，按 URL slug（或 token 当前 db / 首个 workspace）建立 SurrealDB 直连。
    * switchWorkspace 在「已在目标」时短路不连库，故进入页面必须走这里把连接拉起来。
@@ -141,7 +142,8 @@ function assertCurrent(current?: () => boolean): void {
 
 export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
   // 登录回跳时浏览器已在目标页。换票和连库不改 URL，只有手动切库才导航。
-  async function exchangeAndEnter(target: WorkspaceListItem, current?: () => boolean): Promise<SwitchResult> {
+  let navigating: { slug: string; read: InitialWorkspaces } | undefined;
+  async function exchangeAndEnter(target: WorkspaceListItem, current?: () => boolean, onConnected?: EnterWorkspaceInput["onConnected"]): Promise<SwitchResult> {
     assertCurrent(current);
     let switched: SwitchResponse;
     try {
@@ -171,6 +173,7 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
       slug: target.slug,
       name: target.name,
       ...(current ? { current } : {}),
+      ...(onConnected ? { onConnected } : {}),
     });
     assertCurrent(current);
 
@@ -189,7 +192,7 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
       };
     },
 
-    async switchWorkspace(slug) {
+    async switchWorkspace(slug, prepareList = false) {
       const { workspaces } = await deps.listWorkspaces();
       const target = workspaces.find((ws) => ws.slug === slug);
       // 不在权威列表里 = 无权访问，直接拒绝，不打后端。
@@ -206,9 +209,25 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
         return {ok: true};
       }
 
-      const result = await exchangeAndEnter(target);
-      if (result.ok) deps.navigate(`/w/${target.slug}`);
+      // 直连已认证后，并行读取导航所需的权威列表与工作区写入状态。
+      // 仅同一张票、同一次同步 popstate 可消费，失败时仍按原路径重新读取。
+      let read: InitialWorkspaces | undefined;
+      const result = await exchangeAndEnter(target, undefined, prepareList ? () => {
+        read = readInitialWorkspaces(deps.getToken, () => deps.listWorkspaces());
+      } : undefined);
+      if (result.ok) {
+        navigating = read && { slug, read };
+        try { deps.navigate(`/w/${target.slug}`); }
+        finally { navigating = undefined; }
+      }
       return result;
+    },
+
+    takeNavigationList(slug) {
+      if (navigating?.slug !== slug) return;
+      const read = navigating.read;
+      navigating = undefined;
+      return read;
     },
 
     async bootstrapWorkspace(slug, initial, startup, onConnected, currentEntry) {

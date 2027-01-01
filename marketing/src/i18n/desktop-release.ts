@@ -2,7 +2,9 @@ import type { Locale } from "./locales";
 
 type Copy = {
   currentRelease: string;
-  timePending: string;
+  timeFallback: string;
+  checksumsTitle: string;
+  checksumsLink: string;
   deviceMatch: string;
   unsupportedTitle: string;
   unsupportedIntro: string;
@@ -31,7 +33,9 @@ type Copy = {
 export const desktopReleaseCopy: Record<Locale, Copy> = {
   zh: {
     currentRelease: "当前客户端版本",
-    timePending: "发布时间待确认（确认后按访客设备时区显示）。",
+    timeFallback: "启用 JavaScript 后按访客设备时区显示发布时间。",
+    checksumsTitle: "所有正式安装包的校验值",
+    checksumsLink: "下载校验清单 SHA256SUMS.txt",
     deviceMatch: "当前设备",
     unsupportedTitle: "在浏览器中使用吉吉",
     unsupportedIntro: "当前设备没有匹配的客户端安装包，请使用网页版进入工作区。",
@@ -54,6 +58,7 @@ export const desktopReleaseCopy: Record<Locale, Copy> = {
       { title: "旧聊天无法恢复", description: "0.1.4 及更早的正式发布版本从未保存聊天记录。升级不会恢复这些旧消息，记录从启用后成功保存的内容开始，旧客户端也无法读取新版密文。" },
       { title: "文件与历史的范围", description: "文件汇总只展示元数据，不能从汇总打开或下载单个文件；不支持群文件。历史搜索仅限已授权的当前单聊，并行文字模式不提供历史搜索或文件侧栏。" },
       { title: "在线文字群聊（实验功能）", description: "每组 3–8 人（含自己），所有群成员须同时在线、连接就绪才可发送文字。离线不能接收，不会离线补发；已成功保存的群聊文字仅在本机加密保留。不是全局在线状态，也不支持群聊附件或通话。" },
+      { title: "较小的窗口", description: "窗口缩得很小时，文件区按钮可能要向下滚动或放大窗口才能看全。" },
       { title: "会议平台差异", description: "原生会议目前仅限启用实验功能的 Mac 客户端；其他系统打开网页会议。" },
       { title: "清除不等于删除所有数据", description: "仅清当前账号已确认归属的本机分区；此前未登记的旧分区会在该账号下次访问对应工作区、核实归属后读取前清除。其他账号、另存文件、对方记录与系统密钥引用不受影响。" },
     ],
@@ -70,7 +75,9 @@ export const desktopReleaseCopy: Record<Locale, Copy> = {
   },
   en: {
     currentRelease: "Current client version",
-    timePending: "Release time pending confirmation (shown in your device’s time zone once confirmed).",
+    timeFallback: "Enable JavaScript to display the release time in your device’s time zone.",
+    checksumsTitle: "Checksums for all official installers",
+    checksumsLink: "Download the SHA256SUMS.txt checksum list",
     deviceMatch: "Your device",
     unsupportedTitle: "Use Jiji in your browser",
     unsupportedIntro: "There is no matching installer for this device. Open the web app to sign in to your workspace.",
@@ -93,6 +100,7 @@ export const desktopReleaseCopy: Record<Locale, Copy> = {
       { title: "Older chats cannot be recovered", description: "Version 0.1.4 and earlier public releases never saved chat history. Upgrading cannot recover those messages; records start with content successfully saved after the feature is enabled. Older clients cannot read the new encrypted records." },
       { title: "File and history scope", description: "The file overview shows metadata only: individual files cannot be opened or downloaded from it, and group files are unavailable. History search is limited to the current authorized private chat. Parallel text mode has no history search or file sidebar." },
       { title: "Online text groups (experimental)", description: "Each group has 3–8 people including you. Everyone must be online together with connections ready to send text. Offline members cannot receive messages and there is no later delivery. Successfully saved group text is encrypted locally only. This is not global presence; group attachments and calls are unavailable." },
+      { title: "Very small windows", description: "In very small windows, you may need to scroll down or enlarge the window to see all file-transfer buttons." },
       { title: "Meeting platform differences", description: "Native meetings are currently limited to Mac clients with the experimental feature enabled. Other systems open meetings on the web." },
       { title: "Clearing does not delete everything", description: "Only confirmed local partitions for the signed-in account are cleared. Unregistered older partitions are cleared before reading when that account next visits the corresponding workspace and ownership is verified. Other accounts, separately saved files, recipients’ records and system key references are retained." },
     ],

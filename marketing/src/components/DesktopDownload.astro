@@ -22,8 +22,8 @@ const release = desktopReleaseCopy[locale];
       <h2 id="download-title" data-web-title={release.unsupportedTitle}>{t.titlePrefix}</h2>
       <p class="current-release"><span>{release.currentRelease}</span> <strong>{desktopRelease.version}</strong></p>
       <p class="release-time">
-        <span data-current-time-fallback>{release.timePending}</span>
-        <time data-current-time datetime={desktopRelease.publishedAt ?? undefined} hidden></time>
+        <span data-current-time-fallback>{release.timeFallback}</span>
+        <time data-current-time datetime={desktopRelease.publishedAt} hidden></time>
       </p>
       <p data-client-intro>{t.intro}</p>
       <p data-web-intro data-unsupported={release.unsupportedIntro} data-apple={release.appleIntro} hidden></p>
@@ -62,7 +62,7 @@ const release = desktopReleaseCopy[locale];
       </div>
       <dl class="release-metadata">
         <div><dt>{release.metadata[0]}</dt><dd data-release-version>{desktopRelease.version}</dd></div>
-        <div><dt>{release.metadata[1]}</dt><dd data-release-time>{release.timePending}</dd></div>
+        <div><dt>{release.metadata[1]}</dt><dd data-release-time>{release.timeFallback}</dd></div>
         <div><dt>{release.metadata[2]}</dt><dd data-release-size>{release.noMatchingPackage}</dd></div>
         <div><dt>{release.metadata[3]}</dt><dd data-release-checksum>{release.noMatchingPackage}</dd></div>
       </dl>
@@ -87,6 +87,17 @@ const release = desktopReleaseCopy[locale];
       <div class="install-guide">
         <h4>{release.installTitle}</h4>
         <p>{release.installIntro}</p>
+        <h5 class="checksums-title">{release.checksumsTitle}</h5>
+        <ul class="release-checksums" data-release-checksums>
+          {downloads.map((item) => (
+            <li data-checksum-asset={item.asset}>
+              <strong>{item.name} · {item.asset}</strong>
+              <small>{new Intl.NumberFormat(locale === "zh" ? "zh-CN" : "en-US").format(item.sizeBytes)} B</small>
+              <code>{item.sha256}</code>
+            </li>
+          ))}
+        </ul>
+        <p><a data-release-checksums-link href={desktopRelease.checksumsUrl} target="_blank" rel="noopener noreferrer">{release.checksumsLink} <ArrowUpRight size={12} /></a></p>
         <p>{release.macInstall} <a href={locale === "zh" ? "https://support.apple.com/zh-cn/102445" : "https://support.apple.com/en-us/102445"} target="_blank" rel="noopener noreferrer">{release.appleHelp} <ArrowUpRight size={12} /></a></p>
         <p>{release.windowsInstall} <a href="https://support.microsoft.com/en-us/windows/security/windows-security/app-browser-control-in-the-windows-security-app" target="_blank" rel="noopener noreferrer">{release.microsoftHelp} <ArrowUpRight size={12} /></a></p>
         <p>{release.androidInstall} <a href="https://support.google.com/android/answer/2812853" target="_blank" rel="noopener noreferrer">{release.androidHelp} <ArrowUpRight size={12} /></a></p>
@@ -368,6 +379,19 @@ const release = desktopReleaseCopy[locale];
   }
 
   .install-guide h4 { margin-bottom: 8px; }
+  .checksums-title { margin: 18px 0 8px; color: var(--text-1); font-size: 13px; }
+  .release-checksums {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    gap: 10px 20px;
+  }
+  .release-checksums li { min-width: 0; overflow-wrap: anywhere; }
+  .release-checksums li strong { margin: 0; }
+  .release-checksums small, .release-checksums code { display: block; font-size: 11px; color: var(--text-2); }
+  .release-checksums code { margin-top: 3px; }
   .install-guide strong { display: block; margin-top: 16px; }
   .install-guide a {
     color: var(--primary);
@@ -389,7 +413,7 @@ const release = desktopReleaseCopy[locale];
     .desktop-download { padding: 85px 0; }
     .download-notes { grid-template-columns: 1fr; }
     .download-actions { flex-direction: column; align-items: stretch; }
-    .release-columns { grid-template-columns: 1fr; }
+    .release-columns, .release-checksums { grid-template-columns: 1fr; }
     .release-metadata { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>

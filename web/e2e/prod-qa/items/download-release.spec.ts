@@ -6,11 +6,11 @@ import { expect, test } from "@playwright/test";
 const base = process.env.GATE_MARKETING_URL ?? "http://127.0.0.1:18881";
 const release = "https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.5/";
 const devices = {
-  mac: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", asset: "Jiji-macos-universal.dmg", sizeBytes: 56148964, sizeLabel: "56,148,964 B", sha256: "b12ac1e5959c8b1bf6cc038f9d0d53f9a0389a5f41d641dc69e778a0e51717d7", label: "macOS" },
-  windows: { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", asset: "Jiji-windows-x64.exe", sizeBytes: 67902464, sizeLabel: "67,902,464 B", sha256: "acbd06b52c93b32120cdea38351f688918595c5d58ace32bc21fafffa907f1a0", label: "Windows" },
-  android: { userAgent: "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36", asset: "Jiji-android.apk", sizeBytes: 155519080, sizeLabel: "155,519,080 B", sha256: "f381ad8e1ac35af94890fc721864912a64002a4e6f4ef4073ccf613ba77a282f", label: "Android" },
+  mac: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", asset: "Jiji-macos-universal.dmg", sizeBytes: 56224483, sizeLabel: "56,224,483 B", sha256: "034b8643c66bf4a0a44ba0c9d89bbec6761677743370b12eaa35c348ca114c0f", label: "macOS" },
+  windows: { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", asset: "Jiji-windows-x64.exe", sizeBytes: 68039168, sizeLabel: "68,039,168 B", sha256: "190fd4af58453afa950a1d7e409d78900ba74bb434786d6e66748e36069c072c", label: "Windows" },
+  android: { userAgent: "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36", asset: "Jiji-android.apk", sizeBytes: 156244072, sizeLabel: "156,244,072 B", sha256: "53393eed278052d7f883344aec0f50bf21148384c2bae41c8e7926472148cc78", label: "Android" },
   iphone: { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_7 like Mac OS X) AppleWebKit/605.1.15 Version/17.7 Mobile/15E148 Safari/604.1", asset: null, sizeBytes: null, sizeLabel: null, sha256: null, label: null },
-  linux: { userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", asset: "Jiji-linux-x64.tar.gz", sizeBytes: 25759803, sizeLabel: "25,759,803 B", sha256: "c33054681ef268f22d65d7cc1da9d5ee4948e8de00a6077300e888ccb7d743bc", label: "Linux" },
+  linux: { userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", asset: "Jiji-linux-x64.tar.gz", sizeBytes: 25788538, sizeLabel: "25,788,538 B", sha256: "33b9e7bc1fe93b2c3a66599974b33afbb1c10b50139fe4249bcdd0a16a120a5e", label: "Linux" },
 } as const;
 const cases = [
   { name: "zh-desktop", path: "/zh/", locale: "zh-CN", device: "mac", mobile: false, timeZone: "America/Phoenix", capture: true },
@@ -41,12 +41,17 @@ for (const entry of cases) {
       await expect(section).toBeVisible();
       await expect(section.locator(".current-release")).toContainText("v0.1.5");
       const releaseTime = section.locator("[data-current-time]");
-      await expect(releaseTime).toBeHidden();
-      await expect(releaseTime).not.toHaveAttribute("datetime", /.+/);
-      // 发布尚未公开，真实时间未知；不要把打包时间或旧版发布时间写入网页。
-      const pendingTime = zh ? "发布时间待确认" : "Release time pending confirmation";
-      await expect(section.locator("[data-current-time-fallback]")).toContainText(pendingTime);
-      await expect(notes.locator("[data-release-time]")).toContainText(pendingTime);
+      const publishedAt = "2027-01-01T11:50:24Z";
+      const expectedDay = zh ? "2027年1月1日" : "Jan 1, 2027";
+      const expectedClock = entry.timeZone === "America/Phoenix" ? "04:50" : "19:50";
+      await expect(releaseTime).toBeVisible();
+      await expect(releaseTime).toHaveAttribute("datetime", publishedAt);
+      await expect(section.locator("[data-current-time-fallback]")).toBeHidden();
+      for (const timestamp of [releaseTime, notes.locator("[data-release-time]")]) {
+        await expect(timestamp).toContainText(expectedDay);
+        await expect(timestamp).toContainText(expectedClock);
+        await expect(timestamp).toContainText(`(${entry.timeZone})`);
+      }
       await expect(notes.locator("[data-release-version]")).toHaveText("v0.1.5");
       if (device.asset) {
         await expect(download).toBeVisible();
@@ -82,8 +87,22 @@ for (const entry of cases) {
       await expect(notes).toContainText(zh ? "Mac 首次打开" : "Mac, first launch");
       await expect(notes).toContainText(zh ? "Windows 首次打开" : "Windows, first launch");
       await expect(section.locator('a[href*="/releases/download/v0.1.4/"]')).toHaveCount(0);
-      // 只核本地实际按钮属性；发布资产公开后再做免登录下载、大小/SHA-256、真实发布时间核对。
-      await expect(section.locator('a[href*="/releases/download/v0.1.5/"]')).toHaveCount(device.asset ? 1 : 0);
+      await expect(notes).toContainText(zh ? "窗口缩得很小时，文件区按钮可能要向下滚动或放大窗口才能看全。" : "In very small windows, you may need to scroll down or enlarge the window to see all file-transfer buttons.");
+      // 所有校验值均可查找，但不是安装包选择器。浏览器只检查本地 DOM，不下载二进制。
+      const checksums = notes.locator("[data-release-checksums]");
+      await expect(checksums.locator("[data-checksum-asset]")).toHaveCount(4);
+      for (const item of [devices.mac, devices.windows, devices.linux, devices.android]) {
+        const row = checksums.locator(`[data-checksum-asset="${item.asset}"]`);
+        await expect(row).toBeVisible();
+        await expect(row).toContainText(item.asset);
+        await expect(row).toContainText(item.sizeLabel);
+        await expect(row.locator("code")).toHaveText(item.sha256);
+      }
+      const checksumsLink = notes.locator("[data-release-checksums-link]");
+      await expect(checksumsLink).toBeVisible();
+      await expect(checksumsLink).toHaveAttribute("href", release + "SHA256SUMS.txt");
+      await expect(checksumsLink).not.toHaveAttribute("data-login-trigger");
+      await expect(section.locator('a[href*="/releases/download/v0.1.5/"]')).toHaveCount(device.asset ? 2 : 1);
       const geometry = await section.evaluate((element) => ({ width: element.clientWidth, scroll: element.scrollWidth }));
       expect(geometry.scroll).toBeLessThanOrEqual(geometry.width + 1);
 
@@ -101,8 +120,10 @@ for (const entry of cases) {
           sizeText: await notes.locator("[data-release-size]").textContent(),
           checksumText: await notes.locator("[data-release-checksum]").textContent(),
           releaseVersion: await notes.locator("[data-release-version]").textContent(),
-          releaseTimeText: await notes.locator("[data-release-time]").textContent(), publishedAt: null,
-          timezone: entry.timeZone, downloadAvailability: "pending-publication-check",
+          releaseTimeText: await notes.locator("[data-release-time]").textContent(), publishedAt,
+          timezone: entry.timeZone, downloadAvailability: "public-release-links-checked-separately",
+          checksumListUrl: await checksumsLink.getAttribute("href"),
+          visibleChecksumRows: await checksums.locator("[data-checksum-asset]").count(),
         }, null, 2) + "\n");
       }
     } finally {

@@ -29,9 +29,52 @@ pub fn reactive_action(
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    action_control(label, disabled, press, None)
+}
+
+// The two file controls use the same real action; the name only attaches
+// a geometry witness in the isolated Linux fixture.
+pub(crate) fn file_panel_action(
+    label: &'static str,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    action_control(move || label, disabled, press, Some(label))
+}
+
+fn action_control(
+    label: impl Fn() -> &'static str + 'static,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+    probe: Option<&'static str>,
+) -> impl IntoElement {
     let disabled = Rc::new(disabled);
     let gate = disabled.clone();
-    button()
+    let control = button();
+    #[cfg(all(
+        debug_assertions,
+        target_os = "linux",
+        feature = "desktop",
+        feature = "experimental-enterprise-files"
+    ))]
+    let control = if let Some(name) = probe.filter(|_| crate::low_window_probe::enabled()) {
+        let reference = element_ref();
+        crate::low_window_probe::measure(name, reference);
+        control.element_ref(&reference)
+    } else {
+        control
+    };
+    control
+        .style_when(
+            move || probe.is_some() && cfg!(all(feature = "desktop", not(target_os = "android"))),
+            |style| {
+                style
+                    .min_h(px(44.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+            },
+        )
         .disabled(move || gate())
         .on_press(press)
         .self_start()
@@ -367,12 +410,31 @@ pub(crate) fn fixed_secondary(
     secondary_control(label, disabled, press, true)
 }
 
+// Keep file selection controls aligned without changing the width,
+// appearance or behavior of other secondary actions.
+pub(crate) fn file_panel_secondary(
+    label: &'static str,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    crate::low_window_probe!(label, secondary_control(label, disabled, press, false)).style_when(
+        || cfg!(all(feature = "desktop", not(target_os = "android"))),
+        |style| {
+            style
+                .min_h(px(44.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+        },
+    )
+}
+
 fn secondary_control(
     label: &'static str,
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
     fixed: bool,
-) -> impl IntoElement {
+) -> nsh_base::ButtonElement {
     let control = button();
     #[cfg(all(
         debug_assertions,

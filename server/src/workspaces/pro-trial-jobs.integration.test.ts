@@ -43,7 +43,17 @@ test.skipIf(!binary)("持久任务幂等、按发起人读取、跨连接接管�
     await first.progress(job!, { stage: "templates", completed: 2, total: 5 });
     expect(await restarted.status(input.subject, id)).toEqual({ state: "running", progress: { stage: "templates", completed: 2, total: 5 } });
 
+    const second = await first.enqueue({ ...input, key: "second" });
+    const other = await restarted.take();
+    expect(other?.id).toBe(second);
+    await restarted.progress(other!, { stage: "templates", completed: 1, total: 5, remainingSeconds: 30 });
+    await first.progress(job!, { stage: "templates", completed: 2, total: 5, remainingSeconds: 20 });
+    const third = await first.enqueue({ ...input, key: "third" });
+    expect(await restarted.status(input.subject, third)).toEqual({ state: "queued", wait: { minSeconds: 20, maxSeconds: 25 } });
+    expect(await restarted.status("other", third)).toBeNull();
+    await a.query("DELETE pro_trial_job WHERE request_key INSIDE ['second', 'third'];");
     await a.query("UPDATE pro_trial_job SET available_at = time::now() - 1s;");
+    expect(await restarted.take([id])).toBeNull();
     const recovered = await restarted.take();
     expect(recovered).toMatchObject({ id, input });
     expect(recovered?.lease).not.toBe(job?.lease);

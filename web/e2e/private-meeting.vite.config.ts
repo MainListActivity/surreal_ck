@@ -81,6 +81,7 @@ function meetingMocks(): Plugin {
             ParticipantConnected: "ParticipantConnected", ParticipantDisconnected: "ParticipantDisconnected",
             ActiveSpeakersChanged: "ActiveSpeakersChanged", AudioPlaybackStatusChanged: "AudioPlaybackStatusChanged",
             LocalTrackUnpublished: "LocalTrackUnpublished", ParticipantPermissionsChanged: "ParticipantPermissionsChanged",
+            ParticipantAttributesChanged: "ParticipantAttributesChanged",
             Reconnecting: "Reconnecting", Reconnected: "Reconnected", Disconnected: "Disconnected",
           };
           export const Track = {
@@ -93,8 +94,19 @@ function meetingMocks(): Plugin {
                 identity: "host-subject", isMicrophoneEnabled: false, isCameraEnabled: false, isScreenShareEnabled: false,
                 permissions: { canPublish: true },
                 getTrackPublication: () => undefined,
-                setMicrophoneEnabled: async () => { this.localParticipant.isMicrophoneEnabled = true; },
-                setCameraEnabled: async () => undefined, setScreenShareEnabled: async () => undefined,
+                setMicrophoneEnabled: async (enabled) => {
+                  window.__deviceCalls = window.__deviceCalls ?? [];
+                  window.__deviceCalls.push({ kind: "mic", enabled });
+                  this.localParticipant.isMicrophoneEnabled = enabled;
+                },
+                setCameraEnabled: async (enabled) => {
+                  window.__deviceCalls = window.__deviceCalls ?? []; window.__deviceCalls.push({ kind: "camera", enabled });
+                  this.localParticipant.isCameraEnabled = enabled;
+                },
+                setScreenShareEnabled: async (enabled) => {
+                  window.__deviceCalls = window.__deviceCalls ?? []; window.__deviceCalls.push({ kind: "screen", enabled });
+                  this.localParticipant.isScreenShareEnabled = enabled;
+                },
               };
               this.remoteParticipants = new Map();
               this.activeSpeakers = [];

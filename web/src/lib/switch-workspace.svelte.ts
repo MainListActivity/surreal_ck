@@ -81,13 +81,15 @@ const switcher = createWorkspaceSwitcher({
   navigate: browserNavigate,
 });
 
+export const takeNavigationList = switcher.takeNavigationList;
+
 export function loadWorkspaces(): Promise<LoadWorkspacesResult> {
   return switcher.loadWorkspaces();
 }
 
-export function switchWorkspace(slug: string): Promise<SwitchResult> {
+export function switchWorkspace(slug: string, options?: { afterTrial: boolean }): Promise<SwitchResult> {
   invalidateRenewal();
-  return switcher.switchWorkspace(slug);
+  return switcher.switchWorkspace(slug, options?.afterTrial);
 }
 
 export function bootstrapWorkspace(slug?: string, initial?: InitialWorkspaces, startup?: InitialStartup, onConnected?: EnterWorkspaceInput["onConnected"], current?: () => boolean): Promise<BootstrapResult> {
