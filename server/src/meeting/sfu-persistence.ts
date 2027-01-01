@@ -46,6 +46,7 @@ export type PersistedSfuParticipant = {
   revoked: boolean;
   leaseUntil?: number;
   recordingConsent?: boolean;
+  publicationStop?: "pending" | "confirmed";
 };
 
 export type PersistedSfuPresence = {
@@ -107,6 +108,8 @@ export function structureValid(parsed: unknown): parsed is SfuStateSnapshot {
         if (m.leaseUntil !== undefined && !isNum(m.leaseUntil)) return false;
         if (m.name !== undefined && typeof m.name !== "string") return false;
         if (m.recordingConsent !== undefined && typeof m.recordingConsent !== "boolean") return false;
+        if (m.publicationStop !== undefined && (m.role !== "listener" ||
+          (m.publicationStop !== "pending" && m.publicationStop !== "confirmed"))) return false;
       }
     }
     if (typeof r.focus !== "object" && typeof r.focus !== "string") return false;

@@ -624,6 +624,8 @@ export const meetingEn: MeetingMessages = {
     copyMeetingLink: "Copy meeting link",
     removed: "Removed",
     stopPublishing: "Stop their media",
+    stopPublishingConfirmed: "Their speech has been stopped.",
+    stopPublishingUnconfirmed: "They have been blocked from speaking again, but we cannot yet confirm that their audio has stopped. Please try again. If you can still hear them, you can remove them from the meeting.",
     removeAndBlock: "Remove and prevent rejoining",
     continueInTeamMeeting: "You can return to the internal team meeting, invite members, and continue in text chat.",
     mediaRecovered: "The meeting was restored after a service restart; transcription and recording around the restart may have gaps.",

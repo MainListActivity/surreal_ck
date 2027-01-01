@@ -52,6 +52,8 @@
   let busy = $state(false);
   let error = $state("");
   let feedback = $state("");
+  // 当前会议/身份的停止发布提示独立于一般错误，避免后续确认清除其他操作的错误。
+  let publicationNotice = $state<{ identity: string; state: "pending" | "confirmed" } | undefined>(undefined);
   let audioOnly = $state(false);
   let needsAudio = $state(false);
   let mic = $state(false);
@@ -594,6 +596,7 @@
     }
     noting = false;
     const current = room;
+    publicationNotice = undefined;
     room = undefined;
     status = "idle";
     tracks = [];
@@ -610,13 +613,26 @@
     leaveGuard.dispose();
   });
 
-  async function run(action: () => Promise<unknown>) {
+  async function run(action: () => Promise<unknown>, publicationStopIdentity?: string) {
     if (busy) return;
     error = "";
     feedback = "";
+    publicationNotice = undefined;
+    const actionRoom = room;
+    const actionRoomId = roomId;
     busy = true;
     try { await action(); } catch (cause) {
-      if (!destroyed) error = cause instanceof Error && ($meetingCatalog.language === "zh" || !(cause instanceof SfuRequestError)) ? cause.message : copy.actionFailed;
+      if (!destroyed && (!publicationStopIdentity || (room === actionRoom && roomId === actionRoomId))) {
+        if (publicationStopIdentity && cause instanceof SfuRequestError && cause.code === "meeting-sfu-publication-stop-confirmed") {
+          // 原请求 HTTP 503，并非成功；独立上游移除已确认停止的结果可以准确显示。
+          publicationNotice = { identity: publicationStopIdentity, state: "confirmed" };
+        } else if (publicationStopIdentity && cause instanceof SfuRequestError && cause.code === "meeting-sfu-publication-stop-unconfirmed") {
+          const confirmed = attendees.some((person) => person.id === publicationStopIdentity && person.publicationStop === "confirmed");
+          publicationNotice = { identity: publicationStopIdentity, state: confirmed ? "confirmed" : "pending" };
+        } else {
+          error = cause instanceof Error && ($meetingCatalog.language === "zh" || !(cause instanceof SfuRequestError)) ? cause.message : copy.actionFailed;
+        }
+      }
     } finally { busy = false; }
   }
 
@@ -625,6 +641,10 @@
     const list = await meetingSfuApi.list(roomId).catch(() => undefined);
     if (list && room === current) {
       attendees = list;
+      // 使用现有名单刷新，不新增轮询。只有同一身份的实际确认才能收回此前未确认提示。
+      if (publicationNotice?.state === "pending" && list.some((person) => person.id === publicationNotice?.identity && person.publicationStop === "confirmed")) {
+        publicationNotice = { ...publicationNotice, state: "confirmed" };
+      }
       recorder?.participants(noteParticipants());
     }
   }
@@ -860,10 +880,24 @@
               || person.name}
             · {person.revoked ? copy.removed : person.role === "speaker" ? copy.speak : copy.listenOnly}
             {#if !person.revoked}
-              {#if person.role === "speaker"}
+              {#if person.role === "speaker" || person.publicationStop === "pending" || person.publicationStop === "unpersisted"}
                 <button disabled={busy} onclick={() => void run(async () => {
-                  await meetingSfuApi.stopPublishing(roomId, person.id); await refreshAttendees();
-                })}>{copy.stopPublishing}</button>
+                  const current = room;
+                  const id = roomId;
+                  try {
+                    await meetingSfuApi.stopPublishing(id, person.id);
+                    if (room === current && roomId === id) publicationNotice = { identity: person.id, state: "confirmed" };
+                  } finally {
+                    if (room === current && roomId === id) await refreshAttendees();
+                  }
+                }, person.id)}>{copy.stopPublishing}</button>
+              {/if}
+              {#if person.publicationStop === "pending" && publicationNotice?.identity !== person.id}
+                <span>{copy.stopPublishingUnconfirmed}</span>
+              {:else if person.publicationStop === "confirmed" && publicationNotice?.identity !== person.id}
+                <span>{copy.stopPublishingConfirmed}</span>
+              {:else if person.publicationStop === "unpersisted"}
+                <span>{copy.actionFailed}</span>
               {/if}
               <button disabled={busy} onclick={() => void run(async () => {
                 await meetingSfuApi.kick(roomId, person.id); await refreshAttendees();
@@ -881,6 +915,11 @@
     {/if}
   {/if}
   {#if feedback}<p role="status">{feedback}</p>{/if}
+  {#if publicationNotice?.state === "pending"}
+    <p role="alert">{copy.stopPublishingUnconfirmed}</p>
+  {:else if publicationNotice?.state === "confirmed"}
+    <p role="status">{copy.stopPublishingConfirmed}</p>
+  {/if}
 </div>
 
 <style>
