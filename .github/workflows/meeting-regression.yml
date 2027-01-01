@@ -1,0 +1,71 @@
+name: 会议发布后手动回归
+on:
+  workflow_dispatch:
+    inputs:
+      production_sha:
+        description: 已发布的会议版本完整 SHA
+        required: true
+        type: string
+      pair:
+        description: 专用合成账号组后缀（4–18 位小写字母或数字）
+        required: true
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: production-meeting-regression
+  cancel-in-progress: false
+jobs:
+  regression:
+    environment: meeting-regression
+    if: github.repository == 'MainListActivity/surreal_ck' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: 校验生产发布
+        env:
+          EXPECTED_SHA: ${{ inputs.production_sha }}
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$(curl -fsS --max-time 15 https://l.maplayer.top/runtime-version.json | jq -r .sha)" = "$EXPECTED_SHA"
+      - name: Prepare
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q playwright==1.56.0 numpy==2.2.6
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::ForceIPv4=true update -q
+          sudo apt-get -o Acquire::ForceIPv4=true install -y pulseaudio pulseaudio-utils espeak-ng iptables
+          sudo mkdir /sys/fs/cgroup/meeting-A /sys/fs/cgroup/meeting-B
+          pulseaudio --start --exit-idle-time=-1
+          pactl unload-module module-suspend-on-idle || true
+          for k in A B; do pactl load-module module-null-sink sink_name=speaker$k rate=48000 channels=1; done
+          google-chrome --version
+          command -v xvfb-run
+          (cd scripts/meeting-regression && "$RUNNER_TEMP/qa/bin/python" -m unittest test_check)
+      - name: 真实浏览器、断网与音频
+        env:
+          MEETING_PASSWORD_A: ${{ secrets.MEETING_PASSWORD_A }}
+          MEETING_PASSWORD_B: ${{ secrets.MEETING_PASSWORD_B }}
+          EXPECTED_SHA: ${{ inputs.production_sha }}
+          MEETING_PAIR: ${{ inputs.pair }}
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP"
+          result=0
+          for probe in close_probe combined_probe; do
+            xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" "$GITHUB_WORKSPACE/scripts/meeting-regression/$probe.py" || result=1
+            mv close-events.json "$probe.json" || result=1
+          done
+          exit "$result"
+      - name: 复核录音和名单
+        if: always()
+        env:
+          EXPECTED_SHA: ${{ inputs.production_sha }}
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/qa/bin/python" "$GITHUB_WORKSPACE/scripts/meeting-regression/check.py" | tee -a "$GITHUB_STEP_SUMMARY"
