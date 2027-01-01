@@ -1956,6 +1956,28 @@ def scenario(exe):
         s=wait(incoming,60);s.save("both")
         require(s.find(outgoing) and not s.find("发送失败"),"delivery")
         print("BOTH",phase,role,flush=True)
+        if phase=="seed" and os.getenv("REVIEW")=="remaining":
+            if PLATFORM=="windows":
+                from windows7 import matrix
+                app=windows_client(True)
+                matrix(app,args.evidence,"private")
+                matrix(app,args.evidence,"file")
+                app.maximize();time.sleep(2)
+                panel=header()
+                panel.save("account-open-check")
+                matrix(app,args.evidence,"account")
+                app.maximize();time.sleep(2)
+                s=Screen()
+                if s.find("关闭账号面板"):
+                    s.click("关闭账号面板");time.sleep(2)
+                    s=Screen()
+                    hits=[pt for pt in s.matches("在线群聊") if pt[0]<gui.size().width*.40]
+                    if len(hits)==1:
+                        gui.click(*hits[0]);time.sleep(2)
+                        matrix(app,args.evidence,"group-filter")
+                meeting()
+            else:time.sleep(185)
+            return
         if phase=="seed":
             time.sleep(8);audit()
             return
@@ -1981,7 +2003,7 @@ def scenario(exe):
 fail=[]
 def snapshot():
     return {x.relative_to(chat):hashlib.sha256(x.read_bytes()).digest() for x in chat.rglob("*") if x.is_file() and (x.suffix in (".file",".json") or x.name==".vault")}
-for phase in (["group"] if group else ["seed"] if partner=="b" else ["new","restart"]):
+for phase in (["group"] if group else ["seed"] if partner=="b" or os.getenv("REVIEW")=="remaining" else ["new","restart"]):
     args=SimpleNamespace(role=role,nonce=os.environ["ROUND"],evidence=Path("evidence")/role/phase)
     args.evidence.mkdir(parents=True)
     source=Path("old" if phase=="new" and PLATFORM=="windows" else "packages")

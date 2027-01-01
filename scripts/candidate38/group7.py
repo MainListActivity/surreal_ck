@@ -21,5 +21,8 @@ p=subprocess.Popen(['native-client/target/debug/surreal-collaboration.exe','--lo
 try:
     app=Desktop(backend='win32').window(process=p.pid,title_re='.*团队协同.*')
     app.wait('visible',timeout=45);app.set_focus();time.sleep(4)
+    import pyautogui as gui
+    app.move_window(8,8,916,549);time.sleep(1)
+    gui.click(866,139);time.sleep(2)
     matrix(app,'isolated-group','group')
 finally:p.kill();p.wait()

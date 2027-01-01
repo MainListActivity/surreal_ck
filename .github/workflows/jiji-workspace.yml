@@ -249,11 +249,11 @@ jobs:
         run: python3 scripts/candidate38/run.py
 
   installed:
-    if: inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'desktop' )
+    if: inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'remaining' || inputs.review == 'desktop' )
     runs-on: ubuntu-24.04
     environment: jiji-cand-1230
     env:
-      REVIEW: rc7
+      REVIEW: ${{ inputs.review == 'remaining' && 'remaining' || 'rc7' }}
       RECORDS: ${{ inputs.records }}
       BASELINE: ${{ inputs.baseline }}
       KEYCHECK: ${{ inputs.keycheck }}
@@ -349,11 +349,11 @@ jobs:
           retention-days: 3
 
   cross:
-    if: inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'desktop' )
+    if: inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'remaining' || inputs.review == 'desktop' )
     environment: jiji-cand-1230
     runs-on: windows-2022
     env:
-      REVIEW: rc7
+      REVIEW: ${{ inputs.review == 'remaining' && 'remaining' || 'rc7' }}
       PEER: c
       PAIR: 'true'
       RECORDS: ${{ inputs.records }}
@@ -458,12 +458,12 @@ jobs:
 
   mobile:
     needs: [installed, cross]
-    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'android' )
+    if: always() && !cancelled() && inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'remaining' || inputs.review == 'android' )
     runs-on: ubuntu-24.04
     environment: jiji-cand-1230
     timeout-minutes: 48
     env:
-      REVIEW: rc7
+      REVIEW: ${{ inputs.review == 'remaining' && 'remaining' || 'rc7' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -590,7 +590,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: jiji-cand-1230
     env:
-      REVIEW: rc7
+      REVIEW: ${{ inputs.review == 'remaining' && 'remaining' || 'rc7' }}
       RECORDS: ${{ inputs.records }}
       BASELINE: ${{ inputs.baseline }}
       KEYCHECK: ${{ inputs.keycheck }}
@@ -691,7 +691,7 @@ jobs:
     environment: jiji-cand-1230
     runs-on: macos-15-intel
     env:
-      REVIEW: rc7
+      REVIEW: ${{ inputs.review == 'remaining' && 'remaining' || 'rc7' }}
       PEER: b
       PAIR: 'true'
       RECORDS: ${{ inputs.records }}
@@ -877,7 +877,7 @@ jobs:
           retention-days: 3
 
   windows-group-layout:
-    if: inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'desktop')
+    if: inputs.cross && github.ref == 'refs/heads/qa/jiji-015-candidate38' && (inputs.review == 'full' || inputs.review == 'remaining' || inputs.review == 'desktop')
     runs-on: windows-2022
     timeout-minutes: 40
     env:
@@ -887,7 +887,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
@@ -897,7 +897,7 @@ jobs:
           python-version: '3.12'
       - shell: bash
         run: |
-          python -c 'from pathlib import Path; import json, subprocess; assert subprocess.check_output(["git","rev-parse","HEAD^"]).decode().strip()==json.loads(Path("scripts/candidate38/build7-packages.json").read_text())["candidate_sha"]'
+          python -c 'from pathlib import Path; import json, subprocess; assert subprocess.check_output(["git","rev-parse","HEAD^^"]).decode().strip()==json.loads(Path("scripts/candidate38/build7-packages.json").read_text())["candidate_sha"]'
           grep '^SURREAL_CK_' native-client/config/enterprise-public.env >> "$GITHUB_ENV"
           python scripts/candidate38/group7.py prepare
       - shell: bash

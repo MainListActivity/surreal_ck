@@ -3,7 +3,7 @@ import json,time
 from pathlib import Path
 def matrix(app,folder,scene):
     import pyautogui as gui
-    import ctypes
+    import ctypes,ctypes.wintypes
     u=ctypes.windll.user32
     folder=Path(folder)
     folder.mkdir(parents=True,exist_ok=True)
@@ -16,9 +16,13 @@ def matrix(app,folder,scene):
         time.sleep(2)
         assert app.process_id()==pid and u.GetForegroundWindow()==app.handle
         outer=app.rectangle()
-        x,y=app.client_to_screen((0,0)); b=app.client_rect()
+        origin=ctypes.wintypes.POINT()
+        assert u.ClientToScreen(app.handle,ctypes.byref(origin))
+        x,y=origin.x,origin.y
+        b=app.client_rect()
+        print(scene,label,x,y,b.width(),b.height(),gui.size(),flush=True)
         assert x>=0 and y>=0 and x+b.width()<=gui.size().width and y+b.height()<=gui.size().height
-        if not w:assert app.is_maximized()
+        if not w:assert u.IsZoomed(app.handle)
         if label=='min':assert outer.width()<=210 and outer.height()<=160
         def capture(suffix):
             assert u.GetForegroundWindow()==app.handle and app.process_id()==pid
