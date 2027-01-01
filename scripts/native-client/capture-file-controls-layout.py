@@ -211,9 +211,14 @@ def image(window, proc, w,h, name, geometry):
     xdo("mousemove","--window",window,2,2)
     time.sleep(.45)
     path=out/f"{version}-{w}x{h}-{name}.png"
-    run("import","-silent","-window",window,path)
-    need(run("identify","-format","%w %h",path)==f"{w} {h}","Screenshot not actual requested size")
-    need(float(run("identify","-format","%[fx:standard_deviation]",path))>.02,"Blank screenshot")
+    def painted():
+        # GTK can report final geometry before the first X11 frame arrives.
+        # Never filter on control positions or replace an already painted frame.
+        need(proc.poll() is None and xdo("getwindowfocus")==window,"Lost native window")
+        run("import","-silent","-window",window,path)
+        need(run("identify","-format","%w %h",path)==f"{w} {h}","Screenshot not actual requested size")
+        return float(run("identify","-format","%[fx:standard_deviation]",path))>.02
+    poll(painted,"Blank screenshot",count=25 if name=="initial" else 1)
     info={"version":version,"sourceCommit":revision,"platform":"Linux NSH X11 DPR1 synthetic",
           "window":[w,h],"name":name,"file":path.name,"sha256":hashlib.sha256(path.read_bytes()).hexdigest(),
           "bytes":path.stat().st_size,"geometry":geometry}
