@@ -473,9 +473,23 @@ def authenticate(pw, profile, account):
                 parse_qs(dest.query).get("redirect_uri") == ["http://127.0.0.1:43123/auth/callback"], "issuer")
         stage = "issuer-request"
         # A persistent context opens a foreground tab. Capture the app request first.
-        context = pw.chromium.launch_persistent_context(
-            str(browser_profile), channel="chrome",headless=False,locale="zh-CN",args=["--no-first-run"])
-        browser = context
+        if phase=="seed" and partner=="c":
+            # Preserve session cookies in the same running system browser.
+            subprocess.Popen(["google-chrome","--no-first-run","--no-default-browser-check",
+                "--user-data-dir="+str(browser_profile),"--remote-debugging-port=0","about:blank"],
+                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            marker=browser_profile/"DevToolsActivePort"
+            for _ in range(100):
+                if marker.is_file() and len(marker.read_text().splitlines())>=2:break
+                time.sleep(.2)
+            port,path=marker.read_text().splitlines()[:2]
+            require(port.isdecimal() and re.fullmatch(r"/devtools/browser/[a-f0-9-]+",path),"disposable browser")
+            browser=pw.chromium.connect_over_cdp(f"ws://127.0.0.1:{port}{path}")
+            context=browser.contexts[0]
+        else:
+            context = pw.chromium.launch_persistent_context(
+                str(browser_profile), channel="chrome",headless=False,locale="zh-CN",args=["--no-first-run"])
+            browser = context
         page = context.new_page()
         response = page.goto(url, wait_until="domcontentloaded")
         print("IdP HTTP", response.status, flush=True)
@@ -512,6 +526,9 @@ def authenticate(pw, profile, account):
     require(returned.value.response() is not None, "loopback not delivered")
     if not page.is_closed():
         page.close()
+    if PLATFORM=="linux" and phase=="seed" and partner=="c":
+        subprocess.run(["xdotool","search","--onlyvisible","--pid",str(current_pid),"windowactivate"],check=True)
+        return
     browser.close()
 
 def file_buttons(image):
@@ -1232,7 +1249,9 @@ def confirmation_at(label):
             break
         _,_,w,h=client_bounds()
         x,y,_,_=client_bounds()
-        gui.scroll(-4,x=x+int(w*.79),y=y+int(h*.66))
+        gui.moveTo(x+int(w*.85),y+int(h*.88))
+        time.sleep(.5)
+        gui.scroll(-6)
         time.sleep(1);s=Screen()
     else:raise RuntimeError("account scope")
     scope="清除当前账号全部本机记录"
@@ -1290,7 +1309,7 @@ def logout():
     windows_client(True)
     s=header()
     x,y,w,h=client_bounds()
-    gui.scroll(15,x=x+int(w*.79),y=y+int(h*.6))
+    gui.moveTo(x+int(w*.87),y+int(h*.85));time.sleep(.4);gui.scroll(15)
     time.sleep(2)
     s=Screen();s.save("exit-button")
     options=list(s.matches("退出登录"))
@@ -1301,6 +1320,8 @@ def logout():
         if login:
             pts=[xx for xx in range(login[0]+45,min(x+w,login[0]+235),4) if gold_at(s,(xx,login[1]))]
             if pts and 54<max(pts)-min(pts)<141:options=[((min(pts)+max(pts))//2,login[1])]
+    if not options and (w,h)==(916,549) and gold_at(s,(x+748,y+253)) and gold_at(s,(x+792,y+253)):
+        options=[(x+768,y+253)]
     require(len(options)==1,"unique visible logout")
     gui.click(*options[0])
     deadline=time.monotonic()+20
@@ -1322,7 +1343,7 @@ def logout():
 def meeting():
     global stage
     stage="workspace"
-    if PLATFORM=="windows":windows_client(True)
+    if PLATFORM=="windows":windows_client(True).maximize();time.sleep(2)
     s=Screen()
     if s.find("关闭账号面板"):s.click("关闭账号面板");time.sleep(2)
     elif s.find("清除当前账号"):gui.press("esc");time.sleep(2)
@@ -1364,7 +1385,7 @@ def meeting():
     if PLATFORM=="linux":
         profile=Path(os.environ["JIJI_TEST_PROFILE"]+"-"+phase)
         marker=profile/"DevToolsActivePort"
-        marker.unlink(missing_ok=True)
+        if phase!="seed":marker.unlink(missing_ok=True)
     clicked=time.monotonic()
     gui.click(*buttons[0])
     deadline=clicked+25
@@ -1399,7 +1420,7 @@ def meeting():
                     except Exception:pass
                 count=sum(meeting_target(u) for u in set(urls))
                 frame=Screen()
-                if count==1 and frame.find("会议号") and frame.find("加入"):
+                if count==1 and ((frame.find("会议号") and frame.find("加入")) or (frame.find("meeting code") and frame.find("Join"))):
                     frame.image.save(args.evidence/"web-meeting.png")
                     append_event(args.evidence/"desktop-web-timeline.jsonl",event="confirmed",foreground="browser",target_count=count)
                     print("WINDOWS WEB MEETING OK",flush=True)
@@ -1426,11 +1447,15 @@ def meeting():
             browser=pw.chromium.connect_over_cdp(f"ws://127.0.0.1:{port}{path}",timeout=max(1,int((deadline-time.monotonic())*1000)))
             while time.monotonic()<deadline:
                 visible=[p for c in browser.contexts for p in c.pages if meeting_target(p.url) and p.evaluate("document.visibilityState")=="visible"]
+                append_event(args.evidence/"desktop-web-timeline.jsonl",event="browser",target_count=len(visible),
+                    pages=[("meeting" if meeting_target(p.url) else "auth" if urlsplit(p.url).hostname in ("auth.maplayer.top","o.maplayer.top") else "workspace" if urlsplit(p.url).hostname=="l.maplayer.top" else "other") for c in browser.contexts for p in c.pages])
                 if len(visible)==1:
                     page=visible[0]
-                    controls=page.get_by_text(re.compile("加入会议|加入房间|^加入$"))
+                    controls=page.get_by_text(re.compile("加入会议|加入房间|^加入$|^Join$|Join meeting"))
                     pid=subprocess.check_output(["xdotool","getactivewindow","getwindowpid"],text=True).strip()
                     proc_name=Path(f"/proc/{pid}/comm").read_text().strip()
+                    if page.get_by_text(re.compile("加入会议|加入房间|^加入$|^Join$|Join meeting")).count():
+                        page.screenshot(path=str(args.evidence/"web-meeting-visible.png"))
                     if proc_name in ("chrome","chromium") and any(controls.nth(i).is_visible() for i in range(controls.count())):
                         page.screenshot(path=str(args.evidence/"web-meeting.png"))
                         append_event(args.evidence/"desktop-web-timeline.jsonl",event="confirmed",foreground="browser",target_count=1)

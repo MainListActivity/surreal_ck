@@ -226,12 +226,12 @@ def verify_web_meeting():
                 visible=[p for p in targets if p.evaluate("document.visibilityState")=="visible"]
                 joins=0
                 if len(visible)==1:
-                    joins=visible[0].get_by_text(re.compile("加入会议|加入房间|^加入$")).count()
+                    joins=visible[0].get_by_text(re.compile("加入会议|加入房间|^加入$|^Join$|Join meeting")).count()
                 append_event(out/"meeting-timeline.jsonl",event="browser-readback",foreground=focus_category(),
                              page_count=len(pages),target_count=len(targets),visible_target_count=len(visible),
                              join_controls=joins)
                 if len(visible)==1 and len(targets)==1 and joins>0 and focus_category()=="browser":
-                    controls=visible[0].get_by_text(re.compile("加入会议|加入房间|^加入$"))
+                    controls=visible[0].get_by_text(re.compile("加入会议|加入房间|^加入$|^Join$|Join meeting"))
                     if any(controls.nth(i).is_visible() for i in range(joins)):
                         visible[0].screenshot(path=str(out/"web-meeting.png"))
                         verified=True
