@@ -28,6 +28,8 @@ export const ATTEMPT_TTL_MS = 35_000;
 const REJOIN_DIRECT_MS = 2_000;
 const RECENT_RELAY_MS = 150_000;
 export const EDGE_RETRY_MS = 15_000;
+// A long confirmed renewal gap, not an inference of physical network state.
+const RECOVERY_RENEW_GAP_MS = 25_000;
 export const RELAY_RETRY_MS = 2000;
 export const ICE_REFRESH_MARGIN_MS = 60_000;
 export const MAX_PEERS = 3;
@@ -111,6 +113,10 @@ type PeerEntry = {
   failed: boolean;
   recoveringRelay: boolean;
   leavingUntil?: number;
+  everConnected: boolean;
+  unfinishedOffer: boolean;
+  fastRecoveryUsed: boolean;
+  fastRecoveryPending: boolean;
 };
 
 const RENEW_INTERRUPTED = Symbol();
@@ -123,6 +129,8 @@ export class MeetingController {
   #phase: MeetingPhase = "idle";
   #snapshot: MeetingSnapshot | null = null;
   #lastSeatAck = 0;
+  #pendingRecovery?: number;
+  #recoveryEpochs = new Map<string, number>();
   #lastWake = 0;
   #localJoin: string | null = null;
   #peers = new Map<string, PeerEntry>();
@@ -289,6 +297,7 @@ export class MeetingController {
     const now = this.#now();
     if (this.#phase !== "live") return;
     if (networkRestored && this.#deps.recoverV1Seat) {
+      if (now - this.#lastSeatAck >= RECOVERY_RENEW_GAP_MS) this.#markRecovery();
       if (now - this.#lastWake < 500) return;
       if (this.#ticking) {
         this.#wakePending = true;
@@ -403,14 +412,22 @@ export class MeetingController {
     else this.#leaseTimer = setTimeout(() => this.#terminate("removed"), remaining);
   }
 
+  #markRecovery(): void {
+    if (this.#deps.recoverV1Seat && this.#phase === "live" && !this.#ending) {
+      const local = this.#localJoin;
+      if (local) this.#pendingRecovery ??= this.#recoveryEpochs.get(local) ?? 0;
+    }
+  }
+
   // V1 的 snapshot 不续租。每轮用 renew 返回的快照更新成员，不额外发请求。
   async #refreshSnapshot(): Promise<void> {
     const room = this.#snapshot?.room;
     const joinId = this.#localJoin;
     if (!room || !joinId) return;
     let snapshot: MeetingSnapshot;
+    const recovery = this.#pendingRecovery;
     try {
-      const renewal = this.#deps.rpc.renew(room.id, joinId);
+      const renewal = this.#deps.rpc.renew(room.id, joinId, recovery);
       if (!this.#deps.recoverV1Seat) snapshot = await renewal;
       else {
         // 仅幂等续租允许超时后重试。迟到的快照不能覆盖新席位，join 始终串行。
@@ -429,6 +446,7 @@ export class MeetingController {
       // V1 短睡期间席位可能已被同伴清扫。只对短时中断重新走正常入会授权。
       const gap = this.#now() - this.#lastSeatAck;
       const code = meetingErrorCode(error);
+      if (error === RENEW_INTERRUPTED || code === "unknown" || code === "unavailable") this.#markRecovery();
       if (!this.#deps.recoverV1Seat || this.#phase !== "live" || this.#ending ||
           gap < 35_000 || gap > 150_000 || (code !== "expired" && code !== "not_found")) throw error;
       const next = this.#deps.randomId();
@@ -439,11 +457,16 @@ export class MeetingController {
       }
       for (const peer of this.#peers.values()) peer.edge?.edge.close();
       this.#peers.clear();
+      this.#recoveryEpochs.clear();
+      this.#pendingRecovery = undefined;
       this.#localJoin = next;
       this.#liveStartedAt = this.#now();
     }
     this.#lastSeatAck = this.#now();
     if (this.#phase !== "live") return;
+    if (recovery === this.#pendingRecovery && snapshot.room.id === room.id && snapshot.room.status === "open" &&
+        snapshot.workspace === this.#snapshot?.workspace && snapshot.local_join === joinId &&
+        snapshot.members.some(m => m.join_id === joinId)) this.#pendingRecovery = undefined;
     this.#applySnapshot(snapshot);
   }
 
@@ -458,6 +481,9 @@ export class MeetingController {
       return;
     }
     const previousMembers = this.#snapshot?.members ?? [];
+    const sameScope = this.#snapshot?.workspace === snapshot.workspace && this.#snapshot.room.id === snapshot.room.id &&
+      this.#snapshot.local_join === local && snapshot.local_join === local;
+    if (!sameScope) this.#recoveryEpochs.clear();
     const previous = this.#snapshot?.media;
     // 撤销与终态优先；过期的媒体快照不能把已升级的房间退回网状连接。
     if (previous && (!snapshot.media || snapshot.media.generation < previous.generation ||
@@ -466,6 +492,7 @@ export class MeetingController {
     if (!this.#meshActive() && snapshot.media) {
       for (const peer of this.#peers.values()) { const edge = peer.edge; peer.edge = null; edge?.edge.close(); }
       this.#peers.clear();
+      this.#recoveryEpochs.clear();
       this.#overflow = 0;
       const generation = snapshot.media.generation;
       if (this.#handoff?.generation !== generation) this.#handoff = { generation, released: this.#deps.releaseForHandoff?.() ?? Promise.resolve(), busy: false, acknowledged: false };
@@ -527,8 +554,44 @@ export class MeetingController {
           edge: null,
           failed: false,
           recoveringRelay: this.#recentRelay.has(member.member),
+          everConnected: false,
+          unfinishedOffer: false,
+          fastRecoveryUsed: false,
+          fastRecoveryPending: false,
         });
       }
+    }
+    if (this.#deps.recoverV1Seat && snapshot.local_join === local) this.#applyRecoveryEpochs(snapshot, local);
+  }
+
+  #applyRecoveryEpochs(snapshot: MeetingSnapshot, local: string): void {
+    if (!Array.isArray(snapshot.recovery_epochs)) return;
+    const known = new Set([local, ...this.#peers.keys()]);
+    for (const id of this.#recoveryEpochs.keys()) if (!known.has(id)) this.#recoveryEpochs.delete(id);
+    const changed = new Set<string>();
+    for (const value of snapshot.recovery_epochs) {
+      if (!value || !known.has(value.join_id) || !Number.isSafeInteger(value.epoch) || value.epoch < 0) continue;
+      const prior = this.#recoveryEpochs.get(value.join_id);
+      if (prior === undefined) this.#recoveryEpochs.set(value.join_id, value.epoch);
+      else if (value.epoch > prior) {
+        this.#recoveryEpochs.set(value.join_id, value.epoch);
+        changed.add(value.join_id);
+      }
+    }
+    for (const peer of this.#peers.values()) {
+      if (!changed.has(local) && !changed.has(peer.joinId)) continue;
+      if (!this.#isOfferer(peer) || !peer.everConnected || this.#checkingExit(peer) || peer.fastRecoveryUsed) continue;
+      const entry = peer.edge;
+      const pending = entry && entry.edge.state !== "connected" && !!entry.offerHash && !entry.answered;
+      const backingOff = !entry && peer.failed && peer.unfinishedOffer && peer.retryAt > this.#now();
+      if (!pending && !backingOff) continue;
+      // Coalesce both endpoints' recovery epochs until this edge actually reconnects.
+      // Invalidate the old negotiation before consuming answers from this renewal.
+      peer.fastRecoveryUsed = true;
+      peer.fastRecoveryPending = true;
+      peer.edge = null;
+      entry?.edge.close();
+      peer.retryAt = this.#now();
     }
   }
 
@@ -579,6 +642,10 @@ export class MeetingController {
             peer.leavingUntil = undefined;
             this.#recovery.connected(peer.member);
             peer.recoveringRelay = false;
+            peer.everConnected = true;
+            peer.fastRecoveryUsed = false;
+            peer.fastRecoveryPending = false;
+            peer.unfinishedOffer = false;
             if (route === "relay" && this.#deps.recoverV1Seat) this.#recentRelay.set(peer.member, this.#now());
             else this.#recentRelay.delete(peer.member);
             this.#clearTransientError();
@@ -622,11 +689,21 @@ export class MeetingController {
       const route = this.#nextRoute(peer);
       if (!route) continue;
       const attempt = peer.lastAttempt + 1;
-      const entry = this.#newEdge(peer, "offerer", route);
+      const fastRecovery = peer.fastRecoveryPending;
+      peer.fastRecoveryPending = false;
+      let entry: EdgeEntry;
+      try { entry = this.#newEdge(peer, "offerer", route); }
+      catch (error) {
+        if (!fastRecovery) throw error;
+        peer.lastRoute = route;
+        this.#failEdge(peer);
+        continue;
+      }
       peer.edge = entry;
       peer.lastAttempt = attempt;
       peer.lastRoute = route;
       peer.failed = false;
+      peer.unfinishedOffer = false;
       try {
         const offer = await entry.edge.createOffer();
         if (peer.edge !== entry || this.#phase !== "live") return;
@@ -648,8 +725,11 @@ export class MeetingController {
       } catch (error) {
         if (meetingErrorCode(error) === "rate_limited") {
           peer.lastAttempt = attempt - 1;
-          peer.edge = null;
-          entry.edge.close();
+          if (fastRecovery) this.#failEdge(peer);
+          else {
+            peer.edge = null;
+            entry.edge.close();
+          }
           return;
         }
         this.#failEdge(peer);
@@ -670,7 +750,9 @@ export class MeetingController {
       if (row.attempt <= peer.lastAttempt) continue;
       if (row.route === "relay" && (this.#ice?.relay.length ?? 0) === 0) continue;
       if ((await sha256Hex(row.offer)) !== row.offer_hash || !this.#meshActive() || this.#peers.get(row.sender_join) !== peer) continue;
-      peer.edge?.edge.close();
+      const old = peer.edge;
+      peer.edge = null;
+      old?.edge.close();
       const entry = this.#newEdge(peer, "answerer", row.route);
       peer.edge = entry;
       peer.lastAttempt = row.attempt;
@@ -717,7 +799,8 @@ export class MeetingController {
     const entry = peer?.edge;
     if (!peer || !entry || entry.answered || row.sender_join !== joinId) return;
     if (row.attempt !== entry.attempt || row.nonce !== entry.nonce || row.offer_hash !== entry.offerHash) return;
-    if (!row.answer || !row.answer_hash || (await sha256Hex(row.answer)) !== row.answer_hash) return;
+    if (!row.answer || !row.answer_hash || (await sha256Hex(row.answer)) !== row.answer_hash ||
+        !this.#meshActive() || this.#localJoin !== joinId || this.#peers.get(peer.joinId) !== peer || peer.edge !== entry) return;
     entry.answered = true;
     try {
       await entry.edge.acceptAnswer(row.answer);
@@ -740,6 +823,7 @@ export class MeetingController {
 
   #failEdge(peer: PeerEntry): void {
     const entry = peer.edge;
+    peer.unfinishedOffer = !!entry?.offerHash && entry.edge.role === "offerer" && !entry.answered;
     peer.edge = null;
     peer.failed = true;
     entry?.edge.close();
@@ -786,6 +870,8 @@ export class MeetingController {
     for (const peer of this.#peers.values()) peer.edge?.edge.close();
     this.#peers.clear();
     this.#recovery = new RecoveryWindow();
+    this.#pendingRecovery = undefined;
+    this.#recoveryEpochs.clear();
     this.#recentMedia.clear();
     this.#recentRelay.clear();
     this.#deps.onTerminated?.(this.#phase);

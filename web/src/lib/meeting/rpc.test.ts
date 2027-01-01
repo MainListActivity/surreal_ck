@@ -27,6 +27,23 @@ describe("会议 RPC 适配器", () => {
     for (const call of calls) expect(call.sql).toMatch(/^RETURN fn::meeting_\w+\(/);
   });
 
+  test("V1 renewal uses one existing authorized operation; marker is optional and bound", async () => {
+    const calls: { sql: string; bindings?: Record<string, unknown> }[] = [];
+    const original = { local_join: "j", members: [] };
+    const rpc = createMeetingRpc({
+      async query<T>(sql: string, bindings?: Record<string, unknown>) {
+        calls.push({ sql, bindings });
+        return original as unknown as T[];
+      },
+    });
+    expect(await rpc.renew("r", "j")).toEqual(original);
+    expect(await rpc.renew("r", "j", 0)).toEqual(original);
+    expect(calls).toEqual([null, 0].map(recovery_from_epoch => ({
+      sql: "RETURN fn::meeting_call('renew', { room: $room, join_id: $join_id, include_recovery: true, recovery_from_epoch: $recovery_from_epoch })",
+      bindings: { room: "r", join_id: "j", recovery_from_epoch },
+    })));
+  });
+
   test("单条 RETURN 的标量结果原样返回", async () => {
     const rpc = createMeetingRpc({
       async query<T>() {
