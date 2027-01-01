@@ -278,6 +278,11 @@ def wait(label, seconds=65, scroll=False):
         screen = Screen()
         if group and stage == "group":
             group_observe("wait", screen)
+        if label=="查看邀请详情" and PLATFORM=="macos":
+            elapsed=int(seconds-(deadline-time.monotonic()))
+            if elapsed//12 != getattr(wait,"period",-1):
+                wait.period=elapsed//12
+                screen.save("invite-watch-"+str(elapsed))
         if screen.find(label):
             return screen
         if scroll and screen.find("消息"):
@@ -709,7 +714,7 @@ def scenario(exe):
         print("RUNNING",PLATFORM,phase,role,flush=True)
         if PLATFORM=="macos":subprocess.run(["open",str(exe.parents[2])],check=True)
         if PLATFORM=="windows":windows_client(True)
-        if phase=="restart" and PLATFORM=="macos":
+        if phase in ("reboot","restart") and PLATFORM=="macos":
             first=Screen()
             first.save("after-upgrade")
             if not first.find(LOGIN) and any(first.find(t) for t in ("进入此工作区","连接团队会话","打开连接设置")):
@@ -800,24 +805,34 @@ def scenario(exe):
                 if (Path(os.environ["RUNNER_TEMP"])/("phone-"+phase)).exists():break
                 time.sleep(1)
             else:raise RuntimeError("phone not ready")
+        if PLATFORM=="macos":
+            require(scope_ok,"scope")
+            mark("ready")
+            peer("invited")
+            s=Screen()
+        else:
+            peer("ready")
+            s=Screen()
         sync("ready")
         s.click("使用会议中继" if paired else "连接团队会话")
         if os.getenv("PHONE")=="true":
             wait("邀请此成员",55,True)
             (Path(os.environ["RUNNER_TEMP"])/("linux-"+phase)).touch()
         if role=="a" and os.getenv("PHONE")!="true":
-            time.sleep(78 if paired and partner=="b" else 32)
+            time.sleep(5)
             s=wait("邀请此成员",45,True)
             s.save("members")
             for label in ("吉吉验收"+partner,"验收"+partner,"intel38"+partner):
                 if s.find(label):
                     s.click("邀请此成员",label);break
             else:raise RuntimeError("member")
+            time.sleep(4)
+            Screen().save("invite-submitted")
+            mark("invited")
         else:
             require(scope_ok,"workspace not selected")
             Screen().save("listening")
-            Path("ready.txt").write_text("workspace verified")
-            s=wait("查看邀请详情",270,False)
+            s=wait("查看邀请详情",80,False)
             s.save("invitation")
             s.click("查看邀请详情")
             if PLATFORM=="macos":
@@ -889,28 +904,23 @@ def scenario(exe):
                     return
                 time.sleep(3)
             raise RuntimeError("guidance")
+        if PLATFORM=="macos":
+            threading.Thread(target=observe,args=(proc,phase,args.evidence),daemon=True).start()
         if phase not in ("old","old_restart"):
             time.sleep(7)
             s=Screen();s.save("accepted")
             if s.find("关闭连接设置"):s.click("关闭连接设置")
-        if phase=="restart":
-            restored=False
-            for i in range(30):
+        if phase in ("reboot","restart"):
+            for i in range(32):
                 time.sleep(2)
                 s=Screen()
-                if i in (0,4,10,18,29):s.save("readback-"+str(i))
+                if i in (0,3,7,14,22,31):s.save("readback-"+str(i))
                 if s.find("763421") and s.find("825631") and s.find(COMPOSE):
                     s.save("history-visible")
-                    print("HISTORY BOTH MARKERS VISIBLE",PLATFORM,flush=True)
-                    restored=True
-                    break
-                if any(s.find(t) for t in ("原记录已保留","未获得macOS","未找到原聊天密钥","钥匙串超时")):
-                    s.save("access-message")
-                    print("ACCESS MESSAGE",PLATFORM,flush=True)
-                    break
-            print("VISIBLE",PLATFORM,restored,flush=True)
-            if PLATFORM=="linux":time.sleep(85)
-            return
+                    print("RESTORED",phase,role,"2/2",flush=True)
+                    if PLATFORM=="macos":intel_search("763421")
+                    return
+            raise RuntimeError("old messages not visible")
         s=wait(COMPOSE,125,True)
         s.save("connected")
         outgoing="763421" if role=="a" else "825631"
@@ -927,8 +937,7 @@ def scenario(exe):
         if PLATFORM=="macos":
             stage="search"
             intel_search(incoming)
-        else:
-            time.sleep(110)
+
     except Exception as ex:
         group_outcome="failure"
         if group:
@@ -941,6 +950,10 @@ def scenario(exe):
         if group:
             require((Path(os.environ["RUNNER_TEMP"])/"group-exit-release").is_file(),"shared group exit release")
             capture_stop.set()
+        if role=="a" and flag("invited").exists():
+            try:peer("done")
+            finally:
+                if proc.poll() is None:proc.terminate();proc.wait(15)
         if proc.poll() is None:proc.terminate();proc.wait(15)
         if group:
             append_event(args.evidence/"group-timeline.jsonl",role=role,event="client-exited",alive=alive_roles(Path(os.environ["RUNNER_TEMP"])))
@@ -948,20 +961,88 @@ def scenario(exe):
         if group and not complete and group_outcome=="success":
             raise RuntimeError("group final evidence incomplete")
 
-phase="new"
-args=SimpleNamespace(evidence=Path("evidence")/role/phase)
-args.evidence.mkdir(parents=True,exist_ok=False)
-source=Path("packages")
-digest=(source/"SHA256SUMS.txt").read_text().split()[0].lower()
-print("PACKAGE",phase,PLATFORM,digest,flush=True)
-try:
-    exe=install(source,where,digest)
-    if PLATFORM=="macos":
-        import platform
-        require(platform.machine()=="x86_64","Intel required")
-        subprocess.run(["lipo",str(exe),"-verify_arch","x86_64"],check=True)
-        print("INTEL verified",flush=True)
-    scenario(exe)
-except Exception as error:
-    print("QA stopped",stage,type(error).__name__,flush=True)
-    sys.exit(1)
+def observe(proc,round_name,folder):
+    # Only boolean diagnostics of this QA process. Never write raw samples or screen contents of system dialogs.
+    import Quartz
+    from AppKit import NSWorkspace
+    for delay in (3,10,15,18,20):
+        time.sleep(delay)
+        if proc.poll() is not None:return
+        try:
+            windows=Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly,0)
+            prompt=any(w.get("kCGWindowOwnerName") in ("SecurityAgent","CoreServicesUIAgent","LocalAuthenticationRemoteService","authorizationhost") for w in windows)
+            front=NSWorkspace.sharedWorkspace().frontmostApplication()
+            fg=front.processIdentifier()==proc.pid
+            worker=subprocess.call([os.path.join(os.environ["RUNNER_TEMP"],"key-thread"),str(proc.pid)])
+            print("KEY_WORKER",round_name,time.time_ns(),{0:"present",1:"absent"}.get(worker,"unavailable"),"system_window",prompt,"client_foreground",fg,flush=True)
+            r=subprocess.run(["/usr/bin/sample",str(proc.pid),"1","10","-file","/dev/stdout"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=9)
+            data=r.stdout.split(b"Total number in stack")[0]
+            print("PROBE",round_name,time.time_ns(),"foreground",fg,"system_window",prompt,"sample",r.returncode,len(data)>500,
+                  "chat_keychain",b"chat-keychain" in data,"keychain_api",any(t in data for t in (b"SecItemCopyMatching",b"SecKeychainFindGenericPassword",b"SecKeychainItemCopyContent",b"SecKeychainSearchCopyNext",b"get_generic_password")),
+                  "security_framework",b"(in Security)" in data,flush=True)
+            del data,r
+        except Exception as exc:
+            print("PROBE unavailable",round_name,type(exc).__name__,flush=True)
+
+def flag(name):
+    return Path("sync-"+phase+"-"+name)
+def mark(name):
+    flag(name).touch()
+    print("MARK",phase,role,name,time.time_ns(),flush=True)
+def peer(name):
+    for _ in range(480):
+        if flag("peer-"+name).exists():return
+        if flag("aborted").exists():raise RuntimeError("peer stopped")
+        time.sleep(1)
+    raise TimeoutError("peer")
+def snapshot():
+    return {f.relative_to(chat):hashlib.sha256(f.read_bytes()).digest()
+            for f in chat.rglob("*") if f.is_file() and (f.name==".vault" or f.suffix==".json")}
+failed=[]
+prior=None
+for phase in ("new","seed","reboot","restart"):
+    stage="install"
+    args=SimpleNamespace(evidence=Path("evidence")/role/phase)
+    args.evidence.mkdir(parents=True,exist_ok=False)
+    try:
+        if phase=="new":
+            require(not chat.exists(),"dedicated fresh QA profile required")
+        if phase=="seed" and chat.exists():
+            # Fresh 0.1.5 seed. Preserve the isolated candidate-only profile separately.
+            chat.rename(chat.with_name("fresh-qa-chat"))
+        if phase in ("reboot","restart"):
+            require(prior is not None and snapshot()==prior,"seed archive missing or changed")
+        source=Path("old" if PLATFORM=="macos" and phase in ("seed","reboot") else "packages")
+        digest=(source/"SHA256SUMS.txt").read_text().split()[0].lower()
+        expected=("034b8643c66bf4a0a44ba0c9d89bbec6761677743370b12eaa35c348ca114c0f" if source.name=="old" else
+                  "9f913d29f3a09836f70da9ec645d89f45726eb00fabc2845a2e5ab03e124c4b6" if PLATFORM=="macos" else
+                  "d97b2959f5d5b5a42a83edd0a63dfc4e11d82de329a2fa0a6945b314dfc224c1")
+        require(digest==expected,"package provenance")
+        print("PACKAGE",phase,PLATFORM,digest,flush=True)
+        exe=install(source,where,digest)
+        if PLATFORM=="macos":
+            import platform
+            require(platform.machine()=="x86_64","Intel required")
+            subprocess.run(["lipo",str(exe),"-verify_arch","x86_64"],check=True)
+            print("INTEL verified",phase,flush=True)
+        if phase in ("reboot","restart"):
+            require(snapshot()==prior,"install changed history")
+            print("PRESERVED on install",phase,flush=True)
+        scenario(exe)
+    except Exception as error:
+        failed.append(phase)
+        print("QA stopped",phase,stage,type(error).__name__,flush=True)
+    finally:
+        now=snapshot()
+        if phase in ("new","seed"):
+            valid=len(now)==3 and (chat/".vault").is_file() and all(x.open("rb").read(4)==b"JJH2" for x in chat.rglob("*.json"))
+            if not valid:failed.append(phase)
+            if valid and phase=="seed":prior=now
+            print("SEALED PAIR",phase,valid,flush=True)
+        else:
+            print("UNCHANGED",phase,prior is not None and now==prior,flush=True)
+            if prior is None or now!=prior:failed.append(phase)
+        mark("done")
+        peer("release")
+print("FAILED PHASES",sorted(set(failed)),flush=True)
+sys.exit(int(bool(failed)))
