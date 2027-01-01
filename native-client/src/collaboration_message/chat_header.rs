@@ -15,7 +15,8 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
     let video_ui = ui.clone();
     let full_tools = move || data.get().selected().is_none_or(|item| !item.text_only);
     let open = ui.intent_dispatch();
-    view()
+    let live = move || data.get().scope.provenance == super::model::Provenance::Live;
+    low_window_probe!("chat-header", view())
         .flex_row()
         .items_center()
         .gap(move || {
@@ -37,6 +38,12 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                 78.
             })
         })
+        .flex_shrink_0()
+        .min_w(px(0.))
+        .style_when(
+            move || live() && tiny_desktop(),
+            |style| style.flex_wrap().h(px(120.)).px(px(6.)),
+        )
         .border_b_1()
         .border_color(rgb(LINE))
         .child(
@@ -48,17 +55,26 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
             button()
                 .on_press(move || open(Intent::OpenTool(Tool::Details)))
                 .min_w(px(0.))
+                .style_when(live, |s| s.flex_1())
+                .style_when(
+                    move || live() && tiny_desktop(),
+                    |style| style.flex_none().w_full(),
+                )
                 .flex_row()
                 .items_center()
                 .gap_2()
                 .child(
-                    text(move || {
-                        data.get()
-                            .selected()
-                            .map(|item| item.title.clone())
-                            .unwrap_or_else(|| "消息".into())
-                    })
+                    low_window_probe!(
+                        "chat-title",
+                        text(move || {
+                            data.get()
+                                .selected()
+                                .map(|item| item.title.clone())
+                                .unwrap_or_else(|| "消息".into())
+                        })
+                    )
                     .min_w(px(0.))
+                    .style_when(live, |s| s.flex_1())
                     .truncate()
                     .text_size(|| px(if narrow() { 16. } else { 19. }))
                     .font_weight(FontWeight::SEMIBOLD),
@@ -71,7 +87,7 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                             })
                     },
                     || {
-                        text("实验功能")
+                        low_window_probe!("group-badge", text("实验功能"))
                             .text_size(px(12.))
                             .text_color(rgb(MUTED))
                             .flex_shrink_0()
@@ -105,7 +121,7 @@ pub fn header(ui: &Presentation) -> impl IntoElement {
                     },
                 )),
         )
-        .child(view().flex_1())
+        .child(when(move || !live(), || view().flex_1()))
         .child(when(
             move || {
                 window().width.0 > 1140.

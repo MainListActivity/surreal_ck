@@ -48,6 +48,11 @@ on:
       - 'scripts/native-client/capture-account-layout-fix.sh'
       - 'scripts/native-client/capture-local-time-preview.sh'
       - 'scripts/native-client/test-live-device-timezone.sh'
+      - 'scripts/native-client/capture-low-window-layout.py'
+      - 'scripts/native-client/prepare-low-window-baseline.py'
+      - 'native-client/examples/collaboration_low_window_preview.rs'
+      - 'native-client/src/identity_ui/enterprise_chat/low_window_fixture.rs'
+      - 'native-client/src/low_window_probe.rs'
       - 'scripts/native-client/prepare-account-layout-baseline.py'
       - 'scripts/native-client/prepare-first-chat-time-reference.py'
       - 'scripts/native-client/compare-first-chat-time-reference.py'
@@ -2699,3 +2704,95 @@ jobs:
           name: native-client-015-local-time-account-originals
           path: ${{ runner.temp }}/native-client-015-fix/
           if-no-files-found: warn
+
+
+  linux-low-window-layout:
+    name: Linux NSH low desktop window layout (Build 6 comparison)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      BASELINE: ad4a58672b281495c31db5efc79a5e5b79abd830
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ad4a58672b281495c31db5efc79a5e5b79abd830
+          path: .jiji-build6-baseline
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.99.1'
+      - name: Verify exact renderer inputs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C .jiji-build6-baseline rev-parse HEAD)" = "$BASELINE"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          rustc --version
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-low-window-target" >> "$GITHUB_ENV"
+      - name: Install existing fixed native and X11 preview tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk
+          scripts/ci/retry-network-install.sh candidate-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+          scripts/ci/retry-network-install.sh baseline-rust-preview 2 300 -- cargo fetch --locked --manifest-path .jiji-build6-baseline/native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Build exact old layout with only synthetic callers
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/low-window"
+          mkdir -p "$root/before/examples" "$root/evidence"
+          python3 scripts/native-client/prepare-low-window-baseline.py .jiji-build6-baseline . | tee "$root/evidence/baseline-source.txt"
+          cargo build --locked --offline --manifest-path .jiji-build6-baseline/native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-media,experimental-enterprise-files --example collaboration_low_window_preview
+          cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_low_window_preview" "$root/before/examples/collaboration_low_window_preview"
+      - name: Build exact candidate layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-media,experimental-enterprise-files --example collaboration_low_window_preview
+      - name: Capture native before and after windows and physically operate controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/low-window"
+          before_status=0
+          after_status=0
+          xvfb-run -a -s '-screen 0 1600x1000x24 -noreset' python3 scripts/native-client/capture-low-window-layout.py "$root/before/examples/collaboration_low_window_preview" "$root/evidence" before "$BASELINE" || before_status=$?
+          xvfb-run -a -s '-screen 0 1600x1000x24 -noreset' python3 scripts/native-client/capture-low-window-layout.py "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_low_window_preview" "$root/evidence" after "$EXPECTED_HEAD" || after_status=$?
+          printf 'actual-native-exit:before=%s after=%s\n' "$before_status" "$after_status" | tee "$root/evidence/exit-status.txt"
+          if [[ "$before_status" != 0 || "$after_status" != 0 ]]; then exit 1; fi
+          python3 - "$root/evidence" <<'PY'
+          import json, pathlib, sys, hashlib
+          root = pathlib.Path(sys.argv[1])
+          rows = [json.loads(line) for line in (root / "manifest.jsonl").read_text().splitlines()]
+          primary = [r for r in rows if r["suffix"] == ""]
+          expected = {(v,w,h,scene) for v in ("before","after") for w,h in ((916,549),(900,510),(480,360),(1440,900),(184,133)) for scene in ("private","account","file","group")}
+          expected.update((v,w,549,"private") for v in ("before","after") for w in (820,821))
+          assert len(primary)==44 and {(r["version"],r["width"],r["height"],r["scene"]) for r in primary}==expected
+          for r in rows:
+              image = root / r["file"]
+              assert image.is_file() and hashlib.sha256(image.read_bytes()).hexdigest()==r["sha256"] and r["focused"]
+              assert r["renderedClientViewport"]==[r["width"],r["height"]] and r["scale"]==1
+          print(f"low-window-evidence: {len(primary)} primary original PNG files, {len(rows)} total with scrolled/list views")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: native-low-window-build6-comparison
+          path: ${{ runner.temp }}/low-window/evidence/
+          if-no-files-found: error
+          retention-days: 14

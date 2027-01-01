@@ -23,6 +23,8 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
     let retry_target = conversation;
     view()
         .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
         .child(when(
             move || {
                 data.get()

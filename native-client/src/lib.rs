@@ -23,6 +23,29 @@ pub mod android_documents;
 pub mod android_oauth;
 #[cfg(all(target_os = "android", feature = "experimental-native-roster-sfu"))]
 pub mod android_roster_sfu;
+// The marker only installs geometry observers in the explicitly isolated
+// debug Linux example. Release and all ordinary app builds use the original
+// element unchanged.
+#[macro_export]
+macro_rules! low_window_probe {
+    ($label:expr, $element:expr) => {{
+        let element = $element;
+        #[cfg(all(
+            debug_assertions,
+            target_os = "linux",
+            feature = "desktop",
+            feature = "experimental-enterprise-files"
+        ))]
+        let element = if $crate::low_window_probe::enabled() {
+            let reference = element_ref();
+            $crate::low_window_probe::measure($label, reference);
+            element.element_ref(&reference)
+        } else {
+            element
+        };
+        element
+    }};
+}
 mod bridge;
 mod call_bridge;
 mod call_ui;
@@ -52,6 +75,14 @@ mod first_screen;
 mod github_update_ui;
 mod identity_ui;
 pub mod local_time;
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+#[doc(hidden)]
+pub mod low_window_probe;
 #[cfg(feature = "experimental-enterprise-meeting")]
 mod meeting_actor;
 pub mod model;
@@ -1048,6 +1079,12 @@ pub fn Collaboration() -> impl IntoElement {
         ui::meeting::privacy_controls(meeting_bridge.state(), meeting_bridge.sender());
     #[cfg(not(feature = "experimental-enterprise-meeting"))]
     let meeting_status = view();
+    let compact_message_strip = move || {
+        cfg!(feature = "desktop")
+            && window().width.0 >= window().height.0
+            && (window().width.0 < 360. || window().height.0 < 260.)
+            && team_messages()
+    };
     let status_strip = view()
         .flex_row()
         .flex_wrap()
@@ -1055,6 +1092,9 @@ pub fn Collaboration() -> impl IntoElement {
         .gap_3()
         .px_4()
         .py_2()
+        .style_when(compact_message_strip, |style| {
+            style.px_1().py(px(0.)).gap_1()
+        })
         .style_when(
             move || {
                 !session_alert()
@@ -1072,6 +1112,9 @@ pub fn Collaboration() -> impl IntoElement {
                     .on_press(move || account_open.set(!account_open.get_untracked()))
                     .px_3()
                     .py_2()
+                    .style_when(compact_message_strip, |style| {
+                        style.px_1().py_1().min_w(px(0.))
+                    })
                     .rounded(px(8.0))
                     .bg(move || theme().card)
                     .child(text(move || {
@@ -1242,6 +1285,7 @@ pub fn Collaboration() -> impl IntoElement {
                 .child(
                     view()
                         .flex_1()
+                        .style_when(team_messages, |s| s.min_h(px(0.)))
                         .child(status_strip)
                         .child(media_actions)
                         .child(
@@ -1299,6 +1343,7 @@ pub fn Collaboration() -> impl IntoElement {
                         .child(
                             view()
                                 .flex_1()
+                                .style_when(team_messages, |s| s.min_h(px(0.)))
                                 .style_when(
                                     move || page.get().uses_content_scroll(),
                                     |style| style.hidden(),
@@ -1339,7 +1384,7 @@ fn render_account_panel(
     onboarding: impl Fn() -> bool + Copy + 'static,
     account_open: Signal<bool>,
 ) -> impl IntoElement {
-    view()
+    low_window_probe!("account-panel", view())
         .style_when(
             move || !onboarding() && !account_open.get(),
             |style| style.hidden(),
@@ -1367,6 +1412,21 @@ fn render_account_panel(
                     .border_color(theme().border)
             },
         )
+        .style_when(
+            move || {
+                !onboarding()
+                    && cfg!(feature = "desktop")
+                    && window().width.0 >= window().height.0
+                    && (window().width.0 < 360. || window().height.0 < 260.)
+            },
+            |style| {
+                style
+                    .top(px(4.))
+                    .right(px(4.))
+                    .w(|| px((window().width.0 - 52.).max(0.)))
+                    .h(|| px((window().height.0 - 8.).max(0.)))
+            },
+        )
         .style_when(onboarding, |style| style.flex_1().max_h(px(520.0)))
         .child(
             scroll()
@@ -1380,6 +1440,14 @@ fn render_account_panel(
                         .self_center()
                         .gap_4()
                         .p_4()
+                        .style_when(
+                            || {
+                                cfg!(feature = "desktop")
+                                    && window().width.0 >= window().height.0
+                                    && (window().width.0 < 360. || window().height.0 < 260.)
+                            },
+                            |style| style.gap_2().p_2(),
+                        )
                         .child(when(
                             move || !onboarding(),
                             move || {
@@ -1476,6 +1544,18 @@ pub fn CollaborationLocalTimeFixture() -> impl IntoElement {
 pub fn CollaborationAccountLayoutFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::account_layout_fixture()
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+#[component]
+pub fn CollaborationLowWindowFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::low_window_preview_fixture()
 }
 
 // Standalone Linux development fixture for the actual message adapter, never a
