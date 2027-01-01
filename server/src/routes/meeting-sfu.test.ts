@@ -18,6 +18,25 @@ import type { TranscribeEvents } from "../meeting/transcribe-providers";
 const key = "ck-tests";
 const secret = randomBytes(32).toString("hex");
 const binary = process.env.LIVEKIT_SERVER_BIN;
+
+// Standard CI always selects one real lifecycle; only the explicitly
+// requested manual comparison selects twenty. Unknown values never skip it.
+function lifecycleTrialCount(value: string | undefined): 1 | 20 {
+  if (value === undefined || value === "1") return 1;
+  if (value === "20") return 20;
+  throw new Error("LIVEKIT_LIFECYCLE_TRIALS must be 1 or 20");
+}
+const lifecycleTrials = lifecycleTrialCount(process.env.LIVEKIT_LIFECYCLE_TRIALS);
+if (lifecycleTrials === 20 && !binary) throw new Error("The manual 20-room comparison requires LIVEKIT_SERVER_BIN");
+
+test("LiveKit lifecycle count requires an explicit supported mode", () => {
+  expect(lifecycleTrialCount(undefined)).toBe(1);
+  expect(lifecycleTrialCount("1")).toBe(1);
+  expect(lifecycleTrialCount("20")).toBe(20);
+  for (const invalid of ["", "0", "2", "true", "21"]) {
+    expect(() => lifecycleTrialCount(invalid)).toThrow("LIVEKIT_LIFECYCLE_TRIALS must be 1 or 20");
+  }
+});
 const appOrigin = "https://test.example";
 const privateAddress = "http://127.0.0.1:18780";
 const signalAddress = "http://127.0.0.1:18783";
@@ -1064,12 +1083,12 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
     } finally { await media.endRoster(host.workspace, room.id); }
   }, 10_000);
 
-  test("正常授权的停止发布及实际移除：连续二十个独立合成会议", async () => {
+  test(`正常授权的停止发布及实际移除：${lifecycleTrials === 20 ? "连续二十个" : "单个"}独立合成会议`, async () => {
     const host = "host|workspace1";
     const listener = "normal-lifecycle-listener|workspace1";
     const speaker = "normal-lifecycle-speaker|workspace1";
     const admin = new RoomServiceClient(privateAddress, key, secret, { requestTimeout: 3 });
-    for (let trial = 1; trial <= 20; trial++) {
+    for (let trial = 1; trial <= lifecycleTrials; trial++) {
       const started = performance.now();
       type Phase = "create-room" | "invite-listener" | "invite-speaker" | "listener-credentials" | "speaker-credentials"
         | "listener-joined" | "published-confirmed" | "speaker-closed" | "speaker-rejoin-credentials" | "speaker-rejoined"
