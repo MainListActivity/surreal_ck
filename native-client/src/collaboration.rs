@@ -114,6 +114,30 @@ impl Direct {
             invitation: String::new(),
         }
     }
+    /// Separate version and server-created instance ID: the same nominal roster
+    /// can form many groups without merging old messages or receipts.
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    pub(crate) fn group_v2(database: &str, local: &str, room: &str) -> Option<Self> {
+        if database.is_empty()
+            || local.is_empty()
+            || !surreal_ck_native_identity::group_control::valid_id(room)
+        {
+            return None;
+        }
+        let id = key(&[
+            "group/2",
+            option_env!("SURREAL_CK_SURREAL_URL").unwrap_or_default(),
+            option_env!("SURREAL_CK_SURREAL_NS").unwrap_or("main"),
+            database,
+            room,
+        ]);
+        Some(Self {
+            conversation: ConversationId(id.clone()),
+            local: local.into(),
+            peer: id,
+            invitation: String::new(),
+        })
+    }
     #[cfg(feature = "experimental-enterprise-signaling")]
     pub(crate) fn group_message(&self, sender: &str, nonce: &str) -> MessageId {
         MessageId(key(&[

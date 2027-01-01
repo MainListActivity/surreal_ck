@@ -74,6 +74,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
     let retry_dispatch = ui.intent_dispatch();
     let live = move || data.get().scope.provenance == Provenance::Live;
     let tiny = move || live() && tiny_desktop();
+    let group_entry = ui.group_entry.clone();
     let list_scroll = crate::low_window_probe!("session-scroll", scroll())
         .flex_1()
         .min_h(px(0.))
@@ -103,6 +104,22 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                         .text_size(px(24.))
                         .font_weight(FontWeight::BOLD),
                 )
+                .child(group_entry.map(|entry| {
+                    let label = entry.label.clone();
+                    let action = entry.open.clone();
+                    let enabled = entry.enabled.clone();
+                    button()
+                        .disabled(move || !enabled())
+                        .on_press(move || action())
+                        .accessibility_label(move || Some(SharedString::from(label())))
+                        .min_h(px(30.))
+                        .px_2()
+                        .rounded(px(9.))
+                        .bg(rgb(TINT))
+                        .items_center()
+                        .justify_center()
+                        .child(text(move || (entry.label)()).text_size(px(12.)).truncate())
+                }))
                 .child(
                     button()
                         .on_press(move || new_dispatch(Intent::OpenTool(Tool::NewConversation)))

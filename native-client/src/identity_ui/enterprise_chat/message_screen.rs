@@ -8,6 +8,7 @@ use crate::collaboration_message::{
 };
 use crate::collaboration_panels::{self as panels_ui, model as pane};
 use crate::identity_ui::member_dialog_screen;
+pub(in crate::identity_ui) mod group_screen;
 #[cfg(all(
     feature = "experimental-enterprise-files",
     any(test, all(debug_assertions, target_os = "linux", feature = "desktop"))
@@ -279,11 +280,7 @@ fn formal_panel(
     )
 }
 
-#[cfg(any(
-    not(feature = "experimental-enterprise-files"),
-    test,
-    all(debug_assertions, target_os = "linux", feature = "desktop")
-))]
+#[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
 pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
     state: Signal<IdentityViewState>,
     commands: async_channel::Sender<Command>,
@@ -301,10 +298,14 @@ pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
         navigate,
         stop_tools,
         (allow_submit, false, false, false, false),
+        None,
     )
 }
 
-#[cfg(feature = "experimental-enterprise-files")]
+#[cfg(all(
+    feature = "experimental-enterprise-files",
+    any(test, all(debug_assertions, target_os = "linux", feature = "desktop"))
+))]
 pub(in crate::identity_ui) fn formal_panel_with_index(
     state: Signal<IdentityViewState>,
     commands: async_channel::Sender<Command>,
@@ -322,9 +323,37 @@ pub(in crate::identity_ui) fn formal_panel_with_index(
         navigate,
         stop_tools,
         (allow_submit, true, false, false, false),
+        None,
     )
 }
 
+pub(in crate::identity_ui) fn formal_panel_with_groups(
+    state: Signal<IdentityViewState>,
+    commands: async_channel::Sender<Command>,
+    account_open: Signal<bool>,
+    visible: impl Fn() -> bool + Copy + 'static,
+    allow_submit: impl Fn() -> bool + Copy + 'static,
+    navigate: impl Fn(Page) + Copy + 'static,
+    stop_tools: impl Fn() + Copy + 'static,
+    group: group_screen::Controller,
+) -> impl IntoElement {
+    formal_panel_impl(
+        state,
+        commands,
+        account_open,
+        visible,
+        navigate,
+        stop_tools,
+        (
+            allow_submit,
+            cfg!(feature = "experimental-enterprise-files"),
+            false,
+            false,
+            false,
+        ),
+        Some(group),
+    )
+}
 fn formal_panel_impl(
     state: Signal<IdentityViewState>,
     commands: async_channel::Sender<Command>,
@@ -333,6 +362,7 @@ fn formal_panel_impl(
     navigate: impl Fn(Page) + Copy + 'static,
     stop_tools: impl Fn() + Copy + 'static,
     options: (impl Fn() -> bool + Copy + 'static, bool, bool, bool, bool),
+    groups: Option<group_screen::Controller>,
 ) -> impl IntoElement {
     let (
         allow_submit,
@@ -769,6 +799,7 @@ fn formal_panel_impl(
                 };
                 screen::screen_with_live_panel_slot(
                     screen::Presentation::new(data, send, no_asset)
+                        .with_group_entry(groups.map(|group|group.entry()))
                         .with_history_cap(compact_history_cap)
                         .with_history_ref(panels.history_ref())
                         .with_read_visibility(move || visible() && allow_submit() && !account_open.get()
@@ -1018,12 +1049,13 @@ fn formal_panel_impl(
     view().flex_1().min_h(px(0.)).child(legacy).child(when(
         move || parallel.active(),
         move || {
-            parallel.screen(
+            parallel.screen_with_groups(
                 host_visible,
                 allow_submit,
                 navigate,
                 account_open,
                 stop_tools,
+                groups.map(|group| group.entry()),
             )
         },
     ))
@@ -1114,6 +1146,7 @@ pub(in crate::identity_ui) fn member_new_formal_fixture() -> impl IntoElement {
             |_| {},
             || {},
             (|| true, false, true, false, false),
+            None,
         ))
 }
 
@@ -1298,6 +1331,7 @@ pub(in crate::identity_ui) fn assistant_dialog_formal_fixture() -> impl IntoElem
             |_| {},
             || {},
             (|| true, false, false, true, false),
+            None,
         ))
 }
 

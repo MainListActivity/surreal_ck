@@ -1,0 +1,161 @@
+name: Native group control client contract
+
+on:
+  pull_request:
+    paths:
+      - 'native-identity/src/group_control.rs'
+      - 'native-identity/src/signaling_tests.rs'
+      - 'native-identity/src/lib.rs'
+      - 'native-client/src/identity_ui.rs'
+      - 'native-client/src/identity_ui/**'
+      - 'native-client/src/collaboration_message/**'
+      - 'native-client/src/collaboration/history/group_v2.rs'
+      - 'native-client/src/lib.rs'
+      - 'native-client/examples/collaboration_group_control_preview.rs'
+      - 'scripts/native-client/capture-group-control-preview.py'
+      - 'native-transport/**'
+      - 'shared/sql/workspace-template/127-native-group-control.surql'
+      - '.github/workflows/native-group-control-client.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'native-identity/src/group_control.rs'
+      - 'native-identity/src/signaling_tests.rs'
+      - 'native-identity/src/lib.rs'
+      - 'native-client/src/identity_ui.rs'
+      - 'native-client/src/identity_ui/**'
+      - 'native-client/src/collaboration_message/**'
+      - 'native-client/src/collaboration/history/group_v2.rs'
+      - 'native-client/src/lib.rs'
+      - 'native-client/examples/collaboration_group_control_preview.rs'
+      - 'scripts/native-client/capture-group-control-preview.py'
+      - 'native-transport/**'
+      - 'shared/sql/workspace-template/127-native-group-control.surql'
+      - '.github/workflows/native-group-control-client.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  group-control-client:
+    name: 127 native group RPC (fixed company fork, synthetic only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - name: Verify checked-out exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Install company SurrealDB fork
+        uses: ./.github/actions/setup-fork
+      - name: Test client response and socket contracts
+        run: cargo test --locked --manifest-path native-identity/Cargo.toml --lib group_control
+      - name: Test exact old/new workspace participant RPC with original migration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$SURREAL_BINARY"
+          SURREAL_TEST_BINARY="$SURREAL_BINARY" cargo test --locked --manifest-path native-identity/Cargo.toml --lib real_group_control_client_contract -- --ignored
+
+  group-control-native-preview:
+    name: Native group/2 real Linux window and control actions (synthetic only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - name: Verify official native host and exact revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          rustc --version
+          cargo --version
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-group-control-target" >> "$GITHUB_ENV"
+      - name: Install existing bounded Linux preview dependencies and real isolated WM
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh preview-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk openbox
+      - name: Fetch exact locked native dependencies
+        shell: bash
+        run: |
+          scripts/ci/retry-network-install.sh locked-rust-preview 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Exercise actual group transport, local encrypted archive and close boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags=(--locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files)
+          cargo test "${flags[@]}" --lib parallel_v2::tests
+          cargo test "${flags[@]}" --lib collaboration::history::group_v2::tests
+          cargo test "${flags[@]}" --lib group_screen::tests
+          cargo test "${flags[@]}" --lib identity_ui::tests
+          cargo build "${flags[@]}" --example collaboration_group_control_preview
+          test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_group_control_preview"
+      - name: Capture actual bilingual group setup, messages and member actions (DPR 1)
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-group-control-preview"
+          mkdir -p "$root"
+          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_group_control_preview"
+          for language in zh en; do
+            for geometry in 1180:760 800:560 1440:900 390:844; do
+              IFS=: read -r width height <<< "$geometry"
+              timeout --kill-after=5s 150s xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96 -nolisten tcp' python3 scripts/native-client/capture-group-control-preview.py "$binary" "$root" "$EXPECTED_HEAD" "$language" supported "$width" "$height"
+            done
+            for mode in old failed closed; do
+              timeout --kill-after=5s 65s xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96 -nolisten tcp' python3 scripts/native-client/capture-group-control-preview.py "$binary" "$root" "$EXPECTED_HEAD" "$language" "$mode" 390 844
+            done
+          done
+          python3 - "$root" "$EXPECTED_HEAD" <<'PY'
+          import hashlib,json,pathlib,struct,sys
+          root=pathlib.Path(sys.argv[1]); revision=sys.argv[2]
+          rows=[json.loads(line) for line in (root/'manifest.jsonl').read_text().splitlines()]
+          assert len(rows)==100 and len({r['scene'] for r in rows})==100
+          assert len(list(root.glob('*.png')))==100
+          assert len([p for p in root.glob('*.log') if not p.name.endswith('-wm.log')])==14
+          for row in rows:
+              raw=(root/(row['scene']+'.png')).read_bytes()
+              assert row['synthetic'] and not row['production'] and row['windowActive'] and row['dpr']==1
+              assert row['revision']==revision
+              assert list(struct.unpack('>II',raw[16:24]))==row['viewport']
+              assert len(raw)==row['bytes'] and hashlib.sha256(raw).hexdigest()==row['sha256']
+          for language in ('zh','en'):
+              for width,height in ((1180,760),(800,560),(1440,900),(390,844)):
+                  tag=f'{language}-{width}x{height}-supported'
+                  log=(root/(tag+'.log')).read_text().splitlines()
+                  for mark in ('create:exact-name-two-online-members-once','send:exact-draft-once','join:exact-invitation-once','revoke:exact-pending-member','retry:exact-failed-member','pin:true:exact-created-group','mute:true:exact-created-group','pin:false:exact-created-group','mute:false:exact-created-group'):
+                      assert log.count('group-fixture:'+mark)==1,(tag,mark)
+              for mode in ('old','failed','closed'):
+                  log=(root/(f'{language}-390x844-{mode}.log')).read_text().splitlines()
+                  assert log.count('group-fixture:refresh:capability-preserved')==1
+                  assert not any(line.startswith('group-fixture:create:') or line.startswith('group-fixture:join:') for line in log)
+          print('100 original synthetic native screenshots; 8 bilingual supported runs with 72 exact control intents; 6 old/error/stopped capability runs.')
+          PY
+      - name: Upload original group-control preview PNGs, manifest and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa028
+        with:
+          name: native-group-control-preview
+          path: ${{ runner.temp }}/native-group-control-preview
+          if-no-files-found: error

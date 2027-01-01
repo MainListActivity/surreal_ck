@@ -146,6 +146,12 @@ impl Vault {
             aead::UnboundKey::new(&aead::AES_256_GCM, &random().unwrap()).unwrap(),
         ))
     }
+    #[cfg(test)]
+    pub(super) fn group_fixture_key(seed: [u8; 32]) -> Self {
+        Self(aead::LessSafeKey::new(
+            aead::UnboundKey::new(&aead::AES_256_GCM, &seed).unwrap(),
+        ))
+    }
     pub(super) fn load(root: &Path) -> io::Result<Self> {
         Self::load_with(root, platform)
     }
