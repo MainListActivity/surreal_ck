@@ -25,9 +25,9 @@ jobs:
           command -v xvfb-run
       - name: 离开会议后及时更新参会人
         env:
-          JIJI_CLOSE_A: ${{ secrets.JIJI_CLOSE_A }}
-          JIJI_CLOSE_B: ${{ secrets.JIJI_CLOSE_B }}
-          EXPECTED_SHA: ca04b4405a806799cbbd7889a17503be2f6542a9
+          JIJI_INTENT_A: ${{ secrets.JIJI_INTENT_A }}
+          JIJI_INTENT_B: ${{ secrets.JIJI_INTENT_B }}
+          EXPECTED_SHA: 7cf2e5ab836cc0be98b9d23b14198e4ad27c89c1
         run: |
           umask 077
           xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/native-client/close_probe.py

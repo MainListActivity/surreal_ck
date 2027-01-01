@@ -9,10 +9,10 @@ def mark(name,**values):
     events.append(dict(name=name,time=round(time.time()*1000),**values))
     output.write_text(json.dumps(events))
     print(name,flush=True)
-accounts={} if local else {k:json.loads(os.environ.pop("JIJI_CLOSE_"+k)) for k in "AB"}
+accounts={} if local else {k:json.loads(os.environ.pop("JIJI_INTENT_"+k)) for k in "AB"}
 for k,account in accounts.items():
-    assert account["email"]=="qa-jiji-real-1231x-"+k.lower()+"@qa.maplayer.top"
-url="https://l.maplayer.top/w/jiji-real-1231x-a/meeting"
+    assert account["email"]=="qa-jiji-real-1231i-"+k.lower()+"@qa.maplayer.top"
+url="https://l.maplayer.top/w/jiji-real-1231i-a/meeting"
 def lobby(page,k):
     test=page.get_by_test_id
     page.goto(url,wait_until="domcontentloaded",timeout=90000)
@@ -72,7 +72,7 @@ def exercise(host,ctx,proc):
     code=enter(host)
     host.evaluate(watch)
     host.locator("aside.side > button").first.click()
-    target=host.locator(".invite-box label").filter(has_text=re.compile(r"(合成.*[Bb]$|1231x-b@)",re.I))
+    target=host.locator(".invite-box label").filter(has_text=re.compile(r"(合成.*[Bb]$|1231i-b@)",re.I))
     target.locator("input").check(timeout=30000)
     host.locator(".invite-box button.primary").click()
     host.locator(".invite-box").wait_for(state="hidden")
@@ -89,6 +89,27 @@ def exercise(host,ctx,proc):
         except Exception:
             mark("media-timeout",mode=mode)
         host.wait_for_timeout(300 if local else 10000)
+        if mode=="click":
+            mark("refresh",state=host.evaluate("()=>window.rows.at(-1)"))
+            guest.reload(wait_until="domcontentloaded",timeout=90000)
+            guest.get_by_test_id("meeting-code-input").wait_for(timeout=45000)
+            host.wait_for_timeout(400 if local else 8500)
+            mark("refresh-grace",rows=host.evaluate("()=>window.rows"))
+            restore=guest.get_by_test_id("meeting-restore-join")
+            mark("restore",available=restore.is_visible())
+            if restore.is_visible():
+                restore.click()
+            else:
+                guest.get_by_test_id("meeting-code-input").fill(code)
+                guest.get_by_test_id("meeting-join").click()
+            assert enter(guest)==code
+            host.get_by_test_id("meeting-members").locator("li").nth(1).wait_for(timeout=35000)
+            try:
+                host.wait_for_function("()=>['direct','relay'].includes(window.rows.at(-1).route)",timeout=55000)
+            except Exception:
+                mark("media-timeout",mode="refresh")
+            host.wait_for_timeout(300 if local else 12000)
+            mark("refreshed",rows=host.evaluate("()=>window.rows"),guest_count=guest.get_by_test_id("meeting-members").locator("li").count())
         if mode=="last": anchor.close()
         guest.bring_to_front()
         assert len(ctx.pages)==(1 if mode=="last" else 2)
