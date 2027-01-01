@@ -460,9 +460,6 @@ def authenticate(pw, profile, account):
         (Path.home()/"current-browser-profile").write_text(phase)
         browser_profile=Path(os.environ["JIJI_TEST_PROFILE"]+"-"+phase)
         require(not browser_profile.exists(),"fresh phase browser profile required")
-        context = pw.chromium.launch_persistent_context(
-            str(browser_profile), channel="chrome",headless=False,locale="zh-CN",args=["--no-first-run"])
-        browser = context
         stage = "open-system-browser"
         fd = os.open(Path.home() / "launch.fifo", os.O_RDWR | os.O_NONBLOCK)
         try:
@@ -475,6 +472,10 @@ def authenticate(pw, profile, account):
         require(dest.scheme == "https" and dest.netloc == "o.maplayer.top" and
                 parse_qs(dest.query).get("redirect_uri") == ["http://127.0.0.1:43123/auth/callback"], "issuer")
         stage = "issuer-request"
+        # A persistent context opens a foreground tab. Capture the app request first.
+        context = pw.chromium.launch_persistent_context(
+            str(browser_profile), channel="chrome",headless=False,locale="zh-CN",args=["--no-first-run"])
+        browser = context
         page = context.new_page()
         response = page.goto(url, wait_until="domcontentloaded")
         print("IdP HTTP", response.status, flush=True)
