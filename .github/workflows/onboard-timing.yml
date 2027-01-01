@@ -1,0 +1,39 @@
+name: Workspace onboarding timing
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Expected deployed web commit (first eight hex digits)"
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: production-onboard-timing
+  cancel-in-progress: false
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    environment: jiji-gui-1227
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
+      - run: node --test web/e2e/perf/onboard-timing.test.mjs
+      - name: Measure fresh sessions without traces or artifacts
+        env:
+          JIJI_ONBOARD_BATCH: ${{ secrets.JIJI_ONBOARD_BATCH }}
+          EXPECT_RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          node web/e2e/perf/onboard-timing.mjs 2>/dev/null
