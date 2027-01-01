@@ -105,13 +105,14 @@ export async function installReserveTemplate(
   db: WorkspaceMigrationExecutionClient, scripts: readonly WorkspaceTemplateScript[],
   write: (body: string, version: number) => Promise<void>,
   yieldToForeground: () => Promise<void>,
+  { fromVersion = 0, targetVersion = WORKSPACE_TEMPLATE_VERSION }: { fromVersion?: number; targetVersion?: number } = {},
 ) {
   const { base } = splitReserveTemplate(scripts);
-  if (base.length !== WORKSPACE_TEMPLATE_VERSION || base.some((s, i) => s.version !== i + 1)) {
+  if (base.length !== targetVersion || base.some((s, i) => s.version !== i + 1)) {
     throw new Error("reserve template version gap");
   }
   // 仅空库复用前台已验证的事务边界。后台采用更小的批次，逐批让行并核验索引。
-  for (let i = 0; i < base.length;) {
+  for (let i = fromVersion; i < base.length;) {
     await yieldToForeground();
     const script = base[i++]!;
     const sql = await materializeWorkspaceMigrationSql(db, script);
