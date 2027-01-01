@@ -66,21 +66,60 @@ localTest("V1 meeting page exit: refresh, replay, isolation and expiry", async (
   const page = (db: Surreal, action: string, key: string, previous = "", join = bj) =>
     rpc<boolean>(db, "call", "page", { room, join_id: join, action, page: key, previous });
   const seats = async () => (await rpc<Snapshot>(a, "renew", room, aj)).members.map(m => m.join_id);
+  // Make the next renew write immediately, as if the preceding heartbeat was 10 s ago.
+  const ageLease = async (join: string) => {
+    await root.query(`UPDATE type::record('native_meeting_room', $room)
+      SET members[WHERE join_id = $join].lease = time::now() + 35s;`, { room, join }).collect();
+  };
+  const deadlines = async () => {
+    const [row] = await root.query<[{ close: number | null; check: number; presence: number }]>(`RETURN {
+      close: time::unix((SELECT VALUE members[WHERE join_id = $join][0].closing_at FROM ONLY type::record('native_meeting_room', $room)) ?? d'1970-01-01T00:00:00Z'),
+      check: time::unix((SELECT VALUE next_check_at FROM ONLY type::record('native_meeting_room', $room))),
+      presence: time::unix((SELECT VALUE expires_at FROM ONLY type::record('native_meeting_presence', user:b)))
+    };`, { room, join: bj }).collect();
+    return row;
+  };
   expect(await page(b, "bind", old)).toBe(true);
   expect(await page(c, "close", old)).toBe(false);
   expect(await page(b, "bind", next)).toBe(false);
+  await ageLease(aj);
+  await ageLease(bj);
   expect(await page(b, "close", old)).toBe(true);
+  const before = await deadlines();
+  await seats();
+  const peerRenew = await deadlines();
+  await rpc(b, "call", "renew", { room, join_id: bj, include_recovery: true });
+  const ownRenew = await deadlines();
+  console.log("MEETING_CLOSE_DEADLINES", JSON.stringify({ before, peerRenew, ownRenew }));
+  expect(before.close).toBeGreaterThan(0);
+  expect(before.presence).toBe(before.close);
+  expect(before.check).toBe(before.close);
+  expect(peerRenew).toEqual(before);
+  expect(ownRenew).toEqual(before);
   expect(await seats()).toContain(bj);
   expect(await page(b, "cancel", old)).toBe(true);
+  const cancelled = await deadlines();
+  expect(cancelled.close).toBe(0);
+  expect(cancelled.presence).toBeGreaterThan(before.presence);
+  expect(cancelled.check).toBeGreaterThan(before.check);
+  await rpc(b, "renew", room, bj);
+  expect((await deadlines()).presence).toBeGreaterThan(cancelled.presence);
   expect(await page(b, "close", old)).toBe(false);
   expect(await page(b, "bind", next, old)).toBe(true);
   expect(await page(b, "bind", third, old)).toBe(false);
   expect(await page(b, "leave", old)).toBe(false);
   expect(await page(b, "close", next)).toBe(true);
+  const pending = await deadlines();
   expect(await page(b, "bind", third, next)).toBe(true);
+  const resumed = await deadlines();
+  expect(resumed.close).toBe(0);
+  expect(resumed.presence).toBeGreaterThan(pending.presence);
+  expect(resumed.check).toBeGreaterThan(pending.check);
   expect(await page(b, "close", next)).toBe(false);
   expect(await seats()).toEqual([aj,bj,cj]);
   // Exercise the actual HTTP transport and deadline, including a duplicate WSS notice.
+  await ageLease(bj);
+  await ageLease(aj);
   const response = await fetch(url.replace(/^ws/, "http"), {
     method: "POST", redirect: "error",
     headers: { "Content-Type": "application/json", Accept: "application/json",
@@ -92,6 +131,9 @@ localTest("V1 meeting page exit: refresh, replay, isolation and expiry", async (
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ result: [{ status: "OK", result: true }] });
   expect(await seats()).toContain(bj);
+  const closing = await deadlines();
+  await rpc(b, "renew", room, bj);
+  expect(await deadlines()).toEqual(closing);
   await Bun.sleep(1500);
   expect(await page(b, "close", third)).toBe(true);
   await Bun.sleep(2700);
