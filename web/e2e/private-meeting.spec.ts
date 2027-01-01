@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 /**
@@ -8,6 +9,9 @@ import { readFile } from "node:fs/promises";
  */
 
 const roomId = "11111111-2222-4333-8444-555555555555";
+// 模拟凭据仅在测试进程内生成并复用，不持久化或记录。
+const fixtureMediaToken = randomBytes(32).toString("base64url");
+const fixtureTranscriptTicket = randomBytes(32).toString("base64url");
 
 function mockSfuApi(page: import("@playwright/test").Page, delays: { transcriptionMs?: () => number }) {
   const json = (body: unknown, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -21,7 +25,7 @@ function mockSfuApi(page: import("@playwright/test").Page, delays: { transcripti
     if (path === "/rooms" && method === "POST") return route.fulfill(json({ id: roomId }, 201));
     if (path.endsWith("/recording") && method === "GET") return route.fulfill(json({ recording: false, interrupted: false, stopped: false, transcribing: false, consentRequired: false }));
     if (path.endsWith("/credentials") && method === "POST") {
-      return route.fulfill(json({ url: "ws://fixture.invalid/rtc", token: "fixture-token", role: "host", leaseExpiresAt: Date.now() + 120_000 }));
+      return route.fulfill(json({ url: "ws://fixture.invalid/rtc", token: fixtureMediaToken, role: "host", leaseExpiresAt: Date.now() + 120_000 }));
     }
     if (path.endsWith("/participants") && method === "GET") return route.fulfill(json([]));
     if (path.endsWith("/transcript") && method === "GET") return route.fulfill(json({ transcribing, latest: 0, segments: [], live: [] }));
@@ -31,7 +35,7 @@ function mockSfuApi(page: import("@playwright/test").Page, delays: { transcripti
       transcribing = true;
       return route.fulfill(json({ recording: false, interrupted: false, stopped: false, transcribing: true, consentRequired: false }));
     }
-    if (path.endsWith("/transcription/ticket") && method === "POST") return route.fulfill(json({ ticket: "A".repeat(43) }));
+    if (path.endsWith("/transcription/ticket") && method === "POST") return route.fulfill(json({ ticket: fixtureTranscriptTicket }));
     return route.fulfill(json({}));
   });
 }
@@ -158,7 +162,7 @@ test("全量重连复现：转写段在重连后继续落库（P1 回归）", as
     if (path === "/rooms" && method === "POST") return route.fulfill(json({ id: roomId }, 201));
     if (path.endsWith("/recording") && method === "GET") return route.fulfill(json({ recording: false, interrupted: false, stopped: false, transcribing: false, consentRequired: false }));
     if (path.endsWith("/credentials") && method === "POST") {
-      return route.fulfill(json({ url: "ws://fixture.invalid/rtc", token: "fixture-token", role: "host", leaseExpiresAt: Date.now() + 120_000 }));
+      return route.fulfill(json({ url: "ws://fixture.invalid/rtc", token: fixtureMediaToken, role: "host", leaseExpiresAt: Date.now() + 120_000 }));
     }
     if (path.endsWith("/participants") && method === "GET") return route.fulfill(json([]));
     if (path.endsWith("/transcript") && method === "GET") {
@@ -170,7 +174,7 @@ test("全量重连复现：转写段在重连后继续落库（P1 回归）", as
       transcribing = true;
       return route.fulfill(json({ recording: false, interrupted: false, stopped: false, transcribing: true, consentRequired: false }));
     }
-    if (path.endsWith("/transcription/ticket") && method === "POST") return route.fulfill(json({ ticket: "A".repeat(43) }));
+    if (path.endsWith("/transcription/ticket") && method === "POST") return route.fulfill(json({ ticket: fixtureTranscriptTicket }));
     return route.fulfill(json({}));
   });
   await page.goto("/e2e/private-meeting-harness.html");
@@ -224,7 +228,7 @@ test("120 秒会中租约在剩余 40 秒时续期，离开后不再续期", asy
 test("普通听众一次订阅显示实时和定稿文字，断流后从已应用序号补读", async ({ page }) => {
   await mockSfuApi(page, {});
   await page.route("**/credentials", (route) => route.fulfill({
-    json: { url: "ws://fixture.invalid/rtc", token: "fixture-token", role: "listener", leaseExpiresAt: Date.now() + 120_000 },
+    json: { url: "ws://fixture.invalid/rtc", token: fixtureMediaToken, role: "listener", leaseExpiresAt: Date.now() + 120_000 },
   }));
   const cursors: string[] = [];
   await page.route("**/transcript?after=*", async (route) => {
@@ -248,7 +252,7 @@ test("服务端持续静默 30 秒，15 秒内按定稿游标重连，恢复后�
   await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
   await mockSfuApi(page, {});
   await page.route("**/credentials", (route) => route.fulfill({
-    json: { url: "ws://fixture.invalid/rtc", token: "fixture-token", role: "listener", leaseExpiresAt: Date.now() + 120_000 },
+    json: { url: "ws://fixture.invalid/rtc", token: fixtureMediaToken, role: "listener", leaseExpiresAt: Date.now() + 120_000 },
   }));
   await page.addInitScript(() => {
     const send = window.fetch.bind(window);
@@ -314,6 +318,116 @@ test("English meeting lobby has no untranslated UI", async ({ page, context, bas
   expect(await page.getByTestId("private-meeting").innerText()).not.toMatch(/\p{Script=Han}/u);
 });
 
+
+const stopCopy = {
+  zh: { create: "创建私有大会", stop: "停止其发布", confirmed: "已停止对方发言。",
+    pending: "已禁止对方再次发言，但暂时无法确认声音已停止，请重试；如仍能听到，可将对方移出会议。" },
+  en: { create: "Create private meeting", stop: "Stop their media", confirmed: "Their speech has been stopped.",
+    pending: "They have been blocked from speaking again, but we cannot yet confirm that their audio has stopped. Please try again. If you can still hear them, you can remove them from the meeting." },
+};
+
+for (const locale of ["zh", "en"] as const) {
+  test(`Private publication stop: ${locale} unconfirmed keeps exact participant retry after list refresh`, async ({ page, context, baseURL }) => {
+    await context.addCookies([{ name: "mp_lang", value: locale, url: baseURL! }]);
+    await mockSfuApi(page, {});
+    const copy = stopCopy[locale];
+    const person = { id: "fixture-speaker", memberSubject: "fixture-speaker", name: "Fixture speaker", role: "speaker", revoked: false };
+    let publicationStop: "pending" | "confirmed" | undefined;
+    const calls: string[] = [];
+    await page.route("**/api/meeting/sfu/rooms/**/participants", route => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({ json: [{ ...person, ...(publicationStop ? { role: "listener", publicationStop } : {}) }] });
+    });
+    await page.route("**/api/meeting/sfu/rooms/**/participants/*/stop-publishing", route => {
+      expect(route.request().method()).toBe("POST");
+      const pathname = new URL(route.request().url()).pathname;
+      expect(pathname.endsWith("/participants/fixture-speaker/stop-publishing")).toBe(true);
+      calls.push(pathname);
+      if (calls.length === 1) {
+        publicationStop = "pending";
+        return route.fulfill({ status: 503, json: { error: { code: "meeting-sfu-publication-stop-unconfirmed", message: stopCopy.zh.pending } } });
+      }
+      publicationStop = "confirmed";
+      return route.fulfill({ status: 204, body: "" });
+    });
+    await page.goto("/e2e/private-meeting-harness.html");
+    await page.getByRole("button", { name: copy.create, exact: true }).click();
+    const stop = page.getByRole("button", { name: copy.stop, exact: true });
+    await stop.click();
+    await expect(page.getByText(copy.pending, { exact: true })).toBeVisible();
+    await expect(page.getByText(copy.confirmed, { exact: true })).toHaveCount(0);
+    await expect(stop).toBeEnabled();
+    expect(calls).toHaveLength(1);
+    await stop.click();
+    await expect(page.getByText(copy.confirmed, { exact: true })).toBeVisible();
+    await expect(page.getByText(copy.pending, { exact: true })).toHaveCount(0);
+    await expect(stop).toHaveCount(0);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toBe(calls[1]);
+  });
+}
+
+test("Private publication stop: write failure does not claim durable restriction; confirmed fallback can report result despite HTTP 503", async ({ page }) => {
+  await mockSfuApi(page, {});
+  const person = { id: "fixture-speaker", memberSubject: "fixture-speaker", name: "Fixture speaker", role: "speaker", revoked: false };
+  let state: "unpersisted" | "confirmed" | undefined;
+  let calls = 0;
+  await page.route("**/api/meeting/sfu/rooms/**/participants", route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill({ json: [{ ...person, ...(state ? { role: "listener", publicationStop: state } : {}) }] });
+  });
+  await page.route("**/api/meeting/sfu/rooms/**/participants/*/stop-publishing", route => {
+    calls++;
+    if (calls === 1) {
+      state = "unpersisted";
+      return route.fulfill({ status: 503, json: { error: { code: "meeting-sfu-unavailable", message: "私有会议服务暂不可用，请稍后重试" } } });
+    }
+    state = "confirmed";
+    return route.fulfill({ status: 503, json: { error: { code: "meeting-sfu-publication-stop-confirmed", message: stopCopy.zh.confirmed } } });
+  });
+  await page.goto("/e2e/private-meeting-harness.html");
+  await page.getByRole("button", { name: stopCopy.zh.create, exact: true }).click();
+  const stop = page.getByRole("button", { name: stopCopy.zh.stop, exact: true });
+  await stop.click();
+  await expect(page.getByRole("alert")).toHaveText("私有会议服务暂不可用，请稍后重试");
+  await expect(page.getByText(stopCopy.zh.pending, { exact: true })).toHaveCount(0);
+  await expect(page.getByText(stopCopy.zh.confirmed, { exact: true })).toHaveCount(0);
+  await expect(stop).toBeEnabled();
+  await stop.click();
+  await expect(page.getByText(stopCopy.zh.confirmed, { exact: true })).toBeVisible();
+  await expect(stop).toHaveCount(0);
+  expect(calls).toBe(2);
+});
+
+test("Private publication stop: existing host lease refresh reads confirmed status, no retry request", async ({ page }) => {
+  await page.clock.install({ time: new Date() });
+  await mockSfuApi(page, {});
+  const person = { id: "fixture-speaker", memberSubject: "fixture-speaker", name: "Fixture speaker", role: "speaker", revoked: false };
+  let publicationStop: "pending" | "confirmed" | undefined;
+  let stopCalls = 0;
+  await page.route("**/api/meeting/sfu/rooms/**/participants", route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill({ json: [{ ...person, ...(publicationStop ? { role: "listener", publicationStop } : {}) }] });
+  });
+  await page.route("**/api/meeting/sfu/rooms/**/participants/*/stop-publishing", route => {
+    stopCalls++;
+    publicationStop = "pending";
+    return route.fulfill({ status: 503, json: { error: { code: "meeting-sfu-publication-stop-unconfirmed", message: stopCopy.zh.pending } } });
+  });
+  await page.goto("/e2e/private-meeting-harness.html");
+  await page.getByRole("button", { name: stopCopy.zh.create, exact: true }).click();
+  const stop = page.getByRole("button", { name: stopCopy.zh.stop, exact: true });
+  await stop.click();
+  await expect(page.getByText(stopCopy.zh.pending, { exact: true })).toBeVisible();
+  publicationStop = "confirmed";
+  // Existing lease renewal already refreshes the host's attendee list; no new
+  // fetch interval or stop action is needed. The synthetic server now confirms.
+  await page.clock.fastForward(81_000);
+  await expect(page.getByText(stopCopy.zh.confirmed, { exact: true })).toBeVisible();
+  await expect(page.getByText(stopCopy.zh.pending, { exact: true })).toHaveCount(0);
+  await expect(stop).toHaveCount(0);
+  expect(stopCalls).toBe(1);
+});
 
 for (const locale of ["zh", "en"] as const) {
   test(`Roster start: ${locale} retry after an unconfirmed start`, async ({ page }) => {

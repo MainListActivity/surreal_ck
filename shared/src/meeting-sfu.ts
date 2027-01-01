@@ -31,6 +31,8 @@ export type MeetingSfuParticipant = {
   name: string;
   role: MeetingSfuRole;
   revoked: boolean;
+  /** 主持人停止发布的实际处理状态；未落盘与上游未确认均不是完成。 */
+  publicationStop?: "pending" | "confirmed" | "unpersisted";
 };
 
 export type RosterMeetingFocus = "auto" | "speaker" | "screen";
