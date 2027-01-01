@@ -154,7 +154,7 @@ jobs:
           PY
       - name: Upload original group-control preview PNGs, manifest and logs
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa028
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-group-control-preview
           path: ${{ runner.temp }}/native-group-control-preview
