@@ -2,7 +2,7 @@ import { installReserveTemplate, waitForDefinedIndexes } from "./reserve-templat
 import { ReserveAlerts } from "./reserve-alerts";
 import { withProvisioningGate } from "./provisioning-write-gate";
 import { RefillPriority, refillPriority } from "./refill-priority";
-import { RESERVE_LIMIT, acknowledgeEmpty, buildOneReserve, upgradeOneReserve, claimReserveSql, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
+import { ReserveRollback, retireReserve, RESERVE_LIMIT, acknowledgeEmpty, buildOneReserve, upgradeOneReserve, claimReserveSql, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
 import { createProTrialDelivery } from "./pro-trial-delivery";
 import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService } from "./pro-trial";
@@ -708,6 +708,42 @@ describe("workspace provisioning against local SurrealDB", () => {
         .toEqual([[WORKSPACE_TEMPLATE_VERSION]]);
     }
   }, 300_000);
+
+  localTest("回退共存期保留高版本，满池后一次只换一个无人且封印完整的库", async () => {
+    const system = await getDbSession("_system", namespace);
+    let now = 0;
+    const rollback = new ReserveRollback(() => now);
+    const rows = [];
+    for (let i = 0; i < RESERVE_LIMIT; i++) {
+      const name = "ws_" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+      const marker = "reserve-" + crypto.randomUUID();
+      const version = WORKSPACE_TEMPLATE_VERSION + 1;
+      await system.query(`DEFINE DATABASE ${name} COMMENT $marker;`, { marker });
+      const db = await getDbSession(name, namespace);
+      await db.query(`
+        CREATE schema_version:current SET version = $version;
+        CREATE type::record("schema_version", $marker) SET version = $version;
+      `, { marker, version });
+      const [ids] = await sessions.get("_system")!.query<[number[]]>(
+        "RETURN [(INFO FOR NS STRUCTURE).databases[WHERE name = $name][0].id];", { name });
+      const row = { db_name: name, physical_id: ids[0]!, marker, version, ready: true };
+      await system.query("CREATE workspace_reserve CONTENT $row;", { row });
+      rows.push(row);
+    }
+    expect(await candidates(system)).toEqual([]);
+    await reconcileReserves(system, undefined, rollback);
+    now = 599_999;
+    expect(await rollback.reconcile(system, rows)).toBeUndefined();
+    const db = await getDbSession(rows[0]!.db_name, namespace);
+    await db.query("CREATE user:guard;");
+    now++;
+    await expect(rollback.reconcile(system, rows)).rejects.toThrow("reserve-unavailable");
+    expect(await db.query("RETURN array::len((SELECT VALUE id FROM user));")).toEqual([1]);
+    await db.query("DELETE user:guard;");
+    expect(await rollback.reconcile(system, rows)).toBe(true);
+    expect(await system.query("RETURN array::len((SELECT VALUE id FROM workspace_reserve));")).toEqual([RESERVE_LIMIT - 1]);
+    for (const row of rows.slice(1)) await retireReserve(system, row);
+  }, 60_000);
 
   localTest("慢模板尚未执行完时续租，其他执行者不能接管", async () => {
     const input = manual("template-heartbeat");
