@@ -226,6 +226,24 @@ fn rail(ui: Presentation) -> impl IntoElement {
         ))
 }
 
+fn desktop_navigation(ui: Presentation) -> impl IntoElement {
+    let data = ui.data;
+    let short = ui.clone();
+    // The live host can reserve up to 220 points below the chat for file
+    // transfer. Keep the rail inside its row and all destinations reachable.
+    when(
+        move || data.get().scope.provenance == Provenance::Live && content_height(data) <= 850.,
+        move || {
+            scroll()
+                .min_h(px(0.))
+                .w(px(72.))
+                .bg(rgb(SURFACE))
+                .child(rail(short.clone()))
+        },
+    )
+    .otherwise(move || rail(ui.clone()))
+}
+
 fn thread(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
     let selected_ui = ui.clone();
@@ -342,7 +360,10 @@ where
             view()
                 .flex_1()
                 .flex_row()
-                .child(when(|| !narrow(), move || rail(desktop_rail.clone())))
+                .child(when(
+                    || !narrow(),
+                    move || desktop_navigation(desktop_rail.clone()),
+                ))
                 .child(when(
                     move || !narrow() || !data.get().mobile_thread,
                     move || {
