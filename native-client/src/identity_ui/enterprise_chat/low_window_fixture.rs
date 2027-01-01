@@ -8,6 +8,7 @@ use std::rc::Rc;
 const DIRECT: &str = "synthetic-direct";
 const GROUP: &str = "synthetic-group";
 const INPUT: &str = "layout-check";
+const RESIZE_INPUT: &str = "layout-checkZ";
 const DIRECT_NAME: &str = "很长的私聊会话名称 · Long private conversation name and absolutely no real user information · 需要省略的末尾 · 额外的合成中文长名称测试 · Another intentionally long synthetic suffix to verify ellipsis at all window sizes";
 const GROUP_NAME: &str = "在线群聊 · 中文超长群组成员名称及项目描述 · A very long English group title with a deliberately clipped ending · 需要省略的末尾 · 额外的合成中文长名称测试 · Another intentionally long synthetic suffix to verify ellipsis at all window sizes";
 
@@ -123,6 +124,8 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
                     c.draft = text;
                     if c.draft == INPUT {
                         eprintln!("low-window:input:readback-ok");
+                    } else if c.draft == RESIZE_INPUT {
+                        eprintln!("low-window:input:resize-readback-ok");
                     }
                 }
             }),

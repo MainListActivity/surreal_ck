@@ -58,8 +58,8 @@ def rect(log,label,w,h):
     return tuple(map(float,matches[-1].split(",")))
 
 @contextmanager
-def native_window(scene,w,h,list_mode=False):
-    log=out/f"{version}-{w}x{h}-{scene}{'-list' if list_mode else ''}.log"
+def native_window(scene,w,h,list_mode=False,suffix="",observed_sizes=None):
+    log=out/f"{version}-{w}x{h}-{scene}{'-list' if list_mode else ''}{suffix}.log"
     flags=["--low-window-fixture","--account-visual-fixture"]
     if version=="before": flags.append("--baseline")
     if scene=="group": flags.append("--group")
@@ -84,9 +84,11 @@ def native_window(scene,w,h,list_mode=False):
                     info=run("xwininfo","-id",window)
                     width=int(re.search(r"^\s*Width:\s*(\d+)",info,re.M)[1])
                     height=int(re.search(r"^\s*Height:\s*(\d+)",info,re.M)[1])
-                    return (width,height)==(w,h)
+                    return (width,height) if (width,height)==(w,h) else None
                 try:
-                    poll(size,"Actual X11 geometry failed")
+                    actual=poll(size,"Actual X11 geometry failed")
+                    if observed_sizes is not None:
+                        observed_sizes.append(list(actual))
                 except AssertionError:
                     info=run("xwininfo","-id",window)
                     actual_w=int(re.search(r"^\s*Width:\s*(\d+)",info,re.M)[1])
@@ -179,6 +181,10 @@ def layout(window,proc,scene,w,h,log):
     geometry["titleNeighbors"]=actions
     if (w,h)==EXTREME:
         geometry["threadScroll"]=bounds(log,"thread-scroll",w,h)
+        slots=["header-back-slot","header-title-slot"]
+        if scene!="group": slots += ["header-search-slot","header-video-slot"]
+        slots += ["header-details-slot"]
+        geometry["headerSlots"]={slot:bounds(log,slot,w,h) for slot in slots}
     if scene=="account":
         geometry["accountPanel"]=bounds(log,"account-panel",w,h)
     # Capture the actual initial state even if a strict assertion fails.
@@ -199,6 +205,14 @@ def layout(window,proc,scene,w,h,log):
     require(nonoverlap_vertical(header,composer),"Header and composer overlap")
     if (w,h)==EXTREME:
         require(contained(geometry["threadScroll"],row),"Extreme scroll extends outside actual message row")
+        slots=geometry["headerSlots"]
+        require(contained(title,slots["header-title-slot"]),"Tiny title escaped its dedicated native row")
+        require(all(contained(slot,header) for slot in slots.values()),"Tiny header row escaped the header")
+        ordered=list(slots.values())
+        require(all(nonoverlap_vertical(a,b) and b[1]-a[1]-a[3]>=1.2 for a,b in zip(ordered,ordered[1:])),"Tiny title/action rows lack actual separation")
+        for action,slot in (("查找聊天记录","header-search-slot"),("发起视频会议","header-video-slot"),("会话详情","header-details-slot")):
+            if action in actions:
+                require(contained(actions[action],slots[slot]),"Real action escaped its dedicated row: "+action)
     else:
         require(contained(header,row) and contained(composer,row),"Header/composer outside message row")
     if scene!="group":
@@ -248,7 +262,72 @@ def layout(window,proc,scene,w,h,log):
         click(window,title_rect)
         check_input(window,log,w,h)
 
+def resize_same_window(window,proc,w,h,observed_sizes):
+    require(proc.poll() is None,"Native fixture exited during resize")
+    require(xdo("getwindowpid",window)==str(proc.pid),"Resize changed native process")
+    xdo("windowsize",window,w,h)
+    xdo("windowfocus","--sync",window)
+    def actual_size():
+        info=run("xwininfo","-id",window)
+        return (int(re.search(r"^\s*Width:\s*(\d+)",info,re.M)[1]),
+                int(re.search(r"^\s*Height:\s*(\d+)",info,re.M)[1]))
+    def verified_size():
+        actual=actual_size()
+        return actual if actual==(w,h) else None
+    actual=poll(verified_size,f"Actual resize refused {w}x{h}")
+    observed_sizes.append(list(actual))
+    require(xdo("getwindowfocus")==window,"Resized window lost actual focus")
+    require(proc.poll() is None and xdo("getwindowpid",window)==str(proc.pid),"Native process did not survive resize")
+    time.sleep(.6)
+    print(f"low-window:actual-resize:{w}x{h}:same-process=true",flush=True)
+
+def resize_draft_smoke(scene,observed_sizes):
+    # Verify on the same real native process and stable synthetic scope:
+    # keyboard creates the original draft, never programmatically seed it.
+    # After returning from the actual minimum-size client, append one
+    # character through the real input. The witness only passes if the
+    # ORIGINAL text was retained by the real field and the append succeeded.
+    w,h=916,549
+    with native_window(scene,w,h,suffix="-resize-smoke",observed_sizes=observed_sizes) as (window,proc,log):
+        check_input(window,log,w,h)
+        capture(window,proc,scene,w,h,log,"-draft-before-shrink")
+        resize_same_window(window,proc,*EXTREME,observed_sizes)
+        capture(window,proc,scene,*EXTREME,log,"-draft-shrunk")
+        resize_same_window(window,proc,w,h,observed_sizes)
+        row=bounds(log,"message-row",w,h)
+        composer=bounds(log,"composer",w,h)
+        inp=bounds(log,"composer-input",w,h)
+        require(contained(composer,row) and contained(inp,composer),"Restored draft input not fully reachable")
+        click(window,inp)
+        xdo("key","--clearmodifiers","End")
+        xdo("type","--clearmodifiers","--delay","30","Z")
+        poll(lambda:"low-window:input:resize-readback-ok" in log.read_text(errors="replace"),
+             "Resizing lost original draft or keyboard append")
+        require(proc.poll() is None and xdo("getwindowpid",window)==str(proc.pid),"Native process lost after draft readback")
+        capture(window,proc,scene,w,h,log,"-draft-restored")
+        print(f"low-window:resize-draft-survived:{scene}:916x549→184x133→916x549:actual-keyboard-readback",flush=True)
+
 failures=[]
+# The user's true minimum-size contract is independent of full-display
+# diagnostics: crash-free and draft-preserving. Run even when a complete
+# extreme layout above failed; neither condition may disappear in the log.
+if version=="after":
+    for scene in ("private","group"):
+        observed_sizes=[]
+        requested_sizes=[[916,549],[184,133],[916,549]]
+        try:
+            resize_draft_smoke(scene,observed_sizes)
+            status="passed"
+            reason=None
+        except Exception as error:
+            status="failed"
+            reason=str(error)
+            failures.append((184,133,scene+"-resize-draft",reason))
+            print(f"low-window:resize-draft-FAILED:{scene}:{reason}",flush=True)
+        with results.open("a") as f:
+            f.write(json.dumps({"version":version,"scene":scene+"-resize-draft",
+                "status":status,"reason":reason,"requestedSizes":requested_sizes,"actualSizes":observed_sizes},ensure_ascii=False)+"\n")
+
 for w,h in SIZES+BOUNDARY:
     for scene in (SCENES if (w,h) in SIZES else ["private"]):
         with native_window(scene,w,h) as (window,proc,log):
@@ -277,4 +356,4 @@ for w,h in SIZES+BOUNDARY:
         with native_window("private",w,h,list_mode=True) as (window,proc,log):
             capture(window,proc,"private",w,h,log,"-list")
 if failures:
-    raise AssertionError(f"{len(failures)} genuine native layout failure(s); original evidence retained")
+    raise AssertionError(f"{len(failures)} genuine native layout/draft failure(s); original evidence retained")

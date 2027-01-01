@@ -92,7 +92,7 @@ impl Presentation {
 fn rail(ui: Presentation, vertical: bool) -> impl IntoElement {
     let data = ui.data;
     let short = move || {
-        vertical && data.get().scope.provenance == Provenance::Live && content_height(data) <= 850.
+        vertical && data.get().scope.provenance == Provenance::Live && content_height(data) <= 600.
     };
     let tiny =
         move || vertical && data.get().scope.provenance == Provenance::Live && tiny_desktop();

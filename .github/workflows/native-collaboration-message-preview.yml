@@ -2783,6 +2783,9 @@ jobs:
           expected = {(v,w,h,scene) for v in ("before","after") for w,h in ((916,549),(900,510),(480,360),(1440,900),(184,133)) for scene in ("private","account","file","group")}
           expected.update((v,w,549,"private") for v in ("before","after") for w in (820,821))
           assert len(primary)==44 and {(r["version"],r["width"],r["height"],r["scene"]) for r in primary}==expected
+          resize_results = [json.loads(line) for line in (root / "results.jsonl").read_text().splitlines() if "-resize-draft" in line]
+          assert len(resize_results)==2 and {r["scene"] for r in resize_results}=={"private-resize-draft","group-resize-draft"}
+          assert all(r["status"]=="passed" and r["requestedSizes"]==r["actualSizes"]==[[916,549],[184,133],[916,549]] for r in resize_results)
           for r in rows:
               image = root / r["file"]
               assert image.is_file() and hashlib.sha256(image.read_bytes()).hexdigest()==r["sha256"] and r["focused"]
