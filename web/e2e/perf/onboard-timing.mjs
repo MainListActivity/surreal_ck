@@ -61,6 +61,8 @@ const paths = new Map([
   ["/api/pro-trial/accounts", "accounts"], ["/api/pro-trial/preview", "preview"],
   ["/api/pro-trial/start", "accepted"], ["/api/session/workspaces", "list"],
   ["/api/session/switch-workspace", "switch"],
+  ["/api/session/workspace-selection-receipts/v1/status", "receiptStatus"],
+  ["/api/session/workspace-selection-receipts/v1/switch", "receiptSwitch"],
 ]);
 
 // Only fixed labels and timing numbers leave the browser. Never emit exceptions,
@@ -93,7 +95,13 @@ export async function measure(browser, user, index, release, next) {
         if (job?.state === "succeeded" && job.result?.slug === user.slug) mark("provisioned");
       }
     });
-    page.on("websocket", socket => socket.once("framereceived", () => mark("socket")));
+    page.on("websocket", socket => {
+      mark("socketStart");
+      socket.on("framereceived", () => {
+        mark("socket");
+        if (marks.receiptSwitch !== undefined || marks.switch !== undefined) mark("frameAfterSwitch");
+      });
+    });
     marks.loginEpochMs = Date.now();
     start = performance.now();
     await pw.press("Enter");

@@ -680,6 +680,9 @@ for (const cleanupFails of [false, true]) {
     });
     try {
       const deadline = Date.now() + 40_000;
+      // 先看到首次交付已开始，再等冲突引起的重新排队。初始 queued 可能已在读取期间被领取，
+      // 此时提前使租约到期会中断正在注入冲突的那次执行。
+      await f.waitFor("running");
       while (Date.now() < deadline && !f.shown.includes("succeeded")) {
         await f.waitFor("queued", 30_000);
         // 重复提交仍是同一个任务。

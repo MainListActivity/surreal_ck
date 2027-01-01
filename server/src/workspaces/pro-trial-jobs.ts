@@ -3,7 +3,7 @@ import { HttpError } from "../http-error";
 import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
 import type { WorkspaceCreator } from "./create-workspace";
 import { ProTrialService, type TrialStart, type TrialStore } from "./pro-trial";
-import type { LeasedTrialJob, TrialJobStore } from "./pro-trial-job-store";
+import { TRIAL_CONCURRENCY, type LeasedTrialJob, type TrialJobStore } from "./pro-trial-job-store";
 import { conflictReason } from "./provisioning-conflict";
 
 const intervalMs = 2_000;
@@ -58,11 +58,15 @@ export class ProTrialJobs {
   private wake?: () => void;
 
   async submit(input: TrialStart): Promise<TrialJobAccepted> {
+    const started = performance.now();
     const offer = await this.trials.offer(input.subject, input.accountKey, input.key);
     if (offer.revision !== input.offerRevision) {
       throw new HttpError(409, "trial-offer-changed", "试用配置已变更，请重新核对范围");
     }
+    const offered = performance.now();
     const jobId = await this.jobs.enqueue(input);
+    console.info("[pro-trial] submit timing", { slug: input.slug, offerMs: Math.round(offered - started),
+      enqueueMs: Math.round(performance.now() - offered) });
     this.wake?.();
     return { jobId };
   }
@@ -80,7 +84,8 @@ export class ProTrialJobs {
     const schedule = (delay: number) => {
       timer = setTimeout(() => { void tick(); }, delay);
     };
-    // 同进程入队后唤醒唯一消费者。领取与交付期间的通知合并到下一轮。
+    // 单循环逐个领取，交付独立续租。完成或入队只唤醒循环，不并发领取。
+    const active = new Set<string>();
     const wake = () => {
       if (stopped) return;
       if (timer === undefined) pending = true;
@@ -93,10 +98,16 @@ export class ProTrialJobs {
       timer = undefined;
       pending = false;
       try {
-        const job = await this.jobs.take();
-        if (job && !stopped) {
-          const finished = await this.run(job, () => stopped);
-          if (finished) pending = true;
+        while (!stopped && active.size < TRIAL_CONCURRENCY) {
+          const job = await this.jobs.take([...active]);
+          if (!job || stopped || active.has(job.id)) break;
+          active.add(job.id);
+          void this.run(job, () => stopped)
+            .catch(() => console.error("[pro-trial] job delivery failed"))
+            .finally(() => {
+              active.delete(job.id);
+              wake();
+            });
         }
       } catch {
         console.error("[pro-trial] job worker failed");
@@ -135,6 +146,8 @@ export class ProTrialJobs {
     }, heartbeatMs);
 
     const startedAt = this.now();
+    const started = performance.now();
+    let claimed: number | undefined;
     const service = new ProTrialService(this.trials, {
       createWorkspace: input => this.creator.createWorkspace({
         ...input,
@@ -149,7 +162,7 @@ export class ProTrialJobs {
     try {
       let outcome: Extract<TrialJobStatus, { state: "succeeded" | "failed" }> | undefined;
       try {
-        outcome = { state: "succeeded", result: await service.deliver(job.input) };
+        outcome = { state: "succeeded", result: await service.deliver(job.input, () => { claimed = performance.now(); }) };
       } catch (error) {
         const resumable = error instanceof HttpError && (error.code === "trial-provisioning"
           || this.canResume(job, startedAt, error));
@@ -159,6 +172,7 @@ export class ProTrialJobs {
           outcome = { state: "failed", error: { status: failure.status, code: failure.code, message: failure.message, retryable } };
         }
       }
+      const delivered = performance.now();
       clearInterval(heartbeat);
       await writes;
       if (!canWrite()) return;
@@ -166,6 +180,9 @@ export class ProTrialJobs {
         if (outcome.state === "failed") this.reportConflicts(job, outcome.error.code);
         this.interrupted.delete(job.id);
         await this.jobs.finish(job, outcome);
+        console.info("[pro-trial] worker timing", { slug: job.input.slug, outcome: outcome.state,
+          claimMs: claimed === undefined ? undefined : Math.round(claimed - started),
+          deliveryMs: Math.round(delivered - (claimed ?? started)), finishMs: Math.round(performance.now() - delivered) });
         return true;
       }
       else await this.jobs.defer(job);

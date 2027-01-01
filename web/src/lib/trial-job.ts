@@ -35,7 +35,7 @@ export async function followTrialJob(options: {
   post: (signal: AbortSignal) => Promise<Response>;
   get: (id: string, signal: AbortSignal) => Promise<Response>;
   accepted: (id: string) => void;
-  progress: (value: TrialJobProgress | "queued") => void;
+  progress: (value: TrialJobProgress | "queued", wait?: Extract<TrialJobStatus, { state: "queued" }>["wait"]) => void;
   cancellation: AbortSignal;
 }, policy = retryPolicy, wait = pause): Promise<Outcome> {
   const deadline = AbortSignal.timeout(policy.timeoutMs);
@@ -43,6 +43,7 @@ export async function followTrialJob(options: {
   let id = options.jobId;
   let delay = policy.initialDelayMs;
   let earlyReads = 0;
+  let finalReads = 0;
   try {
     signal.throwIfAborted();
     if (!id) {
@@ -61,17 +62,23 @@ export async function followTrialJob(options: {
       signal.throwIfAborted();
       const response = await options.get(id, signal);
       signal.throwIfAborted();
+      let finalStage = false;
       if (response.ok) {
         const job = await response.json() as TrialJobStatus;
         if (job.state === "succeeded") return { kind: "success", result: job.result };
         if (job.state === "failed") return { kind: "error", status: job.error.status, code: job.error.code, detail: job.error.message };
-        // 只在最初两次成功读取后缩短间隔。冷建库保持原轮询频率，失败仍按原规则退避。
         delay = policy.initialDelayMs;
-        options.progress(job.state === "queued" ? "queued" : job.progress);
+        if (job.state === "queued") options.progress("queued", job.wait);
+        else {
+          options.progress(job.progress);
+          finalStage = ["members", "entitlements", "activation"].includes(job.progress.stage);
+        }
       } else if (response.status < 500) {
         return await httpFailure(response);
       }
-      await wait(response.ok && earlyReads++ < 2 ? Math.min(300, delay) : delay, signal);
+      // 临近激活时最多再快速跟进四次，冷建库和失败退避不加压。
+      const quick = response.ok && (earlyReads++ < 2 || (finalStage && finalReads++ < 4));
+      await wait(quick ? Math.min(300, delay) : delay, signal);
       if (!response.ok) delay = Math.min(delay * 2, policy.maxDelayMs);
     }
   } catch (error) {

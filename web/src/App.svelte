@@ -22,7 +22,7 @@
   import { startWorkbookRead, type InitialWorkbooks } from "./lib/initial-workbooks";
   import { freshSessionToken, isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
   import { contentReaderPath, editorPath, isPublicRoute, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
-  import { bootstrapWorkspace } from "./lib/switch-workspace.svelte";
+  import { bootstrapWorkspace, takeNavigationList } from "./lib/switch-workspace.svelte";
   import { reportWorkspaceEntryFailure, workspaceEntryFailureCategory } from "./lib/workspace-entry-error";
   import { buildRiskReminderAiContext } from "./lib/risk-reminder-context";
   import type { RiskNotification } from "./lib/risk-notifications";
@@ -168,6 +168,7 @@
     const home = r.kind === "home" || (r.kind === "workspace" && r.page === "home");
     let incoming: InitialWorkbooks | undefined;
     const ticket = freshSessionToken();
+    if (home && slug && !initial && !startup) initial = takeNavigationList(slug);
     if (home && !initial && !startup && !bootstrappedSlug) {
       const saved = await reopen(slug, freshSessionToken);
       if (!current()) return;

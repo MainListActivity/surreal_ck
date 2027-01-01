@@ -203,13 +203,14 @@ export function createTemplatePhaseGate(maxConcurrent: number) {
     };
   }
 
-  return async function acquire(options?: { signal?: AbortSignal }): Promise<{ release: () => void; waited: boolean }> {
+  return async function acquire(options?: { signal?: AbortSignal; onWait?: (position: number) => void }): Promise<{ release: () => void; waited: boolean }> {
     const signal = options?.signal;
     if (signal?.aborted) throw signal.reason ?? new Error("aborted");
     if (active < maxConcurrent) {
       active += 1;
       return makeHandle(false);
     }
+    options?.onWait?.(waiters.length + 1);
     // 槽位由释放方直接让渡给队首等待者（不再经过 active 计数），避免让渡与
     // 新调用者竞争导致并发数超限。
     let onAbort: (() => void) | undefined;
@@ -1539,7 +1540,6 @@ async function tryCreateWorkspace({
   });
 
   let templateVersion = 0;
-  reportProgress({ stage: "queued" });
   const queueStarted = performance.now();
   // 排队等待计入排队前预算（saga 起算的总开销有界），且随预算超时确定性取消：
   // budget.run 的 withDeadline 中止 signal → 等待者移出 FIFO、永不拿槽也永不写入。
@@ -1550,7 +1550,12 @@ async function tryCreateWorkspace({
   let templateSlot: { release: () => void; waited: boolean };
   try {
     templateSlot = await budget.run(async signal => {
-      const handle = await acquireTemplatePhaseSlot({ signal });
+      const handle = await acquireTemplatePhaseSlot({
+        signal,
+        onWait: position => reportProgress({
+          stage: "queued", waitSeconds: Math.ceil(position / MAX_CONCURRENT_TEMPLATE_PHASES) * 45,
+        }),
+      });
       undeliveredSlot = handle;
       return handle;
     });
@@ -1631,6 +1636,14 @@ async function tryCreateWorkspace({
 
     const canRunAtomically = (script: WorkspaceTemplateScript) => useAtomicTemplates
       && canBatchNewTemplate(script);
+    // 只复用本次开通已提交的 UPSERT 回执。下笔事务仍用版本和时间戳校验，
+    // 回执缺失或提交结果不明时重新读库，避免复用拆批前的旧围栏。
+    let lastCheckpoint: Record<string, unknown> | null = null;
+    const takeCheckpoint = () => {
+      const row = lastCheckpoint;
+      lastCheckpoint = null;
+      return row?.version === templateVersion && row.applied_at instanceof DateTime ? row : null;
+    };
     const applySingleMigration = async (script: WorkspaceTemplateScript) => {
       const sql = await materializeWorkspaceMigrationSql(workspaceDb, script);
       // 非 injectedControlPlane 路径由 fencedWrite 统一包裹为单笔 BEGIN..COMMIT 事务，
@@ -1640,7 +1653,7 @@ async function tryCreateWorkspace({
         : 1;
       await runProvisioningTransaction(workspaceDb, sql, undefined, attempts);
       if (useAtomicTemplates) await waitForDefinedIndexes(session, sql);
-      await runProvisioningTransaction(workspaceDb, WRITE_TEMPLATE_CHECKPOINT, { version: script.version });
+      lastCheckpoint = firstRow(await runProvisioningTransaction(workspaceDb, WRITE_TEMPLATE_CHECKPOINT, { version: script.version }));
       templateVersion = script.version;
     };
 
@@ -1710,7 +1723,7 @@ async function tryCreateWorkspace({
       const version = batch[batch.length - 1]!.version;
       const readCheckpoint = async () =>
         firstRow(await runProvisioningTransaction(workspaceDb, READ_TEMPLATE_CHECKPOINT));
-      const previous = await readCheckpoint();
+      const previous = takeCheckpoint() ?? await readCheckpoint();
       if (previous?.version !== templateVersion || !(previous.applied_at instanceof DateTime)) {
         throw new Error("workspace template batch checkpoint unavailable");
       }
@@ -1724,11 +1737,13 @@ async function tryCreateWorkspace({
       let recovered = false;
       const completed = await guarded("batch", async () => {
         try {
-          await runProvisioningTransaction(workspaceDb,
+          const result = await runProvisioningTransaction(workspaceDb,
             ["BEGIN TRANSACTION;", REQUIRE_TEMPLATE_CHECKPOINT, ...batch.map(({ sql }) => sql),
               WRITE_TEMPLATE_CHECKPOINT, "COMMIT TRANSACTION;"].join("\n"),
             { ...guard, version }, PROVISIONING_MAX_ATTEMPTS,
           );
+          // 最后一条语句是 COMMIT，前一条是检查点 UPSERT。
+          if (Array.isArray(result)) lastCheckpoint = firstRow([result.at(-2)]);
         } catch (cause) {
           if (isAtomicConflict(cause) || isFenceLost(cause) || isDatabaseUnverified(cause)) throw cause;
           let checkpoint = await readCheckpoint();

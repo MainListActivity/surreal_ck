@@ -8,6 +8,8 @@
   import { parseUserFromToken, getToken, refresh } from "../lib/auth";
   import { onDestroy, onMount } from "svelte";
   import { switchWorkspace } from "../lib/switch-workspace.svelte";
+  import { getWebRuntimeConfig } from "../runtime-config";
+  import { prepareWorkspaceTransport } from "../lib/surreal";
   import { followTrialJob } from "../lib/trial-job";
   import type { TrialJobProgress } from "@surreal-ck/shared/pro-trial-job";
   import { localeTag } from "../lib/i18n/locale";
@@ -96,6 +98,7 @@
   let name = $state(savedRequest?.name ?? "");
   let slug = $state(savedRequest?.slug ?? "");
   let submitting = $state(false);
+  let queueEstimate = $state<{ minSeconds: number; maxSeconds: number }>();
   let progress = $state<TrialJobProgress | "queued" | null>(null);
   const progressText = $derived(progress === null ? "" : progress === "queued" ? copy.provisioning.queued
     : progress.stage === "templates" ? copy.provisioning.templates(format.number(progress.completed), format.number(progress.total))
@@ -180,7 +183,7 @@
         accepted: id => {
           jobId = id;
         },
-        progress: value => { progress = value; },
+        progress: (value, wait) => { progress = value; queueEstimate = wait; },
         cancellation: dialogLifetime.signal,
       });
       progress = null;
@@ -228,8 +231,10 @@
   async function retryEnter(): Promise<void> {
     if (!pendingEnter) return;
     retrying = true;
+    const cancel = prepareWorkspaceTransport(getWebRuntimeConfig()?.surrealUrl ?? "");
+    dialogLifetime.signal.addEventListener("abort", cancel, { once: true });
     try {
-      const result = await switchWorkspace(pendingEnter);
+      const result = await switchWorkspace(pendingEnter, { afterTrial: true });
       if (result.ok) {
         oncreated?.();
         onclose?.();
@@ -239,6 +244,8 @@
         error = { key: "enterFailed", detail: result.message };
       }
     } finally {
+      dialogLifetime.signal.removeEventListener("abort", cancel);
+      cancel();
       retrying = false;
     }
   }
@@ -309,6 +316,11 @@
 
       {#if progressText}
         <p role="status">{progressText}</p>
+        {#if progress === "queued" && queueEstimate}
+          <p>{copy.provisioning.queueEstimate(format.number(queueEstimate.minSeconds), format.number(queueEstimate.maxSeconds))}</p>
+        {:else if progress && progress !== "queued" && progress.stage === "queued" && progress.waitSeconds}
+          <p>{copy.provisioning.templateQueue(format.number(progress.waitSeconds))}</p>
+        {/if}
         {#if progress && progress !== "queued" && progress.stage === "templates" && progress.total > 0}
           <progress value={progress.completed} max={progress.total} aria-label={progressText}></progress>
           {#if progress.remainingSeconds && progress.completed < progress.total}

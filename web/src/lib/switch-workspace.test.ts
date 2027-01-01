@@ -494,3 +494,26 @@ describe("workspace entry generation", () => {
     expect(calls.enter).toHaveLength(0);
   });
 });
+
+test("首次进入在直连认证后预读第二次列表，只有目标导航可消费一次，撤权立即生效", async () => {
+  let reads = 0;
+  let boot: Promise<import("./switch-workspace").BootstrapResult> | undefined;
+  const { switcher } = setup({
+    listWorkspaces: async () => ({ workspaces: ++reads === 1 ? workspaces : [workspaces[0]!], canCreate: false }),
+    enterWorkspace: async ({ onConnected }) => {
+      expect(reads).toBe(1);
+      onConnected?.({} as import("./surreal").SurrealConn);
+      expect(reads).toBe(2);
+    },
+    navigate: () => {
+      expect(switcher.takeNavigationList("alpha")).toBeUndefined();
+      const initial = switcher.takeNavigationList("beta");
+      expect(initial).toBeDefined();
+      expect(switcher.takeNavigationList("beta")).toBeUndefined();
+      boot = switcher.bootstrapWorkspace("beta", initial);
+    },
+  });
+  expect(await switcher.switchWorkspace("beta", true)).toEqual({ ok: true });
+  expect(await boot).toEqual({ ok: false, reason: "forbidden" });
+  expect(reads).toBe(2);
+});
