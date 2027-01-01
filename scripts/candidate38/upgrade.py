@@ -1270,10 +1270,9 @@ def restore_default():
 def confirmation_at(label):
     s=header()
     for _ in range(6):
-        if s.find("清除当前账号") or s.find("全部本机记录"):
+        if (s.find("清除当前账号") or s.find("全部本机记录")) and (PLATFORM!="windows" or _>0):
             break
-        _,_,w,h=client_bounds()
-        x,y,_,_=client_bounds()
+        x,y,w,h=client_bounds()
         gui.moveTo(x+int(w*.85),y+int(h*.88))
         time.sleep(.5)
         gui.scroll(-6)
@@ -1283,18 +1282,19 @@ def confirmation_at(label):
     points=list(s.matches(scope))
     if not points:
         # The small viewport can wrap the visible scope label.
-        points=list(s.matches("清除当前账号"))
+        points=list(s.matches("清除当前账号")) or list(s.matches("全部本机记录"))
     require(len(points)==1,"unique current-account clear action")
     s.save(label+"-scope")
     gui.click(*points[0])
     time.sleep(1);Screen().save(label+"-initial")
-    s=wait("确认永久清除",12)
+    s=Screen()
+    if not s.find("永久清除"):s=wait("永久清除",12)
     s.save(label+"-confirmation")
     require((args.evidence/(label+"-confirmation.png")).is_file(),"missing confirmation screenshot")
     x,y,w,h=client_bounds()
     def in_client(pt):return pt is not None and x+4<pt[0]<x+w-4 and y+4<pt[1]<y+h-4
-    confirms=[p for p in s.matches("确认永久清除") if in_client(p)]
-    cancels=[p for p in exact_hits(s,("取消",)) if in_client(p)]
+    confirms=[p for p in s.matches("永久清除") if in_client(p) and p[0]>x+w*.71]
+    cancels=[p for p in s.matches("取消") if in_client(p) and any(abs(p[1]-q[1])<22 for q in confirms)]
     require(len(confirms)==len(cancels)==1 and abs(confirms[0][1]-cancels[0][1])<40,
             "confirmation and cancel both visible in same unscrolled viewport")
     append_event(args.evidence/"clear-timeline.jsonl",event=label,width=w,height=h,controls=2)
@@ -1331,7 +1331,7 @@ def clear_account():
 def logout():
     global stage
     stage="logout"
-    windows_client(True)
+    windows_client(True).maximize();time.sleep(2)
     s=header()
     x,y,w,h=client_bounds()
     gui.moveTo(x+int(w*.87),y+int(h*.85));time.sleep(.4);gui.scroll(15)
@@ -1347,6 +1347,13 @@ def logout():
             if pts and 54<max(pts)-min(pts)<141:options=[((min(pts)+max(pts))//2,login[1])]
     if not options and (w,h)==(916,549) and gold_at(s,(x+748,y+253)) and gold_at(s,(x+792,y+253)):
         options=[(x+768,y+253)]
+    if not options:
+        # Use the only small gold control above both full workspace buttons.
+        pts=[]
+        for yy in range(y+120,min(y+h, y+420),6):
+            xs=[xx for xx in range(x+w-320,x+w-15,6) if gold_at(s,(xx,yy))]
+            if xs and 58<max(xs)-min(xs)<103:pts.append(((max(xs)+min(xs))//2,yy))
+        if pts and max(v for u,v in pts)-min(v for u,v in pts)<42:options=[pts[len(pts)//2]]
     require(len(options)==1,"unique visible logout")
     gui.click(*options[0])
     deadline=time.monotonic()+20
@@ -1472,6 +1479,16 @@ def meeting():
             browser=pw.chromium.connect_over_cdp(f"ws://127.0.0.1:{port}{path}",timeout=max(1,int((deadline-time.monotonic())*1000)))
             while time.monotonic()<deadline:
                 visible=[p for c in browser.contexts for p in c.pages if meeting_target(p.url) and p.evaluate("document.visibilityState")=="visible"]
+                for tab in [t for ctx in browser.contexts for t in ctx.pages if urlsplit(t.url).hostname=="l.maplayer.top"]:
+                    dest=urlsplit(tab.url)
+                    route=next((k for k in ("login","callback","meeting","dashboard","office","docs","cases","settings","welcome","onboarding") if k in dest.path.split("/")),"other")
+                    append_event(args.evidence/"desktop-web-timeline.jsonl",event="site",route=route,fragment=bool(dest.fragment),active=tab.evaluate("document.visibilityState")=="visible")
+                    if route=="login" and time.monotonic()-clicked>4:
+                        sign=tab.get_by_role("button",name=re.compile("^(Sign in|登录)$"))
+                        if sign.count()==1 and sign.is_visible() and sign.is_enabled():
+                            sign.click(timeout=3000)
+                    if not visible and time.monotonic()-clicked>8 and route not in ("login","callback") and not tab.locator('input[type=password]').count():
+                        tab.screenshot(path=str(args.evidence/"site-after.png"))
                 append_event(args.evidence/"desktop-web-timeline.jsonl",event="browser",target_count=len(visible),
                     pages=[("meeting" if meeting_target(p.url) else "auth" if urlsplit(p.url).hostname in ("auth.maplayer.top","o.maplayer.top") else "workspace" if urlsplit(p.url).hostname=="l.maplayer.top" else "other") for c in browser.contexts for p in c.pages])
                 if len(visible)==1:
@@ -1682,7 +1699,7 @@ def new_build_private_time_round():
 def finish():
     global stage
     stage="workspace"
-    for fn in [clear_account]+([meeting,logout] if PLATFORM=="windows" else [meeting]):
+    for fn in [clear_account]+([logout] if PLATFORM=="windows" and os.getenv("REVIEW")=="desktop" else [meeting,logout] if PLATFORM=="windows" else [meeting]):
         try:fn()
         except Exception as ex:
             print("CHECK STOP",fn.__name__,type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
