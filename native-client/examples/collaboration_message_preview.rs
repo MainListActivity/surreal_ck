@@ -13,6 +13,8 @@ mod startup {
 pub use nsh_app_native_client::local_time;
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub use nsh_app_native_client::low_window_probe;
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[path = "../src/collaboration_message/mod.rs"]
 pub mod collaboration_message;
 

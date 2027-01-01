@@ -1565,16 +1565,7 @@ pub(crate) fn enterprise_identity(
     #[cfg(feature = "experimental-enterprise-files")]
     // Keep the existing file surface mounted. Hiding it while the keyboard is
     // shown does not dispose the active file binding or change file actions.
-    let chat_panel = view().flex_1().min_h(px(0.)).child(chat_panel).child(
-        scroll()
-            .keyboard_taps(KeyboardTaps::Handled)
-            .max_h(px(220.))
-            .style_when(
-                || crate::shell::narrow() && keyboard_height().0 > 0.,
-                |s| s.hidden(),
-            )
-            .child(files.view()),
-    );
+    let chat_panel = message_with_file_transfer(chat_panel, files.view());
     IdentityPanels {
         account: account.into_element(),
         account_confirmation,
@@ -1583,6 +1574,53 @@ pub(crate) fn enterprise_identity(
         chat: chat_panel.into_element(),
         diagnostics: diagnostics.into_element(),
     }
+}
+
+// Keep the active file binding mounted and bound its viewport, not the file
+// operation itself. A short desktop reserves a smaller scrollable portion so
+// the message header, composer and navigation retain a real layout region.
+#[cfg(feature = "experimental-enterprise-files")]
+fn message_with_file_transfer(chat: impl IntoElement, files: impl IntoElement) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .child(chat)
+        .child(
+            crate::low_window_probe!("file-viewport", scroll())
+                .min_h(px(0.))
+                .flex_shrink_0()
+                .keyboard_taps(KeyboardTaps::Handled)
+                .max_h(|| {
+                    let h = window().height.0;
+                    px(
+                        if crate::collaboration_message::landscape_desktop() && h <= 850. {
+                            (h * if h < 260. { 0.20 } else { 0.24 }).min(if h < 260. {
+                                28.
+                            } else {
+                                220.
+                            })
+                        } else {
+                            220.
+                        },
+                    )
+                })
+                .style_when(
+                    || crate::shell::narrow() && keyboard_height().0 > 0.,
+                    |s| s.hidden(),
+                )
+                .child(files),
+        )
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+pub(crate) fn low_window_preview_fixture() -> impl IntoElement {
+    enterprise_chat::low_window_fixture::fixture()
 }
 
 #[cfg(all(
@@ -2011,6 +2049,13 @@ mod enterprise_chat {
     #[cfg(feature = "experimental-enterprise-files")]
     pub(super) mod files;
     pub(super) mod local_clear;
+    #[cfg(all(
+        debug_assertions,
+        target_os = "linux",
+        feature = "desktop",
+        feature = "experimental-enterprise-files"
+    ))]
+    pub(super) mod low_window_fixture;
     mod message_screen;
     use crate::collaboration::{
         Activity, Change, ConversationId, Direct,

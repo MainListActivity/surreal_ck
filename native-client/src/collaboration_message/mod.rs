@@ -19,6 +19,7 @@ mod parts;
 mod session_list;
 
 use model::{Intent, Provenance, ScopedIntent, ScreenData, ScreenScope, Tool};
+pub use parts::landscape_desktop;
 use parts::*;
 
 /// Maps an opaque, already-authorized presentation reference to a local source.
@@ -88,19 +89,42 @@ impl Presentation {
     }
 }
 
-fn rail(ui: Presentation) -> impl IntoElement {
+fn rail(ui: Presentation, vertical: bool) -> impl IntoElement {
     let data = ui.data;
-    let mut bar = view()
+    let short = move || {
+        vertical && data.get().scope.provenance == Provenance::Live && content_height(data) <= 600.
+    };
+    let tiny =
+        move || vertical && data.get().scope.provenance == Provenance::Live && tiny_desktop();
+    let mut bar = crate::low_window_probe!("rail-content", view())
         .items_center()
-        .gap(px(13.))
-        .pt(px(18.))
-        .pb(px(24.))
-        .w(move || px(if compact(data) { 72. } else { 84. }))
-        .style_when(narrow, |s| {
-            s.flex_row().w_full().justify_around().p(px(6.)).gap(px(0.))
+        .gap(move || px(if short() { 6. } else { 13. }))
+        .pt(move || px(if short() { 8. } else { 18. }))
+        .pb(move || px(if short() { 8. } else { 24. }))
+        .w(move || {
+            px(if tiny() {
+                48.
+            } else if compact(data) {
+                72.
+            } else {
+                84.
+            })
         })
+        .style_when(tiny, |style| style.gap(px(3.)).pt(px(3.)).pb(px(3.)))
+        .style_when(
+            move || !vertical,
+            |s| s.flex_row().w_full().justify_around().p(px(6.)).gap(px(0.)),
+        )
         .bg(rgb(SURFACE))
-        .child(when(|| !narrow(), || view().mb(px(19.)).child(brand(46.))));
+        .child(when(
+            move || vertical,
+            move || {
+                view().mb(move || px(if short() { 6. } else { 19. })).child(
+                    when(tiny, || brand(20.))
+                        .otherwise(move || when(short, || brand(32.)).otherwise(|| brand(46.))),
+                )
+            },
+        ));
     for (name, symbol, tool) in [
         ("消息", Icon::Chat, None),
         ("会议", Icon::Video, Some(Tool::Meetings)),
@@ -109,7 +133,7 @@ fn rail(ui: Presentation) -> impl IntoElement {
     ] {
         let dispatch = ui.intent_dispatch();
         bar = bar.child(
-            button()
+            crate::low_window_probe!(name, button())
                 .on_press(move || {
                     if let Some(tool) = tool {
                         dispatch(Intent::OpenTool(tool));
@@ -118,8 +142,18 @@ fn rail(ui: Presentation) -> impl IntoElement {
                     }
                 })
                 .accessibility_label(name)
-                .w(px(58.))
-                .h(px(61.))
+                .w(move || px(if tiny() { 40. } else { 58. }))
+                .h(move || {
+                    px(if tiny() {
+                        32.
+                    } else if short() {
+                        48.
+                    } else {
+                        61.
+                    })
+                })
+                .style_when(tiny, |style| style.gap(px(0.)))
+                .flex_shrink_0()
                 .items_center()
                 .justify_center()
                 .gap_1()
@@ -132,18 +166,29 @@ fn rail(ui: Presentation) -> impl IntoElement {
                 .hover(|s| s.opacity(0.9))
                 .child(
                     view()
-                        .w(px(24.))
-                        .h(px(24.))
-                        .style_when(narrow, |s| s.translate_y(px(-3.)))
-                        .child(glyph_tint(
-                            symbol,
-                            24.,
-                            if tool.is_none() { "#202127" } else { "#60636e" },
-                        )),
+                        .w(move || px(if tiny() { 16. } else { 24. }))
+                        .h(move || px(if tiny() { 16. } else { 24. }))
+                        .style_when(move || !vertical, |s| s.translate_y(px(-3.)))
+                        .child(
+                            when(tiny, move || {
+                                glyph_tint(
+                                    symbol,
+                                    16.,
+                                    if tool.is_none() { "#202127" } else { "#60636e" },
+                                )
+                            })
+                            .otherwise(move || {
+                                glyph_tint(
+                                    symbol,
+                                    24.,
+                                    if tool.is_none() { "#202127" } else { "#60636e" },
+                                )
+                            }),
+                        ),
                 )
                 .child(
                     text(name)
-                        .text_size(px(12.))
+                        .text_size(move || px(if tiny() { 10. } else { 12. }))
                         .text_color(if tool.is_none() {
                             rgb(0x202127)
                         } else {
@@ -174,13 +219,14 @@ fn rail(ui: Presentation) -> impl IntoElement {
     let profile = ui.intent_dispatch();
     let settings = ui.intent_dispatch();
     let resolver = ui.resolve_asset;
-    bar.child(when(|| !narrow(), || view().flex_1()))
+    bar.child(when(move || vertical && !short(), || view().flex_1()))
         .child(
-            button()
+            crate::low_window_probe!("设置", button())
                 .accessibility_label("设置")
                 .on_press(move || settings(Intent::OpenTool(Tool::Settings)))
-                .w(px(44.))
-                .h(px(44.))
+                .w(move || px(if tiny() { 40. } else { 44. }))
+                .h(move || px(if tiny() { 32. } else { 44. }))
+                .flex_shrink_0()
                 .mb(px(4.))
                 .rounded(px(12.))
                 .items_center()
@@ -188,10 +234,10 @@ fn rail(ui: Presentation) -> impl IntoElement {
                 .child(glyph(Icon::Settings, 24.)),
         )
         .child(when(
-            || !narrow(),
+            move || vertical,
             move || {
                 let profile = profile.clone();
-                button()
+                crate::low_window_probe!("个人资料", button())
                     .accessibility_label("个人资料")
                     .on_press(move || profile(Intent::OpenTool(Tool::Profile)))
                     .child(
@@ -226,11 +272,39 @@ fn rail(ui: Presentation) -> impl IntoElement {
         ))
 }
 
+fn desktop_navigation(ui: Presentation) -> impl IntoElement {
+    let data = ui.data;
+    let short = ui.clone();
+    // The live host can reserve up to 220 points below the chat for file
+    // transfer. Keep the rail inside its row and all destinations reachable.
+    when(
+        move || data.get().scope.provenance == Provenance::Live && content_height(data) <= 850.,
+        move || {
+            crate::low_window_probe!("rail-scroll", scroll())
+                .min_h(px(0.))
+                .w(move || {
+                    px(if tiny_desktop() {
+                        48.
+                    } else if compact(data) {
+                        72.
+                    } else {
+                        84.
+                    })
+                })
+                .flex_shrink_0()
+                .bg(rgb(SURFACE))
+                .child(rail(short.clone(), true))
+        },
+    )
+    .otherwise(move || rail(ui.clone(), true))
+}
+
 fn thread(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
     let selected_ui = ui.clone();
     view()
         .flex_1()
+        .min_h(px(0.))
         .min_w(px(0.))
         .child(each(
             move || data.get().selected_id.into_iter().collect::<Vec<_>>(),
@@ -239,6 +313,7 @@ fn thread(ui: Presentation) -> impl IntoElement {
                 let conversation = id.get_untracked();
                 view()
                     .flex_1()
+                    .min_h(px(0.))
                     .min_w(px(0.))
                     .child(chat_header::header(&selected_ui))
                     .child(chat_header::announcement(&selected_ui))
@@ -284,7 +359,7 @@ fn thread(ui: Presentation) -> impl IntoElement {
 pub fn screen(ui: Presentation) -> impl IntoElement {
     let data = ui.data;
     let scope = ui.scope.clone();
-    view().flex_1().child(
+    view().flex_1().min_h(px(0.)).child(
         when(
             move || data.get().scope == scope && data.get().account.id == scope.account_id,
             move || screen_inner(ui.clone()),
@@ -309,13 +384,14 @@ where
     E: IntoElement + 'static,
 {
     let data = ui.data;
-    let desktop_rail = ui.clone();
+    let desktop_rail_ui = ui.clone();
     let directory = ui.clone();
     let chat = ui.clone();
     let mobile_rail = ui.clone();
     let dismiss = ui.intent_dispatch();
     view()
         .flex_1()
+        .min_h(px(0.))
         .bg(rgb(0xffffff))
         .text_color(rgb(INK))
         .child(when(
@@ -339,10 +415,14 @@ where
             },
         ))
         .child(
-            view()
+            crate::low_window_probe!("message-row", view())
                 .flex_1()
+                .min_h(px(0.))
                 .flex_row()
-                .child(when(|| !narrow(), move || rail(desktop_rail.clone())))
+                .child(when(
+                    move || desktop_rail(data),
+                    move || desktop_navigation(desktop_rail_ui.clone()),
+                ))
                 .child(when(
                     move || !narrow() || !data.get().mobile_thread,
                     move || {
@@ -355,24 +435,70 @@ where
                                 }
                             })
                             .style_when(narrow, |s| s.flex_1())
+                            .min_w(px(0.))
+                            .min_h(px(0.))
                             .border_r_1()
                             .border_color(rgb(LINE))
-                            .child(session_list::list(directory.clone()))
+                            .child({
+                                let tiny_directory = directory.clone();
+                                let ordinary_directory = directory.clone();
+                                when(
+                                    move || {
+                                        data.get().scope.provenance == Provenance::Live
+                                            && tiny_desktop()
+                                    },
+                                    move || {
+                                        crate::low_window_probe!("list-viewport", scroll())
+                                            .flex_1()
+                                            .min_h(px(0.))
+                                            .min_w(px(0.))
+                                            .child(
+                                                view().h(px(370.)).child(session_list::list(
+                                                    tiny_directory.clone(),
+                                                )),
+                                            )
+                                    },
+                                )
+                                .otherwise(move || session_list::list(ordinary_directory.clone()))
+                            })
                     },
                 ))
                 .child(when(
                     move || !narrow() || data.get().mobile_thread,
-                    move || render_thread(chat.clone()),
+                    move || {
+                        let normal_chat = chat.clone();
+                        let tiny_chat = chat.clone();
+                        let normal_render = render_thread.clone();
+                        let tiny_render = render_thread.clone();
+                        when(
+                            move || {
+                                data.get().scope.provenance == Provenance::Live && tiny_desktop()
+                            },
+                            move || {
+                                crate::low_window_probe!("thread-scroll", scroll())
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .min_w(px(0.))
+                                    .child(
+                                        view()
+                                            .h(px(520.))
+                                            .min_h(px(520.))
+                                            .child(tiny_render(tiny_chat.clone())),
+                                    )
+                            },
+                        )
+                        .otherwise(move || normal_render(normal_chat.clone()))
+                    },
                 )),
         )
         .child(when(
             move || {
-                narrow()
+                !desktop_rail(data)
                     && !data.get().mobile_thread
                     && (data.get().scope.provenance == Provenance::Example
                         || keyboard_height().0 == 0.)
             },
-            move || rail(mobile_rail.clone()),
+            move || rail(mobile_rail.clone(), false),
         ))
         .child(when(
             move || data.get().notice.is_some(),
@@ -557,6 +683,7 @@ where
     let scope = ui.scope.clone();
     view()
         .flex_1()
+        .min_h(px(0.))
         .child(first_chat::banner(scope.provenance))
         .child(
             when(
@@ -568,7 +695,7 @@ where
                         let original = ui.clone();
                         let open = open.clone();
                         let panel = panel.clone();
-                        view().flex_1().min_w(px(0.)).child(
+                        view().flex_1().min_h(px(0.)).min_w(px(0.)).child(
                             when(
                                 move || data.get().selected_id.is_some(),
                                 move || {
@@ -598,7 +725,7 @@ where
     E: IntoElement + 'static,
 {
     let data = ui.data;
-    view().flex_1().min_w(px(0.)).child(each(
+    view().flex_1().min_h(px(0.)).min_w(px(0.)).child(each(
         move || data.get().selected_id.into_iter().collect::<Vec<_>>(),
         |id| id.clone(),
         move |id, _| {
@@ -609,6 +736,7 @@ where
             let compact_panel = panel.clone();
             view()
                 .flex_1()
+                .min_h(px(0.))
                 .min_w(px(0.))
                 .child(chat_header::header(&ui))
                 .child(when(
@@ -629,11 +757,13 @@ where
                 .child(
                     view()
                         .flex_1()
+                        .min_h(px(0.))
                         .min_w(px(0.))
                         .flex_row()
                         .child(
                             view()
                                 .flex_1()
+                                .min_h(px(0.))
                                 .min_w(px(0.))
                                 .child(chat_header::announcement(&ui))
                                 .child(message_bubble::history(ui.clone(), conversation.clone()))

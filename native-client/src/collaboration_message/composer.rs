@@ -35,7 +35,9 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
             thread.id == target && thread.can_compose && !thread.draft.trim().is_empty()
         })
     };
-    let root = view()
+    let root = crate::low_window_probe!("composer", view())
+        .flex_shrink_0()
+        .min_w(px(0.))
         .mx(gutter)
         .mb(move || {
             px(if narrow() {
@@ -89,7 +91,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                     })
                 })
                 .child(
-                    input()
+                    crate::low_window_probe!("composer-input", input())
                         .disabled(move || {
                             !data
                                 .get()
@@ -122,6 +124,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                             }
                         })
                         .flex_1()
+                        .min_w(px(0.))
                         .pl(px(3.))
                         .text_size(px(15.)),
                 )
@@ -135,6 +138,14 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
         .child({
             let toolbar = view()
                 .flex_row()
+                .style_when(
+                    move || {
+                        data.get().scope.provenance == Provenance::Live
+                            && landscape_desktop()
+                            && narrow()
+                    },
+                    |style| style.flex_wrap(),
+                )
                 .items_center()
                 .gap(move || px(if compact(data) { 0. } else { 6. }))
                 .ml(px(-5.))
