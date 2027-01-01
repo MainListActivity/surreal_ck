@@ -1046,18 +1046,36 @@ describe("workspace provisioning against local SurrealDB", () => {
     const deliver = createProTrialDelivery({ session: getDbSession,
       content: async () => { if (unavailable) throw new Error("controlled content outage"); return projection; },
     });
+    const fenceOrder: string[] = [];
     const creator = createWorkspaceCreator({ getDbSession, namespace, generateId: () => "positive001",
       nativeQuotaClient: new SurrealNativeQuotaClient(systemDb), loadTemplatePackScripts: async () => [],
       loadTemplateScripts: async () => [{ version: 1, name: "test-ai-tables", sql: await readFile(new URL("../../../shared/sql/workspace-template/035-ai-allowance.surql", import.meta.url), "utf8") },
         { version: 2, name: "test-upgrade-tables", sql: await readFile(new URL("../../../shared/sql/workspace-template/042-ai-plan-upgrade-proration.surql", import.meta.url), "utf8") },
         { version: 3, name: "test-write-state", sql: (await readFile(new URL("../../../shared/sql/workspace-template/092-hosted-workspace-read-only.surql",
           import.meta.url), "utf8")).split("DEFINE FUNCTION")[0]! }],
-      idpTokenScopeAdapter: { async updateUserScope() { return { accessToken: "local-scope-fixture", expiresIn: 3600 }; } }, deliverTrial: deliver,
+      idpTokenScopeAdapter: { async updateUserScope() { return { accessToken: "local-scope-fixture", expiresIn: 3600 }; } },
+      async deliverTrial(context) {
+        if (!fenceOrder.length) {
+          // 两个外部交付会话与续租共用串行队列。探针仅记录顺序，不向库发送语句。
+          const probe = (name: string) => ({ async query() {
+            fenceOrder.push(name);
+            await Bun.sleep(5);
+            fenceOrder.push(name + "-done");
+            return [];
+          } });
+          await Promise.all([
+            context.writeWorkspace!(probe("workspace"), "", {}),
+            context.writeSystem!(probe("system"), "", {}),
+          ]);
+        }
+        return deliver(context);
+      },
     });
     const service = new ProTrialService(store, creator);
     const input = { subject: "trial-owner", subjectToken: "local-subject-fixture", email: "local@example.invalid", accountKey: "positive", name: "Synthetic", slug: "positive-trial", key: "local-positive", offerRevision: preview.revision };
     await expect(service.start(input)).rejects.toMatchObject({ status: 503 });
     expect(await readEligibility()).toEqual(initialEligibility);
+    expect(fenceOrder).toEqual(["workspace", "workspace-done", "system", "system-done"]);
     const workspaceDb = await getDbSession("ws_positive001");
     const before = await workspaceDb.query<unknown[][]>("SELECT total, available FROM ai_allowance_bucket; SELECT id FROM ai_ledger_entry WHERE kind = 'grant';");
     expect(before[0]?.[0]).toMatchObject({ total: 10, available: 10 }); expect(before[1]).toHaveLength(1);
