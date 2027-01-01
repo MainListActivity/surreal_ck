@@ -82,7 +82,7 @@ function meetingMocks(): Plugin {
             ActiveSpeakersChanged: "ActiveSpeakersChanged", AudioPlaybackStatusChanged: "AudioPlaybackStatusChanged",
             LocalTrackUnpublished: "LocalTrackUnpublished", ParticipantPermissionsChanged: "ParticipantPermissionsChanged",
             ParticipantAttributesChanged: "ParticipantAttributesChanged",
-            Reconnecting: "Reconnecting", Reconnected: "Reconnected", Disconnected: "Disconnected",
+            SignalReconnecting: "SignalReconnecting", Reconnecting: "Reconnecting", Reconnected: "Reconnected", Disconnected: "Disconnected",
           };
           export const Track = {
             Source: { Microphone: "microphone", Camera: "camera", ScreenShare: "screen_share", ScreenShareAudio: "screen_share_audio" },
