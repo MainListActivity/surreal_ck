@@ -15,7 +15,7 @@ export function checkWindow(now = Date.now()) {
 
 export function batch(raw) {
   const rows = JSON.parse(raw);
-  assert(Array.isArray(rows) && rows.length === 8);
+  assert(Array.isArray(rows) && rows.length === 9);
   const users = rows.map(({ email, pass, activationUrl }) => {
     assert(/^qa-onboard-[a-z0-9-]{1,24}@qa\.maplayer\.top$/.test(email));
     assert(typeof pass === "string" && pass.length >= 16);
@@ -67,7 +67,7 @@ const paths = new Map([
 
 // Only fixed labels and timing numbers leave the browser. Never emit exceptions,
 // Playwright diagnostics, network URLs, response bodies or authentication data.
-export async function measure(browser, user, index, release, next) {
+export async function measure(browser, user, index, release, sync) {
   const page = await fresh(browser);
   const marks = {};
   let start;
@@ -102,6 +102,8 @@ export async function measure(browser, user, index, release, next) {
         if (marks.receiptSwitch !== undefined || marks.switch !== undefined) mark("frameAfterSwitch");
       });
     });
+    await sync.login();
+    checkWindow();
     marks.loginEpochMs = Date.now();
     start = performance.now();
     await pw.press("Enter");
@@ -117,12 +119,13 @@ export async function measure(browser, user, index, release, next) {
     await page.locator("input[type=checkbox]").first().check();
     const submit = page.locator("button.confirm[type=submit]");
     await submit.click({ trial: true });
+    mark("submitReady");
+    await sync.submit();
     checkWindow();
     mark("submit");
+    marks.submitEpochMs = Date.now();
+    marks.pairWaitMs = marks.submit - marks.submitReady;
     await submit.click();
-    // Start the next login only after submission. Each user keeps their own
-    // browser context and never waits at a barrier inside a measured interval.
-    next();
     const blank = page.getByRole("button", { name: /空白工作簿/ }).first();
     await blank.click({ trial: true, timeout: 300000 });
     assert.equal(new URL(page.url()).pathname.split("/")[2], user.slug);
@@ -140,6 +143,37 @@ export async function measure(browser, user, index, release, next) {
   }
 }
 
+// A failed participant releases its partner even if it fails before login.
+export async function runScenarios(users, visit) {
+  assert.equal(users.length, 9);
+  let offset = 0;
+  for (const size of [1, 1, 1, 1, 1, 2, 2]) {
+    let failed = false;
+    const gates = [];
+    function barrier() {
+      const gate = Promise.withResolvers();
+      gates.push(gate);
+      let ready = 0;
+      return async () => {
+        if (++ready === size) gate.resolve();
+        await gate.promise;
+        assert(!failed);
+      };
+    }
+    const sync = { login: barrier(), submit: barrier() };
+    await Promise.all(users.slice(offset, offset + size).map(async (user, i) => {
+      try {
+        await visit(user, offset + i + 1, sync);
+      } catch {
+        failed = true;
+        for (const gate of gates) gate.resolve();
+      }
+    }));
+    assert(!failed);
+    offset += size;
+  }
+}
+
 async function run() {
   const users = batch(process.env.JIJI_ONBOARD_BATCH);
   delete process.env.JIJI_ONBOARD_BATCH;
@@ -150,15 +184,7 @@ async function run() {
   try {
     for (const user of users) await activate(browser, user);
     console.log("Activation complete");
-    const results = [];
-    for (const [i, user] of users.entries()) {
-      const gate = Promise.withResolvers();
-      results.push(measure(browser, user, i + 1, release, () => gate.resolve(true))
-        .then(() => true, () => { gate.resolve(false); return false; }));
-      if (!await gate.promise) break;
-    }
-    const ok = await Promise.all(results);
-    assert(ok.length === users.length && ok.every(Boolean));
+    await runScenarios(users, (user, index, sync) => measure(browser, user, index, release, sync));
   } finally {
     await browser.close();
   }
