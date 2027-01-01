@@ -149,7 +149,7 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
     let chat = message_ui::screen_with_live_panel_slot(
         message_ui::Presentation::new(data, dispatch, |_| None),
         || false,
-        || view(),
+        view,
     );
     // The same real scroll host and genuine file-transfer panel used by App;
     // the synthetic panel has no bound transfer, so file actions are disabled.
