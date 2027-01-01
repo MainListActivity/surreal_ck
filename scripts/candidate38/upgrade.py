@@ -1070,21 +1070,21 @@ def group_round():
     barrier("joined-confirmed")
     press_text("关闭连接设置")
     s=Screen();s.save("sessions")
-    groups=[p for p in s.matches("在线群聊") if p[0]<gui.size().width*.42 and p[1]<260]
-    require(groups,"group filter")
-    groups.sort(key=lambda p:p[1])
-    gui.click(*groups[0])
-    time.sleep(2)
+    # The verified 1260x1490 desktop layout has three filter pills.
+    # Confirm the gold background moves from All to Groups, then require
+    # that the two private sessions disappear before selecting the room.
+    def warm(screen,x,y):
+        r,g,b=screen.image.getpixel((x,y))[:3]
+        return r>235 and 210<=g<253 and b<222
+    require(s.image.size==(1440,1600) and warm(s,174,236) and not warm(s,330,234),"initial filter")
+    gui.click(330,243);time.sleep(2)
     s=Screen();s.save("group-list")
-    rooms=[p for p in s.matches("在线群聊") if p[0]<gui.size().width*.34 and p[1]>groups[0][1]+25]
-    if not rooms:
-        rooms=[p for p in s.matches("1230") if 115<p[0]<490 and groups[0][1]+25<p[1]<420]
-        if rooms and max(p[1] for p in rooms)-min(p[1] for p in rooms)<15:rooms=rooms[:1]
-    require(len(rooms)==1,"unique group row")
-    gui.click(*rooms[0]);time.sleep(2)
+    require(warm(s,330,234) and not warm(s,174,236),"active group filter")
+    require(warm(s,177,301) and not warm(s,177,379) and not warm(s,177,457),"one group row")
+    gui.click(264,298);time.sleep(2)
     stage="exchange"
     s=wait(COMPOSE);s.save("room")
-    require(s.find("在线群聊") and not s.find("暂时不能发送"),"group room")
+    require(s.client_foreground and not s.find("暂时不能发送"),"group room")
     barrier("room")
     messages={r:prefix+args.nonce for r,prefix in zip("abc",("36","47","58"))}
     s.click(COMPOSE);gui.write(messages[role],interval=.12);time.sleep(2);gui.press("enter")
@@ -1098,6 +1098,7 @@ def group_round():
         # result, list preview or the unsent composer text.
         hits=[sum(gui.size().width*.35<x<gui.size().width*.98 and gui.size().height*.10<y<(composer[1]-22 if composer else 0)
                   for x,y in s.matches(m)) for m in messages.values()]
+        s.save("delivery-screen")
         group_observe("delivery-readback",s)
         if s.client_foreground and composer and hits==[1,1,1] and not any(s.find(k) for k in ("发送失败","暂时不能发送","网络中断")):
             break
