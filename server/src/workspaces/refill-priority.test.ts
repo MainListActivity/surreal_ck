@@ -58,3 +58,16 @@ test("备份仍然不会被前台暂停上限打断", async () => {
   await expect(pending).rejects.toThrow("stopping backup wait");
   backup = false;
 });
+
+test("重叠窗口不累加，连续让行仍受暂停上限约束", async () => {
+  let now = 0;
+  const priority = new RefillPriority(undefined, () => now);
+  priority.deferFor(4000);
+  now = 500;
+  priority.deferFor(2000);
+  await priority.wait(undefined, async () => {}, 1, 0);
+  now = 3999;
+  expect(priority.busy).toBe(true);
+  now++;
+  expect(priority.busy).toBe(false);
+});

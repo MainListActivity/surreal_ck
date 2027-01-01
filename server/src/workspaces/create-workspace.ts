@@ -1283,6 +1283,7 @@ export function createWorkspaceCreator(
               return compensation ??= compensateProvisioning(session, workspace, ownership, "quota-definition-failed");
             };
             const result = await tryCreateWorkspace({
+              serialize,
               discardFailedDatabase,
               systemDb,
               getDbSession,
@@ -1366,6 +1367,7 @@ export function createWorkspaceCreator(
 }
 
 type TryCreateWorkspaceInput = {
+  serialize: ReturnType<typeof serializeProvisioningQueries>;
   discardFailedDatabase: () => Promise<void>;
   onReserved: (workspace: ProvisioningWorkspaceRecord) => void;
   onActivated: () => void;
@@ -1392,6 +1394,7 @@ type TryCreateWorkspaceResult =
   | { kind: "db-name-conflict" };
 
 async function tryCreateWorkspace({
+  serialize,
   discardFailedDatabase,
   systemDb,
   getDbSession,
@@ -1965,8 +1968,11 @@ async function tryCreateWorkspace({
         assertOwned: () => assertOwned(workspace),
         writeSystem: injectedControlPlane ? undefined : (db, sql, vars) =>
           runProvisioningTransaction({ budget, query: (query, params) =>
-            fencedWrite(workspace, ownership)(db, query, params ?? {}) }, sql, vars),
-        writeWorkspace: injectedControlPlane ? undefined : fencedWrite(workspace, ownership, provisionedDbName),
+            fencedWrite(workspace, ownership)(budgetedClient(db, budget, serialize), query, params ?? {}) }, sql, vars),
+        // 交付服务自己打开的会话没有经过 getDbSession。带围栏的事务会写同一份
+        // 租约，须与归属检查、续租共用本次开通的队列。纯读取仍可并行。
+        writeWorkspace: injectedControlPlane ? undefined : (db, sql, vars) =>
+          fencedWrite(workspace, ownership, provisionedDbName)(budgetedClient(db, budget, serialize), sql, vars),
         writeContent: injectedControlPlane ? undefined : (_db, sql, vars) =>
           fencedWrite(workspace, ownership, env.CONTENT_DATABASE)(systemDb, sql, vars),
       }));

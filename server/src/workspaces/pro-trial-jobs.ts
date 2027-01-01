@@ -1,3 +1,4 @@
+import { refillPriority } from "./refill-priority";
 import type { TrialJobAccepted, TrialJobStatus } from "@surreal-ck/shared/pro-trial-job";
 import { HttpError } from "../http-error";
 import { sendCompanyOpsAlert } from "../ops-alert/ops-alert";
@@ -23,6 +24,7 @@ export class ProTrialJobs {
     private readonly creator: WorkspaceCreator,
     private readonly now = Date.now,
     private readonly alert = sendCompanyOpsAlert,
+    private readonly priority = refillPriority,
   ) {}
 
   /** 需要续跑的任务：首次执行时间和冲突次数。只在本进程记录，重启后重新计时。 */
@@ -58,6 +60,15 @@ export class ProTrialJobs {
   private wake?: () => void;
 
   async submit(input: TrialStart): Promise<TrialJobAccepted> {
+    const leave = this.priority.enter();
+    try {
+      return await this.register(input);
+    } finally {
+      leave();
+    }
+  }
+
+  private async register(input: TrialStart): Promise<TrialJobAccepted> {
     const started = performance.now();
     const offer = await this.trials.offer(input.subject, input.accountKey, input.key);
     if (offer.revision !== input.offerRevision) {
@@ -67,6 +78,8 @@ export class ProTrialJobs {
     const jobId = await this.jobs.enqueue(input);
     console.info("[pro-trial] submit timing", { slug: input.slug, offerMs: Math.round(offered - started),
       enqueueMs: Math.round(performance.now() - offered) });
+    // 覆盖正常领取间隙，消费者不可用时也只等一轮轮询。
+    this.priority.deferFor(intervalMs);
     this.wake?.();
     return { jobId };
   }
@@ -145,6 +158,7 @@ export class ProTrialJobs {
       }).finally(() => { heartbeating = false; });
     }, heartbeatMs);
 
+    const leave = this.priority.enter();
     const startedAt = this.now();
     const started = performance.now();
     let claimed: number | undefined;
@@ -180,6 +194,8 @@ export class ProTrialJobs {
         if (outcome.state === "failed") this.reportConflicts(job, outcome.error.code);
         this.interrupted.delete(job.id);
         await this.jobs.finish(job, outcome);
+        // 成功落库后仍需轮询、成员列表及选库换票。仅让后台让行，不延迟任务响应。
+        if (outcome.state === "succeeded") this.priority.deferFor(4_000);
         console.info("[pro-trial] worker timing", { slug: job.input.slug, outcome: outcome.state,
           claimMs: claimed === undefined ? undefined : Math.round(claimed - started),
           deliveryMs: Math.round(delivered - (claimed ?? started)), finishMs: Math.round(performance.now() - delivered) });
@@ -187,6 +203,7 @@ export class ProTrialJobs {
       }
       else await this.jobs.defer(job);
     } finally {
+      leave();
       clearInterval(heartbeat);
     }
   }

@@ -1,3 +1,4 @@
+import { RefillPriority } from "./refill-priority";
 import { expect, spyOn, test } from "bun:test";
 import type { TrialJobProgress, TrialJobResult, TrialJobStatus } from "@surreal-ck/shared/pro-trial-job";
 import type { OpsAlert } from "../ops-alert/ops-alert";
@@ -51,6 +52,7 @@ function harness(lease: string | null = "claim-lease", interruption?: Error, now
     status: async () => null,
     finish: async () => {},
   };
+  const priority = new RefillPriority(undefined, now);
   const service = new ProTrialJobs(store, trials, {
     createWorkspace: async request => {
       starts++;
@@ -58,8 +60,8 @@ function harness(lease: string | null = "claim-lease", interruption?: Error, now
       await request.onProgress?.({ stage: "templates", completed: 1, total: 3 });
       return delivery.promise;
     },
-  }, now, alert);
-  return { service, store, firstProgress, delivery, finished, deferredJob, starts: () => starts };
+  }, now, alert, priority);
+  return { service, priority, store, firstProgress, delivery, finished, deferredJob, starts: () => starts };
 }
 
 test("登记不启动交付；worker 独立交付，期间可读阶段且不得被其他用户读取", async () => {
@@ -192,4 +194,37 @@ test("两项开通同时进入交付，第三项在释放一个槽后才能开�
   } finally {
     worker.stop();
   }
+});
+
+test("补池从登记到领取让行，完成后只给选库留一个有界窗口", async () => {
+  let clock = 0;
+  const h = harness("claim-lease", undefined, () => clock);
+  const enqueue = h.store.enqueue;
+  h.store.enqueue = async request => {
+    expect(h.priority.busy).toBe(true);
+    return enqueue(request);
+  };
+  await h.service.submit(input);
+  clock = 1999;
+  expect(h.priority.busy).toBe(true);
+  clock++;
+  expect(h.priority.busy).toBe(false);
+  const worker = h.service.startWorker();
+  try {
+    await h.firstProgress.promise;
+    expect(h.priority.busy).toBe(true);
+    h.delivery.resolve({ kind: "created", slug: input.slug, dbName: "ws_test", accessToken: null, expiresIn: null });
+    await h.finished.promise;
+    await Bun.sleep(5);
+    clock += 3999;
+    expect(h.priority.busy).toBe(true);
+    clock++;
+    expect(h.priority.busy).toBe(false);
+  } finally { worker.stop(); }
+});
+
+test("登记失败不留补池等待窗口", async () => {
+  const h = harness();
+  await expect(h.service.submit({ ...input, offerRevision: "old" })).rejects.toMatchObject({ status: 409 });
+  expect(h.priority.busy).toBe(false);
 });
