@@ -45,6 +45,7 @@ const invitation = z.strictObject({
   subject: z.string().min(1).max(256),
   role: z.enum(["listener", "speaker", "cohost"]),
 });
+const publicationRevision = z.strictObject({ expectedEpoch: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) });
 
 function allowsRosterSignal(data: string | ArrayBufferLike, screenOnly = false): boolean {
   try {
@@ -556,8 +557,19 @@ export function createMeetingSfuRoutes({
       return c.json(await requireSfu().credentials(actor, room, consent,
         retainedRosterCredentials.has(c.req.raw) ? () => existingRosterCredential!(actor, room) : undefined));
     })
-    .post(`${apiPath}/rooms/:roomId/participants/:identity/stop-publishing`, requireUser(), authenticate, async (c) => {
-      await requireSfu().stopPublishing(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), c.req.param("identity"));
+    .post(`${apiPath}/rooms/:roomId/participants/:identity/stop-publishing`, requireUser(), bodyLimit({ maxSize: 128 }), authenticate, async (c) => {
+      const raw = await c.req.text();
+      let input: unknown;
+      if (raw) {
+        try { input = JSON.parse(raw); } catch { input = null; }
+      }
+      const expectedEpoch = raw ? validate(publicationRevision, input).expectedEpoch : undefined;
+      await requireSfu().stopPublishing(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), c.req.param("identity"), expectedEpoch);
+      return c.body(null, 204);
+    })
+    .post(`${apiPath}/rooms/:roomId/participants/:identity/allow-publishing`, requireUser(), bodyLimit({ maxSize: 128 }), authenticate, async (c) => {
+      const input = validate(publicationRevision, await c.req.json().catch(() => null));
+      await requireSfu().allowPublishing(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), c.req.param("identity"), input.expectedEpoch);
       return c.body(null, 204);
     })
     .delete(`${apiPath}/rooms/:roomId/participants/:identity`, requireUser(), authenticate, async (c) => {

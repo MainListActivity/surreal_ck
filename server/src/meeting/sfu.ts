@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   MEETING_SFU_SIGNAL_PATH,
+  MEETING_SFU_PUBLICATION_EPOCH,
+  MEETING_SFU_PUBLICATION_NOTICE,
   type MeetingSfuCredentials,
   type MeetingSfuParticipant,
   type MeetingSfuRole,
@@ -105,6 +107,10 @@ type SfuParticipant = Omit<MeetingSfuParticipant, "publicationStop"> & {
   /** 独立房同一身份的停止发布状态；只有成功落盘的状态才可对主持人确认。 */
   publicationStop?: "pending" | "confirmed";
   publicationStopPersisted?: boolean;
+  /** A new publication revision is persisted with each stop/allow. Old signed grants never regain authority. */
+  publicationEpoch?: number;
+  /** Durable allow is being written; the live role remains listener until it commits. */
+  publicationAllowEpoch?: number;
   /** 当前运行期已得到真实上游确认，避免落盘故障期间重复控制同一身份。 */
   publicationStopUpstreamConfirmed?: boolean;
   leaseUntil: number;
@@ -124,7 +130,7 @@ type SfuParticipant = Omit<MeetingSfuParticipant, "publicationStop"> & {
 type Admin = Pick<RoomServiceClient, "createRoom" | "listRooms" | "deleteRoom" | "removeParticipant" | "updateParticipant">
   & Partial<Pick<RoomServiceClient, "listParticipants" | "updateRoomMetadata">>;
 type Config = { privateUrl: string; signalUrl: string; key: string; secret: string; maxSeats: number };
-export type SignalLease = { roomId: string; identity: string; publisher: boolean; microphoneOnly: boolean; screenOnly?: boolean };
+export type SignalLease = { roomId: string; identity: string; publisher: boolean; microphoneOnly: boolean; screenOnly?: boolean; publicationEpoch?: number };
 
 const denied = () => new HttpError(403, "meeting-sfu-denied", "没有权限进入或管理此大会");
 const full = () => new HttpError(409, "meeting-sfu-capacity", "私有会议容量已满，请减少预计人数或稍后重试");
@@ -134,6 +140,14 @@ const publicationStopUnconfirmed = () => new HttpError(503, "meeting-sfu-publica
 // 原请求超时仍是 503；独立真实移除已确认时，可以如实显示停止结果。
 const publicationStopConfirmedAfterFailure = () => new HttpError(503, "meeting-sfu-publication-stop-confirmed",
   "已停止对方发言。");
+const publicationChanged = () => new HttpError(409, "meeting-sfu-publication-changed", "发言状态已改变，请刷新后再试。");
+const publicationNotStopped = () => new HttpError(409, "meeting-sfu-publication-not-stopped", "请等停止发言确认后再允许发言。");
+
+function nextPublicationEpoch(participant: SfuParticipant): number {
+  const next = (participant.publicationEpoch ?? 0) + 1;
+  if (!Number.isSafeInteger(next)) throw unavailable();
+  return next;
+}
 const expired = () => new HttpError(401, "meeting-sfu-session-expired", "登录会话已过期");
 const consentRequired = () => new HttpError(403, "meeting-recording-consent-required", "入场前必须确认会议存证录制告知");
 export const rosterRoomLocked = () => new HttpError(423, "meeting-roster-locked", "会议已锁定，暂不接受新入场");
@@ -161,9 +175,10 @@ function permissions(role: MeetingSfuRole) {
   };
 }
 
-function participantView({ id, memberSubject, name, role, revoked, publicationStop, publicationStopPersisted }: SfuParticipant): MeetingSfuParticipant {
+function participantView({ id, memberSubject, name, role, revoked, publicationStop, publicationStopPersisted, publicationEpoch }: SfuParticipant): MeetingSfuParticipant {
   return { id, memberSubject, name, role, revoked,
     ...(publicationStop && !revoked ? { publicationStop: publicationStopPersisted ? publicationStop : "unpersisted" } : {}),
+    ...(publicationEpoch !== undefined ? { publicationEpoch } : {}),
   };
 }
 
@@ -241,12 +256,14 @@ export class PrivateMeetingSfu {
       // maintenance tick before its first read must not erase durable stop
       // evidence (or the rest of that same membership index) with an empty map.
       participants: room.adopted && !room.managed && !room.bridged && !room.membershipRecovered &&
-        room.membershipEvidence?.some((member) => member.publicationStop !== undefined)
+        room.membershipEvidence?.some((member) => member.publicationStop !== undefined || member.publicationEpoch !== undefined)
         ? room.membershipEvidence
         : [...room.participants.values()].filter((m) => !m.externalSession).map((m) => ({
-          id: m.id, subject: m.memberSubject, name: m.name, role: m.role, revoked: m.revoked, leaseUntil: m.leaseUntil,
+          id: m.id, subject: m.memberSubject, name: m.name, role: m.publicationAllowEpoch === undefined ? m.role : "speaker", revoked: m.revoked, leaseUntil: m.leaseUntil,
           ...(m.recordingConsent ? { recordingConsent: true } : {}),
-          ...(m.publicationStop ? { publicationStop: m.publicationStop } : {}),
+          ...(m.publicationStop && m.publicationAllowEpoch === undefined ? { publicationStop: m.publicationStop } : {}),
+          ...(m.publicationEpoch !== undefined || m.publicationAllowEpoch !== undefined
+            ? { publicationEpoch: m.publicationAllowEpoch ?? m.publicationEpoch } : {}),
         })),
     }));
     const presence = [...this.rosterPresence.entries()].filter(([, p]) => p.retiredAt === undefined).map(([identity, p]) => ({
@@ -688,6 +705,7 @@ export class PrivateMeetingSfu {
           role: claim.role as MeetingSfuRole,
           revoked: false, leaseUntil: 0, pendingRemoval: claim.publicationStop === "pending", recoveryLease: true,
           ...(claim.publicationStop ? { publicationStop: claim.publicationStop, publicationStopPersisted: true } : {}),
+          ...(claim.publicationEpoch !== undefined ? { publicationEpoch: claim.publicationEpoch } : {}),
           ...(room.recording && claim.recordingConsent ? { recordingConsent: true } : {}),
         };
         room.participants.set(participant.id, participant);
@@ -1239,6 +1257,7 @@ export class PrivateMeetingSfu {
 
   private async mintCredentials(room: Room, participant: SfuParticipant, actor: SfuActor, consent: boolean): Promise<MeetingSfuCredentials> {
     if (participant.revoked || participant.pendingRemoval) throw denied();
+    if (!this.readonlyPublicationCurrent(room, participant)) throw unavailable();
     const now = this.now();
     const leaseExpiresAt = Math.min(actor.expiresAt, room.expiresAt, now + LEASE_MS);
     const ttl = Math.min(JOIN_TOKEN_SECONDS, Math.floor((leaseExpiresAt - now) / 1000));
@@ -1254,6 +1273,8 @@ export class PrivateMeetingSfu {
     const jwt = new AccessToken(this.config.key, this.config.secret, {
       identity: participant.id, name: participant.name,
       metadata: participant.role === "host" || participant.role === "cohost" ? participant.role : undefined, ttl,
+      ...(participant.role === "speaker" && participant.publicationEpoch !== undefined
+        ? { attributes: { [MEETING_SFU_PUBLICATION_EPOCH]: String(participant.publicationEpoch) } } : {}),
     });
     jwt.addGrant({ room: ROOM_PREFIX + room.id, roomJoin: true, ...permissions(participant.role) });
     const token = await jwt.toJwt();
@@ -1263,6 +1284,7 @@ export class PrivateMeetingSfu {
     delete participant.recoveryLease;
     if (joinedRoster) room.onRosterChange?.("admin");
     return { url: this.signalUrl, token, leaseExpiresAt, role: participant.role,
+      ...(participant.role === "speaker" && participant.publicationEpoch !== undefined ? { publicationEpoch: participant.publicationEpoch } : {}),
       ...(room.recoveredAt ? { recoveredAt: room.recoveredAt } : {}) };
   }
 
@@ -1555,7 +1577,7 @@ export class PrivateMeetingSfu {
     }
   }
 
-  stopPublishing(actor: SfuActor, roomId: string, identity: string) {
+  stopPublishing(actor: SfuActor, roomId: string, identity: string, expectedEpoch?: number) {
     this.assertMutable();
     return this.serial(async () => {
       const room = this.access(actor, roomId, true);
@@ -1564,14 +1586,74 @@ export class PrivateMeetingSfu {
       if (!target || target.role === "host" || target.revoked) throw denied();
       // V2 bridged 成员授权来自数据库，不随本独立房的索引恢复。不能用本地索引确认 V2 持久撤权。
       if (room.bridged) throw unavailable();
+      // The same intent is idempotent, but a stale host row must never affect a newer allowed publication.
+      const epoch = target.publicationEpoch ?? 0;
+      const retry = target.publicationStop === "pending";
+      // A legacy bodyless request may still stop an untouched seat or finish its
+      // existing stop. After allow it cannot identify the new active generation.
+      if (expectedEpoch === undefined && target.role === "speaker" && epoch > 0) throw publicationChanged();
+      if (expectedEpoch !== undefined && expectedEpoch !== epoch &&
+        !(target.publicationStop && expectedEpoch === epoch - 1)) throw publicationChanged();
+      // An original listener already cannot publish. Do not manufacture a
+      // stopped-speaker history that would let this new endpoint promote them.
+      if (target.role === "listener" && !target.publicationStop) return;
       // 已真实确认的同一身份再操作是幂等成功，不能断开可能已正常以监听资格重入的人。
       if (target.publicationStop === "confirmed" && target.publicationStopPersisted) return;
-      const retry = target.publicationStop === "pending";
+      if (!retry) {
+        target.publicationEpoch = nextPublicationEpoch(target);
+        target.publicationStopPersisted = false;
+        target.publicationStopUpstreamConfirmed = false;
+      }
       target.role = "listener";
       target.leaseUntil = 0;
       target.pendingRemoval = true;
       target.publicationStop = "pending";
       await this.finishPublicationStop(room, target, retry);
+    });
+  }
+
+  /** Restore the same stopped seat, not a former ticket or a device. A listening
+   * connection remains listening until its owner chooses to enter with a fresh grant. */
+  allowPublishing(actor: SfuActor, roomId: string, identity: string, expectedEpoch: number) {
+    this.assertMutable();
+    return this.serial(async () => {
+      const room = this.access(actor, roomId, true);
+      if (room.managed || room.bridged) throw denied();
+      const target = room.participants.get(identity);
+      if (!target || target.revoked || target.role === "host" || target.externalSession) throw denied();
+      const epoch = target.publicationEpoch ?? 0;
+      // A repeated response-lost request is a no-op only for the immediately
+      // following allow generation; a request delayed across another stop fails.
+      if (target.role === "speaker" && epoch > 0 && expectedEpoch === epoch - 1) return;
+      if (expectedEpoch !== epoch) throw publicationChanged();
+      if (target.role !== "listener" || target.publicationStop !== "confirmed" ||
+        !target.publicationStopPersisted || target.pendingRemoval) throw publicationNotStopped();
+      if (!this.persistence || this.persistence.isReadonly) throw unavailable();
+      const next = nextPublicationEpoch(target);
+      // All snapshots during the explicit write see the same staged value; the
+      // in-process seat remains listener and cannot mint publishing grants yet.
+      target.publicationAllowEpoch = next;
+      this.snapshot();
+      try {
+        await this.persistence.flush();
+      } catch {
+        delete target.publicationAllowEpoch;
+        this.snapshot();
+        throw unavailable();
+      }
+      target.publicationEpoch = next;
+      delete target.publicationAllowEpoch;
+      delete target.publicationStop;
+      delete target.publicationStopPersisted;
+      delete target.publicationStopUpstreamConfirmed;
+      target.role = "speaker";
+      // Only a notification, never an upstream permission uplift. Old listening
+      // transport stays unable to publish. A missing participant/failed notice
+      // is harmless: the ordinary authenticated credential refresh catches up.
+      if (target.closeSignal) await this.upstream(() => this.ignoreNotFound(() =>
+        this.admin.updateParticipant(ROOM_PREFIX + room.id, target.id, {
+          attributes: { [MEETING_SFU_PUBLICATION_NOTICE]: String(next) },
+        }))).catch(() => undefined);
     });
   }
 
@@ -1610,16 +1692,23 @@ export class PrivateMeetingSfu {
       // 名册房重接线完成前同样是可恢复的未就绪：退避而非终结重连。
       if (target?.needsRewire) return "unavailable";
       const participant = target?.participants.get(payload.sub);
+      const attributes = payload.attributes as Record<string, unknown> | undefined;
+      const rawEpoch = attributes?.[MEETING_SFU_PUBLICATION_EPOCH];
+      const publicationEpoch = typeof rawEpoch === "string" && /^[1-9][0-9]*$/u.test(rawEpoch) && Number.isSafeInteger(Number(rawEpoch))
+        ? Number(rawEpoch) : undefined;
       const lease: SignalLease = {
         roomId,
         identity: payload.sub,
         publisher: grant.canPublish !== false || Boolean(grant.canPublishSources?.length),
+        ...(publicationEpoch !== undefined ? { publicationEpoch } : {}),
         microphoneOnly: Boolean(participant?.externalSession),
         screenOnly: participant?.role === "cohost",
       };
       if (this.findLease(lease)) return lease;
       // 已保留停止发布证据时，旧发布资格是明确拒绝，收养状态也不能将它转为可重试的发布权。
-      if (participant?.publicationStop && lease.publisher) return;
+      if (lease.publisher && (participant?.publicationStop ||
+        (participant?.publicationEpoch !== undefined && lease.publicationEpoch !== participant.publicationEpoch))) return;
+      if (lease.publisher && target && participant && !this.readonlyPublicationCurrent(target, participant)) return "unavailable";
       // 索引恢复的成员租约未重建：当前授权未核实——503 可重试等待其重新取票，绝不误答 403 终结重连。
       const entry = target?.participants.get(payload.sub);
       if (entry?.recoveryLease === true && !entry.revoked && !entry.pendingRemoval) return "unavailable";
@@ -1629,14 +1718,27 @@ export class PrivateMeetingSfu {
     }
   }
 
-  private findLease({ roomId, identity, publisher }: SignalLease): SfuParticipant | undefined {
+  private readonlyPublicationCurrent(room: Room, participant: SfuParticipant): boolean {
+    if (!this.persistence?.isReadonly || room.managed || room.bridged || participant.role !== "speaker") return true;
+    // A newly re-authorized seat requires the durable writer, not a replica.
+    // A legacy unchanged speaker still works during a rolling release, but
+    // only if the current shared snapshot proves it is unchanged.
+    if (participant.publicationEpoch !== undefined) return false;
+    const current = this.persistence.readonlyPublicationParticipant(room.id, participant.id);
+    return current?.subject === participant.memberSubject && current.role === "speaker" && !current.revoked &&
+      current.publicationStop === undefined && current.publicationEpoch === undefined;
+  }
+
+  private findLease({ roomId, identity, publisher, publicationEpoch }: SignalLease): SfuParticipant | undefined {
     const room = this.rooms.get(roomId);
     if (!room || room.closing || room.expiresAt <= this.now()) return;
     // 名册服务重接线完成前信令同样不放行：持有效旧票重连的通道与取新票同等受控。
     if (room.needsRewire) return;
     const participant = room.participants.get(identity);
     if (!participant || participant.revoked || participant.pendingRemoval || participant.leaseUntil <= this.now()
-      || (participant.role === "listener" && publisher)) return;
+      || (publisher && (participant.role === "listener" || participant.publicationStop !== undefined ||
+        (participant.publicationEpoch !== undefined && publicationEpoch !== participant.publicationEpoch) ||
+        !this.readonlyPublicationCurrent(room, participant)))) return;
     if ((room.managed && room.recordingInterrupted) || (room.recording && !participant.recordingConsent)) return;
     if (room.locked && (participant.externalSession || participant.role === "cohost") && !participant.entered) return;
     return participant;
