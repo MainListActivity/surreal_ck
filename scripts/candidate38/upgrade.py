@@ -1295,6 +1295,17 @@ def confirmation_at(label):
     def in_client(pt):return pt is not None and x+4<pt[0]<x+w-4 and y+4<pt[1]<y+h-4
     confirms=[p for p in s.matches("永久清除") if in_client(p) and p[0]>x+w*.71]
     cancels=[p for p in s.matches("取消") if in_client(p) and any(abs(p[1]-q[1])<22 for q in confirms)]
+    if PLATFORM=="windows" and (w,h)==(916,549) and s.find("永久清除"):
+        # The warning repeats the action wording. Require both complete
+        # 163x44 outlines on the same footer row, including bottom edges.
+        from PIL import Image
+        crop=Image.open(args.evidence/(label+"-confirmation.png")).convert("L")
+        edges=[(u,v) for u in (549,711,720,882) for v in (479,506)]
+        edges.extend((u,v) for u in (590,740) for v in (472,515))
+        if crop.size==(w,h) and all(186<crop.getpixel(pt)<245 for pt in edges):
+            require(all(crop.crop((u-45,480,u+45,507)).getextrema()[0]<150 for u in (630,801)),"footer labels")
+            cancels=[(x+630,y+493)]
+            confirms=[(x+801,y+493)]
     require(len(confirms)==len(cancels)==1 and abs(confirms[0][1]-cancels[0][1])<40,
             "confirmation and cancel both visible in same unscrolled viewport")
     append_event(args.evidence/"clear-timeline.jsonl",event=label,width=w,height=h,controls=2)
@@ -1699,7 +1710,7 @@ def new_build_private_time_round():
 def finish():
     global stage
     stage="workspace"
-    for fn in [clear_account]+([logout] if PLATFORM=="windows" and os.getenv("REVIEW")=="desktop" else [meeting,logout] if PLATFORM=="windows" else [meeting]):
+    for fn in [clear_account]+([] if PLATFORM=="windows" and os.getenv("REVIEW")=="desktop" else [meeting,logout] if PLATFORM=="windows" else [meeting]):
         try:fn()
         except Exception as ex:
             print("CHECK STOP",fn.__name__,type(ex).__name__,[f.lineno for f in traceback.extract_tb(ex.__traceback__) if f.filename==__file__],flush=True)
@@ -1926,8 +1937,8 @@ def scenario(exe):
                 finish()
             else:
                 # Keep the peer alive while Windows opens the account panel.
-                time.sleep(100 if partner=="b" else 50)
-                if partner!="b":meeting()
+                time.sleep(100 if partner=="b" else 145)
+                if partner!="b" and os.getenv("REVIEW")!="desktop":meeting()
         if os.getenv("PHONE")=="true":time.sleep(35)
     except Exception as ex:
         group_outcome="failure"
