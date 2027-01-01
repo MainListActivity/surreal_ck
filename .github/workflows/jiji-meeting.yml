@@ -11,7 +11,7 @@ jobs:
     environment: jiji-gui-1227
     if: github.repository == 'MainListActivity/surreal_ck' && github.ref == 'refs/heads/qa/jiji-gui-1227'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 38
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -20,7 +20,13 @@ jobs:
         run: |
           set -eu
           python3 -m venv "$RUNNER_TEMP/qa"
-          "$RUNNER_TEMP/qa/bin/pip" install -q playwright==1.56.0
+          "$RUNNER_TEMP/qa/bin/pip" install -q playwright==1.56.0 numpy==2.2.6
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::ForceIPv4=true update -q
+          sudo apt-get -o Acquire::ForceIPv4=true install -y pulseaudio pulseaudio-utils espeak-ng iptables
+          sudo mkdir /sys/fs/cgroup/meeting-A /sys/fs/cgroup/meeting-B
+          pulseaudio --start --exit-idle-time=-1
+          pactl unload-module module-suspend-on-idle || true
+          for k in A B; do pactl load-module module-null-sink sink_name=speaker$k rate=48000 channels=1; done
           google-chrome --version
           command -v xvfb-run
       - name: 离开会议后及时更新参会人
@@ -30,10 +36,12 @@ jobs:
           EXPECTED_SHA: 7cf2e5ab836cc0be98b9d23b14198e4ad27c89c1
         run: |
           umask 077
-          xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/native-client/close_probe.py
+          xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/native-client/combined_probe.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: meeting-close
           retention-days: 1
-          path: close-events.json
+          path: |
+            close-events.json
+            *.wav
