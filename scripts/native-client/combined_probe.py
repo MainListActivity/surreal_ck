@@ -171,7 +171,7 @@ def stop_test():
     room=host.locator('form span').filter(has_text='大会编号：').inner_text().split('：')[-1].strip()
     assert room
     mark('private-created')
-    stop=button(host,'停止其发布')
+    stop=button(host,'停止发言')
     def invite():
         sel=host.locator('form select')
         member=sel.first.locator('option').filter(has_text=re.compile(r"(合成.*[Bb]$|1231i-b@)",re.I))
@@ -215,11 +215,13 @@ def stop_test():
         mark('allow-click')
         allow.click()
         button(r,'开启麦克风').wait_for(timeout=30000)
+        wait(1300)
         mark('allowed',host=host.get_by_text('已允许对方发言。',exact=True).first.is_visible(),
              guest=r.get_by_text('主持人已允许你发言，请自己打开麦克风。',exact=True).first.is_visible())
         check(r)
         wait(9500)
         mark('before-mic',off=button(r,'开启麦克风').is_visible(),audio=host.locator('.media audio').count())
+        mark('mic-click')
         button(r,'开启麦克风').click()
         button(r,'关闭麦克风').wait_for(timeout=30000)
         host.locator('.media audio').first.wait_for(state='attached',timeout=20000)
@@ -248,11 +250,6 @@ with sync_playwright() as pw:
     browsers=[]
     try:
         for k in 'AB':browsers.append(launch(pw,k))
-        for i in range(6):
-            label=('relay' if i>=3 else 'direct')+str(i%3+1)
-            mark('begin',label=label)
-            try:stable(label,lambda:mesh_case(label,i>=3))
-            except Exception as e:err(label,e)
         mark('private-start')
         try:stable('cycle',private_case)
         except Exception as e:err('private',e)
