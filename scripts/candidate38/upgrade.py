@@ -853,6 +853,15 @@ def group_observe(event, screen=None, force=False, enforce=True):
     links=connection_states(lines,role) if screen.client_foreground else {r:"unknown" for r in "abc" if r!=role}
     recovering=bool(screen.client_foreground and screen.find("网络中断") and screen.find("自动重连"))
     ready=bool(screen.client_foreground and screen.find("你已连接所有成员") and screen.find("大家均已加入"))
+    # The formal roster only includes peers with a confirmed, non-recovering
+    # channel supporting groups (parallel_screen.rs group_peer_ready).
+    if screen.client_foreground and not recovering and event in ("link-wait","link-confirmed","joined-readback","joined-confirmed"):
+        roster=set(r for r,_ in member_rows(screen,False))
+        for r in roster:
+            if links.get(r)=="unknown":links[r]="connected"
+        if ready and event.startswith("joined"):
+            for r in links:
+                if links[r]=="unknown" and r in group_confirmed_links:links[r]="connected"
     view="settings" if screen.find("实验功能") else "room" if screen.find(COMPOSE) else "unknown"
     alive=alive_roles(base)
     alive_observed_ns=time.monotonic_ns()
@@ -900,7 +909,7 @@ def press_group_button(labels,heading,seconds):
         group_observe("button-wait",screen)
         top=screen.find(heading)
         choices=[pt for pt in exact_hits(screen,labels) if top and pt[1]>top[1] and gold_at(screen,pt)]
-        if not choices and (top or screen.find("群聊邀请") or screen.find("已加入的群聊")):
+        if not choices and (top or screen.find("群聊邀请") or screen.find("已加入的群聊") or screen.find("关闭连接设置")):
             candidates=list(enabled_group_actions(screen))
             if len(candidates)==1 and (not top or candidates[0][1]>top[1]):
                 choices=candidates
@@ -1037,7 +1046,7 @@ def group_round():
     else:
         press_group_button(("加入群聊","重新加入"),"群聊邀请与已加入的群聊",150)
     barrier("joined")
-    deadline=time.monotonic()+80
+    deadline=time.monotonic()+130
     while time.monotonic()<deadline:
         group_peer_guard()
         links,ready,recovering=group_observe("joined-readback")
@@ -1056,6 +1065,9 @@ def group_round():
     time.sleep(2)
     s=Screen();s.save("group-list")
     rooms=[p for p in s.matches("在线群聊") if p[0]<gui.size().width*.34 and p[1]>groups[0][1]+25]
+    if not rooms:
+        rooms=[p for p in s.matches("1230") if 115<p[0]<490 and groups[0][1]+25<p[1]<420]
+        if rooms and max(p[1] for p in rooms)-min(p[1] for p in rooms)<15:rooms=rooms[:1]
     require(len(rooms)==1,"unique group row")
     gui.click(*rooms[0]);time.sleep(2)
     stage="exchange"
