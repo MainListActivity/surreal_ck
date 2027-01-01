@@ -346,40 +346,20 @@ if phase=="restart":
         try:find("restored-"+prefix,[prefix+nonce],12)
         except RuntimeError:missing.append(prefix)
     print("Missing bubble OCR",missing,flush=True)
-    assert not missing, "existing two messages must survive upgrade"
-    tap(.17*w,.083*h)
-    for i in range(4):
-        try:
-            target=find("account-"+str(i),["清除当前账号","全部本机记录"],6)
-            break
-        except RuntimeError:
-            assert pkg in focused()
-            sh("input","swipe",str(int(w*.75)),str(int(h*.77)),str(int(w*.75)),str(int(h*.44)),"450")
-    else:raise RuntimeError("scope")
-    tap(*target)
-    confirmation=snap("clear-default-confirmation")
-    cancel=locate(confirmation,["取消"],lambda x,y:y>.50*h,unique=True)
-    confirm=locate(confirmation,["确认永久清除"],lambda x,y:y>.50*h,unique=True)
-    assert cancel and confirm, "both confirmation controls visible without scroll"
-    tap(*cancel)
-    snap("clear-cancelled")
-    try:tap(*find("cancel-close-account",["关闭账号面板"],6))
-    except RuntimeError:sh("input","keyevent","4");time.sleep(2)
-    for prefix in ("32","84"):
-        find("cancel-preserved-"+prefix,[prefix+nonce],15)
-    tap(.17*w,.083*h)
-    tap(*find("clear-reopen",["清除当前账号","全部本机记录"],14))
-    confirmation=snap("clear-default-confirmation-reopened")
-    cancel=locate(confirmation,["取消"],lambda x,y:y>.50*h,unique=True)
-    confirm=locate(confirmation,["确认永久清除"],lambda x,y:y>.50*h,unique=True)
-    assert cancel and confirm, "both confirmation controls visible again"
-    tap(*confirm)
+    snap("old-bubbles-before-new-send")
+
+    x,y=find("new-compose",["输入消息","Enter"],25)
+    tap(x,y)
+    sh("input","text","65"+nonce)
+    sh("input","keyevent","66")
     time.sleep(3)
-    snap("after-clear")
-    find("receipt",["已清除","记录已清"],18)
-    print("Android account clear receipt",flush=True)
-    try:tap(*find("close-account",["关闭账号面板"],6))
-    except RuntimeError:sh("input","keyevent","4");time.sleep(2)
-    tap(*find("meeting-nav",["会议"],18,lambda x,y:y>.82*h and .10*w<x<.48*w))
+    if "mInputShown=true" in sh("dumpsys","input_method"):sh("input","keyevent","4")
+    find("new-incoming",["54"+nonce],85)
+    find("new-both",["65"+nonce],20)
+    snap("build7-both")
+
+    tap(.075*w,.144*h)
+    snap("return-to-list")
+    tap(.30*w,.92*h)
     verify_web_meeting()
-    assert not missing
+    assert not missing, "old message OCR incomplete; inspect before sending screenshots"

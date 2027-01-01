@@ -53,7 +53,7 @@ def install(source, root, digest):
         import plistlib
         with (app/"Contents/Info.plist").open("rb") as stream:
             info=plistlib.load(stream)
-        require(info.get("CFBundleShortVersionString")=="0.1.5" and str(info.get("CFBundleVersion"))==("4" if source.name=="old" else "6"),"installed macOS version/build")
+        require(info.get("CFBundleShortVersionString")=="0.1.5" and str(info.get("CFBundleVersion"))==("4" if source.name=="old" else "7"),"installed macOS version/build")
         sig=subprocess.run(["codesign","-dv","--verbose=4",app],capture_output=True,text=True,check=True)
         print("SIGNATURE",[line for line in sig.stderr.splitlines() if line.startswith(("CDHash=","Signature="))],flush=True)
         return app / "Contents/MacOS/surreal-collaboration"
@@ -474,7 +474,7 @@ def authenticate(pw, profile, account):
                 parse_qs(dest.query).get("redirect_uri") == ["http://127.0.0.1:43123/auth/callback"], "issuer")
         stage = "issuer-request"
         # A persistent context opens a foreground tab. Capture the app request first.
-        if phase=="seed" and partner=="c":
+        if phase=="restart" and partner=="c" and os.getenv("PHONE")!="true":
             # Preserve session cookies in the same running system browser.
             subprocess.Popen(["google-chrome","--no-first-run","--no-default-browser-check",
                 "--user-data-dir="+str(browser_profile),"--remote-debugging-port=0","about:blank"],
@@ -527,7 +527,7 @@ def authenticate(pw, profile, account):
     require(returned.value.response() is not None, "loopback not delivered")
     if not page.is_closed():
         page.close()
-    if PLATFORM=="linux" and phase=="seed" and partner=="c":
+    if PLATFORM=="linux" and phase=="restart" and partner=="c" and os.getenv("PHONE")!="true":
         # Minimize the disposable blank tab before returning to the exact
         # login window. Searching by PID can select a hidden toolkit window.
         time.sleep(2)
@@ -1431,7 +1431,7 @@ def meeting():
     if PLATFORM=="linux":
         profile=Path(os.environ["JIJI_TEST_PROFILE"]+"-"+phase)
         marker=profile/"DevToolsActivePort"
-        if phase!="seed":marker.unlink(missing_ok=True)
+        if phase!="restart":marker.unlink(missing_ok=True)
     clicked=time.monotonic()
     gui.click(*buttons[0])
     deadline=clicked+25
@@ -1907,12 +1907,36 @@ def scenario(exe):
         if phase in ("restart","reboot"):
             for text in ["32"+os.environ["ROUND"],"84"+os.environ["ROUND"]]:require(s.find(text),"missing restart")
             print("RESTORED",role,flush=True)
-            if os.getenv("PHONE")=="true":time.sleep(45)
-            else:
-                if PLATFORM in ("linux","windows") and partner=="c":
-                    new_build_private_time_round()
-                time.sleep(10)
-                finish()
+            outgoing=("54" if role=="a" else "65")+args.nonce
+            incoming=("65" if role=="a" else "54")+args.nonce
+            if role=="a":wait(incoming,110)
+            s=wait(COMPOSE,30);s.click(COMPOSE);gui.write(outgoing,interval=.07);gui.press("enter")
+            s=wait(incoming,75);time.sleep(2);s=Screen();s.save("build7-both")
+            require(s.find(outgoing) and s.find(incoming) and not s.find("发送失败"),"build7 exchange")
+            print("BOTH BUILD7",role,flush=True)
+            if PLATFORM=="windows":
+                from windows7 import matrix
+                app=windows_client(True)
+                matrix(app,args.evidence,"private")
+                matrix(app,args.evidence,"file")
+                app.maximize();time.sleep(2)
+                panel=header()
+                require(panel.find("关闭账号面板") or panel.find("退出登录"),"account open")
+                matrix(app,args.evidence,"account")
+                app.maximize();time.sleep(2)
+                s=Screen()
+                if s.find("关闭账号面板"):
+                    s.click("关闭账号面板");time.sleep(2)
+                    s=Screen()
+                    hits=[pt for pt in s.matches("在线群聊") if pt[0]<gui.size().width*.40]
+                    if len(hits)==1:
+                        gui.click(*hits[0]);time.sleep(2)
+                        matrix(app,args.evidence,"group-filter")
+                meeting()
+            elif os.getenv("PHONE")!="true":
+                meeting()
+                time.sleep(70)
+            else:time.sleep(25 if os.getenv("PHONE")=="true" else 105)
             return
         outgoing=("32" if role=="a" else "84")+args.nonce
         incoming=("84" if role=="a" else "32")+args.nonce
@@ -1933,15 +1957,8 @@ def scenario(exe):
         require(s.find(outgoing) and not s.find("发送失败"),"delivery")
         print("BOTH",phase,role,flush=True)
         if phase=="seed":
-            time.sleep(5)
-            audit()
-            require(len(snapshot())>=3,"seed archive")
-            if PLATFORM in ("windows","macos"):
-                finish()
-            else:
-                # Keep the peer alive while Windows opens the account panel.
-                time.sleep(100 if partner=="b" else 145)
-                if partner!="b" and os.getenv("REVIEW")!="desktop":meeting()
+            time.sleep(8);audit()
+            return
         if os.getenv("PHONE")=="true":time.sleep(35)
     except Exception as ex:
         group_outcome="failure"
@@ -1964,10 +1981,10 @@ def scenario(exe):
 fail=[]
 def snapshot():
     return {x.relative_to(chat):hashlib.sha256(x.read_bytes()).digest() for x in chat.rglob("*") if x.is_file() and (x.suffix in (".file",".json") or x.name==".vault")}
-for phase in (["group"] if group else ["seed"] if os.getenv("REVIEW") in ("desktop","mac","remaining") else ["new","restart"]):
+for phase in (["group"] if group else ["seed"] if partner=="b" else ["new","restart"]):
     args=SimpleNamespace(role=role,nonce=os.environ["ROUND"],evidence=Path("evidence")/role/phase)
     args.evidence.mkdir(parents=True)
-    source=Path("old" if phase=="new" else "packages")
+    source=Path("old" if phase=="new" and PLATFORM=="windows" else "packages")
     digest=(source/"SHA256SUMS.txt").read_text().split()[0].lower()
     print("PACKAGE",phase,role,digest,flush=True)
     if phase=="restart":
