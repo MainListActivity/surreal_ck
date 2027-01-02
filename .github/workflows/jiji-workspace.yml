@@ -32,7 +32,7 @@ jobs:
       - name: Check requested commit
         env:
           SHA: ${{ inputs.candidate }}
-        run: test "$SHA" = 55ec8661106d2d761f6e6c0257ddeb310d30f26d
+        run: test "$SHA" = 8342dacc0ba8ee9f9c3c3fd6d7ddbc646273152c
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.candidate }}
@@ -42,7 +42,7 @@ jobs:
         run: |
           git -C candidate rev-parse HEAD
           python3 candidate/scripts/native-client/check-version.py
-          python3 -c 'import json; c=json.load(open("candidate/native-client/nsh.json")); assert c["version"]=="0.1.6" and c["build"]>8'
+          python3 -c 'import json; c=json.load(open("candidate/native-client/nsh.json")); assert c["version"]=="0.1.6" and c["build"]==10'
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: '1.99.1'
@@ -115,10 +115,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Pin build 9 plus continuity fixes
+      - name: Pin build 10
         env:
           SHA: ${{ inputs.candidate }}
-        run: test "$SHA" = 55ec8661106d2d761f6e6c0257ddeb310d30f26d
+        run: test "$SHA" = 8342dacc0ba8ee9f9c3c3fd6d7ddbc646273152c
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'

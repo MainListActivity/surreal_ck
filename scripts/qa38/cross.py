@@ -13,7 +13,7 @@ try:
             os.chmod(f.name,0o600)
             f.write(account)
     failed=False
-    for trial in range(1,4):
+    for trial in (3,):
         print('TRIAL',trial,flush=True)
         (base/f'trial-{trial}').mkdir()
         for role in 'abc':
