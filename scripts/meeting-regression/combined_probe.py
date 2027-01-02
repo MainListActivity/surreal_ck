@@ -355,6 +355,7 @@ def observe_release(host, guest):
 
 def stop_test():
     a, b = pages.values()
+    guest_panel = private(b, "B")
     host = private(a, "A")
     host.locator("input[type=number]").fill("2")
     button(host, "创建私有大会").click()
@@ -367,13 +368,20 @@ def stop_test():
 
     def invite():
         sel = host.locator("form select")
-        member = sel.first.locator("option").filter(has_text=guest_name)
-        sel.first.select_option(value=member.get_attribute("value"))
+        options = sel.first.locator('option[value]:not([value=""])')
+        options.first.wait_for(state="attached", timeout=35000)
+        rows = options.evaluate_all("xs=>xs.map(o=>[o.value,o.textContent.trim()])")
+        ids = [v for v,t in rows if hashlib.sha256(v.encode()).hexdigest()=="1df84d70ee4227dc9d9021b7d18aa1a7c708d7516e34ec6a4b131406d3796977"]
+        print("invitation",len(rows),len(ids),sum(bool(guest_name.fullmatch(t)) for _,t in rows),flush=True)
+        if not ids:
+            ids=[v for v,t in rows if guest_name.fullmatch(t)]
+        assert len(ids)==1
+        sel.first.select_option(value=ids[0])
         sel.nth(1).select_option("speaker")
         button(host, "添加邀请").click()
 
     def guest():
-        r = private(b, "B")
+        r = guest_panel
         r.locator("input[autocomplete=off]").fill(room)
         button(r, "加入大会").click()
         r.locator(state).filter(has_text="已连接 · 私有媒体").wait_for(timeout=35000)

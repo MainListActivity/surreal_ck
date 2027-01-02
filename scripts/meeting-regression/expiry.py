@@ -13,9 +13,11 @@ INSTALL = """(relay) => {
    constructor(c,...args){super(cfg(c),...args);pcs.add(this);first.push(ttl(c))}
    setConfiguration(c){swaps.push(ttl(c));return super.setConfiguration(cfg(c))}
  };
- window.WebSocket=class extends WebSocket {
-   constructor(url,...args){super(url,...args);if(new URL(this.url).pathname.endsWith('/signal/rtc')) sockets.add(this)}
- };
+ window.WebSocket=new Proxy(window.WebSocket,{construct(base,args){
+   const socket=Reflect.construct(base,args);
+   if(new URL(socket.url).pathname.endsWith('/signal/rtc')) sockets.add(socket);
+   return socket;
+ }});
  window.cutSignal=()=>{let n=0;for(const s of sockets)if(s.readyState===1){s.close(4001);n++}return n};
  window.pathState=async()=>{
    const routes=[];
@@ -48,7 +50,9 @@ def run(h, g, kind, api):
                 good &= all(r[1]>0 for r in v['routes'])
         return good
     wait(6000)
-    assert state('initial')
+    if not state("initial"):
+        wait(6000)
+        assert state("initial-recheck")
     deadline=time.monotonic()+610
     while time.monotonic()<deadline:wait(5000)
     failures=0

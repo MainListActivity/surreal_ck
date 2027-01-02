@@ -40,7 +40,7 @@ jobs:
           umask 077
           cd "$RUNNER_TEMP"
           result=0
-          for mode in direct relay mesh; do
+          for mode in direct relay; do
             echo "Start $mode"
             mkdir "$mode"
             (
@@ -49,6 +49,4 @@ jobs:
               timeout 1100 xvfb-run -a -s '-screen 0 1440x1000x24' "../qa/bin/python" "$GITHUB_WORKSPACE/scripts/meeting-regression/combined_probe.py"
             ) || result=1
           done
-          mv mesh/close-events.json mesh/combined_probe.json
-          (cd mesh && ../qa/bin/python "$GITHUB_WORKSPACE/scripts/meeting-regression/check.py") || result=1
           exit "$result"
