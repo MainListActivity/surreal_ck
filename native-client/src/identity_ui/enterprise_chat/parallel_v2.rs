@@ -1036,6 +1036,29 @@ struct Hub {
     invite_deadlines: BTreeMap<String, Instant>,
     online_deadline: Option<Instant>,
 }
+// Presence is valid for 30 seconds, reduced by Clock's safety margin.
+const SYNC_INTERVAL: Duration = Duration::from_secs(24);
+
+fn next_seat_sync(now: Instant, clock: gc::Clock, view: &gc::View, actor: &str) -> Instant {
+    let mut next = now + SYNC_INTERVAL;
+    for seat in &view.joined {
+        let Some(until) = clock.deadline(seat.lease_expires_unix) else {
+            continue;
+        };
+        if seat.member == actor {
+            // Own renewal becomes eligible with 30 seconds left on the server.
+            next = next.min(until.checked_sub(Duration::from_secs(27)).unwrap_or(now));
+        } else if let Some(refresh) = until.checked_sub(Duration::from_secs(8))
+            && refresh > now
+        {
+            // A peer renews independently. Read its new deadline before the old
+            // one closes the link. A still-expiring peer must not cause a spin.
+            next = next.min(refresh);
+        }
+    }
+    next
+}
+
 impl Hub {
     fn new(
         session: Arc<Session>,
@@ -1347,7 +1370,7 @@ impl Hub {
         {
             return;
         }
-        self.next_sync = now + Duration::from_secs(30);
+        self.next_sync = now + SYNC_INTERVAL;
         let members = self.current_members();
         for room in self.rooms.values_mut() {
             if room.initial_deadline.is_some_and(|d| now >= d) {
@@ -1425,23 +1448,12 @@ impl Hub {
                                     .seat(&self.actor)
                                     .is_some_and(|s| s.epoch == room.meta.last_epoch) =>
                         {
+                            self.next_sync =
+                                self.next_sync
+                                    .min(next_seat_sync(now, clock, &view, &self.actor));
                             room.clock = Some(clock);
                             room.initial_deadline = None;
                             room.view = Some(view);
-                            if let Some(until) = clock.deadline(
-                                room.view
-                                    .as_ref()
-                                    .unwrap()
-                                    .seat(&self.actor)
-                                    .unwrap()
-                                    .lease_expires_unix,
-                            ) {
-                                // Request near half the actual returned lease, not
-                                // a local-time 60s from a late response.
-                                self.next_sync = self
-                                    .next_sync
-                                    .min(until.checked_sub(Duration::from_secs(27)).unwrap_or(now));
-                            }
                         }
                         _ => {
                             room.proof = None;
@@ -2915,6 +2927,24 @@ mod tests {
                     <= 12
             );
         }
+    }
+
+    #[test]
+    fn staggered_seat_renewals_refresh_before_disconnect_without_extending_authority() {
+        let group:gc::Group=serde_json::from_value(serde_json::json!({"id":"f".repeat(64),"name":"Refresh fixture","creator":"a","roster":["a","b","c"]})).unwrap();
+        let sync:gc::Sync=serde_json::from_value(serde_json::json!({"workspace":"ws_test","presence":[],"invites":[],"groups":[],"server_unix":100})).unwrap();
+        let now = Instant::now();
+        let clock = gc::Clock::from_sync(now, &sync);
+        let mut view = synthetic_view(&group, "a", &["a", "b", "c"]);
+        let delay = |v: &gc::View| next_seat_sync(now, clock, v, "a").duration_since(now);
+        assert!(delay(&view) < clock.deadline(130).unwrap().duration_since(now));
+        view.joined[1].lease_expires_unix = 121;
+        assert_eq!(delay(&view), Duration::from_secs(12));
+        assert_eq!(view.seat("b").unwrap().lease_expires_unix, 121);
+        view.joined[1].lease_expires_unix = 109;
+        assert_eq!(delay(&view), SYNC_INTERVAL);
+        view.joined[0].lease_expires_unix = 134;
+        assert_eq!(delay(&view), Duration::from_secs(6));
     }
 
     fn synthetic_view(group: &gc::Group, actor: &str, joined: &[&str]) -> gc::View {
