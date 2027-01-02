@@ -92,6 +92,28 @@ pub(crate) fn set_keychain_locale(tag: &str) {
     );
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn keychain_pending() -> &'static str {
+    pending_text(ENGLISH.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn pending_text(english: bool) -> &'static str {
+    if english {
+        "Waiting for macOS keychain access. If prompted, verify 吉吉 and allow access. If the keychain is unavailable, unlock your login keychain and reconnect."
+    } else {
+        "正在等待 macOS 钥匙串授权。若有系统弹窗，请核对是吉吉后允许访问。若钥匙串不可用，请解锁登录钥匙串后重新连接。"
+    }
+}
+
+#[test]
+fn keychain_wait_explains_the_next_step_in_both_languages() {
+    let zh = pending_text(false);
+    let en = pending_text(true);
+    assert!(zh.contains("等待") && zh.contains("授权") && zh.contains("重新连接"));
+    assert!(en.contains("Waiting") && en.contains("allow access") && en.contains("reconnect"));
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn keychain_notice() -> &'static str {
     if ENGLISH.load(std::sync::atomic::Ordering::Relaxed) {
@@ -116,7 +138,7 @@ impl KeychainFailure {
                     "Keychain access timed out. Your history is intact. Check for a macOS prompt, respond and reconnect."
                 }
                 Self::Unavailable => {
-                    "The keychain is unavailable. Your history is intact. Check your login keychain and reconnect."
+                    "The keychain is unavailable. Your history is intact. Open Keychain Access, unlock or restore your login keychain, then reconnect."
                 }
             };
         }
@@ -131,7 +153,7 @@ impl KeychainFailure {
                 "等待 macOS 钥匙串超时。请检查系统授权弹窗，处理后重新连接。原记录已保留。"
             }
             Self::Unavailable => {
-                "无法访问 macOS 钥匙串。请检查登录钥匙串是否可用后重新连接。原记录已保留。"
+                "无法访问 macOS 钥匙串。请打开「钥匙串访问」，解锁或恢复登录钥匙串后重新连接。原记录已保留。"
             }
         }
     }

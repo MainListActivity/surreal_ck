@@ -2432,6 +2432,8 @@ mod enterprise_chat {
         Inbox(Vec<Invitation>),
         AcceptRetry(&'static str),
         Negotiating(String),
+        #[cfg(any(target_os = "macos", test))]
+        KeychainPending,
         Recovering,
         Open(LeaseObserver),
         Text(String, LeaseObserver),
@@ -2645,6 +2647,10 @@ mod enterprise_chat {
                     self.invitations.clear();
                     self.selected_invitation = None;
                     self.status = message;
+                }
+                #[cfg(any(target_os = "macos", test))]
+                Update::KeychainPending if self.phase == ChatPhase::Negotiating => {
+                    self.status = history::keychain_pending().into();
                 }
                 Update::Recovering if self.phase == ChatPhase::Connected => {
                     self.status =
@@ -3336,10 +3342,16 @@ mod enterprise_chat {
                                         let Some(direct) = Direct::new(inbox.database(), &member_id, &link.target, &invitation) else { break "无法核对会话成员".into() };
                                         let Some(root) = crate::startup::private_data_dir() else { break "本机聊天记录目录不可用".into() };
                                         let store = Archive::new(&root, session.subject(), direct.clone());
+                                        #[cfg(target_os = "macos")]
+                                        let restore = store.restore_with_keychain_notice(|| {
+                                            let _ = emit(&out, epoch, generation, Update::KeychainPending);
+                                        });
+                                        #[cfg(not(target_os = "macos"))]
+                                        let restore = store.restore();
                                         let restored=tokio::select!{
                                             biased;
                                             _=&mut stop=>break "聊天停止请求已处理。".into(),
-                                            result=store.restore()=>result,
+                                            result=restore=>result,
                                         };
                                         let rows=match restored{
                                             Ok(rows)=>rows,
@@ -4107,6 +4119,20 @@ mod enterprise_chat {
                     .is_err()
             );
         }
+        #[test]
+        fn keychain_wait_replaces_negotiation_until_open_only() {
+            let mut state = listening();
+            let generation = state.generation;
+            state.apply(generation, Update::Negotiating("等待连接".into()));
+            state.apply(generation, Update::KeychainPending);
+            assert_eq!(state.status, history::keychain_pending());
+            assert_eq!(state.phase, ChatPhase::Negotiating);
+            state.apply(generation, Update::Open(LeaseObserver::test_only(true)));
+            state.apply(generation, Update::KeychainPending);
+            assert_eq!(state.phase, ChatPhase::Connected);
+            assert!(state.status.is_empty());
+        }
+
         #[test]
         fn enterprise_chat_send_ack_does_not_clear_newer_draft_or_operation() {
             let mut state = listening();
