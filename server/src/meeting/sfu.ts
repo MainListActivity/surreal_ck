@@ -1690,8 +1690,10 @@ export class PrivateMeetingSfu {
       // 本地无该房间但上游活着：信令准入同样按未知处理——503 让客户端退避重试，绝不误答 403 终结重连。
       if (!this.rooms.has(roomId) && this.unknownAlive.has(roomId)) return "unavailable";
       const target = this.rooms.get(roomId);
-      // 收养房成员册未重建：权威未明——503 退避，后台重建；在场成员下一轮即被 lease 命中。
-      if (target && this.membershipPending(target)) return "unavailable";
+      // 独立房首次查询可能已同步重建索引。只有找回该席位的请求才继续走下方
+      // 同席位取票等待与验票，不能把快照当成有效租约。仍在恢复或缺证据时保持 503。
+      if (target && this.membershipPending(target) &&
+          (!target.membershipRecovered || !target.participants.get(payload.sub)?.recoveryLease)) return "unavailable";
       // 名册房重接线完成前同样是可恢复的未就绪：退避而非终结重连。
       if (target?.needsRewire) return "unavailable";
       const participant = target?.participants.get(payload.sub);
