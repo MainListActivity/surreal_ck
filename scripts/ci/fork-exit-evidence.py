@@ -64,6 +64,15 @@ def project_stderr(raw, byte_truncated):
     for line in lines[-TAIL_LINES:]:
         if line in SAFE_MESSAGES:
             sanitized.append(SAFE_MESSAGES[line])
+        # Only fixed startup milestones and failure classes, never dynamic log text.
+        elif re.search(r"Address already in use \(os error (?:48|98|10048)\)$", line):
+            sanitized.append("Address already in use")
+        elif line.endswith("Startup complete; instance is now ready to serve"):
+            sanitized.append("Startup complete")
+        elif re.search(r"Started web server on 127\.0\.0\.1:[0-9]{1,5}$", line):
+            sanitized.append("Started web server on loopback")
+        elif line.endswith("Started kvs store in memory"):
+            sanitized.append("Started kvs store in memory")
         elif line.startswith("fatal runtime error: "):
             sanitized.append("Rust fatal runtime error [detail redacted]")
         elif PANIC.match(line):

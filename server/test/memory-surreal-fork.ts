@@ -12,7 +12,7 @@ raw = sys.stdin.buffer.read(16384)
 print(json.dumps(policy["project_stderr"](raw, sys.argv[2] == "1")))
 `;
 
-function captureStderr(stream: ReadableStream<Uint8Array>) {
+export function captureForkLog(stream: ReadableStream<Uint8Array>) {
   const reader = stream.getReader();
   let tail: Buffer = Buffer.alloc(0);
   let truncated = false;
@@ -78,7 +78,7 @@ export function startMemorySurrealFork(binary: string, { allowAll = false, stora
     ...(allowAll ? ["--allow-all"] : []),
     "--bind", address, "--user", authentication.username, "--pass", authentication.password, storage,
   ], { stdout: "ignore", stderr: "pipe" });
-  const stderr = captureStderr(fork.stderr);
+  const stderr = captureForkLog(fork.stderr);
 
   return {
     url,
@@ -146,7 +146,7 @@ export function startRosterMemorySurrealFork(binary: string, jwksKeys: readonly 
       throw new Error("名册联测 fork 监听分配或启动失败");
     }
   })();
-  const stderr = captureStderr(fork.stderr);
+  const stderr = captureForkLog(fork.stderr);
   const issuer = `http://127.0.0.1:${jwks.port}`;
   const url = `ws://127.0.0.1:${port}/rpc`;
   const base = `http://127.0.0.1:${port}`;

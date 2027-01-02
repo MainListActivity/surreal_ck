@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { cp, mkdtemp, rm } from "node:fs/promises";
+import { captureForkLog, pickForkPort } from "../../test/memory-surreal-fork";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,27 +20,62 @@ const certifiedBinary = process.env.SURREAL_4_CERTIFIED_BINARY;
 const certifiedEngine = process.env.SURREAL_4_CERTIFIED_ENGINE ?? "rocksdb";
 const forwardMissing = [!previousBinary && "SURREAL_PREVIOUS_BINARY", !certifiedBinary && "SURREAL_4_CERTIFIED_BINARY"].filter(Boolean);
 
-async function start(executable: string, path: string) {
-  const port = 34000 + Math.floor(Math.random() * 10000);
+async function start(executable: string, path: string, port = pickForkPort()) {
   const url = `http://127.0.0.1:${port}`;
-  const proc = Bun.spawn([executable, "start", "--allow-all", "--bind", `127.0.0.1:${port}`,
-    "--user", "root", "--pass", "test-upgrade", path], { stdout: "ignore", stderr: "ignore" });
+  const password = path === "memory" ? crypto.randomUUID() : "test-upgrade";
   const db = new Surreal();
+  const proc = Bun.spawn([executable, "start", "--allow-all", "--no-banner", "--log", "info", "--bind", `127.0.0.1:${port}`,
+    "--user", "root", "--pass", password, path], { stdout: "pipe", stderr: "pipe" });
+  const stdout = captureForkLog(proc.stdout);
+  const stderr = captureForkLog(proc.stderr);
+  const started = performance.now();
+  const exited = new AbortController();
+  void proc.exited.then(() => exited.abort());
+  const deadline = AbortSignal.timeout(20_000);
+  let last = "no response";
+  let phase = "health";
   try {
-    let ready = false;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      try { ready = (await fetch(`${url}/health`)).ok; } catch { /* startup */ }
-      if (ready) break;
-      await Bun.sleep(100);
+    while (!deadline.aborted && !exited.signal.aborted) {
+      try {
+        const signal = AbortSignal.any([exited.signal, deadline, AbortSignal.timeout(1_000)]);
+        const reply = await fetch(`${url}/health`, { signal, redirect: "error", keepalive: false });
+        last = `HTTP ${reply.status}`;
+        await reply.body?.cancel();
+        if (reply.ok) break;
+      } catch (error) {
+        last = error instanceof Error ? error.name : "fetch failed";
+      }
+      if (!exited.signal.aborted) await Bun.sleep(100);
     }
-    if (!ready) throw new Error("isolated upgrade database did not become ready");
+    if (exited.signal.aborted || deadline.aborted) throw new Error("health check stopped");
+    phase = "connect";
     await db.connect(`${url}/rpc`, { reconnect: false });
-    await db.signin({ username: "root", password: "test-upgrade" });
+    phase = "signin";
+    await db.signin({ username: "root", password });
+    if (exited.signal.aborted) throw new Error("child exited");
     return { db, url, async close() { await db.close(); proc.kill("SIGTERM"); await proc.exited; } };
   } catch (error) {
-    await db.close(); proc.kill(); await proc.exited; throw error;
+    const elapsedMs = Math.round(performance.now() - started);
+    const reason = exited.signal.aborted ? "exited" : phase === "health" && deadline.aborted ? "timeout" : "connection failed";
+    const detail = { reason, phase, elapsedMs, port, last, exitCode: proc.exitCode, signal: proc.signalCode ?? null };
+    if (!exited.signal.aborted) proc.kill("SIGKILL");
+    await proc.exited;
+    await Promise.all([stdout.drainAfterExit(), stderr.drainAfterExit(), db.close().catch(() => {})]);
+    throw new Error(`isolated upgrade database did not become ready: ${JSON.stringify({
+      ...detail, stdout: stdout.projected(), stderr: stderr.projected(),
+    })}`, { cause: error });
   }
 }
+
+test.skipIf(!binary)("升级夹具遇到端口被占用时报告数据库退出，不等待健康探测超时", async () => {
+  const port = pickForkPort();
+  const held = Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } });
+  try {
+    await expect(start(binary!, "memory", port)).rejects.toThrow(/"reason":"exited".*Address already in use/);
+  } finally {
+    held.stop(true);
+  }
+}, 10_000);
 
 async function schemas(db: Surreal) {
   await db.query("DEFINE NAMESPACE IF NOT EXISTS main; USE NS main; DEFINE DATABASE IF NOT EXISTS _system;");
