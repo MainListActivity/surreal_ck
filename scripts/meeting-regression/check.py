@@ -28,7 +28,8 @@ def recording(rows, name):
     with wave.open(name + ".wav", "rb") as f:
         require((f.getframerate(), f.getsampwidth(), f.getnchannels()) == (rate, 2, 1), "声卡格式错误")
         data = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2")
-    require(abs((end - start) / 1000 - len(data) / rate) < 0.15, "录音与事件时钟不一致")
+    if name not in ("releaseA", "releaseB"):
+        require(abs((end - start) / 1000 - len(data) / rate) < 0.15, "录音与事件时钟不一致")
     return start, data
 
 
@@ -137,6 +138,21 @@ def longest_gap(data):
     return longest / 100
 
 
+def verify_offsets(rows, key, length):
+    anchors = [r for r in rows if r["name"] in
+               ("release-ready", "release-progress", "release-change", "release-final")]
+    start = one(rows, "release-ready")["samples"][key]
+    change = one(rows, "release-change")["samples"][key]
+    end = one(rows, "release-final")["samples"][key]
+    require(7 * rate <= start < change <= end - 59 * rate and end <= length, "缺少发布前后录音")
+    for a, b in zip(anchors, anchors[1:]):
+        elapsed = (b["mono"] - a["mono"]) / 1000
+        captured = (b["samples"][key] - a["samples"][key]) / rate
+        require(0 < elapsed <= 90 and captured > 0 and abs(captured - elapsed) < 0.15,
+                "录音分段不连续")
+    return change
+
+
 def release(rows, expected):
     ready = one(rows, "release-ready")
     end = one(rows, "release-end")
@@ -154,16 +170,23 @@ def release(rows, expected):
     final = end["live"]
     require(change["live"] == final and final[1] and final[1] != initial[1] and final[0] != initial[0],
             "未确认稳定的新版本")
-    require(ready["time"] < change["time"] <= end["time"] - 59000, "切换时序不符")
+    require(one(rows, "release-final")["live"] == final, "结束版本不符")
+    for event in rows:
+        if event["name"] == "release-progress":
+            require(event["live"] == (initial if event["mono"] < change["mono"] else final),
+                    "期间发生多次发布或回滚")
     require(end["publishing"] and not any(r["name"] == "mic-click" and r["time"] >= ready["time"] for r in rows),
             "开麦状态异常或手动干预")
     results = []
     for key in "AB":
-        start, data = recording(rows, "release" + key)
-        require(start <= ready["time"] - 7000 and start + len(data) / 48 >= end["time"] - 150, "录音未覆盖发布")
+        state = one([r for r in rows if r.get("side") == key], "release-state")
+        require(state["off"] == state["warning"] == 0, "发布期间出现关麦或授权告警")
+        _, data = recording(rows, "release" + key)
+        offset = verify_offsets(rows, key, len(data))
         match(data[:7 * rate], key)
         match(data[-7 * rate:], key)
         gap = longest_gap(data)
+        print(f"- {key} 发布检出位置 {offset/rate:.3f} 秒，最长中断 {gap:.2f} 秒")
         results.append(f"{key} 收到最长中断 {gap:.2f} 秒")
         require(gap <= 2, results[-1])
     return "通过，" + "，".join(results) + "，无需手动开麦"

@@ -1,3 +1,5 @@
+import type { MeetingIceServersResponse } from "./meeting-ice";
+
 export const LEGACY_MEETING_MESH_LIMIT = 4;
 export const PRIVATE_MEETING_MAX_SEATS = 30;
 export const MEETING_SFU_SIGNAL_PATH = "/api/meeting/sfu/signal";
@@ -20,6 +22,7 @@ export type MeetingSfuRoom = {
 };
 
 export type MeetingSfuCredentials = {
+  ice?: MeetingIceServersResponse;
   url: string;
   token: string;
   role: MeetingSfuRole;

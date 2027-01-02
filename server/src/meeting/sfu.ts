@@ -193,6 +193,7 @@ export function isSfuRoomId(id: string): boolean {
 export type ControllerVerifier = (workspace: string, roomId: string, subject: string) => Promise<boolean>;
 
 export class PrivateMeetingSfu {
+  private readonly recoveringSignals = new Map<SfuParticipant, () => void>();
   private readonly rooms = new Map<string, Room>();
   /** 上游确认存活但本地无内存态的房间：快照缺失、收养失败或已过期。
    * 准入对它们一律 503 可重试——永不误答 403、永不按散房封存；
@@ -1282,6 +1283,7 @@ export class PrivateMeetingSfu {
     participant.leaseUntil = leaseExpiresAt;
     // 重新取票即当前授权已核实（路由链实时验证工作区权限+撤权缺席闸）：索引恢复态解除。
     delete participant.recoveryLease;
+    this.recoveringSignals.get(participant)?.();
     if (joinedRoster) room.onRosterChange?.("admin");
     return { url: this.signalUrl, token, leaseExpiresAt, role: participant.role,
       ...(participant.role === "speaker" && participant.publicationEpoch !== undefined ? { publicationEpoch: participant.publicationEpoch } : {}),
@@ -1674,7 +1676,7 @@ export class PrivateMeetingSfu {
   }
 
   /** 返回值三态：lease 放行；undefined 真实拒绝（403 终态）；"unavailable" 状态未知（503 可重试）。 */
-  async authorizeSignal(token: string): Promise<SignalLease | "unavailable" | undefined> {
+  async authorizeSignal(token: string, signal?: AbortSignal): Promise<SignalLease | "unavailable" | undefined> {
     // 重连是恢复的关键路径：若启动恢复失败，信令准入主动触发重试而非静止等待。
     await this.ensureInitialize().catch(() => undefined);
     if (!this.ready) return "unavailable";
@@ -1712,7 +1714,24 @@ export class PrivateMeetingSfu {
       if (lease.publisher && target && participant && !this.readonlyPublicationCurrent(target, participant)) return "unavailable";
       // 索引恢复的成员租约未重建：当前授权未核实——503 可重试等待其重新取票，绝不误答 403 终结重连。
       const entry = target?.participants.get(payload.sub);
-      if (entry?.recoveryLease === true && !entry.revoked && !entry.pendingRemoval) return "unavailable";
+      if (entry?.recoveryLease === true && !entry.revoked && !entry.pendingRemoval) {
+        // 重启后信令可能略早于并行取票。只等待同一席位，绝不从快照恢复授权。
+        if (!signal || signal.aborted || this.recoveringSignals.size >= 64 || this.recoveringSignals.has(entry)) return "unavailable";
+        await new Promise<void>((resolve) => {
+          const finish = () => {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", finish);
+            this.recoveringSignals.delete(entry);
+            resolve();
+          };
+          const timer = setTimeout(finish, 1500);
+          signal.addEventListener("abort", finish, { once: true });
+          this.recoveringSignals.set(entry, finish);
+        });
+        if (signal.aborted || entry.recoveryLease) return "unavailable";
+        // 重新验票，包括等待期间的过期、撤权和发言代次变化。最多等待一次。
+        return this.authorizeSignal(token);
+      }
       return;
     } catch {
       return undefined;
