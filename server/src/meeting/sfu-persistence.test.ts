@@ -608,3 +608,33 @@ test("重启时信令等同席位取票，不从快照放行，取消和重复�
     expect(await pending).toMatchObject({ roomId: room.id, publisher: true });
   } finally { second.close(); }
 });
+
+test("独立房重启后的首次信令可等同席位取票，其他席位取票不能放行", async () => {
+  const dir = await stateDir();
+  const upstream: Upstream = { rooms: [], deleted: [] };
+  const { room, guest, host, grant, second } = await adoptIndependent(upstream, dir, new SfuStateStore(dir));
+  try {
+    let settled = false;
+    const first = second.authorizeSignal(grant.token, new AbortController().signal)
+      .finally(() => { settled = true; });
+    await pump();
+    await second.credentials(host, room.id);
+    await pump();
+    expect(settled).toBe(false);
+    await second.credentials(guest, room.id);
+    expect(await first).toMatchObject({ roomId: room.id, identity: subOf(grant.token).sub, publisher: true });
+  } finally { second.close(); }
+});
+
+test("重启首次信令等不到取票仍返回可重试状态，撤权席位也不能恢复", async () => {
+  for (const revoke of [false, true]) {
+    const dir = await stateDir();
+    const upstream: Upstream = { rooms: [], deleted: [] };
+    const { grant, second } = await adoptIndependent(upstream, dir, new SfuStateStore(dir), { revoke });
+    try {
+      const signal = new AbortController().signal;
+      expect(await second.authorizeSignal(grant.token, signal)).toBe("unavailable");
+      if (revoke) expect(await second.authorizeSignal(grant.token, signal)).toBeUndefined();
+    } finally { second.close(); }
+  }
+});
