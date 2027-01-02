@@ -119,6 +119,7 @@ impl MockMeeting {
                 ]
             }
             MeetingCommand::SetDevice { source, on } => self.device(source, on),
+            MeetingCommand::StartEntryMicrophone => self.device(Source::Mic, true),
             MeetingCommand::StartShare => self.device(Source::Screen, true),
             MeetingCommand::StopShare => self.device(Source::Screen, false),
             MeetingCommand::Leave => {

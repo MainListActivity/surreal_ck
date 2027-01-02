@@ -160,22 +160,35 @@ struct QueuedCommand {
     command: MeetingCommand,
     // Captured at the actual user's click, not at some later actor iteration.
     speech: Option<SpeechPermit>,
+    entry_failure: Option<SpeechLoss>,
 }
 
 impl QueuedCommand {
     fn new(command: MeetingCommand, speech: &SpeechAuthority, seat: Option<(&str, &str)>) -> Self {
-        let permit = matches!(
-            &command,
-            MeetingCommand::SetDevice {
-                source: Source::Mic,
-                on: true
+        let (permit, entry_failure) = if command == MeetingCommand::StartEntryMicrophone {
+            match seat
+                .ok_or(SpeechLoss::Unconfirmed)
+                .and_then(|(room, join)| speech.take_entry_microphone(room, join))
+            {
+                Ok(permit) => (Some(permit), None),
+                Err(reason) => (None, Some(reason)),
             }
-        )
-        .then(|| seat.and_then(|(room, join)| speech.permit_for(room, join)))
-        .flatten();
+        } else {
+            let permit = matches!(
+                &command,
+                MeetingCommand::SetDevice {
+                    source: Source::Mic,
+                    on: true
+                }
+            )
+            .then(|| seat.and_then(|(room, join)| speech.permit_for(room, join)))
+            .flatten();
+            (permit, None)
+        };
         Self {
             command,
             speech: permit,
+            entry_failure,
         }
     }
 
@@ -183,6 +196,7 @@ impl QueuedCommand {
         Self {
             command,
             speech: None,
+            entry_failure: None,
         }
     }
 }
@@ -290,10 +304,13 @@ impl Bridge {
                     .as_deref()
                     .map(|join| (room.room_id.as_str(), join))
             });
-            state.prepare(&command);
-            let accepted = commands
-                .send_blocking(QueuedCommand::new(command, &authority, visible_seat))
-                .is_ok();
+            let queued = QueuedCommand::new(command, &authority, visible_seat);
+            // An already blocked prejoin choice must not claim the microphone
+            // is starting. The actor reports the original loss (or uncertainty).
+            if queued.entry_failure.is_none() {
+                state.prepare(&queued.command);
+            }
+            let accepted = commands.send_blocking(queued).is_ok();
             drop(generation);
             accepted
         }
@@ -784,7 +801,7 @@ async fn run(
             _ = mic_loss.changed() => {},
             _ = mic_capture.changed() => {},
             command = commands.recv() => {
-                let Ok(QueuedCommand { command, speech: click_permit }) = command else { break };
+                let Ok(QueuedCommand { command, speech: click_permit, entry_failure }) = command else { break };
                 let requested = RequestStart::now();
                 match command {
                     MeetingCommand::CreateFor { member_id }
@@ -846,10 +863,14 @@ async fn run(
                             emit!(MeetingUpdate::Error(map_error(error)));
                         }
                     },
-                    MeetingCommand::SetDevice { source, on } => {
+                    command @ (MeetingCommand::SetDevice { .. } | MeetingCommand::StartEntryMicrophone) => {
+                        let (source, on) = match command {
+                            MeetingCommand::SetDevice { source, on } => (source, on),
+                            _ => (Source::Mic, true),
+                        };
                         if source == Source::Mic && on && !click_permit.as_ref().is_some_and(|p| speech.accepts(p)) {
                             if !media.microphone_publication_live() {
-                                let notice = click_permit.as_ref().and_then(SpeechPermit::loss).and_then(speech_notice)
+                                let notice = click_permit.as_ref().and_then(SpeechPermit::loss).or(entry_failure).and_then(speech_notice)
                                     .unwrap_or(SpeechNotice::Unconfirmed);
                                 if let Some(room_id) = speech_room.clone() {
                                     emit!(MeetingUpdate::SpeechBlocked { reason: notice, room_id });

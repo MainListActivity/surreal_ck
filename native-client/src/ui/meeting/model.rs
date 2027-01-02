@@ -177,6 +177,8 @@ pub enum MeetingCommand {
         source: Source,
         on: bool,
     },
+    /// One-use prejoin selection, not a fresh microphone click after recovery.
+    StartEntryMicrophone,
     /// 用户已明确选择当前平台提供的桌面采集源。
     StartShare,
     StopShare,
@@ -524,6 +526,12 @@ impl MeetingState {
                 v.error = None;
             }
             MeetingCommand::Leave | MeetingCommand::End => v.stop(),
+            MeetingCommand::StartEntryMicrophone => {
+                if v.device(Source::Mic) == DeviceState::StopUnconfirmed {
+                    return;
+                }
+                v.devices.insert(Source::Mic, DeviceState::Starting);
+            }
             MeetingCommand::SetDevice { source, on } => {
                 if v.device(*source) == DeviceState::StopUnconfirmed {
                     return;

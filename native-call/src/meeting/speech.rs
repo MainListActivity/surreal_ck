@@ -197,10 +197,19 @@ impl SpeechPermit {
     }
 }
 
+// A prejoin choice is not a new click after the room has recovered.
+// Its one-use grant belongs to the first actual room entry, including failure.
+struct EntryMicrophone {
+    room: String,
+    join: String,
+    permit: Result<SpeechPermit, SpeechLoss>,
+}
+
 #[derive(Default)]
 struct AuthorityState {
     permit: Option<SpeechPermit>,
     seat: Option<(String, String)>,
+    entry_microphone: Option<EntryMicrophone>,
     closed: bool,
 }
 
@@ -302,9 +311,71 @@ impl SpeechAuthority {
         Ok(())
     }
 
+    /// Called only for the first authoritative reply of an explicit entry.
+    /// Later renewals must never replace this initial choice's grant.
+    pub fn remember_entry_microphone(
+        &self,
+        room: &str,
+        join: &str,
+        outcome: Result<(), SpeechLoss>,
+    ) {
+        let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let permit = outcome.and_then(|()| {
+            if current.closed {
+                return Err(SpeechLoss::Closed);
+            }
+            if current.seat.as_ref().map(|(r, j)| (r.as_str(), j.as_str())) != Some((room, join)) {
+                return Err(SpeechLoss::Unconfirmed);
+            }
+            let permit = current.permit.as_ref().ok_or(SpeechLoss::Unconfirmed)?;
+            if let Some(reason) = permit.loss() {
+                return Err(reason);
+            }
+            Ok(permit.clone())
+        });
+        current.entry_microphone = Some(EntryMicrophone {
+            room: room.to_owned(),
+            join: join.to_owned(),
+            permit,
+        });
+    }
+
+    /// Consume the original entry grant, never the current replacement grant.
+    /// A wrong-room/seat request cannot consume another entry's choice.
+    pub fn take_entry_microphone(
+        &self,
+        room: &str,
+        join: &str,
+    ) -> Result<SpeechPermit, SpeechLoss> {
+        let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if current.closed {
+            return Err(SpeechLoss::Closed);
+        }
+        if !current
+            .entry_microphone
+            .as_ref()
+            .is_some_and(|entry| entry.room == room && entry.join == join)
+        {
+            return Err(SpeechLoss::Unconfirmed);
+        }
+        let permit = current.entry_microphone.take().unwrap().permit?;
+        if let Some(reason) = permit.loss() {
+            return Err(reason);
+        }
+        if !current
+            .permit
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(&active.0, &permit.0))
+        {
+            return Err(SpeechLoss::Unconfirmed);
+        }
+        Ok(permit)
+    }
+
     pub fn revoke(&self, reason: SpeechLoss) {
         let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
         current.seat = None;
+        current.entry_microphone = None;
         if let Some(permit) = current.permit.take() {
             permit.revoke(reason);
         }
@@ -316,6 +387,7 @@ impl SpeechAuthority {
         let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
         current.closed = true;
         current.seat = None;
+        current.entry_microphone = None;
         if let Some(permit) = current.permit.take() {
             permit.revoke(SpeechLoss::Closed);
         }
@@ -353,6 +425,67 @@ mod tests {
             wall: SystemTime::now() + Duration::from_millis(ms),
             reason: SpeechLoss::Expired,
         }
+    }
+
+    #[test]
+    fn entry_microphone_is_one_use_and_never_borrows_a_recovered_grant() {
+        let gate = SpeechAuthority::default();
+        let original = short(30_000);
+        assert!(gate.confirm_for("room", "join", original));
+        gate.remember_entry_microphone("room", "join", Ok(()));
+        assert!(matches!(
+            gate.take_entry_microphone("room", "wrong-join"),
+            Err(SpeechLoss::Unconfirmed)
+        ));
+        assert!(matches!(
+            gate.take_entry_microphone("wrong-room", "join"),
+            Err(SpeechLoss::Unconfirmed)
+        ));
+        // A healthy renewal keeps the SAME grant and the original choice.
+        assert!(gate.confirm_for("room", "join", short(31_000)));
+        let first = gate.take_entry_microphone("room", "join").unwrap();
+        assert!(gate.accepts(&first));
+        assert!(matches!(
+            gate.take_entry_microphone("room", "join"),
+            Err(SpeechLoss::Unconfirmed)
+        ));
+
+        let gate = SpeechAuthority::default();
+        assert!(gate.confirm_for("room", "join", original));
+        gate.remember_entry_microphone("room", "join", Ok(()));
+        let old = gate.permit_for("room", "join").unwrap();
+        // The old grant is observed expired during the renewal, but the newer
+        // reply is valid. This is the silent replacement case without capture.
+        gate.confirm_for_checked("room", "join", short(40_000), |deadline| {
+            if deadline == original {
+                Some(SpeechLoss::Expired)
+            } else {
+                deadline.elapsed_reason()
+            }
+        })
+        .unwrap();
+        assert_eq!(old.loss(), Some(SpeechLoss::Expired));
+        assert!(matches!(
+            gate.take_entry_microphone("room", "join"),
+            Err(SpeechLoss::Expired)
+        ));
+        let explicit = gate.permit_for("room", "join").unwrap();
+        assert!(gate.accepts(&explicit));
+        assert!(!gate.accepts(&old));
+
+        // New seats/actors cannot borrow a stale initial entry selection.
+        gate.revoke(SpeechLoss::Closed);
+        assert!(gate.confirm_for("next-room", "next-join", short(30_000)));
+        gate.remember_entry_microphone("next-room", "next-join", Ok(()));
+        assert!(matches!(
+            gate.take_entry_microphone("room", "join"),
+            Err(SpeechLoss::Unconfirmed)
+        ));
+        gate.close();
+        assert!(matches!(
+            gate.take_entry_microphone("next-room", "next-join"),
+            Err(SpeechLoss::Closed)
+        ));
     }
 
     #[test]

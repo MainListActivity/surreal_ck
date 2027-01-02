@@ -260,6 +260,17 @@ fn native_fixture_with_navigation(go: impl Fn(&'static str) + Copy + 'static) ->
     let page = meeting_page_in_shell(
         state,
         move |command| {
+            // This legacy visual fixture models only a successful initial
+            // entry. Keep its existing synthetic device receipt/log contract;
+            // the real one-use permit is tested separately in the actor.
+            let command = if command == MeetingCommand::StartEntryMicrophone {
+                MeetingCommand::SetDevice {
+                    source: Source::Mic,
+                    on: true,
+                }
+            } else {
+                command
+            };
             state.prepare(&command);
             eprintln!("meeting-fixture:command={command:?}:synthetic-only");
             commands.update(|items| items.push(command.clone()));
