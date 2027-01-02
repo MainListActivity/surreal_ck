@@ -119,6 +119,7 @@ type PeerEntry = {
   unfinishedOffer: boolean;
   fastRecoveryUsed: boolean;
   fastRecoveryPending: boolean;
+  relayCheckUntil?: number;
 };
 
 const RENEW_INTERRUPTED = Symbol();
@@ -151,6 +152,7 @@ export class MeetingController {
   #liveStartedAt = 0;
   #answerTimer?: ReturnType<typeof setTimeout>;
   #answerChecks: number[] = [];
+  #relayChecks: number[] = [];
   #checkedOffers = new WeakSet<EdgeEntry>();
   #timer: ReturnType<typeof setTimeout> | null = null;
   #leaseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -400,11 +402,25 @@ export class MeetingController {
     if (this.#deps.autoTick === false || this.#phase !== "live") return;
     if (this.#timer) clearTimeout(this.#timer);
     const checkingExit = [...this.#peers.values()].some(p => this.#checkingExit(p));
-    const delay = checkingExit ? 900 : this.#recovery.interval(this.#now()) ?? (this.#signalingActive()
+    const normal = checkingExit ? 900 : this.#recovery.interval(this.#now()) ?? (this.#signalingActive()
       ? (this.#deps.intervals?.fastMs ?? TICK_MS)
       : (this.#deps.intervals?.steadyMs ?? STEADY_TICK_MS));
+    // 旧中继提议的应答与新提议可能交错。只提前现有串行心跳，不另开轮询。
+    const now = this.#now();
+    this.#relayChecks = this.#relayChecks.filter(at => now - at < 90_000);
+    const pendingRelay = () => !this.#ending && this.#meshActive() &&
+      this.#relayChecks.length < 3 && [...this.#peers.values()].some(peer =>
+        (peer.relayCheckUntil ?? 0) > this.#now() && peer.lastRoute === "relay" &&
+        peer.edge && this.#recovering(peer) && (!this.#isOfferer(peer) || !peer.edge.answered));
+    const early = !checkingExit && normal > 500 && pendingRelay();
+    const delay = early ? 500 : normal;
     this.#timer = setTimeout(() => {
       this.#timer = null;
+      if (early && !pendingRelay()) {
+        this.#scheduleTick();
+        return;
+      }
+      if (early) this.#relayChecks.push(this.#now());
       void this.tick().finally(() => this.#scheduleTick());
     }, delay);
   }
@@ -610,6 +626,7 @@ export class MeetingController {
     }
     for (const peer of this.#peers.values()) {
       if (!changed.has(local) && !changed.has(peer.joinId)) continue;
+      if (peer.everConnected && this.#recovering(peer)) peer.relayCheckUntil = this.#now() + 6000;
       if (!this.#isOfferer(peer) || !peer.everConnected || this.#checkingExit(peer) || peer.fastRecoveryUsed) continue;
       const entry = peer.edge;
       const pending = entry && entry.edge.state !== "connected" && !!entry.offerHash && !entry.answered;
@@ -673,6 +690,7 @@ export class MeetingController {
             this.#recovery.connected(peer.member);
             peer.recoveringRelay = false;
             peer.everConnected = true;
+            peer.relayCheckUntil = undefined;
             peer.fastRecoveryUsed = false;
             peer.fastRecoveryPending = false;
             peer.unfinishedOffer = false;
