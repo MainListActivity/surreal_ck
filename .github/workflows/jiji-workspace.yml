@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [group, echo, cross]
+        options: [group, echo, cross, legacy]
         required: true
       candidate:
         description: 'Full SHA of the 0.1.6 candidate'
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   linux-diagnostic:
     needs: cross
-    if: always() && !cancelled() && github.ref == 'refs/heads/qa/jiji-016-group38'
+    if: always() && !cancelled() && inputs.mode != 'legacy' && github.ref == 'refs/heads/qa/jiji-016-group38'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     environment: jiji-016-group38
@@ -94,16 +94,13 @@ jobs:
           exit "$status"
 
   cross:
-    if: inputs.mode == 'cross' && github.ref == 'refs/heads/qa/jiji-016-group38'
+    if: (inputs.mode == 'cross' || inputs.mode == 'legacy') && github.ref == 'refs/heads/qa/jiji-016-group38'
     environment: jiji-016-group38
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        include:
-          - { platform: macos, os: macos-15 }
-          - { platform: windows, os: windows-2022 }
-          - { platform: legacy, os: ubuntu-24.04 }
+        include: ${{ fromJSON(inputs.mode == 'legacy' && '[{"platform":"legacy","os":"ubuntu-24.04"}]' || '[{"platform":"macos","os":"macos-15"},{"platform":"windows","os":"windows-2022"},{"platform":"legacy","os":"ubuntu-24.04"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     defaults:

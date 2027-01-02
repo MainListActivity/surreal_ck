@@ -116,11 +116,12 @@ class Screen:
         original.resize((self.image.width*2, self.image.height*2)).save(buf, format="PNG")
         self.extra=[]
         self.scale /= 2
+        self.chinese = self.recognize(buf,"6","chi_sim") if stage=="group" else {}
         self.lines = self.recognize(buf, "11")
         self.block = self.lines if PLATFORM=="macos" else self.recognize(buf, "6") if stage not in ("login", "open-system-browser") else {}
 
     @staticmethod
-    def recognize(buf, mode):
+    def recognize(buf, mode, lang="chi_sim+eng"):
         if PLATFORM=="macos":
             import Vision
             from Foundation import NSData
@@ -139,7 +140,7 @@ class Screen:
                 width,height=obs.boundingBox().size
                 lines[i]=[dict(text=str(obs.topCandidates_(1)[0].string()),left=int(x*w),top=int((1-y-height)*h),width=int(width*w),height=int(height*h))]
             return lines
-        result = subprocess.run(["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", mode, "-c", "tessedit_create_tsv=1"],
+        result = subprocess.run(["tesseract", "stdin", "stdout", "-l", lang, "--psm", mode, "-c", "tessedit_create_tsv=1"],
                                 input=buf.getvalue(), capture_output=True, check=True, timeout=45)
         lines = {}
         require(b"level\tpage_num" in result.stdout, "missing OCR table")
@@ -178,7 +179,7 @@ class Screen:
                 x, y = targets[0]
                 yield round(x * gui.size().width), round(y * gui.size().height)
                 return
-        for table in (getattr(self, "block", {}), self.lines):
+        for table in (self.chinese, getattr(self, "block", {}), self.lines):
             hits = list(self.find_in(table, label))
             if hits:
                 yield from hits

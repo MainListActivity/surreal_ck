@@ -226,46 +226,44 @@ def settings_from_home():
         gui.click(*hits[0])
     time.sleep(1)
     screen("连接团队会话",avoid=["新建会话"],key="settings")
-def invite_b():
-    # Pair only a highlighted invitation with the verified B label in that row.
+def invite_target(s):
+    # Adjacent buttons touch vertically. Find the labelled row first, then
+    # verify its enabled yellow button on the right, excluding the caption.
     from PIL import ImageChops
-    import io
+    labels=list(s.matches("吉吉验收B"))
+    if len(labels)!=1:return None
+    x,y=labels[0]
+    w,h=s.image.size
+    if not (0<x<w//2 and 12<y<h-12):return None
+    r,g,b=s.image.convert("RGB").crop((w//2,y-4,w,y+5)).split()
+    mask=ImageChops.multiply(r.point(lambda v:255 if v>236 else 0),b.point(lambda v:255 if v<110 else 0))
+    mask=ImageChops.multiply(mask,g.point(lambda v:255 if 180<v<240 else 0))
+    box=mask.getbbox()
+    if box and 75<=box[2]-box[0]<=135:
+        return w//2+(box[0]+box[2])//2,y
+def invite_b():
     for _ in range(8):
         s=d.Screen()
-        r,g,b=s.image.convert("RGB").split()
-        mask=ImageChops.multiply(r.point(lambda v:255 if v>236 else 0),b.point(lambda v:255 if v<110 else 0))
-        mask=ImageChops.multiply(mask,g.point(lambda v:255 if 180<v<240 else 0))
-        w,h=mask.size
-        x0=int(.6*w)
-        rows=mask.crop((x0,0,w,h)).getprojection()[1]
-        start=None
-        candidates=[]
-        for y,v in enumerate(rows+[0]):
-            if v and start is None:start=y
-            if not v and start is not None:
-                end=y
-                top=start
-                start=None
-                if not 22<=end-top<=44:continue
-                left,_,right,_=mask.crop((x0,top,w,end)).getbbox()
-                if not 75<=right-left<=135:continue
-                mid=(top+end)//2
-                row=s.image.crop((0,top,x0,end)).convert('L').point(lambda v:255 if v>180 else 0)
-                import PIL.ImageOps
-                box=PIL.ImageOps.invert(row).getbbox()
-                if not box:continue
-                crop=PIL.ImageOps.expand(row.crop(box),border=8,fill=255)
-                buf=io.BytesIO()
-                crop.resize((crop.width*4,crop.height*4)).save(buf,format='PNG')
-                label=d.compact(''.join(word['text'] for line in d.Screen.recognize(buf,'7').values() for word in line))
-                if label.endswith('b') or 'group38b' in label or any(abs(pt[1]-mid)<14 for pt in s.matches("验收b")):
-                    candidates.append((x0+(left+right)//2,mid))
-        if len(candidates)==1:
+        hit=invite_target(s)
+        if hit:
             shot(s,'offer-b')
-            gui.click(*candidates[0])
+            gui.click(*hit)
             return
         time.sleep(1)
     raise RuntimeError('no unique B invite')
+def direct_target(s):
+    hits=list(s.matches("新增成员连接直连"))
+    if not hits:hits=sorted(s.matches("新增成员连接"))
+    return min(hits) if hits else None
+def direct_button(press):
+    for _ in range(18):
+        s=d.Screen()
+        hit=direct_target(s)
+        if hit:
+            if press:gui.click(*hit)
+            return s
+        time.sleep(1)
+    raise RuntimeError("direct button")
 def control():
     start("new")
     barrier("ready")
@@ -296,12 +294,12 @@ def legacy_group():
     subprocess.run(["xdotool","windowmove",win,"60","25","windowsize",win,"1260","1490"],check=True)
     time.sleep(3)
     wait("启用多会话",30,True).click("启用多会话")
-    wait("添加直连通道").save("parallel")
+    direct_button(False).save("parallel")
     barrier("online")
     used=False
     for pair in ("ab","ac","bc"):
         if role in pair:
-            if used:press_text("添加直连通道")
+            if used:direct_button(True)
             used=True
         barrier("ready"+pair)
         time.sleep(6)
@@ -309,8 +307,7 @@ def legacy_group():
             screen=Screen()
             screen.save("offer-"+pair)
             dest=pair[1]
-            names=[pt for k in ("验收"+dest,"group38"+dest) for pt in screen.matches(k)]
-            offers=[p for p in screen.matches("邀请") if any(abs(p[1]-y)<18 and abs(p[0]-x)<210 for x,y in names)]
+            offers=list(screen.matches("邀请吉吉验收"+dest))
             require(len(offers)==1,"unique invite")
             gui.click(*offers[0])
         if role==pair[1]:press_text("接受邀请",75)
@@ -321,13 +318,21 @@ def legacy_group():
         for dest in "bc":
             s=Screen()
             top=s.find("创建在线群聊")
-            bottom=s.find("确认创建")
+            bottom=s.find("创建或加入群聊")
             require(top and bottom,"roster")
             pts=[p for k in ("验收"+dest,"group38"+dest) for p in s.matches(k) if top[1]<p[1]<bottom[1]]
             require(pts,"member")
             gui.click(*pts[0]);time.sleep(2)
-        press_text("确认创建")
-    else:press_text("重新确认在线群聊",80)
+        press_text("创建或加入群聊")
+    else:
+        for _ in range(40):
+            s=Screen()
+            hits=list(s.matches("加入群聊"))
+            if len(hits)>=2:
+                gui.click(*max(hits,key=lambda p:p[1]))
+                break
+            time.sleep(1)
+        else:raise RuntimeError("missing distinct join button")
     barrier("joined")
     time.sleep(8)
     press_text("关闭连接设置")
