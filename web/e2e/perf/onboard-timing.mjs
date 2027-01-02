@@ -15,7 +15,7 @@ export function checkWindow(now = Date.now()) {
 
 export function batch(raw) {
   const rows = JSON.parse(raw);
-  assert(Array.isArray(rows) && rows.length === 9);
+  assert(Array.isArray(rows) && [2, 9].includes(rows.length));
   const users = rows.map(({ email, pass, activationUrl }) => {
     assert(/^qa-onboard-[a-z0-9-]{1,24}@qa\.maplayer\.top$/.test(email));
     assert(typeof pass === "string" && pass.length >= 16);
@@ -145,9 +145,9 @@ export async function measure(browser, user, index, release, sync) {
 
 // A failed participant releases its partner even if it fails before login.
 export async function runScenarios(users, visit) {
-  assert.equal(users.length, 9);
+  assert([2, 9].includes(users.length));
   let offset = 0;
-  for (const size of [1, 1, 1, 1, 1, 2, 2]) {
+  for (const size of users.length === 2 ? [1, 1] : [1, 1, 1, 1, 1, 2, 2]) {
     let failed = false;
     const gates = [];
     function barrier() {

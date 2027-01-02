@@ -306,7 +306,45 @@ export async function quarantineReserve(system: Db, row: Reserve) {
     AND db_name = $name AND physical_id = $physicalId AND version = $version;`, bindings(row));
 }
 
-export async function reconcileReserves(system: Db, alerts?: ReserveAlerts) {
+// 新旧进程短暂共存时保留高版本库存。仅正式补池进程连续观察到回退后，
+// 才允许在容量被占满时逐个换回；重启、出现更新版本均重新等待。
+export class ReserveRollback {
+  private highest = 0;
+  private since = 0;
+
+  constructor(private readonly clock = () => performance.now()) {}
+
+  async reconcile(system: Db, rows: Reserve[]) {
+    const newer = rows.filter(row => row.ready && row.version > version);
+    const highest = Math.max(0, ...newer.map(row => row.version));
+    if (!highest || highest > this.highest) {
+      this.since = this.clock();
+      if (highest) console.warn("[reserve] newer inventory detected", { version, highest });
+    }
+    this.highest = highest;
+    if (!highest || this.clock() - this.since < 10 * 60_000 || rows.length < RESERVE_LIMIT
+      || rows.some(row => !row.ready) || refillPriority.busy) return;
+    const slot = newer[0]!;
+    const name = slot.db_name;
+    // 与认领竞争同一条记录。再次核实库内无人、无入口、封印完整且未分配。
+    await system.query(`
+      BEGIN;
+      IF record::exists(workspace_reserve:builder)
+        OR array::len((SELECT VALUE id FROM workspace_reserve WHERE ready)) < ${RESERVE_LIMIT}
+        OR array::len((SELECT VALUE id FROM workspace WHERE db_name = $name LIMIT 1)) != 0 {
+        THROW "reserve-busy";
+      };
+      LET $catalog = (INFO FOR NS STRUCTURE);
+      ${claimReserveSql(name)}
+      REMOVE DATABASE ${name};
+      COMMIT;
+    `, { ...bindings(slot), dbName: name, poolVersion: slot.version });
+    console.info("[reserve] retired newer reserve", { version, previous: slot.version });
+    return true;
+  }
+}
+
+export async function reconcileReserves(system: Db, alerts?: ReserveAlerts, rollback?: ReserveRollback) {
   const [all, catalog, assigned] = z.tuple([
     z.array(entry.extend({ stale: z.boolean() })),
     z.object({ databases: z.array(z.object({ name: z.string(), id: z.number(), comment: z.string().nullish() })) }),
@@ -346,6 +384,7 @@ export async function reconcileReserves(system: Db, alerts?: ReserveAlerts) {
       `, bindings(row));
     }
   }
+  return rollback?.reconcile(system, all);
 }
 
 const reportInventory = inventoryReporter(count => console.info("[reserve] inventory", { count, version }));
@@ -384,6 +423,7 @@ export function startReserveWorker() {
   // 目标提高后，首次启动必须把旧池补到新目标；之后才由低水位触发。
   let refillActive = true;
   const alerts = new ReserveAlerts();
+  const rollback = new ReserveRollback();
   // 即使补池在等备份目录消失或没有下一次建库，也独立观察并补投。
   const monitor = () => {
     alerts.observe("backup", backupStatus() === undefined);
@@ -396,7 +436,7 @@ export function startReserveWorker() {
     try {
       await withRootDatabaseSessions(async get => {
         const system = await get("_system", env.SURREAL_NS);
-        await reconcileReserves(system, alerts);
+        if (await reconcileReserves(system, alerts, rollback)) refillActive = true;
         const count = await checkReserveHealth(system, alerts);
         if (count <= RESERVE_LOW_WATERMARK) refillActive = true;
         if (count >= RESERVE_LIMIT) refillActive = false;

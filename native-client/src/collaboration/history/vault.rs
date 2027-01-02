@@ -75,9 +75,40 @@ impl KeychainFailure {
         io::Error::new(io::ErrorKind::PermissionDenied, self)
     }
 }
+// Restore errors can be formatted on worker threads outside the UI runtime.
+#[cfg(any(target_os = "macos", test))]
+static ENGLISH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) fn set_keychain_locale(tag: &str) {
+    ENGLISH.store(
+        tag.split('-')
+            .next()
+            .is_some_and(|lang| lang.eq_ignore_ascii_case("en")),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn keychain_notice() -> &'static str {
+    if ENGLISH.load(std::sync::atomic::Ordering::Relaxed) {
+        "After an update, check that the macOS request for your chat key is from 吉吉. If prompted, enter your keychain password (usually your Mac login password) only in the system dialog. Allow once or select Always Allow. If you deny access, your history stays on this Mac. Reconnect to try again."
+    } else {
+        "升级后若 macOS 请求访问聊天密钥，请核对请求来自吉吉。仅在系统弹窗要求时输入钥匙串密码（通常是 Mac 登录密码）。可允许本次访问或选「始终允许」。拒绝后原记录保留，可重新连接。"
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 impl std::fmt::Display for KeychainFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if ENGLISH.load(std::sync::atomic::Ordering::Relaxed) {
+            return f.write_str(match self {
+                Self::Authorization => "Keychain access was denied. Your history is intact. Unlock your login keychain, reconnect and verify the app before allowing access.",
+                Self::Missing => "The original chat key is missing. Your history is intact. Restore your original login keychain and reconnect.",
+                Self::Timeout => "Keychain access timed out. Your history is intact. Check for a macOS prompt, respond and reconnect.",
+                Self::Unavailable => "The keychain is unavailable. Your history is intact. Check your login keychain and reconnect.",
+            });
+        }
         f.write_str(match self {
             Self::Authorization=>"未获得 macOS 钥匙串访问权限。请解锁登录钥匙串，重新连接并在系统弹窗中核对应用后授权。原记录已保留。",
             Self::Missing=>"在 macOS 钥匙串中未找到原聊天密钥。请恢复原登录钥匙串后重新连接。原记录已保留。",
@@ -488,4 +519,20 @@ fn mac_keychain_failure_preserves_reference_and_rows() {
     assert!(restore_error(&denied).contains("授权"));
     assert_eq!(fs::read(reference).unwrap(), b"existing");
     assert_eq!(fs::read(row).unwrap(), b"JJH2fixture");
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mac_keychain_existing_restore_explains_recovery() {
+    for (error, reason) in [
+        (KeychainFailure::from_status(-128).error(), "授权"),
+        (KeychainFailure::from_status(-25293).error(), "授权"),
+        (platform_error(io::ErrorKind::TimedOut.into()), "超时"),
+        (KeychainFailure::from_status(-25300).error(), "未找到"),
+    ] {
+        let text = restore_error(&error);
+        assert!(
+            text.contains(reason) && text.contains("重新连接") && text.contains("原记录已保留")
+        );
+    }
 }

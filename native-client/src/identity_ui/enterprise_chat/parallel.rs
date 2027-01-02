@@ -15,6 +15,17 @@ const CLOSED: &str = "会话已关闭";
 const BUSY: &str = "正在处理上一操作，请稍后重试";
 type ResultOf<T> = Result<T, String>;
 type Lane = u64;
+
+fn group_restore_error(_error: &std::io::Error) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        crate::collaboration::history::restore_error(_error)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "无法解锁群聊历史，请检查系统密钥库。原记录已保留。".into()
+    }
+}
 #[derive(Clone, Default)]
 pub(crate) struct Snapshot {
     pub local: String,
@@ -447,7 +458,7 @@ impl Hub {
             let rows = store
                 .restore()
                 .await
-                .map_err(|_| "无法解锁群聊历史，请检查系统密钥库。原记录已保留。")?;
+                .map_err(|error| group_restore_error(&error))?;
             let mut restored = Vec::new();
             for mut row in rows {
                 let (sender, text): (String, String) =

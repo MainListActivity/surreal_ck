@@ -9,6 +9,7 @@ import wave
 from pathlib import Path
 
 import numpy as np
+import recovery_trace
 from playwright.sync_api import sync_playwright
 
 from close_probe import enter, events, guest_name, live, lobby, mark, stable
@@ -166,6 +167,7 @@ def meeting(label, relay):
     a, b = pages.values()
     for k, p in pages.items():
         lobby(p, k)
+        p.evaluate(recovery_trace.INSTALL)
     start = len(events)
     a.get_by_test_id("meeting-create").click()
 
@@ -250,6 +252,7 @@ def meeting(label, relay):
         mark("post", label=label, routes=routes())
     finally:
         finish(caps)
+        recovery_trace.report(label, events[start:], pages)
 
 
 def cleanup():
