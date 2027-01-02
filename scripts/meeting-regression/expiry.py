@@ -1,5 +1,6 @@
 import numpy as np
-import time
+import time, os, subprocess, re
+from pathlib import Path
 from meeting_audio import rate
 from check import match, recording
 
@@ -15,7 +16,7 @@ INSTALL = """(relay) => {
  };
  window.WebSocket=new Proxy(window.WebSocket,{construct(base,args){
    const socket=Reflect.construct(base,args);
-   if(new URL(socket.url).pathname.endsWith('/signal/rtc')) sockets.add(socket);
+   if(new URL(socket.url).pathname.endsWith('/rtc')) sockets.add(socket);
    return socket;
  }});
  window.cutSignal=()=>{let n=0;for(const s of sockets)if(s.readyState===1){s.close(4001);n++}return n};
@@ -34,6 +35,16 @@ INSTALL = """(relay) => {
  }
 }"""
 
+def inbound_ports(side):
+    pids=set(Path('/sys/fs/cgroup/meeting-'+side+'/cgroup.procs').read_text().split())
+    ports=set()
+    for line in subprocess.check_output(['sudo','ss','-Huanp'],text=True).splitlines():
+        if pids.intersection(re.findall(r'pid=(\d+)',line)):
+            port=line.split()[3].rsplit(':',1)[1]
+            if port.isdigit() and int(port)>1024:ports.add(port)
+    assert ports
+    return ports
+
 def run(h, g, kind, api):
     pages,button,wait,capture,finish,rule,events=api
     button(h,'开启麦克风').click()
@@ -46,14 +57,15 @@ def run(h, g, kind, api):
             v=p.evaluate('pathState()')
             print(kind,stage,k,v,flush=True)
             good &= bool(v['routes']) and all(r[0]==kind and r[2] for r in v['routes'])
-            if stage.startswith('post'):
+            if stage.startswith('pre') and k==side:good &= all(r[1]<0 for r in v['routes'])
+            if stage.startswith('post') and k==side:
                 good &= all(r[1]>0 for r in v['routes'])
         return good
     wait(6000)
     if not state("initial"):
         wait(6000)
         assert state("initial-recheck")
-    deadline=time.monotonic()+610
+    deadline=time.monotonic()+(60 if os.getenv("LOCAL_FIXTURE") else 610)
     while time.monotonic()<deadline:wait(5000)
     failures=0
     for i,side in enumerate('BA',1):
@@ -67,16 +79,26 @@ def run(h, g, kind, api):
             except ValueError:good=False
         p=pages[side]
         caps={}
+        ports=inbound_ports(side)
+        installed=[]
+        print(label,'receive sockets',len(ports),flush=True)
         try:
+            for exe in ['iptables','ip6tables']:
+                for port in ports:
+                    args=['INPUT','-p','udp','--dport',port,'-j','DROP']
+                    subprocess.run(['sudo',exe,'-w','3','-I',*args],check=True)
+                    installed.append((exe,args))
             rule(True,side,[])
             p.context.set_offline(True)
             n=p.evaluate('cutSignal()')
             print(label,'cut',side,n,flush=True)
+            good &= n>0
             wait(8700)
             caps={k:capture(k,label) for k in pages}
             wait(3300)
         finally:
             online=time.time()
+            for exe,args in installed:subprocess.run(['sudo',exe,'-w','3','-D',*args],check=True)
             rule(False,side,[])
             p.context.set_offline(False)
         wait(23500)

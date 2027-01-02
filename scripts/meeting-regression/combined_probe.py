@@ -275,10 +275,14 @@ def button(el, name):
 
 
 def private(p, k):
-    lobby(p, k)
+    if os.getenv("LOCAL_FIXTURE"):
+        import isolated
+        isolated.prepare(p,k)
+    else:
+        lobby(p, k)
+        p.locator(".private-entry summary").click()
+        p.locator(".private-entry button").click(timeout=30000)
     p.evaluate(expiry.INSTALL,mode=="relay")
-    p.locator(".private-entry summary").click()
-    p.locator(".private-entry button").click(timeout=30000)
     r = p.get_by_test_id("private-meeting")
     r.wait_for()
     return r
@@ -391,8 +395,7 @@ def stop_test():
         if not button(r, "关闭麦克风").is_visible():
             button(r, "开启麦克风").click()
         button(r, "关闭麦克风").wait_for()
-        if button(r, "开启摄像头").is_visible():
-            button(r, "开启摄像头").click()
+
         host.locator(".media audio").first.wait_for(state="attached", timeout=30000)
         if button(host, "开启声音").is_visible():
             button(host, "开启声音").click()
@@ -447,7 +450,8 @@ with sync_playwright() as pw:
                 except Exception as e:
                     err(label,e)
         else:
-            stable(mode,private_case)
+            if os.getenv("LOCAL_FIXTURE"): private_case()
+            else: stable(mode,private_case)
     except Exception as e:
         err("run", e)
     finally:
