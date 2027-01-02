@@ -17,6 +17,8 @@ mod vault;
 use vault::Vault;
 #[cfg(target_os = "macos")]
 pub(crate) use vault::keychain_notice;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use vault::keychain_pending;
 pub(crate) use vault::restore_error;
 #[cfg(all(target_os = "macos", not(test)))]
 pub(crate) use vault::set_keychain_locale;
@@ -241,6 +243,26 @@ impl Archive {
             generation: Arc::default(),
         }
     }
+    // Keep one restore in flight. A slow scan after unlocking must not prompt again.
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn restore_with_keychain_notice(
+        &self,
+        notify: impl FnOnce(),
+    ) -> io::Result<Vec<Message>> {
+        let read = self.restore();
+        tokio::pin!(read);
+        tokio::select! {
+            biased;
+            result = &mut read => result,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
+                if self.vault.get().is_none() {
+                    notify();
+                }
+                read.await
+            }
+        }
+    }
+
     pub async fn restore(&self) -> io::Result<Vec<Message>> {
         self.scan(|rows: &mut Vec<Message>, row| {
             rows.push(row);
