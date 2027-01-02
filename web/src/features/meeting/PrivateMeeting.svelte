@@ -1,6 +1,7 @@
 <script lang="ts">
   import RecordingDisclosure from "./RecordingDisclosure.svelte";
   import RecordingIndicator from "./RecordingIndicator.svelte";
+  import { PublicationDeadline, silenceLocalAudio, type MuteReason } from "../../lib/meeting/publication-guard";
   import { leaseDelay } from "../../lib/meeting/lease-delay";
   import { recordingNotice } from "../../lib/meeting/recording-notice";
   import { meetingCatalog } from "../../lib/i18n/meeting";
@@ -110,7 +111,24 @@
   let room: Room | undefined;
   let destroyed = false;
   let leaseUntil = 0;
-  let renewing = false;
+  let renewing: Room | undefined;
+  let mutedFor = $state<MuteReason>();
+  const deadline = new PublicationDeadline(() => {
+    if (!room) return;
+    mutedFor = renewing === room || renewalFailed ? "speechUnconfirmed" : "speechExpired";
+    silenceLocalAudio(room);
+    disconnect();
+  });
+  let renewalFailed = false;
+  function withdraw(current: Room) {
+    publicationRevision++;
+    publicationPromptEpoch = undefined;
+    publicationNeedsReconnect = false;
+    role = "listener";
+    mutedFor = "speechRevoked";
+    silenceLocalAudio(current);
+    mic = false;
+  }
   let attempt = 0;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let recordingPoller: AdaptivePoller | undefined;
@@ -381,6 +399,12 @@
   }
 
   function applyLease(grant: MeetingSfuCredentials, existing = false) {
+    if (!deadline.arm(grant.leaseExpiresAt)) return;
+    renewalFailed = false;
+    if (existing && room && (role === "speaker" || role === "host") &&
+      (grant.role === "listener" || grant.role === "cohost" || grant.publicationEpoch !== publicationPromptEpoch)) {
+      withdraw(room);
+    }
     const allowed = grant.role === "speaker" && grant.publicationEpoch !== undefined;
     // The existing transport was admitted as listener. Merely reading a new
     // speaker grant cannot enable a device or grant publishing on that transport.
@@ -398,8 +422,8 @@
 
   async function refreshLease() {
     const current = room;
-    if (!current || renewing) return;
-    renewing = true;
+    if (!current || renewing === current || !deadline.check()) return;
+    renewing = current;
     const revision = publicationRevision;
     try {
       const grant = await meetingSfuApi.credentials(roomId, recording && consentRoom === roomId);
@@ -410,19 +434,24 @@
         return;
       }
       applyLease(grant, true);
+      if (room !== current) return;
       scheduleLease();
       if (role === "host" && !rosterManaged) void refreshAttendees();
     } catch (cause) {
       if (current !== room) return;
-      if ((cause instanceof SfuRequestError && (cause.status === 401 || cause.status === 403)) || Date.now() >= leaseUntil) {
+      renewalFailed = true;
+      if (!deadline.check()) return;
+      if (cause instanceof SfuRequestError && [401, 403, 404].includes(cause.status)) {
+        mutedFor = "speechRevoked";
+        silenceLocalAudio(current);
         error = copy.sessionUnavailable;
         disconnect();
       } else if (!leaseNudge) scheduleLease(true);
     } finally {
-      renewing = false;
-      if (queuedPublicationNudge) {
+      if (renewing === current) renewing = undefined;
+      if (current === room && queuedPublicationNudge) {
         queuedPublicationNudge = false;
-        if (current === room) void refreshLease();
+        void refreshLease();
       }
     }
   }
@@ -447,7 +476,12 @@
     const current = new Room({ adaptiveStream: true, dynacast: true });
     room = current;
     roomId = id;
+    // A server stop can close the old signal before the permission event
+    // arrives. Only the new authenticated listener grant confirms demotion.
+    if (retry && canSpeak && grant.role === "listener") mutedFor = "speechRevoked";
+    if (!retry && grant.role !== "listener") mutedFor = undefined;
     applyLease(grant);
+    if (room !== current) return;
     lastPublicationNudge = undefined;
     const receiveNotice = (metadata: string | undefined) => {
       if (current !== room) return;
@@ -490,14 +524,13 @@
       .on(RoomEvent.ParticipantDisconnected, () => reconcile(current))
       .on(RoomEvent.ActiveSpeakersChanged, () => reconcile(current))
       .on(RoomEvent.AudioPlaybackStatusChanged, () => { needsAudio = !current.canPlaybackAudio; })
-      .on(RoomEvent.LocalTrackUnpublished, () => syncDevices(current))
+      .on(RoomEvent.LocalTrackPublished, () => {
+        if (room !== current || !canSpeak || !deadline.check()) silenceLocalAudio(current);
+      })
+      .on(RoomEvent.LocalTrackUnpublished, () => { if (room === current) syncDevices(current); })
       .on(RoomEvent.ParticipantPermissionsChanged, (_previous, participant) => {
         if (room === current && participant === current.localParticipant && participant.permissions?.canPublish === false) {
-          publicationRevision++;
-          publicationPromptEpoch = undefined;
-          publicationNeedsReconnect = false;
-          role = "listener";
-          syncDevices(current);
+          withdraw(current);
         }
       })
       .on(RoomEvent.ParticipantAttributesChanged, (changed, participant) => {
@@ -507,7 +540,7 @@
         lastPublicationNudge = notice;
         // A signal only nudges the existing authenticated credential read.
         // A stale notice can never change the local publishing role.
-        if (renewing) queuedPublicationNudge = true;
+        if (renewing === current) queuedPublicationNudge = true;
         else void refreshLease();
       })
       .on(RoomEvent.SignalReconnecting, renewDuringRecovery)
@@ -530,6 +563,7 @@
       })
       .on(RoomEvent.Disconnected, (reason) => {
         if (room !== current || status === "idle") return;
+        if (reason === DisconnectReason.PARTICIPANT_REMOVED) mutedFor = "speechRevoked";
         if (reason === DisconnectReason.ROOM_DELETED && recorder) void finishNote(id);
         disconnect();
         if (reason === DisconnectReason.ROOM_DELETED || reason === DisconnectReason.PARTICIPANT_REMOVED
@@ -629,6 +663,9 @@
 
   function disconnect() {
     attempt++;
+    deadline.clear();
+    renewing = undefined;
+    renewalFailed = false;
     clearTimeout(refreshTimer);
     refreshTimer = undefined;
     if (leaseNudge) clearInterval(leaseNudge);
@@ -746,8 +783,9 @@
         current = publicationRoom(expected, id, prior);
         if (!current) return;
       }
-      if (!current || (kind === "screen" ? role === "listener" : !canSpeak)) return;
+      if (!current || !deadline.check() || (kind === "screen" ? role === "listener" : !canSpeak)) return;
       const local = current.localParticipant;
+      const revision = publicationRevision;
       try {
         if (kind === "mic") await local.setMicrophoneEnabled(!mic);
         if (kind === "camera") await local.setCameraEnabled(!camera);
@@ -755,7 +793,9 @@
       } catch (failure) {
         throw new Error(deviceErrorText(failure, kind === "mic" ? copy.microphone : kind === "camera" ? copy.camera : copy.screenSharing, feedbackCopy.deviceDetail));
       } finally {
-        if (room === current) {
+        if (room !== current || revision !== publicationRevision || !deadline.check()) silenceLocalAudio(current);
+        else {
+          if (kind === "mic" && local.isMicrophoneEnabled) mutedFor = undefined;
           syncDevices(current);
           syncTranscriber(current);
         }
@@ -785,6 +825,7 @@
   }
 </script>
 
+<svelte:document onvisibilitychange={() => deadline.check()} />
 <svelte:window ononline={() => void refreshLease()} onpagehide={disconnect} />
 
 <div class="ui-native private-meeting" data-testid="private-meeting" data-refresh-busy={refreshBusyAttribute(refreshBusy)}>
@@ -1023,6 +1064,7 @@
       </ul>
     {/if}
   {/if}
+  {#if mutedFor}<p role="status">{copy[mutedFor]}</p>{/if}
   {#if error}
     <p role="alert">{error}</p>
     {#if !rosterManaged && status === "idle"}

@@ -9,14 +9,16 @@ import wave
 from pathlib import Path
 
 import numpy as np
+import recovery_trace
 from playwright.sync_api import sync_playwright
 
-from close_probe import enter, events, guest_name, lobby, mark, stable
+from close_probe import enter, events, guest_name, live, lobby, mark, stable
 from meeting_audio import rate, save, score, signal
 
 root = Path(os.environ["RUNNER_TEMP"])
 pages = {}
 nonce = "46532567"
+cross = os.getenv("CROSS_RELEASE") == "1"
 
 
 def wait(ms):
@@ -165,6 +167,7 @@ def meeting(label, relay):
     a, b = pages.values()
     for k, p in pages.items():
         lobby(p, k)
+        p.evaluate(recovery_trace.INSTALL)
     start = len(events)
     a.get_by_test_id("meeting-create").click()
 
@@ -249,6 +252,7 @@ def meeting(label, relay):
         mark("post", label=label, routes=routes())
     finally:
         finish(caps)
+        recovery_trace.report(label, events[start:], pages)
 
 
 def cleanup():
@@ -274,6 +278,40 @@ def private(p, k):
     r = p.get_by_test_id("private-meeting")
     r.wait_for()
     return r
+
+
+def observe_release(host, guest):
+    button(host, "开启麦克风").click()
+    button(host, "关闭麦克风").wait_for()
+    guest.locator(".media audio").first.wait_for(state="attached")
+    if button(guest, "开启声音").is_visible():
+        button(guest, "开启声音").click()
+    wait(3000)
+    caps = {key: capture(key, "release") for key in "AB"}
+    try:
+        wait(9000)
+        for key, (proc, path) in caps.items():
+            with path.open("rb") as f:
+                f.seek(-14 * rate, 2)
+                data = np.frombuffer(f.read(), dtype="<i2")
+            other = "b" if key == "A" else "a"
+            assert proc.poll() is None and score(data, key.lower(), nonce)[other][1] >= 0.75
+        baseline = live()
+        assert baseline[0] == os.environ["EXPECTED_SHA"] and baseline[1]
+        mark("release-ready", live=baseline)
+        deadline = time.monotonic() + 105 * 60
+        while True:
+            wait(10000)
+            current = live()
+            if current != baseline:
+                mark("release-change", live=current)
+                wait(60000)
+                break
+            if time.monotonic() >= deadline:
+                break
+        mark("release-end", live=live(), publishing=all(button(r, "关闭麦克风").is_visible() for r in (host, guest)))
+    finally:
+        finish(caps)
 
 
 def stop_test():
@@ -325,7 +363,7 @@ def stop_test():
     stop.wait_for()
     r = guest()
     publish(r)
-    cap = {"A": capture("A", "cycle")}
+    cap = {} if cross else {"A": capture("A", "cycle")}
     try:
 
         def silence(stage):
@@ -361,9 +399,13 @@ def stop_test():
             button(host, "开启声音").click()
         mark("republished")
         wait(10500)
-        silence(2)
+        if cross:
+            observe_release(host, r)
+        else:
+            silence(2)
     finally:
-        finish(cap)
+        if cap:
+            finish(cap)
 
 
 def mesh_case(label, relay):
@@ -392,7 +434,7 @@ with sync_playwright() as pw:
     try:
         for k in "AB":
             browsers.append(launch(pw, k))
-        for i in range(6):
+        for i in range(0 if cross else 6):
             label = ("relay" if i >= 3 else "direct") + str(i % 3 + 1)
             mark("begin", label=label)
             try:
@@ -401,7 +443,10 @@ with sync_playwright() as pw:
                 err(label, e)
         mark("private-start")
         try:
-            stable("cycle", private_case)
+            if cross:
+                private_case()
+            else:
+                stable("cycle", private_case)
         except Exception as e:
             err("private", e)
     except Exception as e:

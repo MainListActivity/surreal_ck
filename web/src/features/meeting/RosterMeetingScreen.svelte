@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PublicationDeadline, silenceLocalAudio, type MuteReason } from "../../lib/meeting/publication-guard";
   import { localTimestamp } from "../../lib/local-time";
   import { getWebRuntimeConfig } from "../../runtime-config";
   import QuotaToast from "../../components/quota/QuotaToast.svelte";
@@ -102,8 +103,14 @@
   let ballotRevision = 0;
   let allowJoin = $state(true);
   let mediaTimer: ReturnType<typeof setTimeout> | undefined;
-  let syncingMedia = false;
-  let leaseUntil = 0;
+  let syncingMedia: symbol | undefined;
+  let mutedFor = $state<MuteReason>();
+  let permissionRevision = 0;
+  const deadline = new PublicationDeadline(() => {
+    if (!room) return;
+    mutedFor = syncingMedia ? "speechUnconfirmed" : "speechExpired";
+    handleMediaDisconnect();
+  });
 
   function safeSessionStorage(): Storage | undefined {
     try {
@@ -143,6 +150,9 @@
   }
 
   function detach() {
+    deadline.clear();
+    syncingMedia = undefined;
+    permissionRevision++;
     clearTimeout(mediaTimer);
     const current = room;
     room = undefined;
@@ -152,6 +162,7 @@
     canSpeak = raised = mic = false;
     stopLevel?.();
     stopLevel = undefined;
+    if (current) silenceLocalAudio(current);
     void current?.disconnect(true).catch(() => undefined);
   }
 
@@ -231,6 +242,7 @@
     session = next;
     const message = next.ended ? copy.hostEnded : meetingFeedback(rosterExitMessage(next.state), meetingZh.feedback.roster, feedbackCopy.roster);
     if (message) {
+      if (canSpeak && !next.ended) mutedFor = "speechRevoked";
       exit = message;
       error = "";
       allowJoin = false;
@@ -304,13 +316,15 @@
     }
   }
 
-  function syncPermission(current: Room) {
+  function syncPermission(current: Room, withdrawn = false) {
     if (room !== current) return;
-    const allowed = current.localParticipant.permissions?.canPublish === true;
+    const allowed = !withdrawn && current.localParticipant.permissions?.canPublish === true;
     if (canSpeak === allowed) return;
+    permissionRevision++;
     canSpeak = allowed;
     raised = false;
     if (!allowed) {
+      mutedFor = "speechRevoked";
       mic = false;
       void stopMicrophone(current).catch(() => undefined);
     }
@@ -318,16 +332,17 @@
 
   async function toggleMic() {
     const current = room;
-    if (!current || !canSpeak || micBusy) return;
+    if (!current || !canSpeak || micBusy || !deadline.check()) return;
+    const revision = permissionRevision;
     micBusy = true;
     error = "";
     try {
       if (mic) await stopMicrophone(current);
       else await current.localParticipant.setMicrophoneEnabled(true);
-      if (room !== current || !canSpeak) await stopMicrophone(current);
+      if (room !== current || !canSpeak || revision !== permissionRevision || !deadline.check()) await stopMicrophone(current);
       else {
         mic = current.localParticipant.isMicrophoneEnabled;
-        if (mic) meterMicrophone(current);
+        if (mic) { mutedFor = undefined; meterMicrophone(current); }
       }
     } catch (failure) {
       if (room === current && canSpeak) error = deviceErrorText(failure, copy.microphone, feedbackCopy.deviceDetail);
@@ -348,9 +363,8 @@
     }
   }
 
-  function updateLease(deadline: number) {
-    leaseUntil = deadline;
-    scheduleMedia(Math.max(1_000, Math.min(30_000, deadline - Date.now() - 25_000)));
+  function updateLease(until: number) {
+    if (deadline.arm(until)) scheduleMedia(Math.max(1_000, Math.min(30_000, until - Date.now() - 25_000)));
   }
 
   function scheduleMedia(delay: number) {
@@ -389,6 +403,9 @@
     current.on(RoomEvent.ParticipantPermissionsChanged, (_before, participant) => {
       if (participant === current.localParticipant) syncPermission(current);
     });
+    current.on(RoomEvent.LocalTrackPublished, () => {
+      if (room !== current || !canSpeak || !deadline.check()) silenceLocalAudio(current);
+    });
     current.on(RoomEvent.Disconnected, () => {
       if (room !== current) return;
       handleMediaDisconnect();
@@ -405,6 +422,7 @@
     allowJoin = false;
     connected = true;
     updateLease(grant.leaseExpiresAt);
+    if (room !== current) return;
     if (grant.recoveredAt) mediaRecovered = true;
     mediaDisconnected = false;
     error = "";
@@ -423,20 +441,27 @@
     if (stopped || exit || session?.state !== "admitted" || needsConsent || syncingMedia) return;
     const current = room;
     if (!current && !allowJoin) return;
-    if (current && Date.now() >= leaseUntil) { handleMediaDisconnect(); return; }
-    syncingMedia = true;
+    if (current && !deadline.check()) return;
+    const sync = Symbol();
+    syncingMedia = sync;
     try {
       if (!current) await join();
       else {
+        const revision = permissionRevision;
         const grant = await mediaCredentials();
-        if (room === current) updateLease(grant.leaseExpiresAt);
+        if (room === current) {
+          if (grant.rosterSpeaking === false && revision === permissionRevision) syncPermission(current, true);
+          updateLease(grant.leaseExpiresAt);
+        }
       }
     } catch (cause) {
       if (stopped || exit) return;
       if (current) {
         if (room !== current) return;
-        if (isTerminalPollingError(cause) || Date.now() >= leaseUntil) handleMediaDisconnect();
-        else scheduleMedia(Math.min(10_000, leaseUntil - Date.now()));
+        if (isTerminalPollingError(cause)) {
+          mutedFor = "speechRevoked";
+          handleMediaDisconnect();
+        } else if (deadline.check()) scheduleMedia(10_000);
         if (isTerminalPollingError(cause)) terminateRejoin();
       } else if (allowJoin) {
         if (isTerminalPollingError(cause)) {
@@ -451,7 +476,7 @@
         }
       }
     } finally {
-      syncingMedia = false;
+      if (syncingMedia === sync) syncingMedia = undefined;
     }
   }
 
@@ -575,6 +600,7 @@
 
 <QuotaToast />
 
+<svelte:document onvisibilitychange={() => deadline.check()} />
 <svelte:head>
   <title>{title}{attendeeLabel ? ` · ${attendeeLabel}` : ""}</title>
 </svelte:head>
@@ -736,6 +762,7 @@
       {/if}
     {/key}
   {/if}
+  {#if mutedFor}<p role="status">{$meetingCatalog.messages.privateMeeting[mutedFor]}</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if syncError}<p role="alert">{syncError}</p>{/if}
 </main>

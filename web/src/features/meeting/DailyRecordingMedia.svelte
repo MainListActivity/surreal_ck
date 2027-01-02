@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PublicationDeadline, silenceLocalAudio, type MuteReason } from "../../lib/meeting/publication-guard";
   import { recordingNotice, type RecordingNotice } from "../../lib/meeting/recording-notice";
   import RecordingIndicator from "./RecordingIndicator.svelte";
   import { onDestroy } from "svelte";
@@ -18,13 +19,18 @@
   let writable = $state(false), sound = $state(false);
   let tracks = $state.raw<RemoteTrack[]>([]);
   let destroyed = false, epoch = 0;
-  let poll: ReturnType<typeof setInterval> | undefined, expiry: ReturnType<typeof setTimeout> | undefined;
+  let poll: ReturnType<typeof setInterval> | undefined;
+  let mutedFor = $state<MuteReason>();
+  const deadline = new PublicationDeadline(() => {
+    mutedFor = renewing ? "speechUnconfirmed" : "speechExpired";
+    close();
+  });
   let renewing = false, renewAt = 0;
   function close() {
     epoch++;
-    clearInterval(poll); clearTimeout(expiry);
+    clearInterval(poll); deadline.clear(); renewing = false;
     const old = room; room = undefined; live = false; tracks = []; mic = camera = screen = writable = false;
-    if (old) void old.disconnect(true).catch(() => {});
+    if (old) { silenceLocalAudio(old); void old.disconnect(true).catch(() => {}); }
   }
   onDestroy(() => { destroyed = true; close(); });
   function attach(el: HTMLMediaElement, t: RemoteTrack) { t.attach(el); return { destroy() { t.detach(el); } }; }
@@ -32,7 +38,10 @@
     if (!ready || busy || destroyed || live || topology.topology !== "sfu") return;
     busy = true; error = ""; const id = ++epoch, gen = topology.generation;
     const valid = () => !destroyed && id === epoch && topology.generation === gen && topology.topology === "sfu";
-    const arm = (deadline: number) => { renewAt = Date.now() + Math.max(1000, Math.min(20_000, (deadline - Date.now()) / 2)); clearTimeout(expiry); expiry = setTimeout(() => { if (valid()) { error = copy.sessionUnavailable; close(); } }, Math.max(0, deadline - Date.now())); };
+    const arm = (until: number) => {
+      renewAt = Date.now() + Math.max(1000, Math.min(20_000, (until - Date.now()) / 2));
+      return deadline.arm(until);
+    };
     try {
       const grant = await api.credentials(gen, true);
       if (!valid()) return;
@@ -46,16 +55,31 @@
       const sync = () => { if (valid()) tracks = [...current.remoteParticipants.values()].flatMap(person => [...person.trackPublications.values()].flatMap(p => p.track && !p.isMuted ? [p.track] : [])); };
       current.on(RoomEvent.TrackSubscribed, sync).on(RoomEvent.TrackUnsubscribed, sync).on(RoomEvent.TrackMuted, sync).on(RoomEvent.TrackUnmuted, sync)
         .on(RoomEvent.Disconnected, () => { if (valid()) { error = copy.sessionUnavailable; close(); } });
-      arm(grant.leaseExpiresAt);
+      current.on(RoomEvent.ParticipantPermissionsChanged, (_, person) => {
+        if (valid() && person === current.localParticipant && person.permissions?.canPublish === false) {
+          mutedFor = "speechRevoked";
+          close();
+        }
+      }).on(RoomEvent.LocalTrackPublished, () => {
+        if (!valid() || !writable || !deadline.check()) silenceLocalAudio(current);
+      });
+      if (!arm(grant.leaseExpiresAt)) return;
       await current.connect(grant.url, grant.token);
       receive(current.metadata);
       if (!valid()) { await current.disconnect(true); return; }
       writable = grant.role === "speaker" || grant.role === "host"; live = true; sound = !current.canPlaybackAudio; sync();
       poll = setInterval(async () => {
         if (!valid() || renewing || Date.now() < renewAt) return; renewing = true;
-        try { const next = await api.credentials(gen, true); if (valid()) arm(next.leaseExpiresAt); }
-        catch (e) { if (valid() && ["denied","not_found","expired","conflict"].includes(meetingErrorCode(e))) { error = copy.sessionUnavailable; close(); } }
-        finally { renewing = false; }
+        try {
+          const next = await api.credentials(gen, true);
+          if (!valid()) return;
+          if (writable && next.role !== "speaker" && next.role !== "host") {
+            mutedFor = "speechRevoked";
+            close();
+          } else arm(next.leaseExpiresAt);
+        }
+        catch (e) { if (valid() && ["denied","not_found","expired","conflict"].includes(meetingErrorCode(e))) { mutedFor = "speechRevoked"; error = copy.sessionUnavailable; close(); } }
+        finally { if (valid()) renewing = false; }
       }, 2_000);
     } catch (e) { if (valid()) { error = feedback.rpc[meetingErrorCode(e)]; close(); } }
     finally { if (!destroyed) busy = false; }
@@ -65,7 +89,16 @@
     try { await action(); } catch (e) { if (!destroyed) error = feedback.rpc[meetingErrorCode(e)]; }
     finally { if (!destroyed) busy = false; }
   }
+  async function toggleMic() {
+    const current = room;
+    if (!current || !writable || !deadline.check()) return;
+    await current.localParticipant.setMicrophoneEnabled(!mic);
+    if (room !== current || !deadline.check()) { silenceLocalAudio(current); return; }
+    mic = current.localParticipant.isMicrophoneEnabled;
+    if (mic) mutedFor = undefined;
+  }
 </script>
+<svelte:document onvisibilitychange={() => deadline.check()} />
 <section data-testid="daily-recording-media" aria-live="polite">
   {#if topology.topology === "switching"}
     <p>{copy.dailyRecordingSwitching}</p>
@@ -84,13 +117,14 @@
       {/each}
       {#if sound}<button onclick={() => run(async () => { await room?.startAudio(); sound = !room?.canPlaybackAudio; })}>{copy.enableSound}</button>{/if}
       {#if writable}
-        <button disabled={busy} onclick={() => run(async () => { await room!.localParticipant.setMicrophoneEnabled(!mic); mic = !!room?.localParticipant.isMicrophoneEnabled; })}>{mic ? copy.muteMic : copy.unmuteMic}</button>
+        <button disabled={busy} onclick={() => run(toggleMic)}>{mic ? copy.muteMic : copy.unmuteMic}</button>
         <button disabled={busy} onclick={() => run(async () => { await room!.localParticipant.setCameraEnabled(!camera); camera = !!room?.localParticipant.isCameraEnabled; })}>{camera ? copy.turnCameraOff : copy.turnCameraOn}</button>
         <button disabled={busy} onclick={() => run(async () => { await room!.localParticipant.setScreenShareEnabled(!screen); screen = !!room?.localParticipant.isScreenShareEnabled; })}>{screen ? copy.stopSharing : copy.shareScreen}</button>
       {/if}
     {/if}
     {#if host && !stopped}<button disabled={busy} onclick={() => { if (confirm(copy.confirmStopRecording)) void run(() => api.stop(topology.generation)); }}>{copy.stopRecording}</button>{/if}
   {/if}
+  {#if mutedFor}<p role="status">{copy[mutedFor]}</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   <button onclick={leave}>{copy.leave}</button>
   {#if host && end}<button onclick={end}>{copy.endMeeting}</button>{/if}

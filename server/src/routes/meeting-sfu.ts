@@ -238,7 +238,7 @@ export function createMeetingSfuRoutes({
     if (typeof db !== "string" || !db || (ac !== "admin" && ac !== "participant")) {
       throw new HttpError(403, "workspace-forbidden", "无法访问当前工作区");
     }
-    const result = await workspaceScope.resolveCollaborationScope({ subject: user.subject, dbName: db });
+    const result = await workspaceScope.resolveCollaborationScope({ subject: user.subject, dbName: db, includeDisplayName: true });
     if (result.kind !== "participant" || result.scope.db !== db) {
       throw new HttpError(403, "workspace-forbidden", "无法访问当前工作区");
     }
@@ -246,7 +246,7 @@ export function createMeetingSfuRoutes({
     const workspaceAdmin = ac === "admin" && await workspaceScope.hasCurrentAdminScope({ subject: user.subject, dbName: db });
     const actor = {
       workspace: db, subject: user.subject, expiresAt, workspaceAdmin,
-      name: typeof name === "string" && name.trim() ? name.trim().slice(0, 96) : UNNAMED_PARTICIPANT,
+      name: result.displayName ?? (typeof name === "string" && name.trim() ? name.trim().slice(0, 96) : UNNAMED_PARTICIPANT),
     };
     if (c.req.method !== "GET" && !c.req.path.endsWith("/ticket")) {
       const ending = c.req.method === "DELETE" && /\/rooms\/[^/]+$/u.test(c.req.path);
@@ -352,11 +352,11 @@ export function createMeetingSfuRoutes({
       const roomId = requireRoomId(c.req.param("roomId"));
       await requireSfu().participants(actor, roomId);
       const input = validate(invitation, await c.req.json().catch(() => null));
-      const result = await workspaceScope.resolveCollaborationScope({ subject: input.subject, dbName: actor.workspace });
+      const result = await workspaceScope.resolveCollaborationScope({ subject: input.subject, dbName: actor.workspace, includeDisplayName: true });
       if (result.kind !== "participant" || result.scope.db !== actor.workspace) {
         throw new HttpError(403, "meeting-sfu-denied", "只能邀请当前工作区的有效成员");
       }
-      return c.json(await requireSfu().invite(actor, roomId, input.subject, input.role), 201);
+      return c.json(await requireSfu().invite(actor, roomId, input.subject, input.role, result.displayName), 201);
     })
     .get(`${apiPath}/rooms/:roomId/recording`, requireUser(), authenticate, async (c) =>
       c.json(await requireSfu().recordingState(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))

@@ -124,10 +124,64 @@ def leave(rows, label):
     return f"减员 {elapsed / 1000:.3f} 秒，操作时间 UTC 毫秒 {before['time']}"
 
 
+def longest_gap(data):
+    longest = carry = 0
+    # Bound working memory even for a 105-minute recording.
+    for start in range(0, len(data), 60 * rate):
+        block = data[start : start + 60 * rate]
+        frames = block[: len(block) // 480 * 480].reshape(-1, 480).astype(float)
+        silent = (frames ** 2).mean(axis=1) <= 100 ** 2
+        for quiet in silent:
+            carry = carry + 1 if quiet else 0
+            longest = max(longest, carry)
+    return longest / 100
+
+
+def release(rows, expected):
+    ready = one(rows, "release-ready")
+    end = one(rows, "release-end")
+    initial = ready["live"]
+    require(initial[0] == expected and initial[1], "起始版本不符")
+    versions = [r for r in rows if r["name"] == "version"]
+    require({r["side"] for r in versions} == {"A", "B"} and
+            all(r["match"] and [r["version"], r["deployment"]] == initial for r in versions), "入口版本不一致")
+    require(not any(r["name"] == "error" for r in rows), "执行异常")
+    one(rows, "private-ended")
+    if not any(r["name"] == "release-change" for r in rows):
+        require(end["live"] == initial, "结束时才切换版本，证据不足")
+        return "未覆盖，观察期未发布"
+    change = one(rows, "release-change")
+    final = end["live"]
+    require(change["live"] == final and final[1] and final[1] != initial[1] and final[0] != initial[0],
+            "未确认稳定的新版本")
+    require(ready["time"] < change["time"] <= end["time"] - 59000, "切换时序不符")
+    require(end["publishing"] and not any(r["name"] == "mic-click" and r["time"] >= ready["time"] for r in rows),
+            "开麦状态异常或手动干预")
+    results = []
+    for key in "AB":
+        start, data = recording(rows, "release" + key)
+        require(start <= ready["time"] - 7000 and start + len(data) / 48 >= end["time"] - 150, "录音未覆盖发布")
+        match(data[:7 * rate], key)
+        match(data[-7 * rate:], key)
+        gap = longest_gap(data)
+        results.append(f"{key} 收到最长中断 {gap:.2f} 秒")
+        require(gap <= 2, results[-1])
+    return "通过，" + "，".join(results) + "，无需手动开麦"
+
+
 def main():
     failed = False
     revision = None
     print("## 生产会议手动回归")
+    if os.getenv("CROSS_RELEASE") == "1":
+        try:
+            rows = json.loads(Path("combined_probe.json").read_text())
+            print("- 跨发布 " + release(rows, os.environ["EXPECTED_SHA"]))
+            return 0
+        except (ValueError, KeyError, IndexError, OSError, wave.Error, EOFError, TypeError) as e:
+            print("- 跨发布未通过，" + (str(e) if type(e) is ValueError else "证据不足"))
+            return 1
+    print("- 跨发布未覆盖，当前为稳定版本回归")
     for label in [
         "last1",
         "last2",

@@ -1007,7 +1007,7 @@ export class PrivateMeetingSfu {
     return room;
   }
 
-  invite(actor: SfuActor, roomId: string, subject: string, role: Exclude<MeetingSfuRole, "host">) {
+  invite(actor: SfuActor, roomId: string, subject: string, role: Exclude<MeetingSfuRole, "host">, displayName?: string) {
     // 桥接期可用：会员资格由上游（v2 库内状态）判定，此处只是内存簿记，
     // 重试即可重建，不确认任何会丢的持久状态。
     return this.serial(async () => {
@@ -1016,7 +1016,7 @@ export class PrivateMeetingSfu {
       if (room.managed !== (role === "cohost") || (room.managed && subject.startsWith(ROSTER_SUBJECT_PREFIX))) throw denied();
       const existing = room.bySubject.get(subject);
       if (existing?.revoked || existing?.role === "host" || (existing && existing.role !== role)) throw denied();
-      return participantView(existing ?? this.addParticipant(room, subject, "参会人", role));
+      return participantView(existing ?? this.addParticipant(room, subject, displayName || "参会人", role));
     });
   }
 
@@ -1340,7 +1340,8 @@ export class PrivateMeetingSfu {
           if (!presence.active || presence.generation === generation) presence.generation = generation;
         }
       }
-      return this.mintCredentials(room, participant, actor, consent);
+      const grant = await this.mintCredentials(room, participant, actor, consent);
+      return { ...grant, rosterSpeaking: participant.speaking === true };
     });
   }
 

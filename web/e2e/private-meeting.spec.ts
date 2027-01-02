@@ -1135,3 +1135,70 @@ for (const locale of ["zh", "en"] as const) {
     expect(await witness()).toEqual({ rooms: 1, calls: [] });
   });
 }
+
+for (const lang of ["zh", "en"]) {
+  test(`release notice waits for the last active meeting in ${lang}`, async ({ page }) => {
+    await page.goto("/e2e/private-meeting-harness.html");
+    await page.addStyleTag({ path: "src/app.css" });
+    await page.evaluate(async (locale) => {
+      document.documentElement.lang = locale;
+      const modulePath = "/src/lib/runtime-update-notice.ts";
+      const { makeRuntimeUpdateNotice } = await import(modulePath);
+      const show = makeRuntimeUpdateNotice(() => {});
+      show(false);
+      for (const name of ["meeting", "private-meeting", "roster-page", "meeting-shell"]) {
+        const active = document.createElement("section");
+        active.className = name;
+        active.dataset.refreshBusy = "true";
+        document.body.append(active);
+      }
+    }, lang);
+    const notice = page.locator(".runtime-update");
+    await expect(notice).toContainText(lang === "zh" ? "有新版本" : "A new version");
+    for (const name of ["meeting", "private-meeting", "roster-page", "meeting-shell"]) {
+      await expect(notice).toBeHidden();
+      await page.locator(`body > .${name}[data-refresh-busy]`).evaluate(node => node.remove());
+    }
+    await expect(notice).toBeVisible();
+  });
+}
+
+for (const scenario of ["hung", "denied", "listener", "transient"] as const) {
+  test(`Private microphone lease: ${scenario}`, async ({ page }) => {
+    await mockSfuApi(page, {});
+    let count = 0;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/meeting/sfu/rooms/**/credentials", async route => {
+      const read = ++count;
+      if (read === 2) {
+        if (scenario === "hung") await held;
+        if (scenario === "denied") return route.fulfill({ status: 403, json: {} });
+        if (scenario === "transient") return route.fulfill({ status: 503, json: {} });
+      }
+      return route.fulfill({ json: {
+        url: "ws://fixture.invalid/rtc", token: fixtureMediaToken,
+        role: read > 1 && scenario === "listener" ? "listener" : "speaker",
+        leaseExpiresAt: Date.now() + (scenario === "hung" && read === 1 ? 3000 : 120000),
+      } });
+    });
+    await page.goto("/e2e/private-meeting-harness.html");
+    await page.getByLabel("大会编号", { exact: true }).fill(roomId);
+    await page.getByRole("button", { name: "加入大会", exact: true }).click();
+    await page.getByRole("button", { name: "开启麦克风", exact: true }).click();
+    const stops = () => page.evaluate(() => (window as unknown as { __micStops?: number }).__micStops ?? 0);
+    const renew = () => page.evaluate(() => { window.dispatchEvent(new Event("online")); });
+    await renew();
+    await expect.poll(() => count).toBe(2);
+    if (scenario === "transient") {
+      await expect(page.getByRole("button", { name: "关闭麦克风" })).toBeVisible();
+      await expect(async () => { await renew(); expect(count).toBeGreaterThan(2); }).toPass({ timeout: 3000 });
+      expect(await stops()).toBe(0);
+    } else {
+      await expect.poll(stops, { timeout: 6000 }).toBe(1);
+      await expect(page.getByText(scenario === "hung" ? /暂时无法确认发言授权/ : /发言授权已撤回/)).toBeVisible();
+      release();
+      await expect(page.getByRole("button", { name: "关闭麦克风" })).toHaveCount(0);
+    }
+  });
+}

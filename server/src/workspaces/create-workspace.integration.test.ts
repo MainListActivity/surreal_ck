@@ -1,7 +1,8 @@
+import { installReserveTemplate, waitForDefinedIndexes } from "./reserve-template";
 import { ReserveAlerts } from "./reserve-alerts";
 import { withProvisioningGate } from "./provisioning-write-gate";
 import { RefillPriority, refillPriority } from "./refill-priority";
-import { RESERVE_LIMIT, acknowledgeEmpty, buildOneReserve, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
+import { ReserveRollback, retireReserve, RESERVE_LIMIT, acknowledgeEmpty, buildOneReserve, upgradeOneReserve, claimReserveSql, candidates, checkReserveHealth, reconcileReserves } from "./workspace-reserve";
 import { createProTrialDelivery } from "./pro-trial-delivery";
 import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService } from "./pro-trial";
@@ -578,7 +579,7 @@ describe("workspace provisioning against local SurrealDB", () => {
         CREATE workspace_reserve SET db_name = $name, physical_id = $physical.id, marker = $marker,
           version = $version, ready = true;
       `, { name, marker: index === 1 ? "reserve-" + crypto.randomUUID() : marker,
-        version: WORKSPACE_TEMPLATE_VERSION - (index === 3 ? 1 : 0) });
+        version: index === 3 ? 125 : WORKSPACE_TEMPLATE_VERSION });
       if (index >= 2 && index !== 3) await (await getDbSession(name, namespace)).query(
         "CREATE schema_version:current SET version = $version;", { version: WORKSPACE_TEMPLATE_VERSION });
     }
@@ -590,6 +591,169 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(catalog.databases).not.toHaveProperty(names[3]!);
     expect(await system.query("SELECT VALUE db_name FROM workspace_reserve;")).toEqual([[]]);
   }, 30_000);
+
+  localTest("发布保留封存的 126 库，升级中仍可认领，失败隔离后同一请求续跑", async () => {
+    const system = await getDbSession("_system", namespace);
+    const scripts = (await loadTemplateScripts()).filter(s => s.version <= 126);
+    // 仅重试准备旧库时明确回滚的单条写入或整笔事务。索引等待和被测流程均只执行一次。
+    const seedWrite = async (stage: string, write: () => Promise<unknown>) => {
+      try {
+        await retryAtomicConflict(write, undefined, 6);
+      } catch (cause) {
+        throw new Error("备用库测试准备失败：" + stage, { cause });
+      }
+    };
+    const seed = async () => {
+      const name = "ws_" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+      const marker = "reserve-" + crypto.randomUUID();
+      await seedWrite("建库", async () => await system.query(`DEFINE DATABASE ${name} COMMENT $marker;`, { marker }));
+      const db = await getDbSession(name, namespace);
+      await installReserveTemplate(db, scripts, async (body, n) => {
+        await seedWrite(`迁移至 ${n}`, async () => await db.query(`BEGIN;
+          UPSERT schema_version:current CONTENT { version: $n, applied_at: time::now() };
+          ${body}
+          COMMIT;`, { n }));
+        await waitForDefinedIndexes(db, body);
+      }, async () => {}, { targetVersion: 126 });
+      await seedWrite("封存", async () => await db.query('CREATE type::record("schema_version", $marker) SET version = 126, applied_at = time::now();', { marker }));
+      await seedWrite("登记", async () => await system.query(`
+        BEGIN;
+        LET $physical = (INFO FOR NS STRUCTURE).databases[WHERE name = $name][0];
+        CREATE workspace_reserve SET db_name = $name, physical_id = $physical.id, marker = $marker,
+          version = 126, ready = true;
+        COMMIT;`, { name, marker }));
+      return name;
+    };
+    const names = [await seed(), await seed(), await seed(), await seed()];
+    expect(await checkReserveHealth(system)).toBe(4);
+    const controller = new AbortController();
+    let discarded = "";
+    await expect(upgradeOneReserve(async (database, ns) => {
+      const db = await getDbSession(database, ns);
+      if (database === "_system") return db;
+      return { async query(sql, vars) {
+        const result = await db.query(sql, vars);
+        if (sql.includes("DEFINE TABLE OVERWRITE native_group_online")) {
+          discarded = database;
+          controller.abort(new Error("stop-release"));
+        }
+        return result;
+      } };
+    }, namespace, controller.signal)).rejects.toThrow("stop-release");
+    expect(names).toContain(discarded);
+    names.splice(names.indexOf(discarded), 1);
+    expect(await checkReserveHealth(system)).toBe(3);
+    expect((await candidates(system)).map(row => row.db_name)).not.toContain(discarded);
+    const beforeUpgrade = await candidates(system);
+    const held = Promise.withResolvers<string>();
+    const finish = Promise.withResolvers<void>();
+    const rolling = upgradeOneReserve(async (database, ns) => {
+      if (database !== "_system") {
+        held.resolve(database);
+        await finish.promise;
+      }
+      return getDbSession(database, ns);
+    }, namespace);
+    const background = await Promise.race([held.promise, rolling.then(() => { throw new Error("未启动升级"); })]);
+    expect(names).toContain(background);
+    expect(await upgradeOneReserve(getDbSession, namespace)).toBeUndefined();
+    await reconcileReserves(system);
+    await reconcileReserves(system);
+    expect(await checkReserveHealth(system)).toBe(2);
+    const options = { namespace, getDbSession, useReserve: true, loadTemplatePackScripts: async () => [] };
+    const entered = Promise.withResolvers<string>();
+    const resume = Promise.withResolvers<void>();
+    const first = manual("rolling-first");
+    const pending = createWorkspaceCreator({
+      ...options,
+      async getDbSession(database, ns) {
+        const db = await getDbSession(database, ns);
+        if (!names.includes(database)) return db;
+        entered.resolve(database);
+        await resume.promise;
+        return { async query(sql, vars) {
+          if (sql.includes("DEFINE TABLE OVERWRITE native_group_online")) {
+            return db.query(sql.replace("DEFINE TABLE OVERWRITE native_group_room", 'THROW "interrupted-upgrade"; DEFINE TABLE OVERWRITE native_group_room'), vars);
+          }
+          return db.query(sql, vars);
+        } };
+      },
+    }).createWorkspace(first);
+    const upgrading = await Promise.race([entered.promise, pending.then(result => {
+      throw new Error("未执行增量迁移：" + result.kind);
+    })]);
+    const other = names.find(name => name !== upgrading && name !== background)!;
+    try {
+      await reconcileReserves(system);
+      expect((await candidates(system)).map(row => row.db_name)).toEqual([other]);
+      expect(await createWorkspaceCreator(options).createWorkspace({ ...manual("rolling-second"), subject: "rolling-second" }))
+        .toMatchObject({ kind: "created", dbName: other });
+    } finally {
+      resume.resolve();
+      finish.resolve();
+    }
+    expect(await pending).toMatchObject({ kind: "provisioning_error", dbName: upgrading });
+    expect(await system.query("SELECT VALUE status FROM workspace WHERE db_name = $name;", { name: upgrading }))
+      .toEqual([["provisioning_error"]]);
+    expect(await rolling).toBe(background);
+    // 旧进程在交接前取到候选，交接后才提交。旧版本不能消耗新的封印。
+    const stale = beforeUpgrade.find(row => row.db_name === background)!;
+    const staleClaim = async () => await system.query(`
+      BEGIN;
+      LET $catalog = (INFO FOR NS STRUCTURE);
+      ${claimReserveSql(background)}
+      COMMIT;
+    `, { dbName: background, physicalId: stale.physical_id, marker: stale.marker, poolVersion: stale.version });
+    await expect(staleClaim()).rejects.toThrow("reserve-unavailable");
+    expect(await candidates(system)).toMatchObject([{ db_name: background, version: WORKSPACE_TEMPLATE_VERSION }]);
+    const failed = await getDbSession(upgrading, namespace);
+    expect(await failed.query("SELECT VALUE version FROM schema_version:current; SELECT VALUE id FROM user;"))
+      .toEqual([[126], []]);
+    await reconcileReserves(system);
+    expect(await createWorkspaceCreator(options).createWorkspace(first)).toMatchObject({ kind: "created", dbName: upgrading });
+    expect(await createWorkspaceCreator(options).createWorkspace({ ...manual("rolling-third"), subject: "rolling-third" }))
+      .toMatchObject({ kind: "created", dbName: background });
+    for (const name of names) {
+      expect(await (await getDbSession(name, namespace)).query("SELECT VALUE version FROM schema_version:current;"))
+        .toEqual([[WORKSPACE_TEMPLATE_VERSION]]);
+    }
+  }, 300_000);
+
+  localTest("回退共存期保留高版本，满池后一次只换一个无人且封印完整的库", async () => {
+    const system = await getDbSession("_system", namespace);
+    let now = 0;
+    const rollback = new ReserveRollback(() => now);
+    const rows = [];
+    for (let i = 0; i < RESERVE_LIMIT; i++) {
+      const name = "ws_" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+      const marker = "reserve-" + crypto.randomUUID();
+      const version = WORKSPACE_TEMPLATE_VERSION + 1;
+      await system.query(`DEFINE DATABASE ${name} COMMENT $marker;`, { marker });
+      const db = await getDbSession(name, namespace);
+      await db.query(`
+        CREATE schema_version:current SET version = $version;
+        CREATE type::record("schema_version", $marker) SET version = $version;
+      `, { marker, version });
+      const [ids] = await sessions.get("_system")!.query<[number[]]>(
+        "RETURN [(INFO FOR NS STRUCTURE).databases[WHERE name = $name][0].id];", { name });
+      const row = { db_name: name, physical_id: ids[0]!, marker, version, ready: true };
+      await system.query("CREATE workspace_reserve CONTENT $row;", { row });
+      rows.push(row);
+    }
+    expect(await candidates(system)).toEqual([]);
+    await reconcileReserves(system, undefined, rollback);
+    now = 599_999;
+    expect(await rollback.reconcile(system, rows)).toBeUndefined();
+    const db = await getDbSession(rows[0]!.db_name, namespace);
+    await db.query("CREATE user:guard;");
+    now++;
+    await expect(rollback.reconcile(system, rows)).rejects.toThrow("reserve-unavailable");
+    expect(await db.query("RETURN array::len((SELECT VALUE id FROM user));")).toEqual([1]);
+    await db.query("DELETE user:guard;");
+    expect(await rollback.reconcile(system, rows)).toBe(true);
+    expect(await system.query("RETURN array::len((SELECT VALUE id FROM workspace_reserve));")).toEqual([RESERVE_LIMIT - 1]);
+    for (const row of rows.slice(1)) await retireReserve(system, row);
+  }, 60_000);
 
   localTest("慢模板尚未执行完时续租，其他执行者不能接管", async () => {
     const input = manual("template-heartbeat");

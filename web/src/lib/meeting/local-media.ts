@@ -30,6 +30,21 @@ export type LocalMediaListener = (source: MeetingSource, track: MediaStreamTrack
 export class LocalMedia {
   #devices: MediaDevicesLike;
   #generation = 0;
+  #microphoneEpoch = 0;
+  #audioPaused = false;
+
+  // A brief loss of seat confirmation can suspend an existing track, never
+  // acquire one. A sustained outage also cancels outstanding device prompts.
+  setAudioState(state: "active" | "paused" | "stopped") {
+    this.#audioPaused = state !== "active";
+    if (state === "stopped") {
+      this.#microphoneEpoch++;
+      this.stop("microphone");
+    } else {
+      const track = this.track("microphone");
+      if (track) track.enabled = !this.#audioPaused;
+    }
+  }
   #pending = new Set<Promise<DeviceError | null>>();
   #tracks = new Map<MeetingSource, MediaStreamTrack>();
   #listeners = new Set<LocalMediaListener>();
@@ -60,7 +75,8 @@ export class LocalMedia {
   }
 
   async #start(source: MeetingSource, generation: number): Promise<DeviceError | null> {
-    if (this.#tracks.has(source)) return null;
+    const epoch = this.#microphoneEpoch;
+    if (this.#tracks.has(source) || (source === "microphone" && this.#audioPaused)) return null;
     let stream: MediaStream;
     try {
       if (source === "screen") {
@@ -80,7 +96,7 @@ export class LocalMedia {
     } catch (error) {
       return classifyDeviceError(error);
     }
-    if (generation !== this.#generation) { for (const track of stream.getTracks()) track.stop(); return null; }
+    if (generation !== this.#generation || (source === "microphone" && (epoch !== this.#microphoneEpoch || this.#audioPaused))) { for (const track of stream.getTracks()) track.stop(); return null; }
     const [track, ...extra] = source === "microphone" ? stream.getAudioTracks() : stream.getVideoTracks();
     for (const other of [...extra, ...stream.getTracks().filter((t) => t !== track)]) other.stop();
     if (!track) return "not-found";
@@ -109,6 +125,7 @@ export class LocalMedia {
 
   stopAll(): void {
     this.#generation++;
+    this.#audioPaused = false;
     for (const source of [...this.#tracks.keys()]) this.stop(source);
   }
 

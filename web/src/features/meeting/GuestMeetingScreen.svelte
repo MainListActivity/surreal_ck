@@ -112,6 +112,7 @@
         // 先在本地收场，而不是等到被服务端 prune 才发现。心跳随会议节拍
         // 自适应（信令活跃 1.5s、稳态 10s），45s 预算容忍连续多次失败。
         authorizationLeaseMs: 40_000,
+        onAuthorizationLost: reason => { error = $meetingCatalog.messages.privateMeeting[reason]; },
         onTerminated: () => { media.stopAll(); stage = "finished"; },
       });
       grant = controller;
