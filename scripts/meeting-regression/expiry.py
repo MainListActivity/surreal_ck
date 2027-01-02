@@ -55,7 +55,12 @@ INSTALL = """relay => {
          policy:pc.getConfiguration().iceTransportPolicy,ttl:ttl(pc.getConfiguration()),state:pc.iceConnectionState});
      }
    }
-   return {routes,timeline:[...timeline],signalGone:!!window.oldSignals?.every(s=>s.readyState===3),changes:[...changes],closed:pcs.flatMap((pc,i)=>pc.connectionState==="closed"?[i+1]:[])}
+   const old=window.oldSignals||[];
+   return {routes,timeline:[...timeline],changes:[...changes],
+     signalRetiring:old.length>0&&old.every(s=>s.readyState===WebSocket.CLOSING||s.readyState===WebSocket.CLOSED),
+     signalGone:old.length>0&&old.every(s=>s.readyState===WebSocket.CLOSED),
+     newSignal:[...sockets].some(s=>!old.includes(s)&&s.readyState===WebSocket.OPEN),
+     closed:pcs.flatMap((pc,i)=>pc.connectionState==="closed"?[i+1]:[])};
  }
 }"""
 
@@ -162,7 +167,11 @@ def run(h, g, kind, api):
         else:
             failed = {n for n,s in during['changes'][len(pre[side]['changes']):] if s in ('failed','closed')}
             failed.update(during['closed'])
-            checks['signal_closed'] = during['signalGone']
+            # A blocked close handshake can remain CLOSING until packets flow again.
+            # Media must still be failed/closed BEFORE unblocking.
+            checks['signal_retiring'] = during['signalRetiring']
+            checks['signal_closed'] = post[side]['signalGone']
+            checks['new_signal'] = post[side]['newSignal']
             checks['retired'] = {r['id'] for r in old} <= failed
             checks['fresh'] = all(r['ttl']>0 and r['gen'] not in {x['gen'] for x in old}
                                   for r in post[side]['routes'])
