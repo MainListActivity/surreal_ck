@@ -20,15 +20,15 @@ pub fn action(
     label: &'static str,
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
-) -> impl IntoElement {
-    reactive_action(move || label, disabled, press)
+) -> nsh_base::ButtonElement {
+    reactive_action(crate::lang::known_label(label), disabled, press)
 }
 
 pub fn reactive_action(
     label: impl Fn() -> &'static str + 'static,
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
-) -> impl IntoElement {
+) -> nsh_base::ButtonElement {
     action_control(label, disabled, press, None)
 }
 
@@ -39,7 +39,12 @@ pub(crate) fn file_panel_action(
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    action_control(move || label, disabled, press, Some(label))
+    action_control(
+        crate::lang::known_label(label),
+        disabled,
+        press,
+        Some(label),
+    )
 }
 
 fn action_control(
@@ -47,7 +52,7 @@ fn action_control(
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
     probe: Option<&'static str>,
-) -> impl IntoElement {
+) -> nsh_base::ButtonElement {
     let disabled = Rc::new(disabled);
     let gate = disabled.clone();
     let control = button();
@@ -107,6 +112,13 @@ fn action_control(
 }
 
 pub fn field(value: Signal<String>, placeholder: &'static str) -> impl IntoElement {
+    reactive_field(value, crate::lang::known_label(placeholder))
+}
+
+pub fn reactive_field(
+    value: Signal<String>,
+    placeholder: impl Fn() -> &'static str + 'static,
+) -> impl IntoElement {
     input()
         .value(move || value.get())
         .on_change(move |s: &str| value.set(s.to_owned()))
@@ -124,6 +136,13 @@ pub fn field(value: Signal<String>, placeholder: &'static str) -> impl IntoEleme
 
 /// 带放大镜图标的搜索框。
 pub fn search_field(value: Signal<String>, placeholder: &'static str) -> impl IntoElement {
+    reactive_search_field(value, crate::lang::known_label(placeholder))
+}
+
+pub fn reactive_search_field(
+    value: Signal<String>,
+    placeholder: impl Fn() -> &'static str + 'static,
+) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
@@ -209,14 +228,16 @@ pub fn composer(
                         .value(value)
                         .on_change(change)
                         .on_submit(move |_: &str| enter())
-                        .placeholder(crate::first_screen::COMPOSER_PLACEHOLDER)
+                        .placeholder(crate::lang::known_label(
+                            crate::first_screen::COMPOSER_PLACEHOLDER,
+                        ))
                         .flex_1()
                         .text_color(move || theme().foreground)
                         .text_size(px(15.)),
                 )
                 .child(
                     button()
-                        .accessibility_label("切换输入框大小")
+                        .accessibility_label(crate::lang::known_a11y("切换输入框大小"))
                         .self_start()
                         .p_1()
                         .on_press(move || {
@@ -245,7 +266,7 @@ pub fn composer(
         .child(
             view().flex_row().justify_end().child(
                 button()
-                    .accessibility_label(crate::first_screen::SEND_LABEL)
+                    .accessibility_label(crate::lang::known_a11y(crate::first_screen::SEND_LABEL))
                     .disabled(move || disabled())
                     .on_press(move || submit())
                     .h(px(37.))
@@ -260,7 +281,7 @@ pub fn composer(
                     .transition()
                     .duration(|| crate::motion::duration(150.))
                     .child(
-                        text("发送")
+                        text(crate::lang::known_label("发送"))
                             .text_size(px(14.))
                             .text_color(move || theme().primary_foreground),
                     ),
@@ -275,11 +296,20 @@ pub fn note(content: impl Fn() -> String + 'static) -> impl IntoElement {
         .text_color(move || theme().muted_foreground)
 }
 
-#[cfg_attr(not(manual_update_preview), allow(dead_code))]
 /// 单选项：只改变选择，不触发任何网络请求。
 /// 选中状态同时用实心圆点、主色描边和无障碍名称「…，已选中」表达，不只依赖颜色。
+#[allow(dead_code)]
 pub fn radio(
     label: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    reactive_radio(crate::lang::known_label(label), selected, disabled, press)
+}
+
+pub fn reactive_radio(
+    label: impl Fn() -> &'static str + Copy + 'static,
     selected: impl Fn() -> bool + Copy + 'static,
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
@@ -287,9 +317,13 @@ pub fn radio(
     button()
         .accessibility_label(move || {
             Some(SharedString::from(if selected() {
-                format!("{label}，已选中")
+                if crate::lang::english() {
+                    format!("{}, selected", label())
+                } else {
+                    format!("{}，已选中", label())
+                }
             } else {
-                label.to_owned()
+                label().to_owned()
             }))
         })
         .disabled(disabled)
@@ -363,6 +397,14 @@ pub fn segment(
     selected: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    reactive_segment(crate::lang::known_label(label), selected, press)
+}
+
+pub fn reactive_segment(
+    label: impl Fn() -> &'static str + 'static,
+    selected: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
     button()
         .selected(selected)
         .on_press(press)
@@ -398,7 +440,13 @@ pub fn secondary(
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    secondary_control(label, disabled, press, false)
+    secondary_control(
+        label,
+        crate::lang::known_label(label),
+        disabled,
+        press,
+        false,
+    )
 }
 
 #[cfg(feature = "experimental-enterprise-signaling")]
@@ -407,7 +455,13 @@ pub(crate) fn fixed_secondary(
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    secondary_control(label, disabled, press, true)
+    secondary_control(
+        label,
+        crate::lang::known_label(label),
+        disabled,
+        press,
+        true,
+    )
 }
 
 // Keep file selection controls aligned without changing the width,
@@ -417,7 +471,17 @@ pub(crate) fn file_panel_secondary(
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    crate::low_window_probe!(label, secondary_control(label, disabled, press, false)).style_when(
+    crate::low_window_probe!(
+        label,
+        secondary_control(
+            label,
+            crate::lang::known_label(label),
+            disabled,
+            press,
+            false
+        )
+    )
+    .style_when(
         || cfg!(all(feature = "desktop", not(target_os = "android"))),
         |style| {
             style
@@ -429,8 +493,18 @@ pub(crate) fn file_panel_secondary(
     )
 }
 
+pub fn reactive_secondary(
+    _witness: &'static str,
+    label: impl Fn() -> &'static str + 'static,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    secondary_control(_witness, label, disabled, press, false)
+}
+
 fn secondary_control(
-    label: &'static str,
+    _witness: &'static str,
+    label: impl Fn() -> &'static str + 'static,
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
     fixed: bool,
@@ -442,9 +516,9 @@ fn secondary_control(
         feature = "desktop",
         feature = "experimental-enterprise-signaling"
     ))]
-    let control = if crate::identity_ui::account_layout_witness_enabled(label) {
+    let control = if crate::identity_ui::account_layout_witness_enabled(_witness) {
         let reference = element_ref();
-        crate::identity_ui::account_layout_measure(label, reference);
+        crate::identity_ui::account_layout_measure(_witness, reference);
         control.element_ref(&reference)
     } else {
         control
@@ -490,6 +564,14 @@ pub fn danger(
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    reactive_danger(crate::lang::known_label(label), disabled, press)
+}
+
+pub fn reactive_danger(
+    label: impl Fn() -> &'static str + 'static,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
     button()
         .disabled(disabled)
         .on_press(press)
@@ -516,6 +598,10 @@ pub fn danger(
 }
 
 pub fn page_title(label: &'static str) -> impl IntoElement {
+    reactive_page_title(crate::lang::known_label(label))
+}
+
+pub fn reactive_page_title(label: impl Fn() -> &'static str + 'static) -> impl IntoElement {
     text(label)
         .text_size(px(22.0))
         .font_weight(FontWeight::BOLD)
@@ -527,14 +613,25 @@ pub fn page_header(
     title: &'static str,
     subtitle: impl Fn() -> String + 'static,
 ) -> impl IntoElement {
+    reactive_page_header(crate::lang::known_label(title), subtitle)
+}
+
+pub fn reactive_page_header(
+    title: impl Fn() -> &'static str + 'static,
+    subtitle: impl Fn() -> String + 'static,
+) -> impl IntoElement {
     view()
         .gap_1()
-        .child(page_title(title))
+        .child(reactive_page_title(title))
         .child(note(subtitle))
 }
 
 /// 分组小标题，例如「进行中」「关于」。
 pub fn section_label(label: &'static str) -> impl IntoElement {
+    reactive_section_label(crate::lang::known_label(label))
+}
+
+pub fn reactive_section_label(label: impl Fn() -> &'static str + 'static) -> impl IntoElement {
     text(label)
         .text_size(px(13.0))
         .font_weight(FontWeight::SEMIBOLD)
@@ -645,6 +742,10 @@ pub fn status_dot(
 
 /// 警示条：预览版、风险提示。颜色取主题的 accent，明暗模式都可读。
 pub fn warning_card(message: &'static str) -> impl IntoElement {
+    reactive_warning_card(crate::lang::known_label(message))
+}
+
+pub fn reactive_warning_card(message: impl Fn() -> &'static str + 'static) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()

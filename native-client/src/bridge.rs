@@ -38,7 +38,7 @@ pub enum Update {
     Text(String),
     Queued(String),
     Status(String),
-    Error(String),
+    Error(Failure),
     Closed,
     FileOffered(String),
     FileAcceptResult(String, Result<(), String>),
@@ -46,6 +46,76 @@ pub enum Update {
     Media(Notice),
     Verification(VerificationNotice),
 }
+/// In-memory presentation provenance only: the original error text is
+/// unchanged and the same Error event controls connection/transfer cleanup.
+/// Unclassified downstream String diagnostics are never inferred to be an
+/// app status just because their bytes match a known translated phrase.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    App(String),
+    Original(String),
+}
+impl Failure {
+    pub(crate) fn app(value: impl Into<String>) -> Self {
+        Self::App(value.into())
+    }
+    pub(crate) fn original(&self) -> &str {
+        match self {
+            Self::App(value) | Self::Original(value) => value,
+        }
+    }
+    pub(crate) fn detail_for(&self, english: bool) -> String {
+        match self {
+            Self::App(value) => display_error(english, value),
+            Self::Original(value) => value.clone(),
+        }
+    }
+    pub(crate) fn failed_for(&self, english: bool) -> String {
+        if english {
+            format!("Failed: {}", self.detail_for(true))
+        } else {
+            format!("失败：{}", self.original())
+        }
+    }
+}
+impl From<&'static str> for Failure {
+    fn from(value: &'static str) -> Self {
+        Self::app(value)
+    }
+}
+impl From<String> for Failure {
+    fn from(value: String) -> Self {
+        Self::Original(value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DisplayStatus {
+    App(String),
+    Failed(Failure),
+}
+impl From<String> for DisplayStatus {
+    fn from(value: String) -> Self {
+        Self::App(value)
+    }
+}
+impl From<&str> for DisplayStatus {
+    fn from(value: &str) -> Self {
+        Self::App(value.to_owned())
+    }
+}
+impl DisplayStatus {
+    pub(crate) fn display_for(&self, english: bool) -> String {
+        match self {
+            Self::App(value) => {
+                let status = crate::network_config::display_status(english, value);
+                display_error(english, &crate::lang::display_status(english, &status))
+            }
+            Self::Failed(failure) => failure.failed_for(english),
+        }
+    }
+}
+
 struct Current {
     chat: Arc<Chat>,
     files: Transfer,
@@ -88,7 +158,7 @@ impl FileCommands {
                     FileCommand::Cancel(id) => files.cancel(&id).await,
                 };
                 if let Err(error) = result {
-                    let _ = output.send(Update::Error(error)).await;
+                    let _ = output.send(Update::Error(Failure::Original(error))).await;
                 }
             }
         });
@@ -222,7 +292,7 @@ pub fn start() -> (Sender<Command>, Receiver<Update>, Gate) {
         let rt = match tokio::runtime::Runtime::new() {
             Ok(rt) => rt,
             Err(e) => {
-                let _ = output.send_blocking(Update::Error(e.to_string()));
+                let _ = output.send_blocking(Update::Error(Failure::Original(e.to_string())));
                 return;
             }
         };
@@ -254,7 +324,7 @@ pub fn start() -> (Sender<Command>, Receiver<Update>, Gate) {
                     _ => gate.prune(),
                 }
                 let mut replacement_started = false;
-                let result: Result<(), String> = async {
+                let result: Result<(), Failure> = async {
                     match command {
                         Command::Offer(_) | Command::Answer(_, _) => {
                             let (answer, settings) = match command {
@@ -276,7 +346,7 @@ pub fn start() -> (Sender<Command>, Receiver<Update>, Gate) {
                                     "请先尝试直连；仅直连失败后可明确选择 TURN 中继重试".into()
                                 );
                             }
-                            close_current(&mut current, &mut event_task, &output).await?;
+                            close_current(&mut current, &mut event_task, &output).await.map_err(Failure::app)?;
                             replacement_started = true;
                             generation = generation.wrapping_add(1);
                             let peer_generation = generation;
@@ -286,7 +356,7 @@ pub fn start() -> (Sender<Command>, Receiver<Update>, Gate) {
                             let (route, stun) = settings.into_transport();
                             let (chat, mut incoming) = Chat::new(answer.is_none(), route, stun)
                                 .await
-                                .map_err(|_| "无法初始化连接，请检查网络服务配置".to_owned())?;
+                                .map_err(|_| Failure::app("无法初始化连接，请检查网络服务配置"))?;
                             let chat = Arc::new(chat);
                             let verification_session = gate.bind(chat.connection_epoch_observer());
                             // 在任何 offer/answer 之前附加默认关闭的音视频轨。
@@ -294,7 +364,7 @@ pub fn start() -> (Sender<Command>, Receiver<Update>, Gate) {
                                 Ok(call) => call,
                                 Err(error) => {
                                     let _ = chat.close().await;
-                                    return Err(error);
+                                    return Err(Failure::Original(error));
                                 }
                             };
                             let (file_tx, mut file_rx) = tokio::sync::mpsc::channel(128);
@@ -409,7 +479,7 @@ pub fn start() -> (Sender<Command>, Receiver<Update>, Gate) {
                                 state.remote_relay.store(true, Ordering::SeqCst);
                             }
                             state.chat.accept_answer_json(&code).await.map_err(|_| {
-                                "应用应答失败，请检查完整连接码和当前邀请".to_owned()
+                                Failure::app("应用应答失败，请检查完整连接码和当前邀请")
                             })?;
                         }
                         Command::Send(text) => {
@@ -478,7 +548,7 @@ pub fn start() -> (Sender<Command>, Receiver<Update>, Gate) {
                             .as_ref()
                             .ok_or("尚未连接")?
                             .file_commands
-                            .enqueue(FileCommand::Offer(path))?,
+                            .enqueue(FileCommand::Offer(path)).map_err(Failure::app)?,
                         Command::AcceptFile(id, path) => {
                             let result = current.as_ref().ok_or_else(|| "尚未连接".to_owned())
                                 .and_then(|state| state.file_commands.enqueue(FileCommand::Accept(id.clone(), path)));
@@ -490,12 +560,12 @@ pub fn start() -> (Sender<Command>, Receiver<Update>, Gate) {
                             .as_ref()
                             .ok_or("尚未连接")?
                             .file_commands
-                            .enqueue(FileCommand::Reject(id))?,
+                            .enqueue(FileCommand::Reject(id)).map_err(Failure::app)?,
                         Command::CancelFile(id) => current
                             .as_ref()
                             .ok_or("尚未连接")?
                             .file_commands
-                            .enqueue(FileCommand::Cancel(id))?,
+                            .enqueue(FileCommand::Cancel(id)).map_err(Failure::app)?,
                         Command::Media(control) => {
                             if let Some(state) = current.as_mut() {
                                 state.call.control(control).await;
@@ -518,7 +588,7 @@ pub fn start() -> (Sender<Command>, Receiver<Update>, Gate) {
                             if remote_reason.is_some() && direct_failed.load(Ordering::SeqCst) {
                                 let _ = output.send(Update::DirectFailed).await;
                             }
-                            stopped?;
+                            stopped.map_err(Failure::app)?;
                             if let Some(reason) = remote_reason {
                                 let _ = output.send(Update::Status(reason.into())).await;
                             }
@@ -541,9 +611,128 @@ pub fn start() -> (Sender<Command>, Receiver<Update>, Gate) {
     });
     (commands, events, verification)
 }
+
+pub(crate) fn display_error(english: bool, value: &str) -> String {
+    if !english {
+        return value.to_owned();
+    }
+    let translated = match value {
+        "文件操作队列已满或已关闭，请重试；未改变媒体状态" => {
+            "The file operation queue is full or closed. Retry; media state did not change."
+        }
+        "已保存文件的最终回执未送达，结果需要核查" => {
+            "The final receipt for saved files was not delivered; check the result."
+        }
+        "存在先于停止完成的文件；保存结果通知未送达，不能声称全部已取消" => {
+            "Some files finished before stopping; the save notification was not delivered, so not all files can be claimed as canceled."
+        }
+        "连接码过长" => "The connection code is too long.",
+        "请先尝试直连；仅直连失败后可明确选择 TURN 中继重试" => {
+            "Try a direct connection first. Only after it fails can you explicitly retry through TURN."
+        }
+        "无法初始化连接，请检查网络服务配置" => {
+            "Unable to initialize the connection; check your network service configuration."
+        }
+        "文件接收队列已满，已停止会话；未完成文件不算成功。" => {
+            "The file receive queue is full and the session stopped. Unfinished files are not successful."
+        }
+        "连接已中断，已请求停止全部媒体和文件。" => {
+            "The connection was interrupted; stopping all media and files has been requested."
+        }
+        "聊天通道已关闭，已请求停止全部媒体和文件。" => {
+            "The chat channel closed; stopping all media and files has been requested."
+        }
+        "界面事件队列已满或关闭，已停止会话；未确认数据不算送达。" => {
+            "The UI event queue is full or closed and the session stopped. Unconfirmed data is not considered delivered."
+        }
+        "生成连接码失败，请检查连接码格式、网络及所选 ICE 服务" => {
+            "Unable to generate a connection code. Check the format, network, and selected ICE service."
+        }
+        "请先创建邀请" => "Create an invitation first.",
+        "应用应答失败，请检查完整连接码和当前邀请" => {
+            "Unable to apply the answer. Check the complete connection code and current invitation."
+        }
+        "尚未连接" => "Not connected.",
+        "请先建立与对方的连接，再明确开启媒体" => {
+            "Connect to the other person first, then explicitly enable media."
+        }
+        "此设备无法验证应用链接，请改用网页版 https://l.maplayer.top" => {
+            "This device cannot verify app links. Use the web version at https://l.maplayer.top instead."
+        }
+        "无法确认 Android 应用链接或打开浏览器。请改用网页版 https://l.maplayer.top" => {
+            "Unable to verify the Android app link or open a browser. Use the web version at https://l.maplayer.top instead."
+        }
+        _ => "",
+    };
+    if !translated.is_empty() {
+        return translated.to_owned();
+    }
+    for (prefix, label) in [
+        ("网络关闭未确认：", "Network closure not confirmed: "),
+        ("媒体关闭未确认：", "Media closure not confirmed: "),
+        ("文件清理未确认：", "File cleanup not confirmed: "),
+        ("对端已确认的文件 ", "File confirmed by the peer: "),
+        (
+            "会话已停止；以下文件先于停止完成，未撤回或删除：",
+            "The session stopped; these files finished before stopping and were not withdrawn or deleted: ",
+        ),
+    ] {
+        if let Some(detail) = value.strip_prefix(prefix) {
+            return format!("{label}{detail}");
+        }
+    }
+    crate::lang::display_status(english, value)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn english_bridge_keeps_raw_diagnostic_equal_to_static_navigation() {
+        for raw in ["设置", "文件", "确认发送", "消息"] {
+            assert_eq!(
+                display_error(true, &format!("失败：{raw}")),
+                format!("Failed: {raw}")
+            );
+            assert_eq!(
+                display_error(false, &format!("失败：{raw}")),
+                format!("失败：{raw}")
+            );
+        }
+        assert_eq!(
+            display_error(true, "失败：连接码过长"),
+            "Failed: 连接码过长"
+        );
+        let authored = Failure::app("连接码过长");
+        assert_eq!(
+            authored.failed_for(true),
+            "Failed: The connection code is too long."
+        );
+        for raw in [
+            "设置",
+            "文件",
+            "连接码过长",
+            "未能读取通讯录，请重试。",
+            "失败：连接码过长",
+        ] {
+            // The actual external Runtime error origin and the same Update
+            // variant/formatter used in the real UI, not string guessing.
+            let Update::Error(failure) = Update::Error(Failure::Original(raw.into())) else {
+                unreachable!()
+            };
+            assert_eq!(
+                DisplayStatus::Failed(failure.clone()).display_for(true),
+                format!("Failed: {raw}")
+            );
+            assert_eq!(
+                DisplayStatus::Failed(failure.clone()).display_for(false),
+                format!("失败：{raw}")
+            );
+            let session = crate::first_screen::Session::Failed(failure);
+            assert!(session.failed());
+            assert_eq!(session.line_for(true), format!("Connection failed: {raw}"));
+            assert_eq!(session.line_for(false), format!("连接失败：{raw}"));
+        }
+    }
     #[tokio::test]
     async fn file_output_backpressure_is_isolated_and_worker_stop_is_bounded() {
         use std::time::Duration;
@@ -639,7 +828,7 @@ mod tests {
         assert!(!format!("{settings:?}").contains("secret"));
         tx.send_blocking(Command::Offer(settings)).unwrap();
         match rx.recv_blocking().unwrap() {
-            Update::Error(error) => assert!(error.contains("请先尝试直连")),
+            Update::Error(error) => assert!(error.original().contains("请先尝试直连")),
             other => panic!("unexpected {other:?}"),
         }
         tx.send_blocking(Command::Close).unwrap();
@@ -651,7 +840,7 @@ mod tests {
         let (tx, rx, _) = start();
         tx.send_blocking(Command::Accept("{}".into())).unwrap();
         match rx.recv_blocking().unwrap() {
-            Update::Error(s) => assert!(s.contains("请先创建邀请")),
+            Update::Error(s) => assert!(s.original().contains("请先创建邀请")),
             other => panic!("unexpected {other:?}"),
         }
         tx.send_blocking(Command::Close).unwrap();

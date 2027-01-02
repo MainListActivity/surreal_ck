@@ -190,7 +190,7 @@ fn icon_control(
     // End time visual probe control.
     let control = crate::low_window_probe!(label, control);
     control
-        .accessibility_label(label)
+        .accessibility_label(crate::lang::known_a11y(label))
         .on_press(move || send(intent.clone()))
         .items_center()
         .justify_center()

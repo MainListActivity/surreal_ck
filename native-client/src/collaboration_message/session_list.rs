@@ -10,57 +10,65 @@ use super::{
 fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl IntoElement {
     let data = ui.data;
     let dispatch = ui.intent_dispatch();
-    button()
-        .accessibility_label(move || {
-            Some(SharedString::from(
-                if value == Filter::Group && data.get().scope.provenance == Provenance::Live {
-                    "在线群聊"
-                } else {
-                    title
-                },
-            ))
-        })
-        .on_press(move || dispatch(Intent::SelectFilter(value)))
-        .rounded(px(9.))
-        .min_w(px(53.))
-        .px_3()
-        .h(px(30.))
-        .style_when(
-            move || data.get().scope.provenance == Provenance::Live && tiny_desktop(),
-            |style| style.min_w(px(0.)).px_1(),
-        )
-        .items_center()
-        .justify_center()
-        .bg(move || {
-            if data.get().filter == value {
-                rgb(0xffefaa)
+    crate::locale_control_probe!(
+        if value == Filter::Group {
+            "locale-legacy-group-filter"
+        } else {
+            "locale-other-filter"
+        },
+        button()
+    )
+    .accessibility_label(move || {
+        Some(SharedString::from(
+            if value == Filter::Group && data.get().scope.provenance == Provenance::Live {
+                crate::lang::known("在线群聊")
             } else {
-                rgb(0xffffff)
+                crate::lang::known(title)
+            },
+        ))
+    })
+    .on_press(move || dispatch(Intent::SelectFilter(value)))
+    .rounded(px(9.))
+    .min_w(px(53.))
+    .px_3()
+    .h(px(30.))
+    .style_when(
+        move || data.get().scope.provenance == Provenance::Live && tiny_desktop(),
+        |style| style.min_w(px(0.)).px_1(),
+    )
+    .items_center()
+    .justify_center()
+    .bg(move || {
+        if data.get().filter == value {
+            rgb(0xffefaa)
+        } else {
+            rgb(0xffffff)
+        }
+    })
+    .child(
+        text(move || {
+            let state = data.get();
+            if value == Filter::Group && state.scope.provenance == Provenance::Live {
+                crate::lang::known("在线群聊").to_owned()
+            } else if value == Filter::Unread && state.scope.provenance == Provenance::Live {
+                state.unread_total().map_or_else(
+                    || crate::lang::known(title).to_owned(),
+                    |count| format!("{} {count}", crate::lang::known(title)),
+                )
+            } else {
+                crate::lang::known(title).to_owned()
             }
         })
-        .child(
-            text(move || {
-                let state = data.get();
-                if value == Filter::Group && state.scope.provenance == Provenance::Live {
-                    "在线群聊".to_owned()
-                } else if value == Filter::Unread && state.scope.provenance == Provenance::Live {
-                    state
-                        .unread_total()
-                        .map_or_else(|| title.to_owned(), |count| format!("{title} {count}"))
-                } else {
-                    title.to_owned()
-                }
-            })
-            .text_size(px(13.))
-            .text_color(rgb(0x686c75))
-            .style_when(
-                move || data.get().filter == value,
-                |s| {
-                    s.text_color(rgb(0x2e291f))
-                        .font_weight(FontWeight::SEMIBOLD)
-                },
-            ),
-        )
+        .text_size(px(13.))
+        .text_color(rgb(0x686c75))
+        .style_when(
+            move || data.get().filter == value,
+            |s| {
+                s.text_color(rgb(0x2e291f))
+                    .font_weight(FontWeight::SEMIBOLD)
+            },
+        ),
+    )
 }
 
 pub fn list(ui: Presentation) -> impl IntoElement {
@@ -100,7 +108,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 })
                 .px(move || px(if tiny() { 4. } else { 22. }))
                 .child(
-                    text("消息")
+                    text(crate::lang::known_label("消息"))
                         .text_size(px(24.))
                         .font_weight(FontWeight::BOLD),
                 )
@@ -108,7 +116,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     let label = entry.label.clone();
                     let action = entry.open.clone();
                     let enabled = entry.enabled.clone();
-                    button()
+                    crate::locale_control_probe!("locale-group-entry", button())
                         .disabled(move || !enabled())
                         .on_press(move || action())
                         .accessibility_label(move || Some(SharedString::from(label())))
@@ -121,9 +129,9 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                         .child(text(move || (entry.label)()).text_size(px(12.)).truncate())
                 }))
                 .child(
-                    button()
+                    crate::low_window_probe!("新建会话", button())
                         .on_press(move || new_dispatch(Intent::OpenTool(Tool::NewConversation)))
-                        .accessibility_label("新建会话")
+                        .accessibility_label(crate::lang::known_a11y("新建会话"))
                         .w(px(30.))
                         .h(px(30.))
                         .rounded(px(9.))
@@ -134,7 +142,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 ),
         )
         .child(
-            view()
+            crate::locale_control_probe!("locale-search-unavailable-bar", view())
                 .flex_row()
                 .items_center()
                 .gap_2()
@@ -149,12 +157,15 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     when(
                         move || data.get().scope.provenance == Provenance::Live,
                         || {
-                            text("跨会话历史搜索未开通")
-                                .flex_1()
-                                .min_w(px(0.))
-                                .style_when(tiny_desktop, |style| style.truncate())
-                                .text_size(px(14.))
-                                .text_color(rgb(MUTED))
+                            crate::locale_control_probe!(
+                                "locale-search-unavailable-label",
+                                text(crate::lang::known_label("跨会话历史搜索未开通"))
+                            )
+                            .flex_1()
+                            .min_w(px(0.))
+                            .style_when(tiny_desktop, |style| style.truncate())
+                            .text_size(px(14.))
+                            .text_color(rgb(MUTED))
                         },
                     )
                     .otherwise(move || {
@@ -164,7 +175,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                             .on_change(move |value: &str| {
                                 dispatch(Intent::Search(value.to_owned()))
                             })
-                            .placeholder("搜索")
+                            .placeholder(crate::lang::known_label("搜索"))
                             .flex_1()
                             .text_size(px(14.))
                     }),
@@ -201,10 +212,12 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     .px_3()
                     .py_1()
                     .child(
-                        text("显示上次读取的会话 · 可能不是最新")
-                            .flex_1()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED)),
+                        text(crate::lang::known_label(
+                            "显示上次读取的会话 · 可能不是最新",
+                        ))
+                        .flex_1()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED)),
                     )
                     .child(when(
                         move || {
@@ -221,7 +234,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                                 .py_1()
                                 .rounded(px(8.))
                                 .bg(rgb(TINT))
-                                .child(text("重试").text_size(px(12.)))
+                                .child(text(crate::lang::known_label("重试")).text_size(px(12.)))
                         },
                     ))
             },
@@ -230,7 +243,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
             move || data.get().visible().is_empty(),
             move || {
                 empty_state::message(
-                    move || data.get().list_empty_label().to_owned(),
+                    move || crate::lang::known(data.get().list_empty_label()).to_owned(),
                     move || {
                         let s = data.get();
                         s.list_phase == ReadPhase::Failed && !s.parallel_mode
@@ -255,7 +268,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     .items_center()
                     .justify_center()
                     .bg(rgb(TINT))
-                    .child(text("检查连接设置").text_size(px(13.)))
+                    .child(text(crate::lang::known_label("检查连接设置")).text_size(px(13.)))
             },
         ))
         .child(when(
@@ -268,7 +281,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
             },
             move || {
                 let send = parallel_dispatch.clone();
-                button()
+                crate::locale_control_probe!("locale-legacy-settings-entry", button())
                     .on_press(move || send(Intent::OpenTool(Tool::ParallelMode)))
                     .h(px(44.))
                     .mx(px(19.))
@@ -276,7 +289,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     .items_center()
                     .justify_center()
                     .bg(rgb(TINT))
-                    .child(text("在线群聊连接设置").text_size(px(13.)))
+                    .child(text(crate::lang::known_label("在线群聊连接设置")).text_size(px(13.)))
             },
         ))
         .child(list_scroll.child(each(
@@ -301,14 +314,18 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                         },
                         text(move || {
                             let row = entry.get();
-                            crate::local_time::display(row.time_at, row.time_label)
+                            crate::local_time::display_unconfirmed(
+                                crate::lang::english() && row.time_at.is_some(),
+                                crate::local_time::display(row.time_at, row.time_label),
+                            )
                         })
                     )
                 };
                 button()
                     .accessibility_label(move || {
                         Some(SharedString::from(format!(
-                            "打开会话 {}",
+                            "{} {}",
+                            crate::lang::copy("打开会话", "Open conversation"),
                             entry.get().title
                         )))
                     })
@@ -426,7 +443,11 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                                             if row.draft.is_empty() {
                                                 row.summary
                                             } else {
-                                                format!("[草稿] {}", row.draft)
+                                                format!(
+                                                    "{} {}",
+                                                    crate::lang::copy("[草稿]", "[Draft]"),
+                                                    row.draft
+                                                )
                                             }
                                         })
                                         .flex_1()
@@ -449,8 +470,9 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                                         move || {
                                             text(move || {
                                                 format!(
-                                                    "{}未读",
-                                                    entry.get().unread.unwrap_or_default()
+                                                    "{}{}",
+                                                    entry.get().unread.unwrap_or_default(),
+                                                    crate::lang::copy("未读", " unread")
                                                 )
                                             })
                                             .text_size(px(11.))

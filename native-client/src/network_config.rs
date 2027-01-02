@@ -20,10 +20,21 @@ impl ConnectionMode {
         }
     }
     pub fn label(self) -> &'static str {
+        self.label_for(false)
+    }
+    pub fn label_for(self, english: bool) -> &'static str {
         match self {
-            Self::Direct => "已连接 · P2P 直连",
-            Self::Relay => "已连接 · TURN 中继",
-            Self::RelayPossible => "已连接 · 对端提供中继，实际路径待核验",
+            Self::Direct => {
+                crate::lang::select(english, "已连接 · P2P 直连", "Connected · P2P direct")
+            }
+            Self::Relay => {
+                crate::lang::select(english, "已连接 · TURN 中继", "Connected · TURN relay")
+            }
+            Self::RelayPossible => crate::lang::select(
+                english,
+                "已连接 · 对端提供中继，实际路径待核验",
+                "Connected · Peer provided a relay; actual route unverified",
+            ),
         }
     }
 }
@@ -184,6 +195,25 @@ fn valid_url(url: &str, relay: bool) -> bool {
             && p.bytes().all(|b| b.is_ascii_digit())
             && p.parse::<u16>().is_ok_and(|n| n != 0)
     })
+}
+
+pub(crate) fn display_status(english: bool, value: &str) -> String {
+    if !english {
+        return value.to_owned();
+    }
+    match value {
+        "已连接 · P2P 直连" => "Connected · P2P direct".to_owned(),
+        "已连接 · TURN 中继" => "Connected · TURN relay".to_owned(),
+        "已连接 · 对端提供中继，实际路径待核验" => "Connected · Peer provided a relay; actual route unverified".to_owned(),
+        "本版本尚未实现 STUN over TLS（stuns:）；请显式选择支持的 stun: 服务，不会降级连接" => "This version does not support STUN over TLS (stuns:). Explicitly choose a supported stun: service; the connection will not be downgraded.".to_owned(),
+        "请填写 TURN 服务、用户名和密码，且不可包含控制字符" => "Enter a TURN service, username and password. Control characters are not allowed.".to_owned(),
+        "ICE 服务列表过长或含非法字符" => "The ICE service list is too long or contains invalid characters.".to_owned(),
+        "TURN 地址格式无效：使用 turn:主机:端口 或 turns:主机:端口，可附 ?transport=udp/tcp；禁止用户名、密码、路径和片段" => "Invalid TURN address: use turn:host:port or turns:host:port, optionally with ?transport=udp/tcp. Usernames, passwords, paths and fragments are not allowed.".to_owned(),
+        "STUN 地址格式无效：使用 stun:主机:端口；禁止用户名、密码、路径和查询参数" => "Invalid STUN address: use stun:host:port. Usernames, passwords, paths and query parameters are not allowed.".to_owned(),
+        "操作繁忙，请重试" => "The operation is busy. Try again.".to_owned(),
+        "正在新建 TURN 中继会话，需重新交换连接码…" => "Creating a new TURN relay session. Exchange new connection codes…".to_owned(),
+        _ => value.to_owned(),
+    }
 }
 #[cfg(test)]
 mod tests {

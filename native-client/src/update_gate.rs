@@ -1,14 +1,14 @@
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::{collaboration, startup, ui};
-use startup::{Diagnostic, Event};
+use crate::{collaboration, lang, startup, ui};
+use startup::{Diagnostic, Event, Text};
 
-const CHECKING: &str = "正在验证更新…";
+const CHECKING: Text = Text::new("正在验证更新…", "Verifying updates…");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
-    Checking(&'static str),
+    Checking(Text),
     Blocked(Diagnostic),
     Ready,
 }
@@ -18,10 +18,10 @@ impl State {
         matches!(self, Self::Blocked(_))
     }
 
-    fn reason(self) -> &'static str {
+    fn reason(self, english: bool) -> &'static str {
         match self {
-            Self::Checking(reason) => reason,
-            Self::Blocked(diagnostic) => diagnostic.reason,
+            Self::Checking(reason) => reason.get(english),
+            Self::Blocked(diagnostic) => diagnostic.reason_for(english),
             Self::Ready => "",
         }
     }
@@ -63,20 +63,20 @@ pub(super) fn mount(
                                     .items_center()
                                     .gap_4()
                                     .child(ui::brand_mark(64.))
-                                    .child(text("吉吉 · 安全更新").text_size(px(24.0)))
-                                    .child(text(move || state.get().reason()))
+                                    .child(text(lang::label("吉吉 · 安全更新", "Jiji · Secure update")).text_size(px(24.0)))
+                                    .child(text(move || state.get().reason(lang::english())))
                                     .child(when(
                                         move || state.get().can_retry(),
                                         move || {
                                             text(move || match state.get() {
-                                                State::Blocked(diagnostic) => diagnostic.hint,
+                                                State::Blocked(diagnostic) => diagnostic.hint_for(lang::english()),
                                                 _ => "",
                                             })
                                             .text_color(move || theme().muted_foreground)
                                         },
                                     ))
-                                    .child(ui::action(
-                                        "重新检查更新",
+                                    .child(ui::reactive_action(
+                                        lang::label("重新检查更新", "Check again"),
                                         move || !state.get().can_retry(),
                                         move || {
                                             if state.get_untracked().can_retry() {
@@ -85,7 +85,7 @@ pub(super) fn mount(
                                         },
                                     ))
                                     .child(
-                                        text("更新完成前不可进入协作空间。")
+                                        text(lang::label("更新完成前不可进入协作空间。", "You can’t enter the workspace until the update is complete."))
                                             .text_color(move || theme().muted_foreground),
                                     ),
                             ),
@@ -121,6 +121,16 @@ mod tests {
 
     #[component]
     fn RetryFixture() -> impl IntoElement {
+        build_retry_fixture(false)
+    }
+
+    #[component]
+    fn EnglishRetryFixture() -> impl IntoElement {
+        build_retry_fixture(true)
+    }
+
+    fn build_retry_fixture(english: bool) -> impl IntoElement {
+        lang::current().set(english);
         let sender = stored(None::<async_channel::Sender<Event>>);
         let attempts = signal(0);
         view()
@@ -131,7 +141,13 @@ mod tests {
                 attempts.update(|count| *count += 1);
                 rx
             }))
-            .child(text(move || format!("尝试次数：{}", attempts.get())))
+            .child(text(move || {
+                if english {
+                    format!("Attempts: {}", attempts.get())
+                } else {
+                    format!("尝试次数：{}", attempts.get())
+                }
+            }))
             .child(
                 nsh_base::button()
                     .on_press(move || {
@@ -147,20 +163,21 @@ mod tests {
                             .try_send(Event::Blocked(RuntimeError::Security(failure).into()))
                             .unwrap();
                     })
-                    .child(text("结束本次检查")),
+                    .child(text(lang::label("结束本次检查", "Finish this check"))),
             )
             .child(
                 nsh_base::button()
                     .on_press(move || drop(sender.replace(None)))
-                    .child(text("中断更新线程")),
+                    .child(text(lang::label("中断更新线程", "Interrupt update thread"))),
             )
     }
 
     #[test]
     fn blocked_attempts_allow_real_retry_without_unlocking() -> Result<(), String> {
-        let mut app = Headless::start(EngineConfig::new(Root::of::<RetryFixture>())).unwrap();
+        let mut app =
+            Headless::start(crate::lang::test_chinese_config(Root::of::<RetryFixture>())).unwrap();
         let retry = "role:button[重新检查更新]";
-        app.wait_for(CHECKING)?;
+        app.wait_for(CHECKING.get(false))?;
         for (index, reason) in ["无法连接更新服务。", "更新策略签名验证失败。"]
             .into_iter()
             .enumerate()
@@ -177,13 +194,37 @@ mod tests {
             assert!(!app.shows("搜索成员或消息"));
             assert!(app.shows("更新完成前不可进入协作空间。"));
             app.press(retry)?;
-            app.wait_for(CHECKING)?;
+            app.wait_for(CHECKING.get(false))?;
         }
         app.wait_for("尝试次数：3")?;
         app.press("中断更新线程")?;
         app.wait_for("更新检查意外停止。")?;
         assert!(app.screen().enabled(retry)?);
         assert!(!app.shows("搜索成员或消息"));
+        Ok(())
+    }
+    #[test]
+    fn english_update_gate_keeps_retry_and_locking_contract() -> Result<(), String> {
+        let mut app =
+            Headless::start(EngineConfig::new(Root::of::<EnglishRetryFixture>())).unwrap();
+        let retry = "role:button[Check again]";
+        app.wait_for(CHECKING.get(true))?;
+        app.wait_for("Attempts: 1")?;
+        assert!(!app.screen().enabled(retry)?);
+        assert!(app.press(retry).is_err());
+        app.press("Finish this check")?;
+        app.wait_for("Unable to connect to the update service.")?;
+        app.wait_for("Check your network, DNS or proxy settings, then retry when connected. You can also try again later.")?;
+        assert!(app.shows("You can’t enter the workspace until the update is complete."));
+        assert!(app.screen().enabled(retry)?);
+        assert!(!app.shows("更新完成前不可进入协作空间。"));
+        assert!(!app.shows("Search members or messages"));
+        app.press(retry)?;
+        app.wait_for("Attempts: 2")?;
+        app.press("Finish this check")?;
+        app.wait_for("The update policy signature could not be verified.")?;
+        assert!(app.screen().enabled(retry)?);
+        assert!(!app.shows("Search members or messages"));
         Ok(())
     }
 }

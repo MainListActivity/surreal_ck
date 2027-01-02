@@ -93,7 +93,11 @@ impl Mount {
     }
 }
 
+#[cfg(test)]
 fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
+    project_for(state, mount, false)
+}
+fn project_for(state: &IdentityViewState, mount: &Mount, english: bool) -> vm::ScreenData {
     let chat = &state.chat;
     let account = vm::Person {
         id: mount.member.clone(),
@@ -102,7 +106,10 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
             .members
             .iter()
             .find(|member| member.id == mount.member)
-            .map_or_else(|| "当前账号".to_owned(), |member| member.name.clone()),
+            .map_or_else(
+                || crate::lang::known_for(english, "当前账号").to_owned(),
+                |member| member.name.clone(),
+            ),
         picture: None,
     };
     let mut conversations = Vec::new();
@@ -176,9 +183,12 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
                 .and_then(|a| a.latest.as_ref())
                 .map(|id| vm::MessageId::Stable(id.as_str().to_owned())),
             connection_note: if chat.phase == ChatPhase::Connected && chat.status.is_empty() {
-                Some("已与对方连接；这里只显示本机连接情况。".into())
+                Some(
+                    crate::lang::known_for(english, "已与对方连接；这里只显示本机连接情况。")
+                        .into(),
+                )
             } else {
-                Some("尚未连接对方；无法确认成员是否在线。".into())
+                Some(crate::lang::known_for(english, "尚未连接对方；无法确认成员是否在线。").into())
             },
             announcement: None,
             messages,
@@ -213,7 +223,7 @@ fn project(state: &IdentityViewState, mount: &Mount) -> vm::ScreenData {
         notice: if !mount.can_chat {
             Some("当前工作区暂不可用。".into())
         } else if !chat.status.is_empty() {
-            Some(chat.status.clone())
+            Some(crate::lang::display_status(english, &chat.status))
         } else {
             None
         },
@@ -474,7 +484,7 @@ fn formal_panel_impl(
             |mount: &Mount| mount.clone(),
             move |mount, _| {
                 let key = mount.get_untracked();
-                let data = signal(project(&state.get_untracked(), &key));
+                let data = signal(project_for(&state.get_untracked(), &key,crate::lang::english()));
                 let menu = signal(None::<Menu>);
                 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
                 if assistant_marker {
@@ -504,7 +514,7 @@ fn formal_panel_impl(
                     if Mount::current(&snapshot).as_ref() != Some(&key_update) {
                         return;
                     }
-                    let mut projected = project(&snapshot, &key_update);
+                    let mut projected = project_for(&snapshot, &key_update,crate::lang::english());
                     let previous = data.get_untracked();
                     // Presentation-only preferences live in this mount, never in the
                     // account/storage backend and never survive scope changes.
@@ -542,9 +552,17 @@ fn formal_panel_impl(
                     let unavailable = || data.update(|d| d.notice = Some("暂未开通".into()));
                     match intent.action {
                         vm::Intent::OpenConversation(id) if key.owns(&id) => {
+                            #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+                            if std::env::args().any(|arg| arg == "--language-from-host") {
+                                eprintln!("locale-route:OpenConversation");
+                            }
                             data.update(|d| d.mobile_thread = true);
                         }
                         vm::Intent::BackToList => {
+                            #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+                            if std::env::args().any(|arg| arg == "--language-from-host") {
+                                eprintln!("locale-route:BackToList");
+                            }
                             send_panels.open(None);
                             data.update(|d| d.mobile_thread = false);
                         }
@@ -896,7 +914,7 @@ fn formal_panel_impl(
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .child(text("正在读取工作区会话…"))
+                    .child(text(crate::lang::known_label("正在读取工作区会话…")))
             },
         ))
         .child(each(
@@ -1040,7 +1058,7 @@ fn formal_panel_impl(
                 nsh_base::dialog()
                     .on_cancel(move || setup_open.set(false))
                     .child(
-                        scroll()
+                        crate::locale_control_probe!("locale-legacy-initial-scroll",scroll())
                             .test_id("team-chat-scroll")
                             .bg(rgb(0xffffff))
                             .keyboard_taps(KeyboardTaps::Handled)
@@ -1053,7 +1071,7 @@ fn formal_panel_impl(
                                     .p(px(12.))
                                     .gap_2()
                                     .bg(rgb(0xffffff))
-                                    .child(ui::action(
+                                    .child(crate::locale_control_probe!("locale-legacy-enable",ui::action(
                                         "启用多会话与在线群聊（文字）",
                                         move || !parallel.can_start(),
                                         move || {
@@ -1061,10 +1079,10 @@ fn formal_panel_impl(
                                             // explicitly stopped by its existing controls first.
                                             if parallel.start() { setup_open.set(false); }
                                         },
-                                    ))
-                                    .child(ui::note(|| "未读、置顶和免打扰适用于已确认会话。多会话模式仅文字；请先完成原单聊文件收发或通话并确认断开，再启用。".into()))
-                                    .child(ui::note(|| "已连接的单聊可在会话中搜索本机历史；跨会话历史搜索尚未开通。".into()))
-                                    .child(ui::note(move || file_availability.to_owned()))
+                                    )))
+                                    .child(ui::note(|| crate::lang::known("未读、置顶和免打扰适用于已确认会话。多会话模式仅文字；请先完成原单聊文件收发或通话并确认断开，再启用。").into()))
+                                    .child(ui::note(|| crate::lang::known("已连接的单聊可在会话中搜索本机历史；跨会话历史搜索尚未开通。").into()))
+                                    .child(ui::note(move || crate::lang::known(file_availability).to_owned()))
                                     .child(ui::secondary(
                                         "关闭连接设置",
                                         || false,
@@ -1276,7 +1294,11 @@ pub(in crate::identity_ui) fn formal_fixture() -> impl IntoElement {
             commands,
             account_open,
             || true,
-            |_| {},
+            |page| {
+                if std::env::args().any(|arg| arg == "--language-from-host") {
+                    eprintln!("locale-route:{page:?}");
+                }
+            },
             || {},
         ))
 }
@@ -1795,7 +1817,7 @@ mod tests {
 
     #[test]
     fn formal_activity_controls_write_real_isolated_encrypted_archive() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
+        use nsh_engine::Root;
         let _gate = ACTIVITY_UI_GATE.lock().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let mut source = fixture();
@@ -1859,8 +1881,10 @@ mod tests {
         });
         {
             let mut app =
-                nsh_testing::Headless::start(EngineConfig::new(Root::of::<ActivityUiFixture>()))
-                    .map_err(|e| e.to_string())?;
+                nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+                    ActivityUiFixture,
+                >()))
+                .map_err(|e| e.to_string())?;
             app.set_viewport(Size::new(px(1440.), px(900.)))?;
             app.wait_for("text:活动实证:1:0:false:false:Some(0)")?;
             app.wait_for("text:真实隔离收件 2")?;
@@ -1976,9 +2000,11 @@ mod tests {
 
     #[test]
     fn real_message_component_uses_the_existing_submit_once() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<SendFixture>()))
-            .map_err(|e| e.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            SendFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("发送消息")?;
         app.press("发送消息")?;
         app.wait_for("text:接收命令:1 true:合成回归 · 只提交一次")?;
@@ -2030,10 +2056,11 @@ mod tests {
     #[test]
     fn settings_blocks_the_real_message_submit_without_losing_draft() -> Result<(), String> {
         use nsh_core::prelude::{Size, px};
-        use nsh_engine::{EngineConfig, Root};
-        let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<SettingsGuardFixture>()))
-                .map_err(|error| error.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            SettingsGuardFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         // The desktop layout genuinely exposes the settings rail while the
         // current chat remains mounted. The narrow chat intentionally does not.
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
@@ -2097,10 +2124,11 @@ mod tests {
     #[test]
     fn formal_assistant_availability_preserves_draft_and_never_dispatches() -> Result<(), String> {
         use nsh_core::prelude::{Size, px};
-        use nsh_engine::{EngineConfig, Root};
-        let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<AssistantGuardFixture>()))
-                .map_err(|error| error.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            AssistantGuardFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.wait_for("text:输入消息，Shift + Enter 换行")?;
         app.type_text("text:输入消息，Shift + Enter 换行", "assistant-kept")?;
@@ -2142,10 +2170,11 @@ mod tests {
     fn formal_input_menus_only_append_local_text_and_show_real_availability() -> Result<(), String>
     {
         use nsh_core::prelude::{Size, px};
-        use nsh_engine::{EngineConfig, Root};
-        let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<AssistantGuardFixture>()))
-                .map_err(|error| error.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            AssistantGuardFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.wait_for("text:输入消息，Shift + Enter 换行")?;
         app.type_text("text:输入消息，Shift + Enter 换行", "menu-kept")?;
@@ -2202,10 +2231,11 @@ mod tests {
     #[test]
     fn formal_input_menus_retry_is_available_after_explicit_close() -> Result<(), String> {
         use nsh_core::prelude::{Size, px};
-        use nsh_engine::{EngineConfig, Root};
-        let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<AssistantGuardFixture>()))
-                .map_err(|error| error.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            AssistantGuardFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.wait_for("发送方式")?;
         app.press("发送方式")?;
@@ -2297,10 +2327,11 @@ mod tests {
 
     #[test]
     fn existing_listen_and_accept_flow_opens_the_bound_conversation() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<ConnectionFixture>()))
-                .map_err(|e| e.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            ConnectionFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("新建会话")?;
         app.press("新建会话")?;
         app.wait_for("连接团队会话")?;
@@ -2356,9 +2387,11 @@ mod tests {
 
     #[test]
     fn formal_side_panels_keep_real_member_facts_and_no_file_index() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<PanelsFixture>()))
-            .map_err(|e| e.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            PanelsFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("会话详情")?;
         app.press("会话详情")?;
         app.wait_for("text:成员 · 2")?;
@@ -2375,11 +2408,42 @@ mod tests {
     }
 
     #[test]
+    fn english_host_history_preserves_source_text_and_distinguishes_failed_read()
+    -> Result<(), String> {
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(
+            Root::of::<PanelsFixture>(),
+            true,
+        ))
+        .map_err(|e| e.to_string())?;
+        app.set_viewport(Size::new(px(1180.), px(760.)))?;
+        app.wait_for("text:Cross-chat search unavailable")?;
+        assert!(app.press("text:Cross-chat search unavailable").is_err());
+        // Like the pre-existing Chinese history test, wait for the actual
+        // mounted header before attempting its physical Headless control.
+        app.wait_for("Find chat history")?;
+        app.press("Find chat history")?;
+        app.wait_for("text:Enter keywords")?;
+        app.type_text("text:Enter keywords", "needle")?;
+        app.wait_for("text:needle 窗口外合成记录")?;
+        app.clear("text:needle")?;
+        app.type_text("text:Enter keywords", "nomatch")?;
+        app.wait_for("text:No matching local chat records.")?;
+        app.clear("text:nomatch")?;
+        app.type_text("text:Enter keywords", "denied")?;
+        app.wait_for("text:Member or conversation unavailable; read access is unconfirmed.")?;
+        assert!(!app.shows("text:No matching local chat records."));
+        Ok(())
+    }
+
+    #[test]
     fn formal_archive_search_distinguishes_failures_empty_and_late_keyword_results()
     -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<PanelsFixture>()))
-            .map_err(|e| e.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            PanelsFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("查找聊天记录")?;
         app.press("查找聊天记录")?;
         // The panel can mount in a later render batch than the header press.
@@ -2423,9 +2487,11 @@ mod tests {
 
     #[test]
     fn formal_history_locates_only_a_loaded_stable_message() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<PanelsFixture>()))
-            .map_err(|e| e.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            PanelsFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("查找聊天记录")?;
         app.press("查找聊天记录")?;
         app.wait_for("text:输入关键词")?;
@@ -2574,10 +2640,11 @@ mod tests {
     #[test]
     fn formal_history_paging_preserves_failed_page_and_requeries_from_first() -> Result<(), String>
     {
-        use nsh_engine::{EngineConfig, Root};
-        let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<ArchivePagingFixture>()))
-                .map_err(|e| e.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            ArchivePagingFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("查找聊天记录")?;
         app.press("查找聊天记录")?;
         app.wait_for("text:输入关键词")?;
@@ -2964,9 +3031,9 @@ mod tests {
     #[cfg(feature = "experimental-enterprise-files")]
     #[test]
     fn confirmed_file_index_real_paging_failure_and_late_filter() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
+        use nsh_engine::Root;
         let _seed_guard = prepare_file_index_fixture();
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
             ConfirmedIndexHeadlessFixture,
         >()))
         .map_err(|error| error.to_string())?;
@@ -3014,9 +3081,9 @@ mod tests {
     #[cfg(feature = "experimental-enterprise-files")]
     #[test]
     fn confirmed_file_sidebar_reuses_only_current_conversation() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
+        use nsh_engine::Root;
         let _seed_guard = prepare_file_index_fixture();
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
             ConfirmedIndexHeadlessFixture,
         >()))
         .map_err(|error| error.to_string())?;
@@ -3070,10 +3137,11 @@ mod tests {
 
     #[test]
     fn connection_settings_open_and_close_at_phone_widths() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<NewMemberDialogFixture>()))
-                .map_err(|error| error.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            NewMemberDialogFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         for width in [360., 390.] {
             app.set_viewport(Size::new(px(width), px(800.)))?;
             app.wait_for("新建会话")?;
@@ -3114,10 +3182,11 @@ mod tests {
 
     #[test]
     fn formal_activity_connection_settings_copy_without_index_enabled() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        let app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<NewMemberDialogFixture>()))
-                .map_err(|error| error.to_string())?;
+        use nsh_engine::Root;
+        let app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            NewMemberDialogFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         check_connection_settings_copy(app, "text:文件汇总已支持本机确认记录，当前客户端未启用。")
     }
 
@@ -3146,8 +3215,8 @@ mod tests {
     #[cfg(feature = "experimental-enterprise-files")]
     #[test]
     fn formal_activity_connection_settings_copy_with_index_enabled() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        let app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<
+        use nsh_engine::Root;
+        let app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
             ConnectionSettingsWithIndexFixture,
         >()))
         .map_err(|error| error.to_string())?;
@@ -3160,10 +3229,11 @@ mod tests {
     #[test]
     fn formal_new_member_dialog_searches_authorized_members_without_faking_a_conversation()
     -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<NewMemberDialogFixture>()))
-                .map_err(|error| error.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            NewMemberDialogFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.wait_for("新建会话")?;
         app.press("新建会话")?;

@@ -69,7 +69,9 @@ pub(in crate::identity_ui) fn controls(
     let body = when(authorized, move || {
         view()
             .gap_2()
-            .child(ui::note(move || state.get().chat.status))
+            .child(ui::note(move || {
+                crate::lang::display_status(crate::lang::english(), &state.get().chat.status)
+            }))
             .child(when(
                 move || pending.get().is_none(),
                 move || {
@@ -104,7 +106,7 @@ pub(in crate::identity_ui) fn controls(
             .bg(move || nsh_base::theme().background)
             .child(ui::note(move || {
                 let scope = if pending.get().is_some_and(|c| c.conversation.is_none()) { "当前账号在本机所有工作区" } else { "当前私聊在本机" };
-                format!("将断开聊天并永久清除{scope}的聊天和文件收发记录。无法撤销，其他账号和已另存的文件不受影响。")
+                if crate::lang::english(){ format!("Disconnect chat and permanently clear chat and file transfer records for {}. This cannot be undone; other accounts and separately saved files are unaffected.",crate::lang::known(scope)) }else{format!("将断开聊天并永久清除{scope}的聊天和文件收发记录。无法撤销，其他账号和已另存的文件不受影响。")}
             }))
             .child(view().flex_row().gap_2()
                 .child(ui::fixed_secondary("取消", || false, move || pending.set(None)))

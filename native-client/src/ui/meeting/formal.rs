@@ -8,6 +8,13 @@ use surreal_ck_native_identity::meeting::{valid_code, valid_v2_code};
 
 use super::{DeviceState, EdgeStatus, MeetingCommand, MeetingState, MeetingView, RoomSnapshot};
 use crate::first_screen::{IdentitySummary, MEETING_JOIN, MEETING_START};
+use crate::lang;
+
+pub(super) fn accessible(
+    label: impl Fn() -> &'static str + Copy + 'static,
+) -> impl Fn() -> Option<SharedString> + Copy + 'static {
+    move || Some(SharedString::from(label()))
+}
 
 const INK: u32 = 0x202127;
 const MUTED: u32 = 0x70737c;
@@ -66,17 +73,38 @@ impl PrejoinRequest {
         )
     }
 
-    pub(super) fn title(&self, view: &MeetingView) -> String {
+    pub(super) fn title(&self, view: &MeetingView, english: bool) -> String {
         match &self.command {
-            MeetingCommand::Create => "发起新会议".into(),
+            MeetingCommand::Create => {
+                lang::select(english, "发起新会议", "Start a new meeting").into()
+            }
             MeetingCommand::CreateFor { member_id } => view
                 .contacts
                 .iter()
                 .find(|contact| &contact.member_id == member_id)
-                .map(|contact| format!("与 {} 发起会议", contact.name))
-                .unwrap_or_else(|| "与所选工作区成员发起会议".into()),
-            MeetingCommand::Join { room_code } => format!("加入会议 · {room_code}"),
-            _ => "会议请求未确认".into(),
+                .map(|contact| {
+                    if english {
+                        format!("Start a meeting with {}", contact.name)
+                    } else {
+                        format!("与 {} 发起会议", contact.name)
+                    }
+                })
+                .unwrap_or_else(|| {
+                    lang::select(
+                        english,
+                        "与所选工作区成员发起会议",
+                        "Start a meeting with the selected workspace member",
+                    )
+                    .into()
+                }),
+            MeetingCommand::Join { room_code } => {
+                if english {
+                    format!("Join meeting · {room_code}")
+                } else {
+                    format!("加入会议 · {room_code}")
+                }
+            }
+            _ => lang::select(english, "会议请求未确认", "Meeting request not confirmed").into(),
         }
     }
 }
@@ -233,7 +261,7 @@ pub(crate) fn rail(
             || !crate::shell::narrow(),
             move || {
                 button()
-                    .accessibility_label("返回消息")
+                    .accessibility_label(accessible(lang::label("返回消息", "Back to messages")))
                     .on_press(move || go("消息"))
                     .mb(px(19.))
                     .child(
@@ -245,18 +273,19 @@ pub(crate) fn rail(
                     )
             },
         ));
-    for (name, icon) in [
-        ("消息", Icon::Chat),
-        ("会议", Icon::Video),
-        ("通讯录", Icon::Users),
-        ("文件", Icon::Folder),
+    for (name, english, icon) in [
+        ("消息", "Messages", Icon::Chat),
+        ("会议", "Meetings", Icon::Video),
+        ("通讯录", "Contacts", Icon::Users),
+        ("文件", "Files", Icon::Folder),
     ] {
+        let label = lang::label(name, english);
         let active = name == "会议";
         bar = bar.child(
-            button()
-                .accessibility_label(name)
+            crate::low_window_probe!(name, button())
+                .accessibility_label(accessible(label))
                 .on_press(move || go(name))
-                .w(px(58.))
+                .w(|| px(crate::lang::navigation_button_width()))
                 .h(px(61.))
                 .items_center()
                 .justify_center()
@@ -272,7 +301,7 @@ pub(crate) fn rail(
                         .child(glyph(icon, 24., if active { "#202127" } else { "#60636e" })),
                 )
                 .child(
-                    text(name)
+                    crate::locale_label_probe!(name, text(label))
                         .text_size(px(12.))
                         .text_color(rgb(if active { INK } else { 0x60636e }))
                         .style_when(active, |s| s.font_weight(FontWeight::SEMIBOLD)),
@@ -281,8 +310,8 @@ pub(crate) fn rail(
     }
     bar.child(when(|| !crate::shell::narrow(), || view().flex_1()))
         .child(
-            button()
-                .accessibility_label("设置")
+            crate::low_window_probe!("设置", button())
+                .accessibility_label(accessible(lang::label("设置", "Settings")))
                 .on_press(move || go("设置"))
                 .w(px(44.))
                 .h(px(44.))
@@ -298,7 +327,7 @@ pub(crate) fn rail(
             || !crate::shell::narrow(),
             move || {
                 button()
-                    .accessibility_label("账号")
+                    .accessibility_label(accessible(lang::label("账号", "Account")))
                     .on_press(account)
                     .w(px(42.))
                     .h(px(42.))
@@ -307,7 +336,7 @@ pub(crate) fn rail(
                     .items_center()
                     .justify_center()
                     .child(
-                        text("我")
+                        text(lang::label("我", "Me"))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(18.)),
                     )
@@ -331,7 +360,7 @@ pub(super) fn heading() -> impl IntoElement {
         .mb(px(12.))
         .translate_y(px(-2.))
         .child(
-            text("会议")
+            text(lang::label("会议", "Meetings"))
                 .text_size(px(24.))
                 .line_height(px(36.))
                 .font_weight(FontWeight::BOLD)
@@ -340,8 +369,8 @@ pub(super) fn heading() -> impl IntoElement {
 }
 
 fn quick_card(
-    label: &'static str,
-    accessibility: &'static str,
+    label: impl Fn() -> &'static str + Copy + 'static,
+    accessibility: impl Fn() -> &'static str + Copy + 'static,
     enabled: impl Fn() -> bool + Copy + 'static,
     action: impl Fn() + 'static,
 ) -> impl IntoElement {
@@ -356,15 +385,15 @@ fn quick_card(
         .bg(rgb(0xfff8dc))
         .child(glyph(Icon::Video, 38., "#202127"))
         .child(
-            text("快速会议")
+            text(lang::label("快速会议", "Quick meeting"))
                 .text_size(px(19.))
                 .line_height(px(29.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(INK)),
         )
         .child(
-            button()
-                .accessibility_label(accessibility)
+            crate::low_window_probe!("meeting-entry", button())
+                .accessibility_label(accessible(accessibility))
                 .on_press(move || {
                     if enabled() {
                         action();
@@ -397,10 +426,15 @@ pub(super) fn entry(
     let can_enter = move || allowed() && state.get().can_enter();
     let can_join = move || can_enter() && normalized_code(&code.get()).is_some();
     view()
-        .child(quick_card("发起会议", MEETING_START, can_enter, create))
+        .child(quick_card(
+            lang::label("发起会议", "Start meeting"),
+            lang::label(MEETING_START, "Start meeting"),
+            can_enter,
+            create,
+        ))
         .child(
             view().h(px(25.)).justify_center().mb(px(12.)).child(
-                text(MEETING_JOIN)
+                text(lang::label(MEETING_JOIN, "Join meeting"))
                     .text_size(px(17.))
                     .line_height(px(25.))
                     .font_weight(FontWeight::BOLD)
@@ -437,7 +471,7 @@ pub(super) fn entry(
                                 .test_id("formal-meeting-code")
                                 .value(move || code.get())
                                 .on_change(move |value: &str| code.set(value.to_owned()))
-                                .placeholder("输入会议号")
+                                .placeholder(lang::label("输入会议号", "Enter meeting code"))
                                 .flex_1()
                                 .text_size(px(14.))
                                 .text_color(rgb(INK)),
@@ -445,7 +479,7 @@ pub(super) fn entry(
                 )
                 .child(
                     button()
-                        .accessibility_label("加入")
+                        .accessibility_label(accessible(lang::label("加入", "Join")))
                         .on_press(move || {
                             if can_enter()
                                 && let Some(code) = normalized_code(&code.get_untracked())
@@ -462,7 +496,7 @@ pub(super) fn entry(
                         .items_center()
                         .justify_center()
                         .child(
-                            text("加入")
+                            text(lang::label("加入", "Join"))
                                 .text_size(px(14.))
                                 .text_color(move || rgb(if can_join() { INK } else { MUTED })),
                         ),
@@ -481,16 +515,22 @@ pub(crate) fn web_only_entry(
         .gap(px(12.))
         .child(heading())
         .child(quick_card(
-            "打开网页版会议",
-            "在浏览器打开工作区会议",
+            lang::label("打开网页版会议", "Open web meetings"),
+            lang::label(
+                "在浏览器打开工作区会议",
+                "Open workspace meetings in your browser",
+            ),
             enabled,
             open,
         ))
         .child(
-            text("当前版本的原生会议暂未开放")
-                .text_size(px(17.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(INK)),
+            text(lang::label(
+                "当前版本的原生会议暂未开放",
+                "Native meetings are not available in this version",
+            ))
+            .text_size(px(17.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(INK)),
         )
         .child(text(notice).text_size(px(13.)).text_color(rgb(MUTED)))
 }
@@ -498,12 +538,12 @@ pub(crate) fn web_only_entry(
 /// Genuine secondary meeting controls keep a 44px touch target without
 /// making disabled local checks look enabled or adding any simulated state.
 pub(super) fn outlined_action(
-    label: &'static str,
+    label: impl Fn() -> &'static str + Copy + 'static,
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     button()
-        .accessibility_label(label)
+        .accessibility_label(accessible(label))
         .disabled(disabled)
         .on_press(press)
         .h(px(44.))
@@ -526,14 +566,14 @@ pub(super) fn outlined_action(
 }
 
 pub(super) fn action_button(
-    label: &'static str,
-    accessibility: &'static str,
+    label: impl Fn() -> &'static str + Copy + 'static,
+    accessibility: impl Fn() -> &'static str + Copy + 'static,
     gold: bool,
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     button()
-        .accessibility_label(accessibility)
+        .accessibility_label(accessible(accessibility))
         .on_press(press)
         .disabled(disabled)
         .h(px(44.))
@@ -549,7 +589,7 @@ pub(super) fn action_button(
 
 /// Actual prejoin card. All callbacks point at the existing scoped host.
 pub(super) fn prejoin_frame(
-    title: String,
+    title: impl Fn() -> String + 'static,
     marker: bool,
     content: impl IntoElement + 'static,
     footer: impl IntoElement + 'static,
@@ -581,7 +621,7 @@ pub(super) fn prejoin_frame(
                         button()
                             .absolute()
                             .inset_0()
-                            .accessibility_label("关闭会前检查背景")
+                            .accessibility_label(accessible(lang::label("关闭会前检查背景", "Dismiss pre-meeting check")))
                             .on_press(move || backdrop()),
                     )
                     .child(
@@ -609,14 +649,14 @@ pub(super) fn prejoin_frame(
                                     .items_center()
                                     .justify_between()
                                     .child(
-                                        text("会前检查")
+                                        text(lang::label("会前检查", "Pre-meeting check"))
                                             .text_size(px(17.))
                                             .line_height(px(25.))
                                             .font_weight(FontWeight::BOLD),
                                     )
                                     .child(
                                         button()
-                                            .accessibility_label("关闭会前检查")
+                                            .accessibility_label(accessible(lang::label("关闭会前检查", "Close pre-meeting check")))
                                             .on_press(move || close())
                                             .w(px(44.))
                                             .h(px(44.))
@@ -668,18 +708,21 @@ pub(super) fn prejoin_stage() -> impl IntoElement {
         .bg(rgb(0x222222))
         .child(glyph(Icon::Video, 38., "#ffffff"))
         .child(
-            text("摄像头默认关闭")
+            text(lang::label("摄像头默认关闭", "Camera off by default"))
                 .text_size(px(14.))
                 .text_color(rgb(0xffffff)),
         )
         .child(
-            text("本机设备检测须主动选择")
-                .text_size(px(13.))
-                .text_color(rgb(0xd8d8db)),
+            text(lang::label(
+                "本机设备检测须主动选择",
+                "Choose a local device check to begin",
+            ))
+            .text_size(px(13.))
+            .text_color(rgb(0xd8d8db)),
         )
 }
 
-pub(super) fn edge_notice(view: &MeetingView) -> Option<&'static str> {
+pub(super) fn edge_notice(view: &MeetingView, english: bool) -> Option<&'static str> {
     if !view.active() {
         return None;
     }
@@ -689,13 +732,21 @@ pub(super) fn edge_notice(view: &MeetingView) -> Option<&'static str> {
         .iter()
         .any(|m| !m.is_local && matches!(&m.edge, EdgeStatus::Connecting))
     {
-        Some("有参会成员正在连接，音视频连通尚未确认。")
+        Some(lang::select(
+            english,
+            "有参会成员正在连接，音视频连通尚未确认。",
+            "Some participants are connecting. Audio and video connectivity is not yet confirmed.",
+        ))
     } else if room
         .members
         .iter()
         .any(|m| !m.is_local && matches!(&m.edge, EdgeStatus::Failed { .. }))
     {
-        Some("有参会成员连接失败，请查看实际连接状态。")
+        Some(lang::select(
+            english,
+            "有参会成员连接失败，请查看实际连接状态。",
+            "Some participant connections failed. Check their actual connection status.",
+        ))
     } else {
         None
     }
@@ -703,12 +754,12 @@ pub(super) fn edge_notice(view: &MeetingView) -> Option<&'static str> {
 
 /// Remote capture labels are observations in the local playback projection,
 /// not proof of a remote system permission or that another person hears you.
-pub(super) fn observed_media(state: DeviceState) -> &'static str {
+pub(super) fn observed_media(state: DeviceState, english: bool) -> &'static str {
     match state {
-        DeviceState::Off => "未观测到媒体",
-        DeviceState::On => "已观测到媒体",
-        DeviceState::Starting => "启动中",
-        DeviceState::Stopping => "停止中",
-        DeviceState::StopUnconfirmed => "停止未确认",
+        DeviceState::Off => lang::select(english, "未观测到媒体", "No media observed"),
+        DeviceState::On => lang::select(english, "已观测到媒体", "Media observed"),
+        DeviceState::Starting => lang::select(english, "启动中", "Starting"),
+        DeviceState::Stopping => lang::select(english, "停止中", "Stopping"),
+        DeviceState::StopUnconfirmed => lang::select(english, "停止未确认", "Stop not confirmed"),
     }
 }

@@ -56,13 +56,13 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                                 .on_change(move |value: &str| {
                                     search(Intent::SearchHistory(value.to_owned()))
                                 })
-                                .placeholder("输入关键词")
+                                .placeholder(crate::lang::known_label("输入关键词"))
                                 .flex_1()
                                 .text_size(px(14.))
                         },
                     )
                     .otherwise(|| {
-                        text("本机历史搜索暂未开通")
+                        text(crate::lang::known_label("本机历史搜索暂未开通"))
                             .text_size(px(13.))
                             .text_color(rgb(MUTED))
                     }),
@@ -78,9 +78,11 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                     && state.query.trim().is_empty()
             },
             || {
-                text("输入关键词，查找本机已保存的聊天记录。")
-                    .text_color(rgb(MUTED))
-                    .text_size(px(13.))
+                text(crate::lang::known_label(
+                    "输入关键词，查找本机已保存的聊天记录。",
+                ))
+                .text_color(rgb(MUTED))
+                .text_size(px(13.))
             },
         ))
         .child(when(
@@ -94,7 +96,7 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                     && state.history_rows.is_empty()
             },
             || {
-                text("未找到匹配的本机聊天记录。")
+                text(crate::lang::known_label("未找到匹配的本机聊天记录。"))
                     .text_color(rgb(MUTED))
                     .text_size(px(13.))
             },
@@ -127,7 +129,10 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                             format!(
                                 "{} · {}",
                                 message.sender.name,
-                                crate::local_time::display(message.time_at, message.time_label)
+                                crate::local_time::display_unconfirmed(
+                                    crate::lang::english() && message.time_at.is_some(),
+                                    crate::local_time::display(message.time_at, message.time_label)
+                                )
                             )
                         })
                         .text_size(px(13.))
@@ -153,7 +158,7 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                                 && !item.get().can_locate
                         },
                         || {
-                            text("不在当前显示范围内，暂不能定位。")
+                            text(crate::lang::known_label("不在当前显示范围内，暂不能定位。"))
                                 .text_size(px(12.))
                                 .text_color(rgb(MUTED))
                         },
@@ -177,7 +182,7 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                     .bg(rgb(SURFACE))
                     .items_center()
                     .justify_center()
-                    .child(text("加载更多"))
+                    .child(text(crate::lang::known_label("加载更多")))
             },
         ))
 }

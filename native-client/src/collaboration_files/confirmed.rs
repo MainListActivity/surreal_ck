@@ -42,6 +42,17 @@ impl Record {
         // An exact count, not a rounded transfer progress estimate.
         format!("{} 字节 · {}", self.size, self.direction())
     }
+    fn size_label_for(&self, english: bool) -> String {
+        if english {
+            format!(
+                "{} bytes · {}",
+                self.size,
+                crate::lang::known_for(true, self.direction())
+            )
+        } else {
+            self.size_label()
+        }
+    }
 
     fn pdf(&self) -> bool {
         self.name.to_lowercase().ends_with(".pdf")
@@ -118,7 +129,7 @@ pub fn search_box(ui: Presentation) -> impl IntoElement {
                     let send = send.clone();
                     input()
                         .test_id("confirmed-file-search")
-                        .placeholder("搜索文件")
+                        .placeholder(crate::lang::known_label("搜索文件"))
                         .value(move || data.get().query)
                         .on_change(move |value: &str| send(Action::Search(value.into())))
                         .flex_1()
@@ -126,7 +137,7 @@ pub fn search_box(ui: Presentation) -> impl IntoElement {
                 },
             )
             .otherwise(|| {
-                text("当前文件索引不可查询")
+                text(crate::lang::known_label("当前文件索引不可查询"))
                     .text_size(px(14.))
                     .text_color(rgb(MUTED))
             }),
@@ -205,7 +216,7 @@ fn card(row: ReadSignal<Record>) -> impl IntoElement {
                         .line_height(px(21.)),
                 )
                 .child(
-                    text(move || row.get().size_label())
+                    text(move || row.get().size_label_for(crate::lang::english()))
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(rgb(0x888c96)),
@@ -213,8 +224,12 @@ fn card(row: ReadSignal<Record>) -> impl IntoElement {
                 .child(
                     text(move || {
                         format!(
-                            "确认时间 · {}",
-                            crate::local_time::confirmed_label(row.get().at)
+                            "{} · {}",
+                            crate::lang::copy("确认时间", "Confirmed at"),
+                            crate::local_time::display_unconfirmed(
+                                crate::lang::english(),
+                                crate::local_time::confirmed_label(row.get().at)
+                            )
                         )
                     })
                     .text_size(px(12.))
@@ -231,7 +246,7 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
     view()
         .gap(px(if side { 6. } else { 14. }))
         .child(
-            text(SCOPE_NOTE)
+            text(crate::lang::known_label(SCOPE_NOTE))
                 .text_size(px(12.))
                 .line_height(px(18.))
                 .text_color(rgb(MUTED)),
@@ -244,16 +259,17 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
                     .child(
                         text(move || {
                             let s = data.get();
-                            match s.phase {
-                                Phase::Unavailable => {
-                                    s.error.unwrap_or_else(|| "文件索引暂未开通。".into())
-                                }
-                                Phase::Loading => "正在读取文件索引…".into(),
-                                Phase::Failed => s
-                                    .error
-                                    .unwrap_or_else(|| "文件索引读取失败，请重新查询。".into()),
+                            let message = match s.phase {
+                                Phase::Unavailable => s.error.unwrap_or_else(|| {
+                                    crate::lang::known("文件索引暂未开通。").into()
+                                }),
+                                Phase::Loading => crate::lang::known("正在读取文件索引…").into(),
+                                Phase::Failed => s.error.unwrap_or_else(|| {
+                                    crate::lang::known("文件索引读取失败，请重新查询。").into()
+                                }),
                                 Phase::Ready => String::new(),
-                            }
+                            };
+                            crate::lang::display_status(crate::lang::english(), &message)
                         })
                         .text_size(px(13.))
                         .text_color(rgb(MUTED)),
@@ -261,9 +277,11 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
                     .child(when(
                         move || data.get().has_snapshot,
                         || {
-                            text("已保留上次成功记录 · 可能不是最新")
-                                .text_size(px(12.))
-                                .text_color(rgb(MUTED))
+                            text(crate::lang::known_label(
+                                "已保留上次成功记录 · 可能不是最新",
+                            ))
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
                         },
                     ))
             },
@@ -277,9 +295,9 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
                 view().items_center().p_3().child(
                     text(move || {
                         if data.get().query.trim().is_empty() {
-                            "暂无已确认完成的文件传输"
+                            crate::lang::known("暂无已确认完成的文件传输")
                         } else {
-                            "没有匹配的文件传输"
+                            crate::lang::known("没有匹配的文件传输")
                         }
                     })
                     .text_size(px(14.))
@@ -298,9 +316,9 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
                         move || {
                             view().h(px(21.)).justify_center().child(
                                 text(move || {
-                                    row.get()
-                                        .peer_name
-                                        .unwrap_or_else(|| "私聊成员名称未提供".into())
+                                    row.get().peer_name.unwrap_or_else(|| {
+                                        crate::lang::known("私聊成员名称未提供").into()
+                                    })
                                 })
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_size(px(14.))
@@ -318,14 +336,14 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
             move || {
                 let more = more.clone();
                 button()
-                    .accessibility_label("加载更多文件记录")
+                    .accessibility_label(crate::lang::known_a11y("加载更多文件记录"))
                     .on_press(move || more(Action::More))
                     .h(px(44.))
                     .items_center()
                     .justify_center()
                     .rounded(px(9.))
                     .bg(rgb(SURFACE))
-                    .child(text("加载更多").text_size(px(13.)))
+                    .child(text(crate::lang::known_label("加载更多")).text_size(px(13.)))
             },
         ))
         .child(when(
@@ -340,7 +358,7 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
             move || {
                 let retry = retry.clone();
                 button()
-                    .accessibility_label("重新查询文件记录")
+                    .accessibility_label(crate::lang::known_a11y("重新查询文件记录"))
                     .on_press(move || retry(Action::Refresh))
                     .h(px(44.))
                     .items_center()
@@ -350,9 +368,9 @@ pub fn contents(ui: Presentation, side: bool) -> impl IntoElement {
                     .child(
                         text(move || {
                             if data.get().phase == Phase::Ready {
-                                "重新查询"
+                                crate::lang::known("重新查询")
                             } else {
-                                "重试"
+                                crate::lang::known("重试")
                             }
                         })
                         .text_size(px(13.)),

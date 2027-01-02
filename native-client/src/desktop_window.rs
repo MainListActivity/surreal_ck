@@ -1,6 +1,8 @@
 //! App-owned desktop window limits. NSH 0.4 has an initial size but no
 //! public minimum-size option. Keep its existing run_app and native loop.
-pub const TITLE: &str = "吉吉 · 团队协同";
+#[path = "window_title.rs"]
+mod window_title;
+pub const TITLE: &str = window_title::ZH;
 pub const DEFAULT_SIZE: (i32, i32) = (1180, 760);
 pub const MIN_SIZE: (i32, i32) = (800, 560);
 
@@ -189,10 +191,14 @@ mod windows_host {
                         .iter()
                         .copied()
                         .eq("NshWindow".encode_utf16())
-                    && title[..t as usize]
+                    && (title[..t as usize]
                         .iter()
                         .copied()
-                        .eq(super::TITLE.encode_utf16())
+                        .eq(window_title::ZH.encode_utf16())
+                        || title[..t as usize]
+                            .iter()
+                            .copied()
+                            .eq(window_title::EN.encode_utf16()))
                     && let Some(windows) = (argument.0 as *mut Vec<HWND>).as_mut()
                 {
                     windows.push(hwnd);
@@ -296,7 +302,7 @@ fn install_macos() {
     let windows = app.windows();
     let matching: Vec<_> = windows
         .iter()
-        .filter(|w| w.title().to_string() == TITLE)
+        .filter(|w| window_title::matches(&w.title().to_string()))
         .collect();
     let [window] = matching.as_slice() else {
         eprintln!("desktop-window-policy: unique own Mac window not found");
@@ -332,7 +338,7 @@ fn install_linux() {
     let matching: Vec<_> = app
         .windows()
         .into_iter()
-        .filter(|w| w.title().as_deref() == Some(TITLE))
+        .filter(|w| w.title().as_deref().is_some_and(window_title::matches))
         .collect();
     let [window] = matching.as_slice() else {
         eprintln!("desktop-window-policy: unique own GTK window not found");

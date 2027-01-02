@@ -23,6 +23,7 @@ impl MockMeeting {
     fn member(&mut self, contact: Contact, local: bool, host: bool) -> MemberView {
         self.next_id += 1;
         MemberView {
+            name_fallback: None,
             member_id: contact.member_id,
             display_name: contact.name,
             join_id: format!("join-{}", self.next_id),

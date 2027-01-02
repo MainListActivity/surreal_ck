@@ -1,0 +1,70 @@
+source	Chinese template	English display template	preserved underlying value
+src/lang.rs	连接状态：{原诊断}	Connection status: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	连接状态 {原诊断}	Connection status: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	失败：{原诊断}	Failed: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	群聊关闭未确认，未清除：{原诊断}	Group chat closure unconfirmed; records not cleared: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	聊天关闭未确认，未开始新登录：{原诊断}。请退出应用确认断开。	Chat closure unconfirmed; new sign-in not started: {original diagnostic}. Exit the app to confirm disconnection.	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	聊天关闭未确认，未切换工作区：{原诊断}。请退出应用确认断开。	Chat closure unconfirmed; workspace not switched: {original diagnostic}. Exit the app to confirm disconnection.	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	切换未完成：{原诊断}。已保留原会话与成员；服务端最近选择可能已更新。	Workspace switch incomplete: {original diagnostic}. Original conversations and members are retained; the server's latest selection may have changed.	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	登录未完成：{原诊断}	Sign-in incomplete: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	身份已验证，当前工作区成员读取失败：{原诊断}。可明确选择工作区后重试。	Identity verified, but workspace members could not be read: {original diagnostic}. Explicitly select the workspace and try again.	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	企业文件界面未建立：{原诊断}	Team file interface not established: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	本地登录已清除，但聊天关闭未确认：{原诊断}。请退出应用确认断开。	Local sign-in cleared, but chat closure unconfirmed: {original diagnostic}. Exit the app to confirm disconnection.	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	本地聊天已停止；远端结束状态未确认：{原诊断}	Local chat stopped; remote closure unconfirmed: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	本地聊天已停止；远端结束未确认：{原诊断}	Local chat stopped; remote closure unconfirmed: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	聊天关闭未确认：{原诊断}。请退出应用确认断开。	Chat closure unconfirmed: {original diagnostic}. Exit the app to confirm disconnection.	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	关闭未确认：{原诊断}。请退出应用确认断开。	Closure unconfirmed: {original diagnostic}. Exit the app to confirm disconnection.	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	信令未启用：{原诊断}	Signaling not enabled: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	文件通道未建立：{原诊断}	File channel not established: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	文件数据未接收：{原诊断}	File data not received: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	邀请未完成：{原诊断}。不会自动重复发送。	Invitation incomplete: {original diagnostic}. It will not be resent automatically.	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	接受前校验失败，尚未提交：{原诊断}	Verification before acceptance failed; not submitted: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	接受结果未确认：{原诊断}。不会自动重复提交，请重新连接后核对邀请状态。	Acceptance result unconfirmed: {original diagnostic}. No automatic resubmission. Reconnect and check invitation status.	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	拒绝未确认：{原诊断}。不会自动重复提交。	Decline unconfirmed: {original diagnostic}. No automatic resubmission.	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	邀请协商已停止：{原诊断}	Invitation negotiation stopped: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	邀请列表不可用：{原诊断}	Invitation list unavailable: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	连接状态：{原诊断}	Connection state: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	连接状态 {原诊断}	Connection state: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	失败：{原诊断}	Failed: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	无法接收文件：{原诊断}	Could not receive file: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	文件传输失败：{原诊断}	File transfer failed: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	无法选择文件：{原诊断}	Could not choose file: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	无法选择保存位置：{原诊断}	Could not choose save location: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	导出失败（应用内副本仍保留）：{原诊断}	Export failed (app copy retained): {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	文件协议处理失败：{原诊断}	File protocol failed: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	文件操作未完成：{原诊断}	File action incomplete: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	网络关闭未确认：{原诊断}	Network closure unconfirmed: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	媒体停止未确认：{原诊断}	Media stop unconfirmed: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	导入缓存清理失败：{原诊断}	Import cache cleanup failed: {original diagnostic}	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	{原诊断}。尚未提交接受，请检查网络，邀请仍在列表时可再次点击接受。	{original diagnostic}. Acceptance was not submitted. Check your connection; if the invitation is still listed, you can accept again.	Fixed app-generated outer wrapper; opaque detail retained verbatim even when equal to known local status
+src/lang.rs	服务返回 HTTP {code}；未建立或扩大访问权限	Service returned HTTP {code}; access was not granted or expanded	Parsed u16 only; actual code and authorization unaffected
+src/lang.rs	正在传输 · {amount} 字节	Transferring · {amount} bytes	Numeric progress only
+src/lang.rs	文件通道已关闭。原会话确认保存 {count} 个文件；已保存文件不会撤回。	File channel closed. {count} files were confirmed saved in the original conversation; saved files will not be withdrawn.	Confirmed-save count unchanged
+src/first_screen.rs	{name} · {count} 位成员	{name} · {count} members	Actual workspace name and member count preserved
+src/first_screen.rs	连接失败：{reason}	Connection failed: {reason}	Known display diagnosis only, unknown original retained
+src/first_screen.rs	直连会话	Direct chat	Fixed locally authored title; English search also retains matching original title
+src/first_screen.rs	我（{status}）：{message}	Me ({status}): {message}	Actual body and delivery persisted unchanged
+src/first_screen.rs	对方：{message}	Peer: {message}	Actual body unchanged
+src/first_screen.rs	共 {count} 位成员。	{count} members in total.	Actual loaded directory count; not global online count
+src/collaboration_message/model.rs	{confirmed}/{targets} 位实际收件人确认送达	{confirmed}/{targets} actual recipients confirmed	No all-member or offline receipt invented
+src/collaboration_message/message_bubble.rs	和{name}打个招呼吧	Say hello to {name}	Actual display name unchanged
+src/collaboration_message/session_list.rs	打开会话 {title}	Open conversation {title}	Actual conversation name unchanged
+src/collaboration_panels/details.rs	成员 · {count}	Members · {count}	Real member count, not inferred
+src/identity_ui.rs	正在接受 {name} 的邀请…	Accepting invitation from {name}…	Only actual switch phase; workspace name preserved
+src/identity_ui.rs	正在切换至 {name}；完成前保留当前会话和成员。	Switching to {name}; current conversations and members are retained until completion.	Same switch phase and identity authority
+src/identity_ui.rs	已验证登录 · {name}{note}	Identity verified · {name}{note}	Explicit current workspace scope; stored name unchanged
+src/identity_ui.rs	（协作身份未取得：{error}；聊天未启用）	 (Collaboration identity unavailable: {error}; chat is not enabled)	Original failed identity remains failed
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs	邀请{member}	Invite {member}	Actual member name and scoped action unchanged
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs	{member} 的邀请	Invitation from {member}	Actual inviter name unchanged
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs	当前成员：{member}；无法确认成员是否在线。	Current member: {member}; online status unknown.	No fabricated online status
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs	尚未连接对方：{status} 无法确认成员是否在线。	Not connected: {status}. Member online status is unknown.	Existing per-channel status only
+src/file_ui.rs	待发送：{name}	Ready to send: {name}	Original filename retained (no transfer action)
+src/file_ui.rs	接收请求：{name} · {bytes} 字节	Receive request: {name} · {bytes} bytes	Filename, size and consent unchanged
+src/enterprise_file_tools.rs	原会话 {generation}：{label}	Original conversation {generation}: {label}	Current scoped closure state
+src/enterprise_file_tools.rs	已校验并保存：{path}	Verified and saved: {path}	Original path, receipt state unchanged
+src/enterprise_file_tools.rs	对方已确认保存文件（传输 {id}）	The other person confirmed saving (transfer {id})	Original confirmed receipt only
+src/collaboration_files/confirmed.rs	确认时间 · {timestamp}	Confirmed at · {timestamp}	Actual original instant, existing device-timezone formatter
+src/identity_ui/enterprise_chat/local_clear.rs	将断开聊天并永久清除{scope}的聊天和文件收发记录。无法撤销，其他账号和已另存的文件不受影响。	Disconnect chat and permanently clear chat and file transfer records for {scope}. This cannot be undone; other accounts and separately saved files are unaffected.	Same second-confirmation guard and account / conversation scope
+src/bridge.rs	失败：{app-defined bridge error}	Failed: {localized app-defined bridge error}	Explicit Failure::App source only; original value and same in-memory error event retained
+src/bridge.rs	失败：{external raw detail}	Failed: {external raw detail}	Explicit Failure::Original runtime or unclassified downstream source; never enters diagnostic dictionary
+src/first_screen.rs	连接失败：{external raw detail}	Connection failed: {external raw detail}	Same existing session failed state, exact external original retained

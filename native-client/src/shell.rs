@@ -46,11 +46,14 @@ pub fn rail(
         ("文件", icon!("folder-closed")),
     ] {
         bar = bar.child(
-            button()
-                .accessibility_label(name)
+            crate::low_window_probe!(name, button())
+                .accessibility_label(crate::lang::known_a11y(name))
                 .on_press(move || go(name))
-                .w(px(58.))
-                .style_when(narrow, |s| s.flex_1().max_w(px(58.)))
+                .w(|| px(crate::lang::navigation_button_width()))
+                .style_when(narrow, |s| {
+                    s.flex_1()
+                        .max_w(|| px(crate::lang::navigation_button_width()))
+                })
                 .h(px(61.))
                 .items_center()
                 .justify_center()
@@ -62,7 +65,10 @@ pub fn rail(
                 .transition()
                 .duration(|| motion::duration(150.))
                 .child(image(ImageSrc::svg_markup(asset)).w(px(24.)).h(px(24.)))
-                .child(text(name).text_size(px(12.)))
+                .child(
+                    crate::locale_label_probe!(name, text(crate::lang::known_label(name)))
+                        .text_size(px(12.)),
+                )
                 .child(when(
                     move || name == "消息" && unread() > 0,
                     move || {
@@ -84,10 +90,10 @@ pub fn rail(
     }
     bar.child(when(|| !narrow(), || view().flex_1()))
         .child(
-            button()
-                .accessibility_label("设置")
+            crate::low_window_probe!("设置", button())
+                .accessibility_label(crate::lang::known_a11y("设置"))
                 .on_press(move || go("设置"))
-                .w(px(40.))
+                .w(|| px(if crate::lang::english() { 48. } else { 40. }))
                 .h(px(40.))
                 .rounded(px(12.))
                 .items_center()
@@ -100,7 +106,10 @@ pub fn rail(
                         .w(px(20.))
                         .h(px(20.)),
                 )
-                .child(text("设置").text_size(px(11.))),
+                .child(
+                    crate::locale_label_probe!("设置", text(crate::lang::known_label("设置")))
+                        .text_size(px(11.)),
+                ),
         )
         .child(account)
 }

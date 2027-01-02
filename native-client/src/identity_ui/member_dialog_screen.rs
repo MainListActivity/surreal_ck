@@ -500,10 +500,11 @@ mod tests {
 
     #[test]
     fn formal_profile_native_actions_preserve_self_and_pending_guard() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<ProfileDialogFixture>()))
-                .map_err(|error| error.to_string())?;
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            ProfileDialogFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.press("陆远 · member-3@example.invalid")?;
         app.wait_for("个人设置")?;

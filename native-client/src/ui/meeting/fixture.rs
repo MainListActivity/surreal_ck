@@ -31,6 +31,7 @@ fn fixture_room(
         local_join_id: Some("fixture-local-join".into()),
         members: vec![
             MemberView {
+                name_fallback: None,
                 member_id: scope.member_id.clone(),
                 display_name: "夹具成员甲".into(),
                 join_id: "fixture-local-join".into(),
@@ -42,6 +43,7 @@ fn fixture_room(
                 edge: EdgeStatus::Unknown,
             },
             MemberView {
+                name_fallback: None,
                 member_id: "fixture-remote-member".into(),
                 display_name: "夹具成员乙".into(),
                 join_id: "fixture-remote-join".into(),
@@ -75,8 +77,14 @@ fn shell(
                 .items_center()
                 .justify_center()
                 .child(
-                    text(move || format!("示例 · 未连接真实会议 · {}", witness()))
-                        .text_size(px(12.)),
+                    text(move || {
+                        if crate::lang::english() {
+                            format!("Fixture · No live meeting · {}", witness())
+                        } else {
+                            format!("示例 · 未连接真实会议 · {}", witness())
+                        }
+                    })
+                    .text_size(px(12.)),
                 ),
         )
         .child(
@@ -136,7 +144,11 @@ fn shell(
 
 #[cfg(any(test, feature = "experimental-enterprise-meeting"))]
 fn native_fixture() -> impl IntoElement {
-    native_fixture_with_navigation(|_| {})
+    native_fixture_with_navigation(|name| {
+        if std::env::args().any(|arg| arg == "--language-from-host") {
+            eprintln!("locale-route:{name}");
+        }
+    })
 }
 
 #[cfg(any(test, feature = "experimental-enterprise-meeting"))]
@@ -146,6 +158,7 @@ fn native_fixture_with_navigation(go: impl Fn(&'static str) + Copy + 'static) ->
     state.apply(MeetingUpdate::LocalMember(initial.member_id.clone()));
     state.apply(MeetingUpdate::Capability(Capability::Available));
     state.apply(MeetingUpdate::Invitations(vec![Invitation {
+        expires_in_seconds: None,
         room_code: "TESTINV1".into(),
         host_name: "夹具邀请成员".into(),
         invited_at: "夹具时间".into(),
@@ -321,7 +334,7 @@ fn native_fixture_with_navigation(go: impl Fn(&'static str) + Copy + 'static) ->
                 || eprintln!("meeting-fixture:web-route:synthetic-only"),
             ))
             .child(crate::ui::notice(|| {
-                "网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。".into()
+                crate::lang::copy("网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。", "Use web meetings to start or join, use your microphone, and see participants. Your browser may ask you to sign in again.").into()
             }))
     };
     let native_available = move || state.get().capability == Capability::Available;
@@ -334,16 +347,35 @@ fn native_fixture_with_navigation(go: impl Fn(&'static str) + Copy + 'static) ->
         move || {
             scope.get().map_or_else(
                 || "工作区未确认".into(),
-                |s| format!("夹具工作区 {}", s.identity_epoch),
+                |s| {
+                    if crate::lang::english() {
+                        format!("Fixture workspace {}", s.identity_epoch)
+                    } else {
+                        format!("夹具工作区 {}", s.identity_epoch)
+                    }
+                },
             )
         },
-        move || format!("请求 {count}", count = count()),
+        move || {
+            if crate::lang::english() {
+                format!("Requests {}", count())
+            } else {
+                format!("请求 {count}", count = count())
+            }
+        },
         go,
     )
 }
 
 fn fallback_fixture() -> impl IntoElement {
-    fallback_fixture_with_navigation(|_| {}, false)
+    fallback_fixture_with_navigation(
+        |name| {
+            if std::env::args().any(|arg| arg == "--language-from-host") {
+                eprintln!("locale-route:{name}");
+            }
+        },
+        false,
+    )
 }
 
 fn fallback_fixture_with_navigation(
@@ -364,10 +396,18 @@ fn fallback_fixture_with_navigation(
                     opened.get_untracked()
                 );
             },
-            || "网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。".into(),
+            || {
+                crate::lang::copy("网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。", "Use web meetings to start or join, use your microphone, and see participants. Your browser may ask you to sign in again.").into()
+            },
         ),
-        || "夹具工作区".into(),
-        move || format!("网页入口 {}", opened.get()),
+        || crate::lang::copy("夹具工作区", "Fixture workspace").into(),
+        move || {
+            if crate::lang::english() {
+                format!("Web opens {}", opened.get())
+            } else {
+                format!("网页入口 {}", opened.get())
+            }
+        },
         go,
     )
 }
@@ -435,10 +475,12 @@ mod tests {
 
     #[component]
     fn Native() -> impl IntoElement {
+        crate::lang::current().set(false);
         native_fixture()
     }
     #[component]
     fn Fallback() -> impl IntoElement {
+        crate::lang::current().set(false);
         fallback_fixture()
     }
 
@@ -467,8 +509,8 @@ mod tests {
 
     #[test]
     fn formal_meeting_real_controls_scoped_until_authoritative_response() -> Result<(), String> {
-        let mut app =
-            Headless::start(EngineConfig::new(Root::of::<Native>())).map_err(|e| e.to_string())?;
+        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<Native>()))
+            .map_err(|e| e.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(922.)))?;
         app.wait_for("text:发起会议")?;
         app.wait_for("示例 · 未连接真实会议 · 请求 0")?;
@@ -523,8 +565,8 @@ mod tests {
 
     #[test]
     fn formal_meeting_scope_loss_discards_pending_microphone_intent() -> Result<(), String> {
-        let mut app =
-            Headless::start(EngineConfig::new(Root::of::<Native>())).map_err(|e| e.to_string())?;
+        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<Native>()))
+            .map_err(|e| e.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(922.)))?;
         app.wait_for("text:发起会议")?;
         app.press("立即开会")?;
@@ -547,8 +589,8 @@ mod tests {
 
     #[test]
     fn formal_meeting_real_code_invitation_and_capability_changes() -> Result<(), String> {
-        let mut app =
-            Headless::start(EngineConfig::new(Root::of::<Native>())).map_err(|e| e.to_string())?;
+        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<Native>()))
+            .map_err(|e| e.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(922.)))?;
         app.wait_for("id:formal-meeting-code")?;
         app.type_text("id:formal-meeting-code", "123")?;
@@ -579,7 +621,7 @@ mod tests {
 
     #[test]
     fn formal_meeting_web_only_route_is_not_native_entry() -> Result<(), String> {
-        let mut app = Headless::start(EngineConfig::new(Root::of::<Fallback>()))
+        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<Fallback>()))
             .map_err(|e| e.to_string())?;
         app.set_viewport(Size::new(px(360.), px(822.)))?;
         app.wait_for("当前版本的原生会议暂未开放")?;
@@ -587,6 +629,80 @@ mod tests {
         assert!(!app.shows("立即开会"));
         app.press("在浏览器打开工作区会议")?;
         app.wait_for("示例 · 未连接真实会议 · 网页入口 1")?;
+        Ok(())
+    }
+    #[component]
+    fn EnglishNative() -> impl IntoElement {
+        let language = crate::lang::current();
+        language.set(true);
+        on_key_with(
+            "f6",
+            KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                ..Default::default()
+            },
+            move |_| {
+                language.set(!language.get_untracked());
+            },
+        );
+        native_fixture()
+    }
+    #[component]
+    fn EnglishFallback() -> impl IntoElement {
+        crate::lang::current().set(true);
+        fallback_fixture()
+    }
+
+    #[test]
+    fn english_native_meeting_entry_preflight_and_guard() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<EnglishNative>()))
+            .map_err(|e| e.to_string())?;
+        app.set_viewport(Size::new(px(1440.), px(922.)))?;
+        app.wait_for("text:Start meeting")?;
+        app.wait_for("text:Messages")?;
+        app.wait_for("text:Contacts")?;
+        app.wait_for("Fixture · No live meeting · Requests 0")?;
+        app.press("Start meeting")?;
+        app.wait_for("Pre-meeting check")?;
+        app.wait_for("Camera off by default")?;
+        app.wait_for("Join muted")?;
+        assert!(!app.shows("会前检查"));
+        app.press("Change microphone setting for joining")?;
+        app.wait_for("Join with mic on")?;
+        app.press_key("f6")?;
+        app.wait_for("会前检查")?;
+        app.wait_for("入会时开启麦克风")?;
+        app.press_key("f6")?;
+        app.wait_for("Pre-meeting check")?;
+        app.wait_for("Join with mic on")?;
+        app.press("Cancel")?;
+        app.wait_for("Fixture · No live meeting · Requests 0")?;
+        app.press("Start meeting")?;
+        app.wait_for("Join muted")?;
+        app.press("Confirm and join")?;
+        app.wait_for("Fixture · No live meeting · Requests 1")?;
+        app.wait_for("Waiting for the meeting request to be confirmed. Do not start or join again until confirmed.")?;
+        assert!(app.press("Start meeting").is_err());
+        app.press_key("f9")?;
+        app.wait_for("Participants: 2 / 4")?;
+        app.wait_for(
+            "Some participants are connecting. Audio and video connectivity is not yet confirmed.",
+        )?;
+        app.wait_for("Microphone · Off")?;
+        assert!(!app.shows("参会人数：2 / 4"));
+        Ok(())
+    }
+
+    #[test]
+    fn english_web_meeting_entry_is_not_native() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<EnglishFallback>()))
+            .map_err(|e| e.to_string())?;
+        app.set_viewport(Size::new(px(360.), px(822.)))?;
+        app.wait_for("Native meetings are not available in this version")?;
+        assert!(!app.shows("Enter meeting code"));
+        assert!(!app.shows("Start meeting"));
+        app.press("Open workspace meetings in your browser")?;
+        app.wait_for("Fixture · No live meeting · Web opens 1")?;
         Ok(())
     }
 }

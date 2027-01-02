@@ -1,4 +1,5 @@
 //! 人工核对只记录一次用户断言，不代表企业身份、角色或持续连接认证。
+use crate::lang;
 use crate::{bridge::Command, ui};
 use async_channel::Sender;
 use nsh_base::theme;
@@ -299,32 +300,51 @@ impl VerificationUi {
     pub fn panel(self, sender: Sender<Command>, busy: Signal<bool>) -> impl IntoElement {
         let inspect = sender.clone();
         view().gap_2()
-            .child(ui::action("查看连接指纹", move || busy.get() || self.display.get().pending || self.display.get().confirming,
+            .child(ui::reactive_action(lang::label("查看连接指纹", "View connection fingerprint"), move || busy.get() || self.display.get().pending || self.display.get().confirming,
                 move || self.request(&inspect)))
             .child(view().gap_2().style_when(move || !self.display.get().open, |s| s.hidden())
-                .child(text("人工连接核对：请通过既有可信渠道（例如当面）逐字对照双方完整材料。不要使用本次待核对聊天发送材料来自证身份。"))
-                .child(text("这里只记录此次快照的人工断言，不是持续连接认证，也不代表企业身份、成员资格或角色。"))
+                .child(text(lang::label("人工连接核对：请通过既有可信渠道（例如当面）逐字对照双方完整材料。不要使用本次待核对聊天发送材料来自证身份。", "Manual connection verification: compare both complete sets of material character by character using an existing trusted channel (for example, in person). Do not use the chat being verified to exchange material as proof of identity.")))
+                .child(text(lang::label("这里只记录此次快照的人工断言，不是持续连接认证，也不代表企业身份、成员资格或角色。", "This records only your manual confirmation of this snapshot. It is not continuous connection authentication or proof of company identity, membership or role.")))
+                .child(when(move || lang::english() && !self.display.get().material.is_empty(), || text("The fixed comparison block below lists the initiator, responder, and session SHA-256 values in that order. Copy and compare the original block exactly.")))
                 .child(text(move || self.display.get().material))
                 .child(text(move || {
                     let display = self.display.get();
-                    if display.pending { "正在读取当前实际连接…".into() }
-                    else if display.confirming { "正在复核原显示材料与当前连接…".into() }
-                    else if display.compared { "已记录：你声明通过可信渠道对照了此次快照的完整材料。".into() }
-                    else { display.message }
+                    if display.pending { lang::copy("正在读取当前实际连接…", "Reading the actual current connection…").into() }
+                    else if display.confirming { lang::copy("正在复核原显示材料与当前连接…", "Rechecking the original displayed material against the current connection…").into() }
+                    else if display.compared { lang::copy("已记录：你声明通过可信渠道对照了此次快照的完整材料。", "Recorded: you confirmed that you compared all the material from this snapshot through a trusted channel.").into() }
+                    else { display_message(lang::english(), &display.message) }
                 }).text_color(move || theme().muted_foreground))
-                .child(ui::action("复制完整核对材料", move || self.display.get().material.is_empty(), move || {
+                .child(ui::reactive_action(lang::label("复制完整核对材料", "Copy all verification material"), move || self.display.get().material.is_empty(), move || {
                     self.sync();
                     let material = self.display.get_untracked().material;
                     if !material.is_empty() { set_clipboard(material); }
                 }))
-                .child(ui::action("已通过可信渠道对照完整材料", move || {
+                .child(ui::reactive_action(lang::label("已通过可信渠道对照完整材料", "I compared all material through a trusted channel"), move || {
                     let display = self.display.get();
                     display.material.is_empty() || display.pending || display.confirming || display.compared
                 }, move || self.confirm(&sender)))
-                .child(ui::action("取消并清除核对", || false, move || self.cancel())))
+                .child(ui::reactive_action(lang::label("取消并清除核对", "Cancel and clear verification"), || false, move || self.cancel())))
     }
 }
 
+pub(crate) fn display_message(english: bool, value: &str) -> String {
+    if !english {
+        return value.to_owned();
+    }
+    match value {
+        "连接已变化，旧核对材料和人工断言已清除，请重新查看指纹。" => "The connection changed. Previous verification material and your confirmation were cleared; view the fingerprint again.".to_owned(),
+        "请先与对方建立连接，再查看实际连接指纹。" => "Connect to the other person first, then view the actual connection fingerprint.".to_owned(),
+        "操作队列已满，请重新查看指纹。" => "The operation queue is full. View the fingerprint again.".to_owned(),
+        "确认未送达，请重新查看并核对完整材料。" => "Confirmation was not delivered. View and compare all the material again.".to_owned(),
+        "连接尚未完成或正在重新协商，不能核对" => "The connection is incomplete or renegotiating; it cannot be verified yet.".to_owned(),
+        "当前 SDP 类型、结构或媒体会话不匹配" => "The current SDP type, structure or media session does not match.".to_owned(),
+        "DTLS 指纹缺失、重复、冲突或格式不受支持" => "The DTLS fingerprint is missing, duplicated, conflicting, or in an unsupported format.".to_owned(),
+        "实际 DTLS 证书与当前 SDP 不匹配" => "The actual DTLS certificate does not match the current SDP.".to_owned(),
+        "连接或协商已变化，请重新核对" => "The connection or negotiation changed. Compare the material again.".to_owned(),
+        "确认材料不匹配，不能标记已核对" => "The confirmation material does not match; verification cannot be marked complete.".to_owned(),
+        _ => crate::bridge::display_error(english, value),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

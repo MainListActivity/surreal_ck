@@ -1,10 +1,18 @@
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 
+fn chinese_config(root: Root) -> EngineConfig {
+    let mut config = EngineConfig::new(root);
+    let locale = nsh_core::platform::Locale::parse("zh-CN").expect("fixture locale");
+    config.environment.locale = locale;
+    config.pinned.locale = Some(locale);
+    config
+}
+
 #[test]
 fn offline_fingerprint_inspection_is_explicit_cancellable_and_never_claims_identity()
 -> Result<(), String> {
-    let mut app = Headless::start(EngineConfig::new(Root::of::<
+    let mut app = Headless::start(chinese_config(Root::of::<
         nsh_app_native_client::Collaboration,
     >()))
     .unwrap();

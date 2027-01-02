@@ -5,6 +5,7 @@ use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 use crate::{
+    lang,
     roster_actor::{self, Action, HostScope, View as RosterView},
     ui,
 };
@@ -36,7 +37,10 @@ pub(crate) fn panel(scope: watch::Receiver<Option<HostScope>>) -> impl IntoEleme
     let microphone = actions.clone();
     view()
         .gap_3()
-        .child(ui::section_label("名册核验大会"))
+        .child(ui::reactive_section_label(lang::label(
+            "名册核验大会",
+            "Roster-verified meeting",
+        )))
         .child(when(
             move || !state.get().busy,
             move || {
@@ -44,11 +48,20 @@ pub(crate) fn panel(scope: watch::Receiver<Option<HostScope>>) -> impl IntoEleme
                 let host = host.clone();
                 let enter_cohost = host.clone();
                 ui::card()
-                    .child(private_input(invitation, "粘贴名册邀请链接"))
-                    .child(private_input(code, "访问码"))
-                    .child(private_input(check, "附加核验字段（若邀请要求）"))
-                    .child(ui::action(
-                        "核验并加入",
+                    .child(private_input(
+                        invitation,
+                        lang::label("粘贴名册邀请链接", "Paste the roster invitation link"),
+                    ))
+                    .child(private_input(code, lang::label("访问码", "Access code")))
+                    .child(private_input(
+                        check,
+                        lang::label(
+                            "附加核验字段（若邀请要求）",
+                            "Additional verification field (if required by the invitation)",
+                        ),
+                    ))
+                    .child(ui::reactive_action(
+                        lang::label("核验并加入", "Verify and join"),
                         move || invitation.get().is_empty() || code.get().is_empty(),
                         move || {
                             let action = Action::Join(
@@ -71,13 +84,17 @@ pub(crate) fn panel(scope: watch::Receiver<Option<HostScope>>) -> impl IntoEleme
                                 .child(
                                     input()
                                         .value(move || cohost_room.get())
-                                        .placeholder("协办大会编号")
+                                        .placeholder(lang::label(
+                                            "协办大会编号",
+                                            "Co-host meeting code",
+                                        ))
                                         .on_change(move |value: &str| {
                                             cohost_room.set(value.to_owned())
                                         }),
                                 )
-                                .child(ui::secondary(
+                                .child(ui::reactive_secondary(
                                     "进入协办席位",
+                                    lang::label("进入协办席位", "Enter co-host seat"),
                                     move || cohost_room.get().trim().is_empty(),
                                     move || {
                                         let _ = enter.try_send(Action::Cohost(
@@ -91,8 +108,9 @@ pub(crate) fn panel(scope: watch::Receiver<Option<HostScope>>) -> impl IntoEleme
                         move || state.get().host_available,
                         move || {
                             let host = host.clone();
-                            ui::secondary(
+                            ui::reactive_secondary(
                                 "主持名册大会",
+                                lang::label("主持名册大会", "Host roster meeting"),
                                 || false,
                                 move || {
                                     let _ = host.try_send(Action::Host);
@@ -104,14 +122,15 @@ pub(crate) fn panel(scope: watch::Receiver<Option<HostScope>>) -> impl IntoEleme
         ))
         .child(when(
             move || !state.get().message.is_empty(),
-            move || ui::note(move || state.get().message),
+            move || ui::note(move || display_message(lang::english(), &state.get().message)),
         ))
         .child(when(
             move || state.get().busy,
             move || {
                 let leave = leave.clone();
-                ui::secondary(
+                ui::reactive_secondary(
                     "离开名册会议",
+                    lang::label("离开名册会议", "Leave roster meeting"),
                     || false,
                     move || {
                         confirm_end.set(false);
@@ -150,8 +169,9 @@ pub(crate) fn panel(scope: watch::Receiver<Option<HostScope>>) -> impl IntoEleme
                 let stop_mic = microphone.clone();
                 view()
                     .gap_2()
-                    .child(ui::secondary(
+                    .child(ui::reactive_secondary(
                         "举手申请发言",
+                        lang::label("举手申请发言", "Raise hand to speak"),
                         move || state.get().may_speak,
                         move || {
                             let _ = raise.try_send(Action::Raise);
@@ -161,8 +181,11 @@ pub(crate) fn panel(scope: watch::Receiver<Option<HostScope>>) -> impl IntoEleme
                         move || state.get().may_speak && !state.get().microphone,
                         move || {
                             let start_mic = start_mic.clone();
-                            ui::action(
-                                "已获准发言 · 开启麦克风",
+                            ui::reactive_action(
+                                lang::label(
+                                    "已获准发言 · 开启麦克风",
+                                    "Permission granted · Turn on microphone",
+                                ),
                                 || false,
                                 move || {
                                     let _ = start_mic.try_send(Action::Microphone(true));
@@ -174,8 +197,9 @@ pub(crate) fn panel(scope: watch::Receiver<Option<HostScope>>) -> impl IntoEleme
                         move || state.get().microphone,
                         move || {
                             let stop_mic = stop_mic.clone();
-                            ui::secondary(
+                            ui::reactive_secondary(
                                 "关闭麦克风",
+                                lang::label("关闭麦克风", "Turn off microphone"),
                                 || false,
                                 move || {
                                     let _ = stop_mic.try_send(Action::Microphone(false));
@@ -201,14 +225,20 @@ fn share_controls(
     sharing: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     view()
-        .child(ui::secondary("共享整个屏幕", sharing, {
-            let start = actions.clone();
-            move || {
-                let _ = start.try_send(Action::Share(true));
-            }
-        }))
-        .child(ui::secondary(
+        .child(ui::reactive_secondary(
+            "共享整个屏幕",
+            lang::label("共享整个屏幕", "Share entire screen"),
+            sharing,
+            {
+                let start = actions.clone();
+                move || {
+                    let _ = start.try_send(Action::Share(true));
+                }
+            },
+        ))
+        .child(ui::reactive_secondary(
             "停止屏幕共享",
+            lang::label("停止屏幕共享", "Stop screen sharing"),
             move || !sharing(),
             move || {
                 let _ = actions.try_send(Action::Share(false));
@@ -224,7 +254,10 @@ fn share_controls(
     view()
 }
 
-fn private_input(value: Signal<String>, placeholder: &'static str) -> impl IntoElement {
+fn private_input(
+    value: Signal<String>,
+    placeholder: impl Fn() -> &'static str + 'static,
+) -> impl IntoElement {
     input()
         .masked(true)
         .value(move || value.get())
@@ -249,8 +282,8 @@ fn host_panel(
                 view()
                     .gap_2()
                     .child(text(move || meeting.get().2))
-                    .child(ui::action(
-                        "进入主持席位",
+                    .child(ui::reactive_action(
+                        lang::label("进入主持席位", "Enter host seat"),
                         move || !state.get().title.is_empty(),
                         move || {
                             let (id, room, title) = meeting.get();
@@ -274,14 +307,15 @@ fn host_panel(
                 ui::card()
                     .child(ui::note(move || {
                         if state.get().host.is_some_and(|h| h.locked) {
-                            "会场已锁定"
+                            lang::copy("会场已锁定", "Meeting locked")
                         } else {
-                            "会场开放"
+                            lang::copy("会场开放", "Meeting open")
                         }
                         .into()
                     }))
-                    .child(ui::secondary(
+                    .child(ui::reactive_secondary(
                         "锁定／解除锁定会议",
+                        lang::label("锁定／解除锁定会议", "Lock / unlock meeting"),
                         || false,
                         move || {
                             if let Some(host) = state.get().host {
@@ -289,29 +323,33 @@ fn host_panel(
                             }
                         },
                     ))
-                    .child(ui::secondary(
+                    .child(ui::reactive_secondary(
                         "焦点：自动",
+                        lang::label("焦点：自动", "Focus: Automatic"),
                         move || state.get().focus == Focus::Auto,
                         move || {
                             let _ = auto.try_send(Action::Focus(Focus::Auto));
                         },
                     ))
-                    .child(ui::secondary(
+                    .child(ui::reactive_secondary(
                         "焦点：主讲画面",
+                        lang::label("焦点：主讲画面", "Focus: Speaker"),
                         move || state.get().focus == Focus::Speaker,
                         move || {
                             let _ = speaker.try_send(Action::Focus(Focus::Speaker));
                         },
                     ))
-                    .child(ui::secondary(
+                    .child(ui::reactive_secondary(
                         "焦点：共享画面",
+                        lang::label("焦点：共享画面", "Focus: Shared screen"),
                         move || state.get().focus == Focus::Screen,
                         move || {
                             let _ = screen.try_send(Action::Focus(Focus::Screen));
                         },
                     ))
-                    .child(ui::secondary(
+                    .child(ui::reactive_secondary(
                         "一键全员静音",
+                        lang::label("一键全员静音", "Mute everyone"),
                         || false,
                         move || {
                             let _ = mute.try_send(Action::MuteAll);
@@ -329,17 +367,30 @@ fn host_panel(
                         state
                             .get()
                             .host
-                            .map(|h| format!("协办大会编号：{}", h.room))
+                            .map(|h| {
+                                if lang::english() {
+                                    format!("Co-host meeting code: {}", h.room)
+                                } else {
+                                    format!("协办大会编号：{}", h.room)
+                                }
+                            })
                             .unwrap_or_default()
                     }))
                     .child(
                         input()
                             .value(move || cohost_subject.get())
-                            .placeholder("工作区成员的 OIDC 主体 ID")
+                            .placeholder(lang::label(
+                                "工作区成员的 OIDC 主体 ID",
+                                "Workspace member OIDC subject ID",
+                            ))
                             .on_change(move |value: &str| cohost_subject.set(value.to_owned())),
                     )
-                    .child(ui::secondary(
+                    .child(ui::reactive_secondary(
                         "指定协办人（仅共享屏幕）",
+                        lang::label(
+                            "指定协办人（仅共享屏幕）",
+                            "Designate co-host (screen sharing only)",
+                        ),
                         move || cohost_subject.get().trim().is_empty(),
                         move || {
                             let _ = designate.try_send(Action::Designate(
@@ -347,7 +398,10 @@ fn host_panel(
                             ));
                         },
                     ))
-                    .child(ui::section_label("举手队列与参会人"))
+                    .child(ui::reactive_section_label(lang::label(
+                        "举手队列与参会人",
+                        "Raised hands and participants",
+                    )))
                     .child(each(
                         move || state.get().host.map(|h| h.participants).unwrap_or_default(),
                         |p| p.id.clone(),
@@ -360,36 +414,70 @@ fn host_panel(
                                 .child(text(move || {
                                     let p = attendee.get();
                                     match p.raised_at {
-                                        Some(ms) => format!(
-                                            "{} · 举手时间：{}",
-                                            p.name,
-                                            std::time::UNIX_EPOCH
-                                                .checked_add(std::time::Duration::from_millis(ms))
-                                                .map(crate::local_time::confirmed_label)
-                                                .unwrap_or_else(|| "时间未确认".into())
-                                        ),
-                                        None if p.speaking => format!("{} · 可发言", p.name),
+                                        Some(ms) => {
+                                            if lang::english() {
+                                                format!(
+                                                    "{} · Hand raised at: {}",
+                                                    p.name,
+                                                    std::time::UNIX_EPOCH
+                                                        .checked_add(
+                                                            std::time::Duration::from_millis(ms)
+                                                        )
+                                                        .map(crate::local_time::confirmed_label)
+                                                        .unwrap_or_else(|| lang::copy(
+                                                            "时间未确认",
+                                                            "Time not confirmed"
+                                                        )
+                                                        .into())
+                                                )
+                                            } else {
+                                                format!(
+                                                    "{} · 举手时间：{}",
+                                                    p.name,
+                                                    std::time::UNIX_EPOCH
+                                                        .checked_add(
+                                                            std::time::Duration::from_millis(ms)
+                                                        )
+                                                        .map(crate::local_time::confirmed_label)
+                                                        .unwrap_or_else(|| lang::copy(
+                                                            "时间未确认",
+                                                            "Time not confirmed"
+                                                        )
+                                                        .into())
+                                                )
+                                            }
+                                        }
+                                        None if p.speaking => {
+                                            if lang::english() {
+                                                format!("{} · May speak", p.name)
+                                            } else {
+                                                format!("{} · 可发言", p.name)
+                                            }
+                                        }
                                         _ => p.name,
                                     }
                                 }))
-                                .child(ui::secondary(
+                                .child(ui::reactive_secondary(
                                     "允许发言",
+                                    lang::label("允许发言", "Allow speaking"),
                                     move || attendee.get().speaking,
                                     move || {
                                         let _ =
                                             grant.try_send(Action::Speak(attendee.get().id, true));
                                     },
                                 ))
-                                .child(ui::secondary(
+                                .child(ui::reactive_secondary(
                                     "收回发言权",
+                                    lang::label("收回发言权", "Revoke speaking permission"),
                                     move || !attendee.get().speaking,
                                     move || {
                                         let _ = muting
                                             .try_send(Action::Speak(attendee.get().id, false));
                                     },
                                 ))
-                                .child(ui::secondary(
+                                .child(ui::reactive_secondary(
                                     "移出并吊销资格",
+                                    lang::label("移出并吊销资格", "Remove and revoke access"),
                                     move || verify_revoke.get(),
                                     move || verify_revoke.set(true),
                                 ))
@@ -398,8 +486,8 @@ fn host_panel(
                                     move || {
                                         let revoke = revoke.clone();
                                         view()
-                                            .child(ui::action(
-                                                "确认吊销",
+                                            .child(ui::reactive_action(
+                                                lang::label("确认吊销", "Confirm revocation"),
                                                 || false,
                                                 move || {
                                                     verify_revoke.set(false);
@@ -408,8 +496,9 @@ fn host_panel(
                                                     ));
                                                 },
                                             ))
-                                            .child(ui::secondary(
+                                            .child(ui::reactive_secondary(
                                                 "取消",
+                                                lang::label("取消", "Cancel"),
                                                 || false,
                                                 move || verify_revoke.set(false),
                                             ))
@@ -417,8 +506,9 @@ fn host_panel(
                                 ))
                         },
                     ))
-                    .child(ui::secondary(
+                    .child(ui::reactive_secondary(
                         "结束全体会议",
+                        lang::label("结束全体会议", "End meeting for everyone"),
                         move || confirm_end.get(),
                         move || confirm_end.set(true),
                     ))
@@ -427,16 +517,20 @@ fn host_panel(
                         move || {
                             let end = end.clone();
                             view()
-                                .child(ui::action(
-                                    "确认结束全体会议",
+                                .child(ui::reactive_action(
+                                    lang::label(
+                                        "确认结束全体会议",
+                                        "Confirm ending the meeting for everyone",
+                                    ),
                                     || false,
                                     move || {
                                         confirm_end.set(false);
                                         let _ = end.try_send(Action::End);
                                     },
                                 ))
-                                .child(ui::secondary(
+                                .child(ui::reactive_secondary(
                                     "取消",
+                                    lang::label("取消", "Cancel"),
                                     || false,
                                     move || confirm_end.set(false),
                                 ))
@@ -444,4 +538,53 @@ fn host_panel(
                     ))
             },
         ))
+}
+
+fn display_message(english: bool, value: &str) -> String {
+    if !english {
+        return value.to_owned();
+    }
+    match value {
+        "无法启动原生名册会议" => "Unable to start the native roster meeting.".to_owned(),
+        "正在核验名册" => "Verifying roster…".to_owned(),
+        "正在读取名册会议" => "Reading roster meetings…".to_owned(),
+        "正在连接协办席位" => "Connecting to co-host seat…".to_owned(),
+        "选择要主持的正式会议" => "Select the meeting to host.".to_owned(),
+        "正在连接主持席位" => "Connecting to host seat…".to_owned(),
+        "已进入主持席位" => "Host seat entered.".to_owned(),
+        "已结束全体会议" => "The meeting ended for everyone.".to_owned(),
+        "已授权协办人共享屏幕" => {
+            "The co-host has been authorized to share their screen.".to_owned()
+        }
+        "已进入协办席位 · 仅可共享屏幕" => {
+            "Co-host seat entered · Screen sharing only".to_owned()
+        }
+        "主持人已结束会议" => "The host ended the meeting.".to_owned(),
+        "此席位已在另一台设备核验" => {
+            "This seat has been verified on another device.".to_owned()
+        }
+        "主持人已移出此席位" => "The host removed this seat.".to_owned(),
+        "本场参会资格已失效" => {
+            "Your access to this meeting is no longer valid.".to_owned()
+        }
+        "等待主持人准入" => "Waiting for the host to admit you.".to_owned(),
+        "等待主持人开启媒体" => "Waiting for the host to enable media.".to_owned(),
+        "会议已锁定，暂不接受新入场" => {
+            "The meeting is locked and is not accepting new participants.".to_owned()
+        }
+        "正在加入私有 SFU" => "Joining private media server…".to_owned(),
+        "已加入 · 默认只听" => "Joined · Listen only by default".to_owned(),
+        "会议连接已关闭" => "The meeting connection closed.".to_owned(),
+        "已离开会议" => "Left the meeting.".to_owned(),
+        "请授权麦克风，并再次点击开启" => {
+            "Allow microphone access, then click to turn it on again.".to_owned()
+        }
+        "已提交举手申请" => "Request to speak submitted.".to_owned(),
+        "无法捕获屏幕，请检查显示环境与系统授权" => {
+            "Unable to capture the screen. Check the display environment and system permission."
+                .to_owned()
+        }
+        "屏幕共享发布失败" => "Unable to publish screen sharing.".to_owned(),
+        _ => crate::ui::meeting::display_actor_message(english, value),
+    }
 }

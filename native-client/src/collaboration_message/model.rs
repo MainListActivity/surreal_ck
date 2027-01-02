@@ -46,10 +46,12 @@ pub enum Delivery {
 
 impl Delivery {
     pub fn label(self) -> Option<String> {
+        let english = matches!(self, Self::GroupRecipients { english: true, .. });
+        self.label_for(english)
+    }
+    pub fn label_for(self, english: bool) -> Option<String> {
         if let Self::GroupRecipients {
-            confirmed,
-            targets,
-            english,
+            confirmed, targets, ..
         } = self
         {
             return Some(if english {
@@ -70,7 +72,7 @@ impl Delivery {
             Self::GroupRecipients { .. } => unreachable!(),
             Self::ExampleOnly => Some("示例 · 未实际发送"),
         }
-        .map(str::to_owned)
+        .map(|label| crate::lang::known_for(english, label).to_owned())
     }
 }
 

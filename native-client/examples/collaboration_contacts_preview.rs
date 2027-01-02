@@ -2,6 +2,13 @@
 //! Run with --features desktop --example collaboration_contacts_preview -- --size 1440x900.
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub use nsh_app_native_client::{locale_label_probe, low_window_probe};
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+#[path = "../src/lang.rs"]
+#[allow(dead_code)]
+mod lang;
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[path = "../src/collaboration_contacts/mod.rs"]
 pub mod collaboration_contacts;
 
@@ -19,6 +26,7 @@ mod preview {
 
     #[component]
     pub fn Preview() -> impl IntoElement {
+        crate::lang::install_fixture();
         let data = signal(demo::data());
         collaboration_contacts::screen(collaboration_contacts::Presentation::new(
             data,

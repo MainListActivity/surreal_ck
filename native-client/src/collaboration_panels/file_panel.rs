@@ -13,10 +13,11 @@ pub fn files(ui: Presentation) -> impl IntoElement {
                 state.files.phase == ReadPhase::Ready && state.display_files().is_empty()
             },
             || {
-                view()
-                    .items_center()
-                    .pt(px(39.))
-                    .child(text("暂无文件").text_size(px(14.)).text_color(rgb(MUTED)))
+                view().items_center().pt(px(39.)).child(
+                    text(crate::lang::known_label("暂无文件"))
+                        .text_size(px(14.))
+                        .text_color(rgb(MUTED)),
+                )
             },
         ))
         .child(when(
@@ -27,9 +28,11 @@ pub fn files(ui: Presentation) -> impl IntoElement {
             },
             || {
                 view().gap_2().px_2().child(
-                    text("请关闭侧栏，使用消息中的文件收发入口。")
-                        .text_size(px(13.))
-                        .text_color(rgb(MUTED)),
+                    text(crate::lang::known_label(
+                        "请关闭侧栏，使用消息中的文件收发入口。",
+                    ))
+                    .text_size(px(13.))
+                    .text_color(rgb(MUTED)),
                 )
             },
         ))
@@ -121,9 +124,9 @@ pub fn files(ui: Presentation) -> impl IntoElement {
                                     )
                                     .child(
                                         text(move || {
-                                            row.get()
-                                                .size_label
-                                                .unwrap_or_else(|| "大小未提供".into())
+                                            row.get().size_label.unwrap_or_else(|| {
+                                                crate::lang::known("大小未提供").into()
+                                            })
                                         })
                                         .text_size(px(12.))
                                         .line_height(px(18.))

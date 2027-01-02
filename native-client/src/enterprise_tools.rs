@@ -160,7 +160,7 @@ impl MediaTools {
                 move || self.binding.get().is_none() && !self.call.needs_stop(),
                 |style| style.hidden(),
             )
-            .child(text("企业会话媒体 · 隐私与停止"))
+            .child(text(crate::lang::known_label("企业会话媒体 · 隐私与停止")))
             .child(crate::ui::action(
                 "立即停止企业媒体",
                 || false,

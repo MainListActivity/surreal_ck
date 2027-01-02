@@ -165,12 +165,12 @@ fn mention() -> impl IntoElement {
             .p(px(10.))
             .gap(px(8.))
             .child(
-                text("提及成员暂未开通")
+                text(crate::lang::known_label("提及成员暂未开通"))
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
-                text("当前私聊不支持成员引用或提醒。")
+                text(crate::lang::known_label("当前私聊不支持成员引用或提醒。"))
                     .w_full()
                     .text_size(px(13.))
                     .line_height(px(19.5))
@@ -189,18 +189,22 @@ fn send_mode() -> impl IntoElement {
                     .gap(px(6.))
                     .flex_row()
                     .items_center()
-                    .child(text("Enter 发送").text_size(px(14.)).line_height(px(21.)))
+                    .child(
+                        text(crate::lang::known_label("Enter 发送"))
+                            .text_size(px(14.))
+                            .line_height(px(21.)),
+                    )
                     .child(check()),
             )
             .child(
                 view().h(px(41.)).px(px(10.)).justify_center().child(
-                    text("Shift + Enter 换行")
+                    text(crate::lang::known_label("Shift + Enter 换行"))
                         .text_size(px(14.))
                         .line_height(px(21.)),
                 ),
             )
             .child(
-                text("当前固定方式，暂不可切换")
+                text(crate::lang::known_label("当前固定方式，暂不可切换"))
                     .px(px(10.))
                     .text_size(px(12.))
                     .line_height(px(18.))

@@ -1,5 +1,13 @@
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
+
+fn chinese_config(root: Root) -> EngineConfig {
+    let mut config = EngineConfig::new(root);
+    let locale = nsh_core::platform::Locale::parse("zh-CN").expect("fixture locale");
+    config.environment.locale = locale;
+    config.pinned.locale = Some(locale);
+    config
+}
 #[cfg(any(
     not(feature = "github-manual-updates"),
     feature = "macos-auto-update",
@@ -9,7 +17,7 @@ use nsh_testing::Headless;
 #[test]
 fn production_entry_fails_closed() -> Result<(), String> {
     let mut app =
-        Headless::start(EngineConfig::new(Root::of::<nsh_app_native_client::App>())).unwrap();
+        Headless::start(chinese_config(Root::of::<nsh_app_native_client::App>())).unwrap();
     app.wait_for("尚未配置可信更新服务，暂不能打开应用。")?;
     assert!(!app.shows(SEARCH));
     assert!(!app.shows("创建邀请"));
@@ -22,7 +30,7 @@ const PREVIEW_LABEL: &str = "实验预览版 · 非正式发布，功能仍在�
 
 fn collaboration(width: f32, height: f32) -> Result<Headless, String> {
     use nsh_core::prelude::{Size, px};
-    let mut app = Headless::start(EngineConfig::new(Root::of::<
+    let mut app = Headless::start(chinese_config(Root::of::<
         nsh_app_native_client::Collaboration,
     >()))
     .unwrap();
@@ -264,7 +272,7 @@ fn scroll_to(app: &mut Headless, text: &str) -> Result<(), String> {
 fn update_gate_can_scroll_and_retry_in_a_small_window() -> Result<(), String> {
     use nsh_core::prelude::{Size, px};
     let mut app =
-        Headless::start(EngineConfig::new(Root::of::<nsh_app_native_client::App>())).unwrap();
+        Headless::start(chinese_config(Root::of::<nsh_app_native_client::App>())).unwrap();
     app.set_viewport(Size::new(px(240.0), px(120.0)))?;
     app.wait_for("尚未配置可信更新服务，暂不能打开应用。")?;
     app.scroll("id:update-scroll", px(300.0))?;
@@ -337,7 +345,7 @@ fn meeting_page_is_reachable_and_does_not_claim_a_live_session() -> Result<(), S
 fn manual_update_preview_opens_and_offers_sources() -> Result<(), String> {
     use nsh_core::prelude::{Size, px};
     let mut app =
-        Headless::start(EngineConfig::new(Root::of::<nsh_app_native_client::App>())).unwrap();
+        Headless::start(chinese_config(Root::of::<nsh_app_native_client::App>())).unwrap();
     app.set_viewport(Size::new(px(480.0), px(800.0)))?;
     app.wait_for(SEARCH)?;
     assert!(!app.shows("软件更新"), "更新入口不在首屏");
@@ -383,4 +391,72 @@ fn resizing_the_live_editor_preserves_offline_draft() -> Result<(), String> {
     app.wait(std::time::Duration::from_millis(310))?;
     assert!(app.press("发送消息").is_err());
     app.wait_for("离线草稿")
+}
+
+fn english_host(root: Root) -> EngineConfig {
+    let mut config = EngineConfig::new(root);
+    let host = nsh_core::platform::Locale::parse("en-US").unwrap();
+    config.environment.locale = host;
+    config.pinned.locale = Some(host);
+    config
+}
+
+#[cfg(any(
+    not(feature = "github-manual-updates"),
+    feature = "macos-auto-update",
+    feature = "windows-auto-update",
+    feature = "android-auto-update"
+))]
+#[test]
+fn english_host_production_startup_remains_fail_closed() -> Result<(), String> {
+    let mut app = Headless::start(english_host(Root::of::<nsh_app_native_client::App>())).unwrap();
+    app.wait_for("A trusted update service has not been configured. The app cannot open yet.")?;
+    assert!(!app.shows("Search members or messages"));
+    assert!(!app.shows("尚未配置可信更新服务，暂不能打开应用。"));
+    Ok(())
+}
+
+#[test]
+fn english_host_shared_shell_navigates_without_manual_group_toggle() -> Result<(), String> {
+    use nsh_core::prelude::{Size, px};
+    for (width, height) in [(1180., 760.), (800., 560.), (1440., 900.), (390., 844.)] {
+        let mut app = Headless::start(english_host(
+            Root::of::<nsh_app_native_client::Collaboration>(),
+        ))
+        .unwrap();
+        app.set_viewport(Size::new(px(width), px(height)))?;
+        app.wait_for("Search members or messages")?;
+        app.wait_for("No team conversations yet")?;
+        for (en, zh) in [
+            ("Messages", "消息"),
+            ("Meetings", "会议"),
+            ("Contacts", "通讯录"),
+            ("Files", "文件"),
+            ("Settings", "设置"),
+        ] {
+            assert!(
+                app.screen().matches(&format!("role:button[{en}]"))?,
+                "missing English button {en} at {width}x{height}"
+            );
+            assert!(
+                !app.screen().matches(&format!("role:button[{zh}]"))?,
+                "unexpected Chinese navigation {zh}"
+            );
+        }
+        app.press("role:button[Meetings]")?;
+        app.wait_for("Open workspace meetings in your browser")?;
+        assert!(
+            app.press("Open workspace meetings in your browser")
+                .is_err()
+        );
+        app.press("role:button[Contacts]")?;
+        app.wait_for("Contacts are unavailable.")?;
+        app.press("role:button[Files]")?;
+        app.wait_for("Connect to a conversation to send or receive files")?;
+        app.press("role:button[Messages]")?;
+        app.wait_for("Search members or messages")?;
+        app.press("role:button[Settings]")?;
+        assert!(!app.screen().matches("role:button[设置]")?);
+    }
+    Ok(())
 }

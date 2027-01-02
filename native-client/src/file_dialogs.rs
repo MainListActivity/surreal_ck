@@ -43,26 +43,33 @@ pub fn available() -> bool {
     }
 }
 #[cfg(not(target_os = "android"))]
-pub async fn select_source() -> Result<Option<PathBuf>, String> {
+pub async fn select_source(english: bool) -> Result<Option<PathBuf>, String> {
     Ok(pick_paths(
         OpenDialog::files()
             .multiple(false)
-            .title("选择待发送文件")
-            .button_label("选择"),
+            .title(crate::lang::known_for(english, "选择待发送文件"))
+            .button_label(crate::lang::known_for(english, "选择")),
     )
     .await?
     .and_then(|v| v.into_iter().next()))
 }
 #[cfg(not(target_os = "android"))]
-pub async fn receive_destination(_id: &str, name: &str) -> Result<Option<PathBuf>, String> {
+pub async fn receive_destination(
+    _id: &str,
+    name: &str,
+    english: bool,
+) -> Result<Option<PathBuf>, String> {
     if !can_receive() {
         return Err(receive_unavailable_reason().into());
     }
     pick_save_path(
         SaveDialog::new()
             .file_name(name)
-            .title("接收文件，必须选择尚不存在的新文件")
-            .button_label("接收"),
+            .title(crate::lang::known_for(
+                english,
+                "接收文件，必须选择尚不存在的新文件",
+            ))
+            .button_label(crate::lang::known_for(english, "接收")),
     )
     .await
 }
@@ -96,7 +103,7 @@ async fn wait_document(id: i64) -> Result<Option<serde_json::Value>, String> {
         .map_err(|_| "系统文件请求已结束".to_owned())?
 }
 #[cfg(all(target_os = "android", feature = "android-documents"))]
-pub async fn select_source() -> Result<Option<PathBuf>, String> {
+pub async fn select_source(_english: bool) -> Result<Option<PathBuf>, String> {
     let id = crate::android_documents::open()?;
     let Some(value) = wait_document(id).await? else {
         return Ok(None);
@@ -111,7 +118,11 @@ pub async fn select_source() -> Result<Option<PathBuf>, String> {
     Ok(Some(path))
 }
 #[cfg(all(target_os = "android", feature = "android-documents"))]
-pub async fn receive_destination(id: &str, name: &str) -> Result<Option<PathBuf>, String> {
+pub async fn receive_destination(
+    id: &str,
+    name: &str,
+    _english: bool,
+) -> Result<Option<PathBuf>, String> {
     if !can_receive() {
         return Err(receive_unavailable_reason().into());
     }
@@ -145,11 +156,11 @@ pub async fn export(path: PathBuf) -> Result<bool, String> {
         .is_some_and(|v| v["state"] == "exported"))
 }
 #[cfg(all(target_os = "android", not(feature = "android-documents")))]
-pub async fn select_source() -> Result<Option<PathBuf>, String> {
+pub async fn select_source(_english: bool) -> Result<Option<PathBuf>, String> {
     Err("Android文件宿主尚未启用".into())
 }
 #[cfg(all(target_os = "android", not(feature = "android-documents")))]
-pub async fn receive_destination(_: &str, _: &str) -> Result<Option<PathBuf>, String> {
+pub async fn receive_destination(_: &str, _: &str, _: bool) -> Result<Option<PathBuf>, String> {
     Err("Android文件宿主尚未启用".into())
 }
 #[cfg(not(all(target_os = "android", feature = "android-documents")))]
@@ -181,7 +192,7 @@ mod tests {
     #[tokio::test]
     async fn unsupported_platform_refuses_before_opening_save_dialog() {
         assert!(!super::can_receive());
-        let error = super::receive_destination("test", "file.txt")
+        let error = super::receive_destination("test", "file.txt", false)
             .await
             .unwrap_err();
         assert_eq!(error, super::RECEIVE_UNAVAILABLE);

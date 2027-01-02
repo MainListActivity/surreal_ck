@@ -35,6 +35,17 @@ fn preview_profile() -> Option<std::path::PathBuf> {
     {
         return None;
     }
+    // Only the explicit bilingual first-chat example uses an isolated runtime
+    // profile across two launches. The ordinary preview and real app keep
+    // their existing profile and dismissal logic.
+    if name == "collaboration_locale_preview"
+        && std::env::args_os().any(|arg| arg == "--first-chat")
+        && std::env::args_os().any(|arg| arg == "--language-from-host")
+    {
+        let root =
+            std::env::var_os("XDG_RUNTIME_DIR").expect("isolated locale fixture runtime directory");
+        return Some(std::path::PathBuf::from(root).join("jiji-locale-first-chat"));
+    }
     let dir = PROFILE.get_or_init(|| {
         let dir = tempfile::tempdir().expect("isolated preview profile");
         if !std::env::args_os().any(|arg| arg == "--first-chat") {
@@ -63,31 +74,52 @@ pub(super) fn banner(source: Provenance) -> impl IntoElement {
 fn banner_at(root: Option<std::path::PathBuf>) -> impl IntoElement {
     let visible = signal(root.as_deref().is_some_and(pending));
     let failed = signal(false);
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    if std::env::args_os().any(|arg| arg == "--first-chat")
+        && std::env::args_os().any(|arg| arg == "--language-from-host")
+    {
+        effect(move || {
+            eprintln!(
+                "locale-first-chat:visible={}:failed={}",
+                visible.get(),
+                failed.get()
+            )
+        });
+    }
     when(
         move || visible.get(),
         move || {
             let root = root.clone();
-            view()
+            crate::locale_control_probe!("locale-first-chat-banner", view())
                 .flex_row()
                 .items_center()
                 .gap_2()
                 .p_3()
                 .bg(rgb(TINT))
                 .child(
-                    text(move || {
-                        if failed.get() {
-                            format!("{EXPLANATION} 无法记住关闭状态，请检查本机存储权限后重试。")
-                        } else {
-                            EXPLANATION.to_owned()
-                        }
-                    })
+                    crate::locale_control_probe!(
+                        "locale-first-chat-explanation",
+                        text(move || {
+                            if failed.get() {
+                                format!(
+                                    "{} {}",
+                                    crate::lang::known(EXPLANATION),
+                                    crate::lang::known(
+                                        "无法记住关闭状态，请检查本机存储权限后重试。"
+                                    )
+                                )
+                            } else {
+                                crate::lang::known(EXPLANATION).to_owned()
+                            }
+                        })
+                    )
                     .flex_1()
                     .min_w(px(0.))
                     .text_size(px(13.)),
                 )
                 .child(
-                    button()
-                        .accessibility_label("关闭本机聊天记录说明")
+                    crate::locale_control_probe!("locale-first-chat-close", button())
+                        .accessibility_label(crate::lang::known_a11y("关闭本机聊天记录说明"))
                         .on_press(move || {
                             if root.as_deref().is_some_and(|path| dismiss(path).is_ok()) {
                                 visible.set(false);
@@ -99,7 +131,7 @@ fn banner_at(root: Option<std::path::PathBuf>) -> impl IntoElement {
                         .py_1()
                         .rounded(px(8.))
                         .bg(rgb(GOLD))
-                        .child(text("关闭").text_size(px(13.))),
+                        .child(text(crate::lang::known_label("关闭")).text_size(px(13.))),
                 )
         },
     )
@@ -110,6 +142,7 @@ mod tests {
     use super::*;
 
     static PROFILE: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+    static PROFILE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[component]
     fn NoticeFixture() -> impl IntoElement {
@@ -119,12 +152,15 @@ mod tests {
 
     #[test]
     fn close_hides_the_notice_across_mounts() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
+        use nsh_engine::Root;
+        let _serial = PROFILE_TEST.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
         *PROFILE.lock().unwrap() = Some(dir.path().to_owned());
         let mount = || {
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<NoticeFixture>()))
-                .map_err(|e| e.to_string())
+            nsh_testing::Headless::start(crate::lang::test_chinese_config(
+                Root::of::<NoticeFixture>(),
+            ))
+            .map_err(|e| e.to_string())
         };
         {
             let mut app = mount()?;
@@ -136,6 +172,51 @@ mod tests {
         let mut app = mount()?;
         app.wait_for("text:聊天已打开")?;
         assert!(!app.shows("关闭本机聊天记录说明"));
+        assert!(!pending(dir.path()));
+        Ok(())
+    }
+
+    #[test]
+    fn english_first_chat_dismissal_and_storage_failure_across_mounts() -> Result<(), String> {
+        use nsh_engine::Root;
+        let _serial = PROFILE_TEST.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // The original preference's exact marker is deliberately not writable
+        // as a file; no real storage failure or user archive is touched.
+        fs::create_dir(dir.path().join(DISMISSED)).unwrap();
+        *PROFILE.lock().unwrap() = Some(dir.path().to_owned());
+        let mount = || {
+            nsh_testing::Headless::start(crate::lang::test_host_config(
+                Root::of::<NoticeFixture>(),
+                true,
+            ))
+            .map_err(|e| e.to_string())
+        };
+        let explanation = "Starting with this version, chat and file transfer records are encrypted on this device. Earlier records were never saved and cannot be shown. Files saved on your device are unaffected.";
+        let close = "Dismiss local chat history notice";
+        {
+            let mut app = mount()?;
+            app.set_viewport(Size::new(px(390.), px(844.)))?;
+            app.wait_for(&format!("text:{explanation}"))?;
+            app.press(close)?;
+            app.wait_for(&format!("text:{explanation} Could not remember dismissal. Check local storage permissions and try again."))?;
+            // The live accessibility action still works; `shows` is a text
+            // matcher, not a proof of accessibility-label presence.
+            app.press(close)?;
+            app.wait_for(&format!("text:{explanation} Could not remember dismissal. Check local storage permissions and try again."))?;
+            assert!(pending(dir.path()));
+        }
+        fs::remove_dir(dir.path().join(DISMISSED)).unwrap();
+        {
+            let mut app = mount()?;
+            app.wait_for(&format!("text:{explanation}"))?;
+            app.press(close)?;
+            app.wait_for("text:聊天已打开")?;
+            assert!(app.press(close).is_err());
+        }
+        let mut app = mount()?;
+        app.wait_for("text:聊天已打开")?;
+        assert!(app.press(close).is_err());
         assert!(!pending(dir.path()));
         Ok(())
     }

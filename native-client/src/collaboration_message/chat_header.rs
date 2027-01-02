@@ -76,7 +76,7 @@ fn tiny_header(ui: &Presentation) -> impl IntoElement {
                                     data.get()
                                         .selected()
                                         .map(|item| item.title.clone())
-                                        .unwrap_or_else(|| "消息".into())
+                                        .unwrap_or_else(|| crate::lang::known("消息").into())
                                 })
                             )
                             .flex_1()
@@ -92,10 +92,13 @@ fn tiny_header(ui: &Presentation) -> impl IntoElement {
                                 })
                             },
                             || {
-                                crate::low_window_probe!("group-badge", text("实验功能"))
-                                    .text_size(px(12.))
-                                    .text_color(rgb(MUTED))
-                                    .flex_shrink_0()
+                                crate::low_window_probe!(
+                                    "group-badge",
+                                    text(crate::lang::known_label("实验功能"))
+                                )
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .flex_shrink_0()
                             },
                         )),
                 ),
@@ -186,7 +189,7 @@ fn ordinary_header(ui: &Presentation) -> impl IntoElement {
                             data.get()
                                 .selected()
                                 .map(|item| item.title.clone())
-                                .unwrap_or_else(|| "消息".into())
+                                .unwrap_or_else(|| crate::lang::known("消息").into())
                         })
                     )
                     .min_w(px(0.))
@@ -203,10 +206,13 @@ fn ordinary_header(ui: &Presentation) -> impl IntoElement {
                             })
                     },
                     || {
-                        crate::low_window_probe!("group-badge", text("实验功能"))
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .flex_shrink_0()
+                        crate::low_window_probe!(
+                            "group-badge",
+                            text(crate::lang::known_label("实验功能"))
+                        )
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .flex_shrink_0()
                     },
                 ))
                 .child(when(
@@ -329,7 +335,7 @@ fn ordinary_header(ui: &Presentation) -> impl IntoElement {
             move || {
                 let send = mark_read.clone();
                 button()
-                    .accessibility_label("标为已读")
+                    .accessibility_label(crate::lang::known_a11y("标为已读"))
                     .on_press(move || {
                         let snapshot = data.get_untracked();
                         if lifecycle().name() == "active"
@@ -347,9 +353,15 @@ fn ordinary_header(ui: &Presentation) -> impl IntoElement {
                     .items_center()
                     .justify_center()
                     .child(
-                        text(|| if narrow() { "已读" } else { "标为已读" })
-                            .text_size(px(13.))
-                            .text_color(rgb(MUTED)),
+                        text(|| {
+                            if narrow() {
+                                crate::lang::known("已读")
+                            } else {
+                                crate::lang::known("标为已读")
+                            }
+                        })
+                        .text_size(px(13.))
+                        .text_color(rgb(MUTED)),
                     )
             },
         ))
@@ -410,7 +422,11 @@ pub fn announcement(ui: &Presentation) -> impl IntoElement {
                 .rounded(px(10.))
                 .bg(rgb(0xfff9e7))
                 .child(glyph_tint(Icon::Notice, 17., "#ad7700"))
-                .child(text("群公告").text_size(px(13.)).text_color(rgb(0x73520a)))
+                .child(
+                    text(crate::lang::known_label("群公告"))
+                        .text_size(px(13.))
+                        .text_color(rgb(0x73520a)),
+                )
                 .child(view().w(px(1.)).h(px(16.)).bg(rgb(0xecdca9)))
                 .child(
                     text(move || {

@@ -78,7 +78,24 @@ pub struct IdentitySummary {
 
 impl IdentitySummary {
     /// 通讯录页标题下的一行：当前账号与工作区。
+    #[allow(dead_code)]
     pub fn workspace_line(&self) -> String {
+        self.workspace_line_for(false)
+    }
+    pub fn workspace_line_for(&self, english: bool) -> String {
+        if english {
+            if !self.configured {
+                return "Enterprise sign-in unavailable".into();
+            }
+            if self.loading {
+                return "Signing in or switching workspace…".into();
+            }
+            return match (self.signed_in, &self.workspace) {
+                (false, _) => "Not signed in".into(),
+                (true, None) => "Signed in · No workspace selected".into(),
+                (true, Some(name)) => format!("{name} · {} members", self.members),
+            };
+        }
         if !self.configured {
             return "企业登录暂不可用".into();
         }
@@ -104,16 +121,28 @@ pub enum Session {
     Offline,
     Connecting,
     Connected,
-    Failed(String),
+    Failed(crate::bridge::Failure),
 }
 
 impl Session {
+    #[allow(dead_code)]
     pub fn line(&self) -> String {
+        self.line_for(false)
+    }
+    pub fn line_for(&self, english: bool) -> String {
+        if english {
+            return match self {
+                Self::Offline => "Not connected".into(),
+                Self::Connecting => "Connecting…".into(),
+                Self::Connected => "Connected".into(),
+                Self::Failed(reason) => format!("Connection failed: {}", reason.detail_for(true)),
+            };
+        }
         match self {
             Session::Offline => "未连接".into(),
             Session::Connecting => "正在连接…".into(),
             Session::Connected => "已连接".into(),
-            Session::Failed(reason) => format!("连接失败：{reason}"),
+            Session::Failed(reason) => format!("连接失败：{}", reason.original()),
         }
     }
 
@@ -139,7 +168,16 @@ pub fn direct_conversation() -> Conversation {
 }
 
 /// 当前可见的真实会话；未连接时为空。筛选不会编造会话。
+#[allow(dead_code)]
 pub fn visible_conversations(
+    connected: bool,
+    query: &str,
+    filter: ConversationFilter,
+) -> Vec<Conversation> {
+    visible_conversations_for(false, connected, query, filter)
+}
+pub fn visible_conversations_for(
+    english: bool,
     connected: bool,
     query: &str,
     filter: ConversationFilter,
@@ -147,10 +185,14 @@ pub fn visible_conversations(
     if !connected {
         return Vec::new();
     }
-    let conversation = direct_conversation();
+    let mut conversation = direct_conversation();
     let query = query.trim();
-    if !query.is_empty() && !conversation.title.contains(query) {
+    let translated = crate::lang::select(english, "直连会话", "Direct chat");
+    if !query.is_empty() && !conversation.title.contains(query) && !translated.contains(query) {
         return Vec::new();
+    }
+    if english {
+        conversation.title = translated.into();
     }
     match filter {
         ConversationFilter::All => vec![conversation],
@@ -191,7 +233,44 @@ pub fn conversation_empty(
 }
 
 /// 通讯录页的标题与说明；不生成示例联系人或在线状态。
+#[allow(dead_code)]
 pub fn members_empty(identity: &IdentitySummary) -> (&'static str, String) {
+    members_empty_for(identity, false)
+}
+pub fn members_empty_for(identity: &IdentitySummary, english: bool) -> (&'static str, String) {
+    if english {
+        if !identity.configured {
+            return (
+                "Contacts unavailable",
+                "Enterprise sign-in is unavailable in this version.".into(),
+            );
+        }
+        if identity.loading {
+            return ("Loading members…", String::new());
+        }
+        if !identity.signed_in {
+            return (
+                "Sign in to view contacts",
+                "Sign in with your organization account to see workspace members.".into(),
+            );
+        }
+        if identity.workspace.is_none() {
+            return (
+                "Select a workspace",
+                "Select a workspace to see its members.".into(),
+            );
+        }
+        if identity.members > 0 {
+            return (
+                "Workspace members",
+                format!("{} members in total.", identity.members),
+            );
+        }
+        return (
+            "No members yet",
+            "There are no visible members in this workspace yet.".into(),
+        );
+    }
     if !identity.configured {
         ("通讯录暂不可用", "此版本未接入企业登录。".into())
     } else if identity.loading {
@@ -289,7 +368,21 @@ impl Message {
         crate::local_time::clock_label(self.at)
     }
 
+    #[allow(dead_code)]
     pub fn label(&self) -> String {
+        self.label_for(false)
+    }
+    pub fn label_for(&self, english: bool) -> String {
+        if english {
+            if !self.mine {
+                return format!("Peer: {}", self.text);
+            }
+            let status = self
+                .status()
+                .map(|s| crate::lang::known_for(true, s))
+                .unwrap_or("");
+            return format!("Me ({status}): {}", self.text);
+        }
         if !self.mine {
             return format!("对方：{}", self.text);
         }
@@ -383,6 +476,35 @@ mod tests {
             workspace_slug: workspace.map(str::to_owned),
             members,
         }
+    }
+
+    #[test]
+    fn english_labels_preserve_user_workspace_message_and_filter_values() {
+        assert_eq!(
+            signed_in(Some("设置"), 3).workspace_line_for(true),
+            "设置 · 3 members"
+        );
+        assert_eq!(
+            visible_conversations_for(true, true, "直连会话", ConversationFilter::All)[0].title,
+            "Direct chat"
+        );
+        assert_eq!(
+            visible_conversations_for(true, true, "Direct chat", ConversationFilter::All)[0].title,
+            "Direct chat"
+        );
+        assert!(
+            visible_conversations_for(true, true, "Direct chat", ConversationFilter::Unread)
+                .is_empty()
+        );
+        let message = Message {
+            id: crate::collaboration::MessageId::local(),
+            mine: false,
+            text: "设置".into(),
+            delivery: Delivery::Sent,
+            at: std::time::UNIX_EPOCH,
+        };
+        assert_eq!(message.label_for(true), "Peer: 设置");
+        assert_eq!(message.label_for(false), "对方：设置");
     }
 
     #[test]

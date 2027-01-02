@@ -31,10 +31,14 @@ pub fn information(name: &'static str, value: &'static str) -> impl IntoElement 
         .items_center()
         .gap_2()
         .px(px(10.))
-        .child(text(name).text_size(px(14.)).line_height(px(21.)))
+        .child(
+            text(crate::lang::known_label(name))
+                .text_size(px(14.))
+                .line_height(px(21.)),
+        )
         .child(view().flex_1())
         .child(
-            text(value)
+            text(crate::lang::known_label(value))
                 .text_size(px(12.))
                 .line_height(px(18.))
                 .text_color(rgb(MUTED)),
@@ -46,8 +50,8 @@ pub fn navigation(
     with_brand: bool,
     open: impl Fn() + 'static,
 ) -> impl IntoElement {
-    button()
-        .accessibility_label(name)
+    crate::low_window_probe!(name, button())
+        .accessibility_label(crate::lang::known_a11y(name))
         .on_press(open)
         .w_full()
         .h(px(44.))
@@ -70,7 +74,11 @@ pub fn navigation(
                             .h(px(24.))
                     },
                 ))
-                .child(text(name).text_size(px(14.)).line_height(px(21.)))
+                .child(
+                    text(crate::lang::known_label(name))
+                        .text_size(px(14.))
+                        .line_height(px(21.)),
+                )
                 .child(view().flex_1())
                 .child(chevron()),
         )
