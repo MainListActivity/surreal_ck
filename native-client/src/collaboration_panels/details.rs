@@ -32,6 +32,7 @@ pub fn details(ui: Presentation) -> impl IntoElement {
                     control
                 };
                 // End time visual probe control.
+                let control = crate::low_window_probe!("会话文件", control);
                 control
                     .on_press(move || open(Intent::Open(PanelKind::Files)))
                     .flex_row()
@@ -43,7 +44,7 @@ pub fn details(ui: Presentation) -> impl IntoElement {
                     .rounded(px(9.))
                     .hover(|s| s.bg(rgb(SURFACE)))
                     .child(glyph(Icon::Folder, 18., "#202127"))
-                    .child(text("会话文件").text_size(px(15.)))
+                    .child(text(crate::lang::known_label("会话文件")).text_size(px(15.)))
                     .child(view().flex_1())
                     .child(glyph(Icon::Chevron, 17., "#202127"))
             },
@@ -54,7 +55,7 @@ pub fn details(ui: Presentation) -> impl IntoElement {
                 let send = settings.clone();
                 button()
                     .on_press(move || send(Intent::OpenConnectionSettings))
-                    .accessibility_label("连接设置")
+                    .accessibility_label(crate::lang::known_a11y("连接设置"))
                     .flex_row()
                     .items_center()
                     .w_full()
@@ -62,7 +63,7 @@ pub fn details(ui: Presentation) -> impl IntoElement {
                     .px_3()
                     .rounded(px(9.))
                     .bg(rgb(SURFACE))
-                    .child(text("连接设置").text_size(px(15.)))
+                    .child(text(crate::lang::known_label("连接设置")).text_size(px(15.)))
             },
         ))
         .child(when(
@@ -95,7 +96,7 @@ pub fn details(ui: Presentation) -> impl IntoElement {
                     && (data.get().pinned.is_none() || data.get().muted.is_none())
             },
             || {
-                text("本机会话偏好尚未确认。")
+                text(crate::lang::known_label("本机会话偏好尚未确认。"))
                     .text_size(px(12.))
                     .text_color(rgb(MUTED))
             },
@@ -120,10 +121,16 @@ pub fn details(ui: Presentation) -> impl IntoElement {
                         if state.details.readable() {
                             state
                                 .member_count
-                                .map(|n| format!("成员 · {n}"))
-                                .unwrap_or_else(|| "成员 · 数量未确认".into())
+                                .map(|n| {
+                                    if crate::lang::english() {
+                                        format!("Members · {n}")
+                                    } else {
+                                        format!("成员 · {n}")
+                                    }
+                                })
+                                .unwrap_or_else(|| crate::lang::known("成员 · 数量未确认").into())
                         } else {
-                            "成员 · 未确认".into()
+                            crate::lang::known("成员 · 未确认").into()
                         }
                     })
                     .text_color(rgb(0x7c818b))
@@ -169,7 +176,10 @@ pub fn details(ui: Presentation) -> impl IntoElement {
                             )
                             .child(
                                 text(move || {
-                                    entry.get().job.unwrap_or_else(|| "职务未提供".into())
+                                    entry
+                                        .get()
+                                        .job
+                                        .unwrap_or_else(|| crate::lang::known("职务未提供").into())
                                 })
                                 .text_color(rgb(0x888c96))
                                 .text_size(px(13.))
@@ -192,7 +202,7 @@ fn preference(
     change: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
     button()
-        .accessibility_label(label)
+        .accessibility_label(crate::lang::known_a11y(label))
         .on_press(move || {
             if writable()
                 && let Some(value) = current()
@@ -210,7 +220,7 @@ fn preference(
         .justify_between()
         .rounded(px(9.))
         .hover(|s| s.bg(rgb(SURFACE)))
-        .child(text(label).text_size(px(15.)))
+        .child(text(crate::lang::known_label(label)).text_size(px(15.)))
         .child(
             view()
                 .flex_row()
@@ -219,9 +229,9 @@ fn preference(
                 .child(
                     text(move || {
                         if current() == Some(true) {
-                            "开启"
+                            crate::lang::known("开启")
                         } else {
-                            "关闭"
+                            crate::lang::known("关闭")
                         }
                     })
                     .text_size(px(12.))

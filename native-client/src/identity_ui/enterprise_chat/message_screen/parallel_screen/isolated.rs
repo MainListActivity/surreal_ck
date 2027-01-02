@@ -357,6 +357,17 @@ impl Sample {
 }
 
 pub(in crate::identity_ui) fn fixture(is_parallel: bool) -> impl IntoElement {
+    use super::super::super::parallel_v2::Availability;
+    let availability = if std::env::args().any(|a| a == "--locale-legacy-route") {
+        Some(Availability::Unsupported)
+    } else if std::env::args().any(|a| a == "--locale-legacy-failed") {
+        Some(Availability::Failed)
+    } else { None };
+    fixture_with_capability(is_parallel, availability)
+}
+
+fn fixture_with_capability(is_parallel: bool, availability: Option<super::super::super::parallel_v2::Availability>) -> impl IntoElement {
+    use super::super::super::parallel_v2 as v2;
     // Observe the actual platform's lifecycle; do not override its foreground
     // guard for either the native screenshot or the headless fixture.
     effect(move || eprintln!("chat-activity-fixture:lifecycle={}", lifecycle().name()));
@@ -394,6 +405,14 @@ pub(in crate::identity_ui) fn fixture(is_parallel: bool) -> impl IntoElement {
     let state = signal(source);
     let witness = signal(String::new());
     let (commands, input) = async_channel::unbounded();
+    // Same two controllers and actual UI route as the formal application;
+    // authority responds only within the local synthetic command queue.
+    let group = availability.map(|availability| {
+        let group = super::super::group_screen::Controller::new(state, commands.clone());
+        group.scope(7, 1, true);
+        group.update(7, 1, v2::Snapshot { availability, history: v2::LocalHistory::Ready, ..Default::default() });
+        group
+    });
     let (steps, controls) = async_channel::unbounded();
     for (key, step) in [
         ("f8", Step::Ready),
@@ -452,6 +471,10 @@ pub(in crate::identity_ui) fn fixture(is_parallel: bool) -> impl IntoElement {
         while let Ok(command) = input.recv().await {
             match command {
                 Command::Chat(_, _, Action::Parallel(port)) => {
+                    if availability.is_some() {
+                        assert!(availability == Some(v2::Availability::Unsupported), "a failed probe must never start the old actor in this acceptance");
+                        eprintln!("locale-legacy:explicit-parallel-start");
+                    }
                     let mut sample = Sample::new();
                     loop {
                         tokio::select! {
@@ -482,6 +505,13 @@ pub(in crate::identity_ui) fn fixture(is_parallel: bool) -> impl IntoElement {
                         }
                         port.isolated_ui_publish(sample.snapshot.clone());
                     }
+                }
+                Command::Group(7, 1, v2::Request::Refresh) if availability.is_some() => {
+                    let capability = availability.unwrap();
+                    let group = group.unwrap();
+                    eprintln!("locale-legacy:refresh={}", if capability == v2::Availability::Failed { "Failed" } else { "Unsupported" });
+                    group.update(7, 1, v2::Snapshot { availability: capability, history: v2::LocalHistory::Ready, ..Default::default() });
+                    group.reply(7, 1, Ok(v2::Response::Accepted));
                 }
                 Command::Chat(_, generation, Action::Stop) => state.update(|s| {
                     s.chat
@@ -550,11 +580,15 @@ pub(in crate::identity_ui) fn fixture(is_parallel: bool) -> impl IntoElement {
             .child(controller.screen(|| true, || true, |_| {}, signal(false), || {}))
             .into_element();
     }
-    view()
-        .flex_1()
-        .child(when(|| cfg!(test), move || text(move || witness.get())))
-        .child(frame(state, commands))
-        .into_element()
+    let main = if let Some(group) = group {
+        let account = signal(false);
+        view().flex_1().min_h(px(0.)).child(marker())
+            .child(view().flex_1().min_h(px(0.)).style_when(move || group.active(), |style| style.hidden())
+                .child(super::super::formal_panel_with_groups(state, commands, account, move || !group.active(), |_| {}, || {}, (|| true, group))))
+            .child(when(move || group.active(), move || group.screen(|| true, || true, |_| {}, account)))
+            .into_element()
+    } else { frame(state, commands).into_element() };
+    view().flex_1().child(when(|| cfg!(test), move || text(move || witness.get()))).child(main).into_element()
 }
 
 fn marker() -> impl IntoElement {
@@ -587,7 +621,7 @@ fn frame(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nsh_engine::{EngineConfig, Root};
+    use nsh_engine::Root;
 
     #[test]
     fn formal_activity_parallel_projections_require_actual_confirmations() {
@@ -609,7 +643,7 @@ mod tests {
                 &sample.snapshot,
                 &drafts,
                 None,
-                (false, true),
+                ProjectionOptions { pending: false, authority_live: true, english: false },
                 None,
             )
         };
@@ -699,7 +733,7 @@ mod tests {
             &sample.snapshot,
             &drafts,
             None,
-            (false, false),
+            ProjectionOptions { pending: false, authority_live: false, english: false },
             None,
         );
         assert_eq!(last_known.list_phase, vm::ReadPhase::Failed);
@@ -719,8 +753,8 @@ mod tests {
                 &sample.snapshot,
                 &drafts,
                 None,
-                (false, true),
-                None
+                ProjectionOptions { pending: false, authority_live: true, english: false },
+                None,
             )
             .conversations
             .is_empty()
@@ -730,6 +764,62 @@ mod tests {
     #[component]
     fn ParallelActivityFixture() -> impl IntoElement {
         fixture(true)
+    }
+
+    #[component]
+    fn LegacyUnsupportedLocaleFixture() -> impl IntoElement {
+        fixture_with_capability(true, Some(super::super::super::super::parallel_v2::Availability::Unsupported))
+    }
+    #[component]
+    fn LegacyFailedLocaleFixture() -> impl IntoElement {
+        fixture_with_capability(true, Some(super::super::super::super::parallel_v2::Availability::Failed))
+    }
+    #[test]
+    fn english_and_chinese_legacy_group_route_requires_real_unsupported_and_explicit_control() -> Result<(), String> {
+        for english in [false, true] {
+            let tr = |zh, en| if english { en } else { zh };
+            for (width, height) in [(1180.,760.),(800.,560.),(1440.,900.),(390.,844.)] {
+                let mut failed = nsh_testing::Headless::start(crate::lang::test_host_config(Root::of::<LegacyFailedLocaleFixture>(),english)).map_err(|e|e.to_string())?;
+                failed.set_viewport(Size::new(px(width),px(height)))?;
+                failed.wait_for(tr("群聊","Groups"))?;
+                failed.press(tr("群聊","Groups"))?;
+                let failure = tr("text:无法确认新建群服务状态，不会自动改用旧方式。请检查连接并刷新。","text:Could not confirm group setup. We will not silently fall back. Check your connection and refresh.");
+                failed.wait_for(failure)?;
+                assert!(!failed.shows(tr("启用多会话与在线群聊（文字）","Enable multiple conversations and online group chats (text)")));
+                assert!(!failed.shows("id:parallel-chat-scroll"));
+                failed.press(tr("刷新群聊状态","Refresh group status"))?;
+                failed.wait_for(failure)?;
+                assert!(!failed.shows("id:parallel-chat-scroll"));
+                drop(failed);
+                let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(Root::of::<LegacyUnsupportedLocaleFixture>(),english)).map_err(|e|e.to_string())?;
+                app.set_viewport(Size::new(px(width),px(height)))?;
+                app.wait_for(tr("群聊","Groups"))?;
+                app.press(tr("群聊","Groups"))?;
+                app.wait_for(tr("text:此工作区尚未启用新建群方式。返回消息，在连接设置启用多会话后，可按原来的方式建群。","text:This workspace does not have the new group setup yet. Return to messages and enable multiple conversations in Connection settings to use the existing method."))?;
+                assert!(!app.shows("id:parallel-chat-scroll"));
+                app.press(tr("返回消息","Back to messages"))?;
+                app.wait_for(tr("在线群聊","Online group chat"))?;
+                app.press(tr("在线群聊","Online group chat"))?;
+                app.press(tr("在线群聊连接设置","Online group chat settings"))?;
+                let enable=tr("启用多会话与在线群聊（文字）","Enable multiple conversations and online group chats (text)");
+                app.wait_for(enable)?;
+                app.press(enable)?;
+                app.wait_for("id:parallel-chat-scroll")?;
+                app.wait_for(tr("text:当前成员：陆远；无法确认成员是否在线。","text:Current member: 陆远; online status unknown."))?;
+                app.wait_for(tr("text:连接 1 · 林小满 · 已连接","text:Connection 1 · 林小满 · Connected"))?;
+                let create = tr("创建或加入群聊","Create or join group chat");
+                assert!(app.press(create).is_err());
+                app.press(tr("选择群聊成员 林小满","Select group member 林小满"))?;
+                assert!(app.press(create).is_err());
+                app.press(tr("选择群聊成员 陈宇","Select group member 陈宇"))?;
+                app.press(create)?;
+                app.wait_for("text:群回执:false:2:None:0")?;
+                app.wait_for(tr("text:重新加入","text:Rejoin"))?;
+                app.wait_for(tr("text:尚未连接或加入：陈宇。暂时不能发送。","text:Not connected or joined: 陈宇. Sending is unavailable."))?;
+                assert!(!app.shows(tr("text:全部成员已确认送达","text:All members confirmed delivery")));
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -811,7 +901,7 @@ mod tests {
 
     fn start_parallel(width: f32, height: f32) -> Result<nsh_testing::Headless, String> {
         let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<ParallelActivityFixture>()))
+            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<ParallelActivityFixture>()))
                 .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(width), px(height)))?;
         app.wait_for("在线群聊")?;

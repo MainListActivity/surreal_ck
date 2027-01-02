@@ -2,6 +2,13 @@
 //! Run with --features desktop --example collaboration_files_preview -- --size 1440x900.
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+pub use nsh_app_native_client::{low_window_probe, locale_label_probe};
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+#[path = "../src/lang.rs"]
+#[allow(dead_code)]
+mod lang;
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 pub use nsh_app_native_client::local_time;
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
@@ -22,6 +29,7 @@ mod preview {
 
     #[component]
     pub fn Preview() -> impl IntoElement {
+        crate::lang::install_fixture();
         let data = signal(demo::data());
         collaboration_files::screen(collaboration_files::Presentation::new(
             data,

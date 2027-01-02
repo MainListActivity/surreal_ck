@@ -42,7 +42,7 @@ pub(crate) fn screen(marker: bool, close: impl Fn() + 'static) -> impl IntoEleme
                                 .right(px(0.))
                                 .top(px(0.))
                                 .bottom(px(0.))
-                                .accessibility_label("关闭问问吉吉背景")
+                                .accessibility_label(crate::lang::known_a11y("关闭问问吉吉背景"))
                                 .on_press(move || backdrop()),
                         )
                         .child(
@@ -70,14 +70,14 @@ pub(crate) fn screen(marker: bool, close: impl Fn() + 'static) -> impl IntoEleme
                                         .items_center()
                                         .justify_between()
                                         .child(
-                                            text("问问吉吉")
+                                            text(crate::lang::known_label("问问吉吉"))
                                                 .text_size(px(17.))
                                                 .line_height(px(25.))
                                                 .font_weight(FontWeight::BOLD),
                                         )
                                         .child(
-                                            button()
-                                                .accessibility_label("关闭问问吉吉")
+                                            crate::low_window_probe!("关闭问问吉吉", button())
+                                                .accessibility_label(crate::lang::known_a11y("关闭问问吉吉"))
                                                 .on_press(move || close())
                                                 .w(px(44.))
                                                 .h(px(44.))
@@ -121,15 +121,15 @@ fn content() -> impl IntoElement {
                     .h(px(60.)),
             )
             .child(
-                text("私聊 AI 暂未开通")
+                text(crate::lang::known_label("私聊 AI 暂未开通"))
                     .text_size(px(20.))
                     .line_height(px(28.))
                     .font_weight(FontWeight::BOLD),
             )
             .child(
-                text(
+                text(crate::lang::known_label(
                     "不会读取或上传聊天记录、扣额度、修改或发送草稿。下方仅为功能设想，不可操作。",
-                )
+                ))
                 .w_full()
                 .text_size(px(13.))
                 .line_height(px(19.5))
@@ -145,7 +145,7 @@ fn content() -> impl IntoElement {
                 .px(px(10.))
                 .justify_center()
                 .child(
-                    text(label)
+                    text(crate::lang::known_label(label))
                         .text_size(px(14.))
                         .line_height(px(21.))
                         .text_color(rgb(MUTED)),

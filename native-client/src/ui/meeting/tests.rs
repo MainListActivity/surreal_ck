@@ -1,6 +1,6 @@
 use super::*;
 use nsh_core::prelude::*;
-use nsh_engine::{EngineConfig, Root};
+use nsh_engine::Root;
 use nsh_testing::Headless;
 use std::{cell::RefCell, rc::Rc};
 
@@ -39,6 +39,7 @@ fn participant_end_adds_the_room_to_recently_ended() {
 
 #[component]
 fn StopPreview() -> impl IntoElement {
+    crate::lang::current().set(false);
     let state = MeetingState::new();
     state.apply(MeetingUpdate::Capability(Capability::Available));
     state.apply(MeetingUpdate::Snapshot(room()));
@@ -66,7 +67,7 @@ fn StopPreview() -> impl IntoElement {
 #[test]
 fn local_leave_disables_display_before_dispatch_and_retains_privacy_ui() -> Result<(), String> {
     let mut app =
-        Headless::start(EngineConfig::new(Root::of::<StopPreview>())).map_err(|e| e.to_string())?;
+        Headless::start(crate::lang::test_chinese_config(Root::of::<StopPreview>())).map_err(|e| e.to_string())?;
     app.set_viewport(Size::new(px(1400.0), px(1200.0)))?;
     app.press("离开会议")?;
     app.wait_for("已离开会议")?;
@@ -154,6 +155,7 @@ fn devices_stop_without_claiming_off_and_host_retry_gates() {
 
 #[component]
 fn GuestPreview() -> impl IntoElement {
+    crate::lang::current().set(false);
     let state = MeetingState::new();
     state.apply(MeetingUpdate::Capability(Capability::Available));
     let mut mock = mock::MockMeeting::default();
@@ -181,7 +183,7 @@ fn GuestPreview() -> impl IntoElement {
 
 #[test]
 fn guest_edges_and_multiple_share_selection_ui() -> Result<(), String> {
-    let mut app = Headless::start(EngineConfig::new(Root::of::<GuestPreview>()))
+    let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<GuestPreview>()))
         .map_err(|e| e.to_string())?;
     app.set_viewport(Size::new(px(1400.0), px(1200.0)))?;
     app.wait_for("参会人数：3 / 4")?;
@@ -198,6 +200,7 @@ fn guest_edges_and_multiple_share_selection_ui() -> Result<(), String> {
 
 #[component]
 fn Preview() -> impl IntoElement {
+    crate::lang::current().set(false);
     let state = MeetingState::new();
     state.apply(MeetingUpdate::Capability(Capability::Available));
     state.apply(MeetingUpdate::Contacts(vec![
@@ -231,6 +234,7 @@ fn Preview() -> impl IntoElement {
 
 #[component]
 fn UnavailablePreview() -> impl IntoElement {
+    crate::lang::current().set(false);
     let state = MeetingState::new();
     state.apply(MeetingUpdate::Capability(Capability::Unavailable {
         reason: UnavailableReason::VersionDisabled,
@@ -240,14 +244,14 @@ fn UnavailablePreview() -> impl IntoElement {
 
 fn start_preview() -> Result<Headless, String> {
     let mut app =
-        Headless::start(EngineConfig::new(Root::of::<Preview>())).map_err(|e| e.to_string())?;
+        Headless::start(crate::lang::test_chinese_config(Root::of::<Preview>())).map_err(|e| e.to_string())?;
     app.set_viewport(Size::new(px(1400.0), px(1200.0)))?;
     Ok(app)
 }
 
 #[test]
 fn unavailable_ui_explains_why() -> Result<(), String> {
-    let mut app = Headless::start(EngineConfig::new(Root::of::<UnavailablePreview>()))
+    let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<UnavailablePreview>()))
         .map_err(|e| e.to_string())?;
     app.wait_for(UnavailableReason::VersionDisabled.message())?;
     assert!(app.press("立即开会").is_err());

@@ -12,12 +12,35 @@ pub enum UnavailableReason {
 
 impl UnavailableReason {
     pub fn message(&self) -> &'static str {
+        self.message_for(false)
+    }
+    pub fn message_for(&self, english: bool) -> &'static str {
         match self {
-            Self::VersionDisabled => "此版本的会议功能即将推出。",
-            Self::SignedOut => "请先登录企业账号，再发起或加入会议。",
-            Self::NoWorkspace => "请先选择工作区，再发起或加入会议。",
-            Self::SchemaNotMigrated => "当前工作区尚未迁移会议 schema，请联系管理员。",
-            Self::UnsupportedPlatform => "当前平台不支持原生会议。",
+            Self::VersionDisabled => crate::lang::select(
+                english,
+                "此版本的会议功能即将推出。",
+                "Meeting features are coming in a future version.",
+            ),
+            Self::SignedOut => crate::lang::select(
+                english,
+                "请先登录企业账号，再发起或加入会议。",
+                "Sign in to your company account before starting or joining a meeting.",
+            ),
+            Self::NoWorkspace => crate::lang::select(
+                english,
+                "请先选择工作区，再发起或加入会议。",
+                "Choose a workspace before starting or joining a meeting.",
+            ),
+            Self::SchemaNotMigrated => crate::lang::select(
+                english,
+                "当前工作区尚未迁移会议 schema，请联系管理员。",
+                "The current workspace has not migrated the meeting schema. Contact your administrator.",
+            ),
+            Self::UnsupportedPlatform => crate::lang::select(
+                english,
+                "当前平台不支持原生会议。",
+                "Native meetings are not supported on this platform.",
+            ),
         }
     }
 }
@@ -38,10 +61,13 @@ pub enum Source {
 impl Source {
     pub const ALL: [Self; 3] = [Self::Mic, Self::Camera, Self::Screen];
     pub fn label(self) -> &'static str {
+        self.label_for(false)
+    }
+    pub fn label_for(self, english: bool) -> &'static str {
         match self {
-            Self::Mic => "麦克风",
-            Self::Camera => "摄像头",
-            Self::Screen => "屏幕共享",
+            Self::Mic => crate::lang::select(english, "麦克风", "Microphone"),
+            Self::Camera => crate::lang::select(english, "摄像头", "Camera"),
+            Self::Screen => crate::lang::select(english, "屏幕共享", "Screen sharing"),
         }
     }
 }
@@ -58,12 +84,19 @@ pub enum DeviceState {
 
 impl DeviceState {
     pub fn label(self) -> &'static str {
+        self.label_for(false)
+    }
+    pub fn label_for(self, english: bool) -> &'static str {
         match self {
-            Self::Off => "已关闭",
-            Self::Starting => "启动中",
-            Self::On => "已开启",
-            Self::Stopping => "停止中",
-            Self::StopUnconfirmed => "停止未确认，请检查系统设备指示灯",
+            Self::Off => crate::lang::select(english, "已关闭", "Off"),
+            Self::Starting => crate::lang::select(english, "启动中", "Starting"),
+            Self::On => crate::lang::select(english, "已开启", "On"),
+            Self::Stopping => crate::lang::select(english, "停止中", "Stopping"),
+            Self::StopUnconfirmed => crate::lang::select(
+                english,
+                "停止未确认，请检查系统设备指示灯",
+                "Stop not confirmed. Check your system device indicator.",
+            ),
         }
     }
     pub fn pending(self) -> bool {
@@ -82,12 +115,15 @@ pub enum EdgeStatus {
 
 impl EdgeStatus {
     pub fn label(&self) -> &'static str {
+        self.label_for(false)
+    }
+    pub fn label_for(&self, english: bool) -> &'static str {
         match self {
-            Self::Connecting => "连接中",
-            Self::Direct => "直连",
-            Self::Relay => "中继",
-            Self::Failed { .. } => "连接失败",
-            Self::Unknown => "路径未知",
+            Self::Connecting => crate::lang::select(english, "连接中", "Connecting"),
+            Self::Direct => crate::lang::select(english, "直连", "Direct"),
+            Self::Relay => crate::lang::select(english, "中继", "Relay"),
+            Self::Failed { .. } => crate::lang::select(english, "连接失败", "Connection failed"),
+            Self::Unknown => crate::lang::select(english, "路径未知", "Route unknown"),
         }
     }
     pub fn can_retry(&self) -> bool {
@@ -102,10 +138,17 @@ pub enum RoomState {
     Expired,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NameFallback {
+    Guest,
+    WorkspaceMember,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct MemberView {
     pub member_id: String,
     pub display_name: String,
+    pub name_fallback: Option<NameFallback>,
     pub join_id: String,
     pub is_host: bool,
     pub is_local: bool,
@@ -113,6 +156,16 @@ pub struct MemberView {
     pub camera: DeviceState,
     pub sharing: bool,
     pub edge: EdgeStatus,
+}
+
+impl MemberView {
+    pub fn display_name_for(&self, english: bool) -> &str {
+        match self.name_fallback {
+            Some(NameFallback::Guest) if english => "Guest",
+            Some(NameFallback::WorkspaceMember) if english => "Workspace member",
+            _ => &self.display_name,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -131,6 +184,15 @@ pub struct Invitation {
     pub room_code: String,
     pub host_name: String,
     pub invited_at: String,
+    pub expires_in_seconds: Option<u64>,
+}
+impl Invitation {
+    pub fn expiry_for(&self, english: bool) -> String {
+        match self.expires_in_seconds {
+            Some(seconds) if english => format!("Expires in {seconds}s"),
+            _ => self.invited_at.clone(),
+        }
+    }
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Contact {
@@ -149,13 +211,42 @@ pub enum MeetingError {
 }
 impl MeetingError {
     pub fn message(&self) -> String {
+        self.message_for(false)
+    }
+    pub fn message_for(&self, english: bool) -> String {
         match self {
-            Self::Unavailable(reason) => reason.message().to_owned(),
-            Self::NotFoundOrNotInvited => "无法加入会议，请检查会议号或联系邀请人。".to_owned(),
-            Self::Full => "会议已满员，最多支持 4 人。".to_owned(),
-            Self::Expired => "会期已失效，请重新创建会议。".to_owned(),
-            Self::SelfInvite => "无法邀请自己参加会议。".to_owned(),
-            Self::Retryable { msg } => format!("操作失败：{msg}"),
+            Self::Unavailable(reason) => reason.message_for(english).to_owned(),
+            Self::NotFoundOrNotInvited => crate::lang::select(
+                english,
+                "无法加入会议，请检查会议号或联系邀请人。",
+                "Unable to join. Check the meeting code or contact the person who invited you.",
+            )
+            .to_owned(),
+            Self::Full => crate::lang::select(
+                english,
+                "会议已满员，最多支持 4 人。",
+                "The meeting is full (up to 4 people).",
+            )
+            .to_owned(),
+            Self::Expired => crate::lang::select(
+                english,
+                "会期已失效，请重新创建会议。",
+                "The meeting has expired. Create a new meeting.",
+            )
+            .to_owned(),
+            Self::SelfInvite => crate::lang::select(
+                english,
+                "无法邀请自己参加会议。",
+                "You cannot invite yourself to a meeting.",
+            )
+            .to_owned(),
+            Self::Retryable { msg } => {
+                if english {
+                    format!("Operation failed: {}", display_actor_message(true, msg))
+                } else {
+                    format!("操作失败：{msg}")
+                }
+            }
         }
     }
 }
@@ -463,5 +554,63 @@ impl MeetingState {
             _ => {}
         }
         self.0.set(v);
+    }
+}
+
+/// Render only actual fixed meeting status/error strings; do not translate member names or arbitrary diagnostics.
+pub(crate) fn display_actor_message(english: bool, value: &str) -> String {
+    if !english {
+        return value.to_owned();
+    }
+    match value {
+        "会议已过期" => "Meeting expired".to_owned(),
+        "会议已结束" => "Meeting ended".to_owned(),
+        "主持人已结束会议" => "The host ended the meeting".to_owned(),
+        "已离开会议" => "Left the meeting".to_owned(),
+        "视频输出不可用" => "Video output unavailable".to_owned(),
+        "边事件通道缺失" => "Connection event channel unavailable".to_owned(),
+        "设备正被 1:1 通话占用" => "The device is in use by a 1:1 call".to_owned(),
+        "未在会议中" => "Not in a meeting".to_owned(),
+        "成员已离开" => "The member has left".to_owned(),
+        _ => crate::call_ui::display_status(english, value),
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+    #[test]
+    fn english_member_fallback_does_not_translate_user_names() {
+        let mut member = MemberView {
+            member_id: "member:test".into(),
+            display_name: "访客".into(),
+            name_fallback: None,
+            join_id: "join:test".into(),
+            is_host: false,
+            is_local: false,
+            mic: DeviceState::Off,
+            camera: DeviceState::Off,
+            sharing: false,
+            edge: EdgeStatus::Unknown,
+        };
+        assert_eq!(member.display_name_for(true), "访客");
+        member.name_fallback = Some(NameFallback::Guest);
+        assert_eq!(member.display_name_for(true), "Guest");
+        assert_eq!(member.display_name_for(false), "访客");
+        let invite = Invitation {
+            room_code: "FIXTURE1".into(),
+            host_name: "成员".into(),
+            invited_at: "120 秒后过期".into(),
+            expires_in_seconds: Some(120),
+        };
+        assert_eq!(invite.expiry_for(true), "Expires in 120s");
+        assert_eq!(invite.expiry_for(false), "120 秒后过期");
+        assert_eq!(invite.host_name, "成员");
+        assert_eq!(EdgeStatus::Connecting.label_for(true), "Connecting");
+        assert!(
+            DeviceState::StopUnconfirmed
+                .label_for(true)
+                .contains("not confirmed")
+        );
     }
 }

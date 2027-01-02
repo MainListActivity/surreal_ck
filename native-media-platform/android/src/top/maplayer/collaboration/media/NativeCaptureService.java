@@ -27,7 +27,7 @@ public final class NativeCaptureService extends Service {
     private boolean rejected;
     @Override public void onCreate(){super.onCreate();NativeCaptureService prior=instance;if(prior!=null&&active(prior.session)){rejected=true;return;}instance=this;
         NotificationManager manager=getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL,"正在采集通话媒体",NotificationManager.IMPORTANCE_LOW));
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL,NativeCallActivity.localized(this,"正在采集通话媒体","Call media is being captured"),NotificationManager.IMPORTANCE_LOW));
     }
     @Override public IBinder onBind(Intent intent){return null;}
     static boolean active(long id){NativeCaptureService s=instance;return s!=null&&s.session==id&&(s.microphone!=null||s.videos.get(1)!=null||s.videos.get(2)!=null);}
@@ -84,8 +84,8 @@ public final class NativeCaptureService extends Service {
         Intent show=new Intent(this,NativeCallActivity.class).putExtra("session",session);
         PendingIntent open=PendingIntent.getActivity(this,1905,show,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.presence_video_online)
-            .setContentTitle("正在采集通话媒体").setContentText("摄像头、麦克风或屏幕采集中；点击停止可立即结束采集")
-            .setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null,"停止采集",action).build()).build();
+            .setContentTitle(NativeCallActivity.localized(this,"正在采集通话媒体","Call media is being captured")).setContentText(NativeCallActivity.localized(this,"摄像头、麦克风或屏幕采集中；点击停止可立即结束采集","Camera, microphone or screen capture is active; select Stop to stop capture immediately"))
+            .setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null,NativeCallActivity.localized(this,"停止采集","Stop capture"),action).build()).build();
     }
     private void stopOne(int source){
         MediaBridge.invalidate(session,source);

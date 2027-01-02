@@ -909,6 +909,11 @@ fn map_invitation(
             .find(|contact| contact.member_id == invitation.host)
             .map(|contact| contact.name.clone())
             .unwrap_or_else(|| invitation.host.clone()),
+        expires_in_seconds: Some(
+            invitation
+                .expires_unix
+                .saturating_sub(invitation.server_unix),
+        ),
         invited_at: format!(
             "{} 秒后过期",
             invitation
@@ -981,8 +986,21 @@ async fn emit_snapshot(
                             .unwrap_or(false),
                     )
                 };
+                let name_fallback = if contacts
+                    .iter()
+                    .any(|contact| contact.member_id == member.member)
+                {
+                    None
+                } else if member.member.starts_with("guest:") {
+                    Some(crate::ui::meeting::NameFallback::Guest)
+                } else if member.member.starts_with("member:") {
+                    Some(crate::ui::meeting::NameFallback::WorkspaceMember)
+                } else {
+                    None
+                };
                 MemberView {
                     member_id: member.member.clone(),
+                    name_fallback,
                     display_name: contacts
                         .iter()
                         .find(|contact| contact.member_id == member.member)
@@ -1563,9 +1581,9 @@ mod tests {
 
     #[test]
     fn formal_meeting_sender_rejects_old_ui_generation_before_new_event() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
+        use nsh_engine::Root;
         let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<ScopedUiDispatchFixture>()))
+            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<ScopedUiDispatchFixture>()))
                 .map_err(|error| error.to_string())?;
         app.wait_for("meeting-scoped-dispatch-ok")?;
         Ok(())

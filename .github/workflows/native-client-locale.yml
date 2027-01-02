@@ -1,0 +1,167 @@
+name: Native client bilingual presentation
+on:
+  pull_request:
+    paths:
+      - 'native-client/**'
+      - 'native-media-platform/**'
+      - 'native-updater-platform/**'
+      - 'scripts/native-client/capture-locale-preview.py'
+      - '.github/workflows/native-client-locale.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'native-client/**'
+      - 'native-media-platform/**'
+      - 'native-updater-platform/**'
+      - 'scripts/native-client/capture-locale-preview.py'
+      - '.github/workflows/native-client-locale.yml'
+permissions:
+  contents: read
+jobs:
+  locale:
+    name: Real NSH host locale, navigation actions and bilingual original frames
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.99.1'
+      - name: Verify pinned host and revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          bash scripts/native-client/check-native-host.sh x86_64-unknown-linux-gnu
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/native-locale-target" >> "$GITHUB_ENV"
+      - name: Install real native renderer, window manager and locales
+        shell: bash
+        run: |
+          scripts/ci/retry-network-install.sh apt-index 2 120 -- sudo apt-get update
+          scripts/ci/retry-network-install.sh locale-apt 2 240 -- sudo apt-get install -y --no-install-recommends clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth xdotool x11-utils imagemagick fonts-noto-cjk openbox locales
+          sudo locale-gen en_US.UTF-8 zh_CN.UTF-8
+          locale -a | grep -E '^(en_US|zh_CN)\.utf8$'
+      - name: Fetch locked native dependencies
+        shell: bash
+        run: scripts/ci/retry-network-install.sh locked-rust-locale 2 300 -- cargo fetch --locked --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Original Chinese and new host-English semantic tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Official Linux packaging injects the same customer marker plus
+          # media and files (transitive features of customer-collaboration).
+          # Use the existing hard package guard here, never enable native
+          # meetings on Linux's customer feature set.
+          export SURREAL_CK_CUSTOMER_PACKAGE=1
+          flags=(--locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,customer-collaboration)
+          cargo check "${flags[@]}" --lib 2>&1 | tee "$RUNNER_TEMP/locale-customer-feature.log"
+          grep -Fq 'customer-package-meeting-policy:linux:web-only' "$RUNNER_TEMP/locale-customer-feature.log"
+          cargo test "${flags[@]}" --test ui
+          cargo test "${flags[@]}" --lib lang::tests
+          cargo test "${flags[@]}" --lib english_
+          cargo build "${flags[@]}" --example collaboration_locale_preview
+      - name: Real native client adapter frames and physical navigation (official Linux feature, synthetic fixture)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-locale-preview"
+          mkdir -p "$root"
+          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_locale_preview"
+          capture() {
+            timeout --kill-after=5s 160s xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96 -nolisten tcp' python3 scripts/native-client/capture-locale-preview.py "$binary" "$root" "$EXPECTED_HEAD" "$@"
+          }
+          for locale in zh_CN.UTF-8 en_US.UTF-8; do
+            for size in 1180:760 800:560 1440:900 390:844; do
+              IFS=: read -r width height <<< "$size"
+              for surface in shell messages contacts files meeting group account; do
+                capture "$locale" "$surface" "$width" "$height"
+              done
+              capture "$locale" messages "$width" "$height" --first-chat
+              capture "$locale" activity "$width" "$height" --locale-legacy-route
+              capture "$locale" activity "$width" "$height" --locale-legacy-failed
+            done
+            for size in 1180:760 390:844; do
+              IFS=: read -r width height <<< "$size"
+              for surface in settings file-transfer file-index panels member assistant activity; do
+                capture "$locale" "$surface" "$width" "$height"
+              done
+            done
+            capture "$locale" contacts 390 844 --formal-failed
+            capture "$locale" contacts 390 844 --formal-empty
+            capture "$locale" files 390 844 --formal-unknown
+            capture "$locale" file-index 390 844 --empty
+            capture "$locale" file-index 390 844 --failed
+            capture "$locale" file-index 390 844 --side
+            capture "$locale" member 390 844 --new
+            capture "$locale" group 390 844 --old
+            capture "$locale" group 390 844 --failed
+            capture "$locale" group 390 844 --closed
+          done
+      - name: Real isolated native meeting and prejoin semantic tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags=(--locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-files,experimental-enterprise-meeting)
+          cargo test "${flags[@]}" --lib ui::meeting
+          cargo build "${flags[@]}" --example collaboration_locale_preview
+          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_locale_preview"
+          root="$RUNNER_TEMP/native-locale-preview/native-meeting"
+          mkdir -p "$root"
+          for locale in zh_CN.UTF-8 en_US.UTF-8; do
+            for size in 1180:760 800:560 1440:900 390:844; do
+              IFS=: read -r width height <<< "$size"
+              timeout --kill-after=5s 160s xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96 -nolisten tcp' python3 scripts/native-client/capture-locale-preview.py "$binary" "$root" "$(git rev-parse HEAD)" "$locale" meeting "$width" "$height" --native-meeting
+            done
+          done
+      - name: Assert complete bilingual capture inventory
+        shell: bash
+        run: |
+          python3 - "$RUNNER_TEMP/native-locale-preview" <<'PY'
+          import json,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          for path,expected in ((root,302),(root/'native-meeting',24)):
+              rows=[json.loads(line) for line in (path/'manifest.jsonl').read_text().splitlines()]
+              assert len(rows)==expected and len({r['scene'] for r in rows})==expected, (path,len(rows),expected)
+              assert len(list(path.glob('*.png')))==expected
+              assert sum(r['initialEnglish'] for r in rows)==expected//2
+              for r in rows:
+                  if r['scene'].endswith('-after-existing-language-switch'):
+                      assert r['renderEnglish'] != r['initialEnglish']
+                  else:
+                      assert r['renderEnglish'] == r['initialEnglish']
+              assert {tuple(r['viewport']) for r in rows}=={(1180,760),(800,560),(1440,900),(390,844)}
+          PY
+      - name: Preserve complete original screenshots and verify manifest hashes
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/native-locale-preview"
+          test -d "$root"
+          python3 - "$root" <<'PY'
+          import hashlib,json,pathlib,struct,sys
+          root=pathlib.Path(sys.argv[1])
+          for manifest in root.rglob('manifest.jsonl'):
+              rows=[json.loads(line) for line in manifest.read_text().splitlines()]
+              assert len(rows)==len({r['scene'] for r in rows})
+              for r in rows:
+                  raw=(manifest.parent/(r['scene']+'.png')).read_bytes()
+                  assert r['synthetic'] and not r['production'] and r['windowActive'] and r['dpr']==1
+                  assert struct.unpack('>II',raw[16:24])==tuple(r['viewport'])
+                  assert len(raw)==r['bytes'] and hashlib.sha256(raw).hexdigest()==r['sha256']
+              print(manifest.name,len(rows),'real original frames verified')
+          PY
+      - name: Upload real isolated frames, diagnostics and manifest
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: jiji-bilingual-native-locale
+          path: ${{ runner.temp }}/native-locale-preview
+          if-no-files-found: warn

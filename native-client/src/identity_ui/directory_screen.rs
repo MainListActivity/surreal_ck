@@ -68,7 +68,16 @@ fn contact(member: &DirectoryMember) -> vm::Contact {
     }
 }
 
+#[cfg(test)]
 fn project(state: &IdentityViewState, mount: &Mount, query: String) -> vm::ScreenData {
+    project_for(state, mount, query, false)
+}
+fn project_for(
+    state: &IdentityViewState,
+    mount: &Mount,
+    query: String,
+    english: bool,
+) -> vm::ScreenData {
     let current = Mount::current(state) == *mount;
     let has_snapshot =
         current && state.signed_in && state.phase == Phase::Ready && mount.workspace.is_some();
@@ -90,7 +99,7 @@ fn project(state: &IdentityViewState, mount: &Mount, query: String) -> vm::Scree
         .map_or_else(
             || vm::Contact {
                 id: vm::MemberId::UnresolvedAccount,
-                name: "当前账号".to_owned(),
+                name: crate::lang::known_for(english, "当前账号").to_owned(),
                 job: None,
                 email: None,
                 pending: false,
@@ -106,7 +115,7 @@ fn project(state: &IdentityViewState, mount: &Mount, query: String) -> vm::Scree
     let summary = summary_of(state, state.signed_in || identity_available());
     let workspace_label = match phase {
         vm::ReadPhase::Ready | vm::ReadPhase::Unavailable | vm::ReadPhase::Loading => {
-            Some(summary.workspace_line())
+            Some(summary.workspace_line_for(english))
         }
         _ => summary.workspace,
     };
@@ -114,10 +123,10 @@ fn project(state: &IdentityViewState, mount: &Mount, query: String) -> vm::Scree
         && contacts.is_empty()
     {
         Some(
-            crate::first_screen::members_empty(&summary_of(
-                state,
-                state.signed_in || identity_available(),
-            ))
+            crate::first_screen::members_empty_for(
+                &summary_of(state, state.signed_in || identity_available()),
+                english,
+            )
             .1,
         )
     } else {
@@ -209,9 +218,9 @@ pub(super) fn profile_fields(
             selected_member(&state.get(), selected.get())
                 .map(|member| {
                     if member.admin {
-                        "管理员".into()
+                        crate::lang::known("管理员").into()
                     } else {
-                        "成员".into()
+                        crate::lang::known("成员").into()
                     }
                 })
                 .unwrap_or_default()
@@ -248,14 +257,19 @@ pub(super) fn formal_panel(
         |mount: &Mount| mount.clone(),
         move |mount, _| {
             let key = mount.get_untracked();
-            let data = signal(project(&state.get_untracked(), &key, query.get_untracked()));
+            let data = signal(project_for(
+                &state.get_untracked(),
+                &key,
+                query.get_untracked(),
+                crate::lang::english(),
+            ));
             let update = key.clone();
             effect(move || {
                 let snapshot = state.get();
                 if Mount::current(&snapshot) != update || !visible() {
                     return;
                 }
-                let next = project(&snapshot, &update, query.get());
+                let next = project_for(&snapshot, &update, query.get(), crate::lang::english());
                 if next != data.get_untracked() {
                     data.set(next);
                 }
@@ -389,7 +403,11 @@ pub(super) fn formal_fixture() -> impl IntoElement {
             signal(String::new()),
             account_open,
             || true,
-            |_| {},
+            |page| {
+                if std::env::args().any(|arg| arg == "--language-from-host") {
+                    eprintln!("locale-route:{page:?}");
+                }
+            },
             move |target| selected.set(Some(target)),
         ))
 }
@@ -514,8 +532,8 @@ mod tests {
 
     #[test]
     fn real_retry_only_opens_explicit_workspace_choice() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<RetryFixture>()))
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<RetryFixture>()))
             .map_err(|e| e.to_string())?;
         app.wait_for("选择工作区后重试")?;
         app.press("选择工作区后重试")?;
@@ -526,10 +544,27 @@ mod tests {
 
     #[test]
     fn real_directory_component_opens_current_member_profile_by_id() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
+        use nsh_engine::Root;
         let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<SelectionFixture>()))
+            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<SelectionFixture>()))
                 .map_err(|e| e.to_string())?;
+        app.wait_for("陈宇 · member-1@example.invalid")?;
+        app.press("陈宇 · member-1@example.invalid")?;
+        app.wait_for("text:member-1@example.invalid")?;
+        Ok(())
+    }
+
+    #[test]
+    fn english_host_directory_distinguishes_failed_read_and_keeps_names() -> Result<(), String> {
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(Root::of::<RetryFixture>(), true)).map_err(|e|e.to_string())?;
+        app.wait_for("Could not load contacts. Try again.")?;
+        assert!(!app.shows("No members yet"));
+        app.press("Select a workspace and try again")?;
+        app.wait_for("text:只打开工作区选择入口")?;
+        drop(app);
+        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(Root::of::<SelectionFixture>(), true)).map_err(|e|e.to_string())?;
+        app.wait_for("role:button[Contacts]")?;
         app.wait_for("陈宇 · member-1@example.invalid")?;
         app.press("陈宇 · member-1@example.invalid")?;
         app.wait_for("text:member-1@example.invalid")?;

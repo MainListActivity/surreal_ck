@@ -77,7 +77,7 @@ pub fn screen(ui: Presentation) -> impl IntoElement {
                 move || panel(ui.clone()),
             )
             .otherwise(|| {
-                text("当前侧栏范围已失效，请重新打开。")
+                text(crate::lang::known_label("当前侧栏范围已失效，请重新打开。"))
                     .text_color(rgb(MUTED))
                     .p_3()
             }),
@@ -107,14 +107,18 @@ fn panel(ui: Presentation) -> impl IntoElement {
                         .items_center()
                         .justify_between()
                         .child(
-                            text(move || data.get().kind.map(PanelKind::label).unwrap_or_default())
-                                .text_size(px(17.))
-                                .line_height(px(25.))
-                                .font_weight(FontWeight::BOLD),
+                            text(move || {
+                                crate::lang::known(
+                                    data.get().kind.map(PanelKind::label).unwrap_or_default(),
+                                )
+                            })
+                            .text_size(px(17.))
+                            .line_height(px(25.))
+                            .font_weight(FontWeight::BOLD),
                         )
                         .child(
-                            button()
-                                .accessibility_label("关闭侧栏")
+                            crate::low_window_probe!("关闭侧栏", button())
+                                .accessibility_label(crate::lang::known_a11y("关闭侧栏"))
                                 .on_press(move || close(Intent::Close))
                                 .w(px(34.))
                                 .h(px(34.))
@@ -137,10 +141,12 @@ fn panel(ui: Presentation) -> impl IntoElement {
                             .gap_2()
                             .py_2()
                             .child(
-                                text(move || data.get().status_text().unwrap_or_default())
-                                    .text_size(px(13.))
-                                    .line_height(px(20.))
-                                    .text_color(rgb(MUTED)),
+                                text(move || {
+                                    crate::lang::known(data.get().status_text().unwrap_or_default())
+                                })
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .text_color(rgb(MUTED)),
                             )
                             .child(when(
                                 move || data.get().snapshot().retryable(),
@@ -158,7 +164,10 @@ fn panel(ui: Presentation) -> impl IntoElement {
                                         .justify_center()
                                         .rounded(px(8.))
                                         .bg(rgb(TINT))
-                                        .child(text("重试").text_size(px(13.)))
+                                        .child(
+                                            text(crate::lang::known_label("重试"))
+                                                .text_size(px(13.)),
+                                        )
                                 },
                             ))
                     },
@@ -194,9 +203,14 @@ fn panel(ui: Presentation) -> impl IntoElement {
                             .rounded(px(8.))
                             .bg(rgb(TINT))
                             .child(
-                                text(move || data.get().notice.unwrap_or_default())
-                                    .text_size(px(13.))
-                                    .line_height(px(20.)),
+                                text(move || {
+                                    crate::lang::display_status(
+                                        crate::lang::english(),
+                                        &data.get().notice.unwrap_or_default(),
+                                    )
+                                })
+                                .text_size(px(13.))
+                                .line_height(px(20.)),
                             )
                             .child(
                                 button()
@@ -207,7 +221,9 @@ fn panel(ui: Presentation) -> impl IntoElement {
                                     .justify_center()
                                     .rounded(px(6.))
                                     .bg(rgb(GOLD))
-                                    .child(text("关闭").text_size(px(12.))),
+                                    .child(
+                                        text(crate::lang::known_label("关闭")).text_size(px(12.)),
+                                    ),
                             )
                     },
                 )),

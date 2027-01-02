@@ -293,6 +293,9 @@ pub(super) fn formal_fixture() -> impl IntoElement {
             account_open,
             || true,
             move |target| {
+                if std::env::args().any(|arg| arg == "--language-from-host") {
+                    eprintln!("locale-route:{target:?}");
+                }
                 if target == Page::Messages {
                     navigated.set(true);
                 }
@@ -374,15 +377,27 @@ mod tests {
 
     #[test]
     fn current_transfer_entry_only_uses_normal_message_navigation() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
+        use nsh_engine::Root;
         let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<NavigationFixture>()))
+            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<NavigationFixture>()))
                 .map_err(|e| e.to_string())?;
         app.wait_for("前往消息收发文件")?;
         app.press("前往消息收发文件")?;
         app.wait_for("text:已导航到消息:1，未发出文件操作")?;
         assert!(!app.shows("下载文件"));
         assert!(!app.shows("预览文件"));
+        Ok(())
+    }
+
+    #[test]
+    fn english_host_file_navigation_is_not_an_open_or_download_action() -> Result<(), String> {
+        use nsh_engine::Root;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(Root::of::<NavigationFixture>(), true)).map_err(|e|e.to_string())?;
+        app.wait_for("role:button[Files]")?;
+        app.press("Open Messages to send or receive files")?;
+        app.wait_for("text:已导航到消息:1，未发出文件操作")?;
+        assert!(!app.shows("Download file"));
+        assert!(!app.shows("Open file"));
         Ok(())
     }
 }

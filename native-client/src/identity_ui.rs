@@ -234,6 +234,62 @@ impl IdentityViewState {
             chat: enterprise_chat::ViewState::default(),
         }
     }
+    fn display_status(&self, english: bool) -> String {
+        if !english {
+            return crate::lang::display_status(false, &self.status);
+        }
+        if self.phase == Phase::Switch {
+            // User-owned workspace name is not translated.
+            if let Some(name) = self
+                .status
+                .strip_prefix("正在接受 ")
+                .and_then(|v| v.strip_suffix(" 的邀请…"))
+            {
+                return format!("Accepting invitation from {name}…");
+            }
+            if let Some(name) = self
+                .status
+                .strip_prefix("正在切换至 ")
+                .and_then(|v| v.strip_suffix("；完成前保留当前会话和成员。"))
+            {
+                return format!(
+                    "Switching to {name}; current conversations and members are retained until completion."
+                );
+            }
+        }
+        if let Some(workspace) = self
+            .directory
+            .workspaces
+            .iter()
+            .find(|w| self.directory.selected_slug.as_deref() == Some(w.slug.as_str()))
+        {
+            let start = format!("已验证登录 · {}", workspace.name);
+            if let Some(note) = self.status.strip_prefix(&start) {
+                let note = if let Some(error) = note
+                    .strip_prefix("（协作身份未取得：")
+                    .and_then(|v| v.strip_suffix("；聊天未启用）"))
+                {
+                    format!(
+                        " (Collaboration identity unavailable: {error}; chat is not enabled)"
+                    )
+                } else {
+                    crate::lang::display_status(true, note)
+                };
+                return format!("Identity verified · {}{note}", workspace.name);
+            }
+        }
+        match self.status.as_str() {
+            "本机已退出，无法打开浏览器。请到认证中心退出。 / Signed out locally. Open the identity service to finish signing out." => {
+                "Signed out locally. Open the identity service to finish signing out.".into()
+            }
+            "本机已退出，请在浏览器确认退出认证中心。 / Signed out locally. Confirm sign-out in your browser." => {
+                "Signed out locally. Confirm sign-out in your browser.".into()
+            }
+            _ => {
+                crate::bridge::display_error(true, &crate::lang::display_status(true, &self.status))
+            }
+        }
+    }
     fn busy(&self) -> bool {
         matches!(self.phase, Phase::Login | Phase::Switch)
     }
@@ -1135,14 +1191,14 @@ fn account_content(
         .child(
             text(move || {
                 if state.get().signed_in {
-                    "选择工作区"
+                    crate::lang::known("选择工作区")
                 } else {
-                    "使用企业账号登录"
+                    crate::lang::known("使用企业账号登录")
                 }
             })
             .font_weight(FontWeight::BOLD),
         )
-        .child(ui::note(move || state.get().status))
+        .child(ui::note(move || state.get().display_status(crate::lang::english())))
         .child(
             view()
                 .flex_row()
@@ -1174,9 +1230,9 @@ fn account_content(
                         let logout = logout.clone();
                         ui::reactive_action(
                             move || if state.get().signed_in {
-                                "退出登录"
+                                crate::lang::known("退出登录")
                             } else {
-                                "取消登录"
+                                crate::lang::known("取消登录")
                             },
                             || false,
                             move || {
@@ -1248,7 +1304,11 @@ fn account_content(
                 .gap_2()
                 .child(when(
                     move || state.get().directory.workspaces.is_empty(),
-                    || text("暂无可访问的工作区。请联系团队管理员。"),
+                    || {
+                        text(crate::lang::known_label(
+                            "暂无可访问的工作区。请联系团队管理员。",
+                        ))
+                    },
                 ))
                 .child(
                     virtual_list(
@@ -1269,16 +1329,16 @@ fn account_content(
                                                 format!(
                                                     "{} · {}{}",
                                                     workspace.name,
-                                                    workspace.role,
+                                                    crate::lang::known(workspace.role),
                                                     if workspace.pending {
-                                                        " · 待接受邀请"
+                                                        crate::lang::known(" · 待接受邀请")
                                                     } else if current
                                                         .directory
                                                         .selected_slug
                                                         .as_deref()
                                                         == Some(workspace.slug.as_str())
                                                     {
-                                                        " · 当前"
+                                                        crate::lang::known(" · 当前")
                                                     } else {
                                                         ""
                                                     },
@@ -1297,9 +1357,9 @@ fn account_content(
                                             .get(at.index())
                                             .is_some_and(|w| w.pending)
                                         {
-                                            "接受邀请并进入"
+                                            crate::lang::known("接受邀请并进入")
                                         } else {
-                                            "进入此工作区"
+                                            crate::lang::known("进入此工作区")
                                         }
                                     },
                                     move || state.get().phase != Phase::Ready,
@@ -2108,6 +2168,7 @@ mod tests {
             room_code: "TESTINV1".into(),
             host_name: "fixture".into(),
             invited_at: "fixture".into(),
+            expires_in_seconds: None,
         };
         let contact = Contact {
             member_id: "fixture-contact".into(),
@@ -2137,6 +2198,7 @@ mod tests {
             members: vec![MemberView {
                 member_id: member_id.into(),
                 display_name: "fixture".into(),
+                name_fallback: None,
                 join_id: "fixture-join".into(),
                 is_host: true,
                 is_local: true,
@@ -2229,9 +2291,9 @@ mod tests {
     #[cfg(feature = "experimental-enterprise-meeting")]
     #[test]
     fn formal_meeting_current_generation_rejects_three_stale_receipts() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root};
+        use nsh_engine::Root;
         let mut app =
-            nsh_testing::Headless::start(EngineConfig::new(Root::of::<MeetingReceiptFixture>()))
+            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<MeetingReceiptFixture>()))
                 .map_err(|e| e.to_string())?;
         app.wait_for("meeting-generation-receipt-ok")?;
         Ok(())
@@ -3666,14 +3728,21 @@ mod enterprise_chat {
             move || {
                 state.get().directory.can_chat && state.get().chat.phase != ChatPhase::Connected
             },
-            || ui::note(|| crate::collaboration::history::keychain_notice().into()),
+            || {
+                ui::note(|| {
+                    crate::lang::display_status(
+                        crate::lang::english(),
+                        crate::collaboration::history::keychain_notice(),
+                    )
+                })
+            },
         ));
         card.child(when(move || !typing(), || ui::page_title("团队会话")))
             .child(ui::note(move || {
                 if !state.get().directory.can_chat {
-                    "当前工作区暂不可用。".to_owned()
+                    crate::lang::known("当前工作区暂不可用。").to_owned()
                 } else {
-                    state.get().chat.status
+                    crate::lang::display_status(crate::lang::english(), &state.get().chat.status)
                 }
             }))
             .child(
@@ -3742,7 +3811,14 @@ mod enterprise_chat {
                                                     .get(at.index())
                                                     .map(|m| {
                                                         if m.pending {
-                                                            format!("{}（待加入）", m.name)
+                                                            if crate::lang::english() {
+                                                                format!(
+                                                                    "{} (pending membership)",
+                                                                    m.name
+                                                                )
+                                                            } else {
+                                                                format!("{}（待加入）", m.name)
+                                                            }
                                                         } else {
                                                             m.name.clone()
                                                         }
@@ -3786,7 +3862,7 @@ mod enterprise_chat {
                         .child(ui::section_label("收到的邀请"))
                         .child(when(
                             move || state.get().chat.invitations.is_empty(),
-                            || text("暂无会话邀请。"),
+                            || text(crate::lang::known_label("暂无会话邀请。")),
                         ))
                         .child(
                             virtual_list(
@@ -3919,9 +3995,9 @@ mod enterprise_chat {
         }
         #[test]
         fn stop_button_invalidates_tools_before_advancing_generation() -> Result<(), String> {
-            use nsh_engine::{EngineConfig, Root};
+            use nsh_engine::Root;
             let mut app =
-                nsh_testing::Headless::start(EngineConfig::new(Root::of::<StopToolsFixture>()))
+                nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<StopToolsFixture>()))
                     .unwrap();
             app.wait_for("断开会话")?;
             app.press("断开会话")?;

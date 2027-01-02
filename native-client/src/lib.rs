@@ -46,6 +46,51 @@ macro_rules! low_window_probe {
         element
     }};
 }
+// These additional real-control measurements are exclusive to the locale
+// acceptance fixture. Existing geometry and production layout are untouched.
+#[macro_export]
+macro_rules! locale_control_probe {
+    ($name:expr, $element:expr) => {{
+        let element = $element;
+        #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop", feature = "experimental-enterprise-files"))]
+        let element = if std::env::args().any(|a| a == "--language-from-host") {
+            let reference = element_ref();
+            $crate::low_window_probe::measure($name, reference);
+            element.element_ref(&reference)
+        } else { element };
+        element
+    }};
+}
+// Extra text-box measurement is exclusive to the host-locale fixture. Do not
+// pollute the established pixel comparison or legacy geometry samples.
+#[macro_export]
+macro_rules! locale_label_probe {
+    ($name:expr, $element:expr) => {{
+        let element = $element;
+        #[cfg(all(
+            debug_assertions,
+            target_os = "linux",
+            feature = "desktop",
+            feature = "experimental-enterprise-files"
+        ))]
+        let element = if std::env::args().any(|a| a == "--language-from-host") {
+            let reference = element_ref();
+            let probe = match $name {
+                "消息" => "locale-label-messages",
+                "会议" => "locale-label-meetings",
+                "通讯录" => "locale-label-contacts",
+                "文件" => "locale-label-files",
+                "设置" => "locale-label-settings",
+                _ => unreachable!("locale probe is only for fixed shared navigation"),
+            };
+            $crate::low_window_probe::measure(probe, reference);
+            element.element_ref(&reference)
+        } else {
+            element
+        };
+        element
+    }};
+}
 mod bridge;
 mod call_bridge;
 mod call_ui;
@@ -74,6 +119,7 @@ mod first_screen;
 #[cfg(manual_update_preview)]
 mod github_update_ui;
 mod identity_ui;
+mod lang;
 pub mod local_time;
 #[cfg(all(
     debug_assertions,
@@ -113,6 +159,7 @@ mod ui;
 #[cfg(not(manual_update_preview))]
 mod update_gate;
 mod verification_ui;
+mod window_title;
 use bridge::{Command, Update};
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -152,6 +199,7 @@ pub fn Collaboration() -> impl IntoElement {
     use nsh_base::button;
     use ui::icons::Icon;
     apply_theme();
+    install_localized_window_title();
     let page = signal(Page::Messages);
     let account_open = signal(false);
     let directory_search = signal(String::new());
@@ -163,7 +211,7 @@ pub fn Collaboration() -> impl IntoElement {
     let connected = signal(false);
     let busy = signal(false);
     let sending = signal(false);
-    let status = signal("离线".to_owned());
+    let status = signal(bridge::DisplayStatus::from("离线"));
     let session = signal(Session::Offline);
     let identity = signal(first_screen::IdentitySummary::default());
     let login_required = identity_ui::identity_available();
@@ -283,12 +331,12 @@ pub fn Collaboration() -> impl IntoElement {
                         connected.set(false);
                         busy.set(false);
                         session.set(if s == "failed" {
-                            Session::Failed(format!("连接状态 {s}"))
+                            Session::Failed(bridge::Failure::app(format!("连接状态 {s}")))
                         } else {
                             Session::Offline
                         });
                     }
-                    status.set(format!("连接状态：{s}"));
+                    status.set(format!("连接状态：{s}").into());
                 }
                 Update::Error(s) => {
                     files.failed();
@@ -298,7 +346,7 @@ pub fn Collaboration() -> impl IntoElement {
                     if !connected.get_untracked() {
                         session.set(Session::Failed(s.clone()));
                     }
-                    status.set(format!("失败：{s}"));
+                    status.set(bridge::DisplayStatus::Failed(s));
                 }
                 Update::Closed => {
                     files.disconnected();
@@ -371,7 +419,12 @@ pub fn Collaboration() -> impl IntoElement {
     };
     let conversation_list = move || {
         let visible = move || {
-            first_screen::visible_conversations(connected.get(), &query.get(), filter.get())
+            first_screen::visible_conversations_for(
+                lang::english(),
+                connected.get(),
+                &query.get(),
+                filter.get(),
+            )
         };
         let empty = move || {
             first_screen::conversation_empty(
@@ -389,7 +442,7 @@ pub fn Collaboration() -> impl IntoElement {
                     .items_center()
                     .gap_2()
                     .child(
-                        text("消息")
+                        text(lang::known_label("消息"))
                             .text_size(px(22.0))
                             .font_weight(FontWeight::BOLD)
                             .test_id("conversation-heading"),
@@ -420,8 +473,8 @@ pub fn Collaboration() -> impl IntoElement {
                 move || {
                     ui::empty_state(
                         Icon::Chat,
-                        move || empty().0.to_owned(),
-                        move || empty().1.to_owned(),
+                        move || lang::known(empty().0).to_owned(),
+                        move || lang::known(empty().1).to_owned(),
                     )
                     .child(when(
                         move || identity.get().can_sign_in(),
@@ -441,7 +494,7 @@ pub fn Collaboration() -> impl IntoElement {
                         .p_3()
                         .rounded(px(10.0))
                         .bg(rgba(ui::GOLD_TINT).to_hsla())
-                        .child(ui::avatar(|| "直".to_owned(), 40.0))
+                        .child(ui::avatar(|| lang::known("直").to_owned(), 40.0))
                         .child(
                             view()
                                 .flex_1()
@@ -456,7 +509,7 @@ pub fn Collaboration() -> impl IntoElement {
                                     .text_size(px(15.0))
                                     .font_weight(FontWeight::SEMIBOLD),
                                 )
-                                .child(ui::note(move || session.get().line())),
+                                .child(ui::note(move || session.get().line_for(lang::english()))),
                         )
                 },
             ))
@@ -483,7 +536,7 @@ pub fn Collaboration() -> impl IntoElement {
                     .py_3()
                     .border_b_1()
                     .border_color(move || theme().border)
-                    .child(ui::avatar(|| "直".to_owned(), 36.0))
+                    .child(ui::avatar(|| lang::known("直").to_owned(), 36.0))
                     .child(
                         view()
                             .flex_1()
@@ -493,7 +546,7 @@ pub fn Collaboration() -> impl IntoElement {
                                     .text_size(px(17.0))
                                     .font_weight(FontWeight::BOLD),
                             )
-                            .child(ui::note(move || session.get().line())),
+                            .child(ui::note(move || session.get().line_for(lang::english()))),
                     )
             },
         ))
@@ -502,12 +555,12 @@ pub fn Collaboration() -> impl IntoElement {
             move || {
                 ui::empty_state(
                     Icon::Chat,
-                    || first_screen::NO_CONVERSATION.to_owned(),
-                    || first_screen::NO_CONVERSATION_HINT.to_owned(),
+                    || lang::known(first_screen::NO_CONVERSATION).to_owned(),
+                    || lang::known(first_screen::NO_CONVERSATION_HINT).to_owned(),
                 )
                 .flex_1()
                 .child(
-                    text(move || session.get().line())
+                    text(move || session.get().line_for(lang::english()))
                         .test_id("session-state")
                         .text_size(px(12.0))
                         .text_color(move || theme().muted_foreground),
@@ -521,7 +574,9 @@ pub fn Collaboration() -> impl IntoElement {
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .child(ui::note(|| first_screen::EMPTY_MESSAGES.to_owned()))
+                    .child(ui::note(|| {
+                        lang::known(first_screen::EMPTY_MESSAGES).to_owned()
+                    }))
             },
         ))
         .child(
@@ -576,8 +631,15 @@ pub fn Collaboration() -> impl IntoElement {
                                             |message| {
                                                 format!(
                                                     "{} · {}",
-                                                    if message.mine { "我" } else { "对方" },
-                                                    message.time_label()
+                                                    if message.mine {
+                                                        lang::known("我")
+                                                    } else {
+                                                        lang::known("对方")
+                                                    },
+                                                    crate::local_time::display_unconfirmed(
+                                                        lang::english(),
+                                                        message.time_label()
+                                                    )
                                                 )
                                             },
                                         )
@@ -592,7 +654,7 @@ pub fn Collaboration() -> impl IntoElement {
                                             messages
                                                 .get()
                                                 .get(index)
-                                                .map(|message| message.label())
+                                                .map(|message| message.label_for(lang::english()))
                                                 .unwrap_or_default()
                                         })
                                         .px_4()
@@ -626,7 +688,11 @@ pub fn Collaboration() -> impl IntoElement {
                                         messages
                                             .get()
                                             .get(index)
-                                            .and_then(|message| message.status().map(str::to_owned))
+                                            .and_then(|message| {
+                                                message
+                                                    .status()
+                                                    .map(|status| lang::known(status).to_owned())
+                                            })
                                             .unwrap_or_default()
                                     })
                                     .text_size(px(12.0))
@@ -673,18 +739,19 @@ pub fn Collaboration() -> impl IntoElement {
             .get()
             .is_some_and(|failed| Some(failed) == meeting_link())
         {
-            "无法打开浏览器，请检查默认浏览器后重试。".to_owned()
+            lang::known("无法打开浏览器，请检查默认浏览器后重试。").to_owned()
         } else if meeting_link().is_none() {
             #[cfg(feature = "experimental-enterprise-meeting")]
             {
-                "网页版会议入口暂不可用，请确认登录和工作区。".to_owned()
+                lang::known("网页版会议入口暂不可用，请确认登录和工作区。").to_owned()
             }
             #[cfg(not(feature = "experimental-enterprise-meeting"))]
             {
-                first_screen::meeting_unavailable(&identity.get()).to_owned()
+                lang::known(first_screen::meeting_unavailable(&identity.get())).to_owned()
             }
         } else {
-            "网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。".to_owned()
+            lang::known("网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。")
+                .to_owned()
         }
     };
     let web_entry = move || {
@@ -739,7 +806,9 @@ pub fn Collaboration() -> impl IntoElement {
             move || {
                 view()
                     .gap_4()
-                    .child(ui::page_header("会议", || "使用网页版会议".to_owned()))
+                    .child(ui::page_header("会议", || {
+                        lang::known("使用网页版会议").to_owned()
+                    }))
                     .child(web_entry())
             },
         ));
@@ -748,7 +817,7 @@ pub fn Collaboration() -> impl IntoElement {
         .gap_4()
         .style_when(move || page.get() != Page::Settings, |style| style.hidden())
         .child(ui::page_header("设置", || {
-            first_screen::PURPOSE.to_owned()
+            lang::known(first_screen::PURPOSE).to_owned()
         }))
         .child(ui::section_label("账号与工作区"))
         .child(ui::card().child(ui::secondary(
@@ -770,14 +839,20 @@ pub fn Collaboration() -> impl IntoElement {
                                 .flex_1()
                                 .gap_1()
                                 .child(
-                                    text("吉吉 · 团队协同")
+                                    text(|| window_title::title(lang::english()))
                                         .text_size(px(15.0))
                                         .font_weight(FontWeight::SEMIBOLD),
                                 )
                                 .child(
-                                    text(concat!("当前版本：", env!("CARGO_PKG_VERSION")))
-                                        .text_size(px(13.0))
-                                        .text_color(move || theme().muted_foreground),
+                                    text(|| {
+                                        format!(
+                                            "{}{}",
+                                            lang::copy("当前版本：", "Current version: "),
+                                            env!("CARGO_PKG_VERSION")
+                                        )
+                                    })
+                                    .text_size(px(13.0))
+                                    .text_color(move || theme().muted_foreground),
                                 ),
                         ),
                 )
@@ -792,8 +867,8 @@ pub fn Collaboration() -> impl IntoElement {
         .child(
             ui::card().child(
                 ui::card_row(
-                    || first_screen::DIAGNOSTICS_TITLE.to_owned(),
-                    || first_screen::DIAGNOSTICS_NOTICE.to_owned(),
+                    || lang::known(first_screen::DIAGNOSTICS_TITLE).to_owned(),
+                    || lang::known(first_screen::DIAGNOSTICS_NOTICE).to_owned(),
                 )
                 .child(ui::secondary(
                     "打开开发者诊断",
@@ -894,26 +969,31 @@ pub fn Collaboration() -> impl IntoElement {
         .style_when(move || !team_files_page(), |style| style.hidden())
         .child(file_directory);
     #[cfg(feature = "experimental-enterprise-meeting")]
-    let meeting_diagnostics =
-        {
-            let meeting = meeting_bridge.state();
-            view()
-                .style_when(move || meeting.get().room.is_none(), |style| style.hidden())
-                .child(text("会议选路"))
-                .child(text(move || {
-                    let current = meeting.get();
-                    let mut lines = Vec::new();
-                    if current.managed_ice_unavailable {
-                        lines.push("托管 ICE 配置不可用；新连接仅尝试直连。".to_owned());
-                    }
-                    if let Some(room) = current.room {
-                        lines.extend(room.members.iter().filter(|member| !member.is_local).map(
-                            |member| format!("{}：{}", member.display_name, member.edge.label()),
-                        ));
-                    }
-                    lines.join("\n")
-                }))
-        };
+    let meeting_diagnostics = {
+        let meeting = meeting_bridge.state();
+        view()
+            .style_when(move || meeting.get().room.is_none(), |style| style.hidden())
+            .child(text(lang::known_label("会议选路")))
+            .child(text(move || {
+                let current = meeting.get();
+                let mut lines = Vec::new();
+                if current.managed_ice_unavailable {
+                    lines.push(lang::known("托管 ICE 配置不可用；新连接仅尝试直连。").to_owned());
+                }
+                if let Some(room) = current.room {
+                    lines.extend(room.members.iter().filter(|member| !member.is_local).map(
+                        |member| {
+                            format!(
+                                "{}：{}",
+                                member.display_name_for(lang::english()),
+                                member.edge.label_for(lang::english())
+                            )
+                        },
+                    ));
+                }
+                lines.join("\n")
+            }))
+    };
     #[cfg(not(feature = "experimental-enterprise-meeting"))]
     let meeting_diagnostics = view();
     // 开发者诊断：手动 P2P、STUN/TURN、连接指纹、媒体与文件调试。安全能力保留，只是不在首屏。
@@ -924,13 +1004,20 @@ pub fn Collaboration() -> impl IntoElement {
             |style| style.hidden(),
         )
         .child(
-            text("开发者诊断 · 手动直连")
+            text(lang::known_label("开发者诊断 · 手动直连"))
                 .text_size(px(22.0))
                 .font_weight(FontWeight::BOLD),
         )
-        .child(ui::note(|| first_screen::DIAGNOSTICS_NOTICE.to_owned()))
+        .child(ui::note(|| {
+            lang::known(first_screen::DIAGNOSTICS_NOTICE).to_owned()
+        }))
         .child(meeting_diagnostics)
-        .child(text(move || status.get()).text_color(move || theme().muted_foreground))
+        .child(
+            text(move || {
+                status.get().display_for(lang::english())
+            })
+            .text_color(move || theme().muted_foreground),
+        )
         .child(verification.panel(verification_commands, busy))
         .child(
             view()
@@ -943,7 +1030,7 @@ pub fn Collaboration() -> impl IntoElement {
                         let settings = match network.direct_settings() {
                             Ok(s) => s,
                             Err(e) => {
-                                status.set(e);
+                                status.set(e.into());
                                 return;
                             }
                         };
@@ -991,7 +1078,7 @@ pub fn Collaboration() -> impl IntoElement {
                         let settings = match network.direct_settings() {
                             Ok(s) => s,
                             Err(e) => {
-                                status.set(e);
+                                status.set(e.into());
                                 return;
                             }
                         };
@@ -1063,9 +1150,9 @@ pub fn Collaboration() -> impl IntoElement {
                     move || wide() && identity.get().signed_in,
                     move || {
                         button()
-                            .accessibility_label("账号")
+                            .accessibility_label(lang::known_a11y("账号"))
                             .on_press(move || account_open.set(!account_open.get_untracked()))
-                            .child(ui::avatar(|| "我".to_owned(), 36.))
+                            .child(ui::avatar(|| lang::known("我").to_owned(), 36.))
                     },
                 ),
             )
@@ -1121,7 +1208,7 @@ pub fn Collaboration() -> impl IntoElement {
                         identity
                             .get()
                             .workspace
-                            .unwrap_or_else(|| "选择工作区".into())
+                            .unwrap_or_else(|| lang::known("选择工作区").into())
                     }))
             },
         ))
@@ -1132,9 +1219,9 @@ pub fn Collaboration() -> impl IntoElement {
                 ui::status_dot(
                     move || {
                         if session_alert() {
-                            "已离线".into()
+                            lang::known("已离线").into()
                         } else {
-                            "正在连接".into()
+                            lang::known("正在连接").into()
                         }
                     },
                     session_alert,
@@ -1156,13 +1243,13 @@ pub fn Collaboration() -> impl IntoElement {
                                 .occupied_sources()
                                 .into_iter()
                                 .map(|source| match source {
-                                    Source::Microphone => "麦克风",
-                                    Source::Camera => "摄像头",
-                                    Source::Screen => "共享屏幕",
+                                    Source::Microphone => lang::known("麦克风"),
+                                    Source::Camera => lang::known("摄像头"),
+                                    Source::Screen => lang::known("共享屏幕"),
                                 })
                                 .collect::<Vec<_>>();
                             if sources.is_empty() {
-                                "媒体状态".into()
+                                lang::known("媒体状态").into()
                             } else {
                                 sources.join(" · ")
                             }
@@ -1324,11 +1411,11 @@ pub fn Collaboration() -> impl IntoElement {
                                                 .child(ui::page_title("文件"))
                                                 .child(when(
                                                     move || !team_messages() && !connected.get() && !files.can_export(),
-                                                    || ui::note(|| "连接会话后可收发文件".into()),
+                                                    || ui::note(|| lang::known("连接会话后可收发文件").into()),
                                                 ))
                                                 .child(when(team_messages, move || {
                                                     ui::card()
-                                                        .child(ui::note(|| "在消息中连接成员，在会话下方选择文件或确认接收。桌面单文件上限 1 GiB，Android 上限 256 MiB。".into()))
+                                                        .child(ui::note(|| lang::known("在消息中连接成员，在会话下方选择文件或确认接收。桌面单文件上限 1 GiB，Android 上限 256 MiB。").into()))
                                                         .child(ui::action("前往消息收发文件", || false, move || page.set(Page::Messages)))
                                                 }))
                                                 .child(view().style_when(team_messages, |s| s.hidden()).child(files.panel(file_commands, connected))),
@@ -1464,11 +1551,11 @@ fn render_account_panel(
                                 .gap_3()
                                 .child(ui::brand_mark(56.0))
                                 .child(
-                                    text("吉吉 · 团队协同")
+                                    text(|| window_title::title(lang::english()))
                                         .text_size(px(25.0))
                                         .font_weight(FontWeight::BOLD),
                                 )
-                                .child(ui::note(|| "登录与选择工作区".into()))
+                                .child(ui::note(|| lang::known("登录与选择工作区").into()))
                         }))
                         .child(account),
                 ),
@@ -1506,16 +1593,26 @@ pub fn App() -> impl IntoElement {
 #[component]
 pub fn App() -> impl IntoElement {
     apply_theme();
+    install_localized_window_title();
     update_gate::mount(|| startup::start(startup::private_data_dir()))
 }
 
+#[cfg(feature = "desktop")]
+fn install_localized_window_title() {
+    #[derive(Clone, Copy, Default)]
+    struct Installed(bool);
+    let installed = global::<Installed>();
+    if installed.get_untracked().0 {
+        return;
+    }
+    installed.set(Installed(true));
+    let language = lang::current();
+    effect(move || nsh_core::element::desktop::set_title(window_title::title(language.get())));
+}
+#[cfg(not(feature = "desktop"))]
+fn install_localized_window_title() {}
 fn apply_theme() {
-    #[cfg(all(
-        target_os = "macos",
-        feature = "experimental-enterprise-signaling",
-        not(test)
-    ))]
-    collaboration::history::set_keychain_locale(nsh_core::prelude::locale().as_str());
+    lang::install();
     local_time::install_refresh();
     if let Ok(tokens) = nsh_base::tokens_of(Some(include_str!("../theme.json"))) {
         nsh_core::element::set_tokens(tokens);
@@ -1536,6 +1633,7 @@ pub fn ensure_android_media_linked() {
 ))]
 #[component]
 pub fn CollaborationFileControlsFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::file_controls_preview_fixture()
 }
@@ -1548,6 +1646,7 @@ pub fn CollaborationFileControlsFixture() -> impl IntoElement {
 ))]
 #[component]
 pub fn CollaborationLowWindowFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::low_window_preview_fixture()
 }
@@ -1560,6 +1659,7 @@ pub fn CollaborationLowWindowFixture() -> impl IntoElement {
 ))]
 #[component]
 pub fn CollaborationLocalTimeFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::local_time_preview_fixture()
 }
@@ -1572,6 +1672,7 @@ pub fn CollaborationLocalTimeFixture() -> impl IntoElement {
 ))]
 #[component]
 pub fn CollaborationAccountLayoutFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::account_layout_fixture()
 }
@@ -1586,6 +1687,7 @@ pub fn CollaborationAccountLayoutFixture() -> impl IntoElement {
 ))]
 #[component]
 pub fn CollaborationMessageFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::message_formal_fixture()
 }
@@ -1595,6 +1697,7 @@ pub fn CollaborationMessageFixture() -> impl IntoElement {
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[component]
 pub fn CollaborationContactsFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::contacts_formal_fixture()
 }
@@ -1604,6 +1707,7 @@ pub fn CollaborationContactsFixture() -> impl IntoElement {
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[component]
 pub fn CollaborationFilesFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::files_formal_fixture()
 }
@@ -1618,6 +1722,7 @@ pub fn CollaborationFilesFixture() -> impl IntoElement {
 ))]
 #[component]
 pub fn CollaborationPanelsFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::panels_formal_fixture()
 }
@@ -1631,6 +1736,7 @@ pub fn CollaborationPanelsFixture() -> impl IntoElement {
 ))]
 #[component]
 pub fn CollaborationConfirmedFileIndexFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::confirmed_file_index_fixture()
 }
@@ -1643,6 +1749,7 @@ pub fn CollaborationConfirmedFileIndexFixture() -> impl IntoElement {
 ))]
 #[component]
 pub fn CollaborationMemberDialogsFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::member_dialogs_formal_fixture()
 }
@@ -1655,6 +1762,7 @@ pub fn CollaborationMemberDialogsFixture() -> impl IntoElement {
 ))]
 #[component]
 pub fn CollaborationAssistantDialogFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::assistant_dialog_formal_fixture()
 }
@@ -1667,6 +1775,7 @@ pub fn CollaborationAssistantDialogFixture() -> impl IntoElement {
 ))]
 #[component]
 pub fn CollaborationChatActivityFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::activity_parallel_fixture()
 }
@@ -1674,6 +1783,7 @@ pub fn CollaborationChatActivityFixture() -> impl IntoElement {
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[component]
 pub fn CollaborationMeetingFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     ui::meeting::formal_fixture()
 }
@@ -1687,6 +1797,39 @@ pub fn CollaborationMeetingFixture() -> impl IntoElement {
 ))]
 #[component]
 pub fn CollaborationGroupControlFixture() -> impl IntoElement {
+    lang::install_fixture();
     apply_theme();
     identity_ui::group_control_preview_fixture()
+}
+
+/// An isolated route witness for the shared guest/legacy shell. Uses the same
+/// rail widget and unchanged Chinese internal route keys, no account/peer.
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+#[component]
+pub fn CollaborationLocaleShellFixture() -> impl IntoElement {
+    lang::install_fixture();
+    apply_theme();
+    let page = signal("消息");
+    view().flex_1().child(
+        view()
+            .flex_1()
+            .flex_row()
+            .style_when(shell::narrow, |style| style.flex_col())
+            .child(shell::rail(
+                move || page.get(),
+                move |target| {
+                    page.set(target);
+                    eprintln!("locale-route:{target}");
+                },
+                || 0,
+                view(),
+            ))
+            .child(
+                view()
+                    .flex_1()
+                    .p_4()
+                    .child(text("Synthetic route witness · no account/network"))
+                    .child(text(move || lang::known(page.get()))),
+            ),
+    )
 }

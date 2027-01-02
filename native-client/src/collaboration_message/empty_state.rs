@@ -31,6 +31,6 @@ pub fn message(
                 .py_2()
                 .rounded(px(10.))
                 .bg(rgb(GOLD))
-                .child(text("重试").text_color(rgb(INK)))
+                .child(text(crate::lang::known_label("重试")).text_color(rgb(INK)))
         }))
 }

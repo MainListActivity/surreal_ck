@@ -2,6 +2,11 @@
 
 // Standalone previews never use an installed profile.
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+#[path = "../src/lang.rs"]
+#[allow(dead_code)]
+mod lang;
+
+#[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 mod startup {
     pub fn private_data_dir() -> Option<std::path::PathBuf> {
         None
@@ -12,7 +17,7 @@ mod startup {
 pub use nsh_app_native_client::local_time;
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-pub use nsh_app_native_client::low_window_probe;
+pub use nsh_app_native_client::{low_window_probe, locale_label_probe, locale_control_probe};
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 #[path = "../src/collaboration_message/mod.rs"]
 pub mod collaboration_message;
@@ -63,6 +68,7 @@ mod preview {
 
     #[component]
     pub fn Preview() -> impl IntoElement {
+        crate::lang::install_fixture();
         let args: Vec<String> = std::env::args().collect();
         let scene = args
             .windows(2)

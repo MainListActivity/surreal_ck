@@ -1,5 +1,5 @@
 //! 会前检测只在本机处理设备数据。退出弹窗时关闭进程，确认停止后才允许入会。
-use crate::ui;
+use crate::{lang, ui};
 use nsh_core::prelude::*;
 use std::{io, path::PathBuf, process::Stdio, time::Duration};
 use surreal_ck_native_video_view::{COMPONENT_NAME, FramePublisher, RgbaFrame, open_stream};
@@ -19,11 +19,11 @@ enum Test {
 }
 
 impl Test {
-    fn label(self) -> &'static str {
+    fn label(self) -> impl Fn() -> &'static str + Copy + 'static {
         match self {
-            Self::Camera => "预览摄像头",
-            Self::Microphone => "检测麦克风",
-            Self::Speaker => "测试扬声器",
+            Self::Camera => lang::label("预览摄像头", "Preview camera"),
+            Self::Microphone => lang::label("检测麦克风", "Test microphone"),
+            Self::Speaker => lang::label("测试扬声器", "Test speaker"),
         }
     }
 }
@@ -164,11 +164,19 @@ impl PrejoinMedia {
             )
             .child(when(
                 move || self.test.get().is_some(),
-                move || ui::danger("停止检测", || false, move || self.stop()),
+                move || {
+                    ui::reactive_danger(
+                        lang::label("停止检测", "Stop test"),
+                        || false,
+                        move || self.stop(),
+                    )
+                },
             ))
             .child(when(
                 move || !self.feedback.get().is_empty(),
-                move || ui::note(move || self.feedback.get().into()),
+                move || {
+                    ui::note(move || display_feedback(lang::english(), self.feedback.get()).into())
+                },
             ))
             .child(when(
                 move || matches!(self.sample.get(), Some(Sample::Camera)),
@@ -191,7 +199,13 @@ impl PrejoinMedia {
                     };
                     view()
                         .gap_1()
-                        .child(ui::note(move || format!("麦克风音量 · {}%", level())))
+                        .child(ui::note(move || {
+                            if lang::english() {
+                                format!("Microphone level · {}%", level())
+                            } else {
+                                format!("麦克风音量 · {}%", level())
+                            }
+                        }))
                         .child(
                             view()
                                 .w(px(180.0))
@@ -389,6 +403,41 @@ fn microphone_level(buffer: &[u8]) -> u8 {
         .max()
         .unwrap_or_default();
     (u32::from(max) * 100 / 32768) as u8
+}
+
+fn display_feedback(english: bool, message: &'static str) -> &'static str {
+    if !english {
+        return message;
+    }
+    match message {
+        "无法确认检测已停止，请检查系统设备指示灯。" => {
+            "The test has not been confirmed stopped. Check the system device indicator."
+        }
+        "无法显示摄像头预览。" => "Unable to show the camera preview.",
+        "无法启动设备检测。" => "Unable to start the device test.",
+        "正在启动检测…" => "Starting the test…",
+        "扬声器测试结束。" => "Speaker test finished.",
+        "设备检测已中断。" => "The device test was interrupted.",
+        "安装包缺少媒体运行时，无法检测设备。" => {
+            "The installation package is missing the media runtime; device testing is unavailable."
+        }
+        "当前平台暂不支持检测此设备。" => {
+            "This platform does not support testing this device."
+        }
+        "无法启动媒体检测。" => "Unable to start the media test.",
+        "设备没有返回数据，请检查系统权限与设备连接。" => {
+            "The device did not return data. Check system permissions and the device connection."
+        }
+        "无法读取设备，请检查系统权限与设备连接。" => {
+            "Unable to read the device. Check system permissions and the device connection."
+        }
+        "无法显示摄像头画面。" => "Unable to show the camera image.",
+        "摄像头预览已关闭。" => "The camera preview closed.",
+        "无法播放测试音，请检查扬声器。" => {
+            "Unable to play the test sound. Check your speaker."
+        }
+        _ => message,
+    }
 }
 
 #[cfg(test)]

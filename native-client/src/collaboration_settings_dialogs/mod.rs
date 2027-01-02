@@ -36,7 +36,7 @@ fn screen_with_top<E: IntoElement + 'static>(
                                 .right(px(0.))
                                 .top(px(0.))
                                 .bottom(px(0.))
-                                .accessibility_label("关闭设置弹层")
+                                .accessibility_label(crate::lang::known_a11y("关闭设置弹层"))
                                 .on_press(move || flow.close()),
                         )
                         .child(card(flow, navigate)),
@@ -99,22 +99,24 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
                 .items_center()
                 .justify_between()
                 .child(
-                    text(move || flow.page().map(Page::title).unwrap_or_default())
-                        .text_size(px(17.))
-                        .line_height(px(25.))
-                        .font_weight(FontWeight::BOLD)
-                        .translate_y(px(-1.)),
+                    text(move || {
+                        crate::lang::known(flow.page().map(Page::title).unwrap_or_default())
+                    })
+                    .text_size(px(17.))
+                    .line_height(px(25.))
+                    .font_weight(FontWeight::BOLD)
+                    .translate_y(px(-1.)),
                 )
                 .child(view().flex_1())
                 .child(
                     button()
                         .accessibility_label(move || {
                             flow.page().map(|page| {
-                                SharedString::from(match page {
+                                SharedString::from(crate::lang::known(match page {
                                     Page::Settings => "管理账号与工作区",
                                     Page::About => "关于与更新",
                                     Page::Diagnostics => "打开开发者诊断",
-                                })
+                                }))
                             })
                         })
                         .on_press(move || {
@@ -134,11 +136,13 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
                         .rounded(px(9.))
                         .hover(|s| s.bg(rgb(SURFACE)))
                         .child(
-                            text(move || match flow.page() {
-                                Some(Page::Settings) => "账号与工作区",
-                                Some(Page::About) => "关于与更新",
-                                Some(Page::Diagnostics) => "打开诊断页",
-                                None => "",
+                            text(move || {
+                                crate::lang::known(match flow.page() {
+                                    Some(Page::Settings) => "账号与工作区",
+                                    Some(Page::About) => "关于与更新",
+                                    Some(Page::Diagnostics) => "打开诊断页",
+                                    None => "",
+                                })
                             })
                             .text_size(px(13.))
                             .line_height(px(20.)),
@@ -146,7 +150,7 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
                 )
                 .child(
                     button()
-                        .accessibility_label("关闭设置")
+                        .accessibility_label(crate::lang::known_a11y("关闭设置"))
                         .on_press(move || send(Action::Close))
                         .w(px(44.))
                         .h(px(44.))
@@ -177,18 +181,24 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
                     .flex_1()
                     .gap(px(14.))
                     .child(
-                        text("团队协作客户端")
+                        text(crate::lang::known_label("团队协作客户端"))
                             .text_size(px(14.))
                             .line_height(px(21.)),
                     )
                     .child(
-                        text(concat!("当前版本：", env!("CARGO_PKG_VERSION")))
-                            .text_size(px(13.))
-                            .line_height(px(20.))
-                            .text_color(rgb(MUTED)),
+                        text(move || {
+                            format!(
+                                "{}{}",
+                                crate::lang::copy("当前版本：", "Current version: "),
+                                env!("CARGO_PKG_VERSION")
+                            )
+                        })
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .text_color(rgb(MUTED)),
                     )
                     .child(when(crate::first_screen::is_preview, || {
-                        text(crate::first_screen::PREVIEW_LABEL)
+                        text(crate::lang::known_label(crate::first_screen::PREVIEW_LABEL))
                             .text_size(px(13.))
                             .line_height(px(20.))
                             .text_color(rgb(MUTED))
@@ -205,16 +215,21 @@ fn card(flow: Flow, navigate: impl Fn(Route) + Copy + 'static) -> impl IntoEleme
                 view()
                     .gap(px(2.))
                     .child(
-                        text("仅供开发与排障")
+                        text(crate::lang::known_label("仅供开发与排障"))
                             .text_size(px(14.))
                             .line_height(px(21.)),
                     )
                     .child(
-                        text(
-                            crate::first_screen::DIAGNOSTICS_NOTICE
-                                .strip_prefix("仅供开发与排障：")
-                                .unwrap_or(crate::first_screen::DIAGNOSTICS_NOTICE),
-                        )
+                        text(|| {
+                            let notice =
+                                crate::lang::known(crate::first_screen::DIAGNOSTICS_NOTICE);
+                            notice
+                                .strip_prefix(crate::lang::copy(
+                                    "仅供开发与排障：",
+                                    "For development and troubleshooting: ",
+                                ))
+                                .unwrap_or(notice)
+                        })
                         .text_size(px(13.))
                         .line_height(px(18.))
                         .text_color(rgb(MUTED)),
@@ -236,6 +251,8 @@ fn test_marker() -> impl IntoElement {
 #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
 #[component]
 pub fn Fixture() -> impl IntoElement {
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    crate::lang::install_fixture();
     // The exact formal UI and controller, with an isolated route witness.
     // No account login, actual diagnostic activity, network or update starts.
     let flow = Flow::new();
@@ -253,8 +270,8 @@ pub fn Fixture() -> impl IntoElement {
                 .gap_3()
                 .p_4()
                 .child(
-                    button()
-                        .accessibility_label("设置")
+                    crate::low_window_probe!("设置", button())
+                        .accessibility_label(crate::lang::known_a11y("设置"))
                         .on_press(move || flow.open())
                         .h(px(44.))
                         .w(px(120.))
@@ -262,7 +279,7 @@ pub fn Fixture() -> impl IntoElement {
                         .rounded(px(9.))
                         .items_center()
                         .justify_center()
-                        .child(text("设置")),
+                        .child(text(crate::lang::known_label("设置"))),
                 )
                 .child(
                     nsh_base::input()
@@ -301,12 +318,41 @@ pub fn Fixture() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nsh_engine::{EngineConfig, Root};
+    use nsh_engine::Root;
+
+    #[component]
+    fn EnglishHostFixture() -> impl IntoElement {
+        crate::lang::install();
+        fixture()
+    }
+    #[test]
+    fn english_host_formal_modal_preserves_existing_routes_and_unavailable_preferences()
+    -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(
+            Root::of::<EnglishHostFixture>(),
+            true,
+        ))
+        .map_err(|e| e.to_string())?;
+        app.set_viewport(Size::new(px(390.), px(844.)))?;
+        app.press("Settings")?;
+        app.wait_for("text:Compact chat list")?;
+        app.wait_for("text:Not available yet")?;
+        assert!(app.press("Compact chat list").is_err());
+        assert!(app.press("Press Enter to send").is_err());
+        app.press("About Jiji")?;
+        app.wait_for(concat!("text:Current version: ", env!("CARGO_PKG_VERSION")))?;
+        app.press("Developer diagnostics")?;
+        app.wait_for("text:For development and troubleshooting")?;
+        app.press("Open developer diagnostics")?;
+        app.wait_for("text:夹具记录：原诊断页面（未启动诊断）")?;
+        Ok(())
+    }
 
     #[test]
     fn settings_routes_and_unavailable_preferences_are_truthful() -> Result<(), String> {
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<Fixture>()))
-            .map_err(|error| error.to_string())?;
+        let mut app =
+            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<Fixture>()))
+                .map_err(|error| error.to_string())?;
         app.wait_for("设置")?;
         app.press("设置")?;
         app.wait_for("text:紧凑会话列表")?;
@@ -336,8 +382,9 @@ mod tests {
 
     #[test]
     fn closing_settings_retains_underlying_draft() -> Result<(), String> {
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<Fixture>()))
-            .map_err(|error| error.to_string())?;
+        let mut app =
+            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<Fixture>()))
+                .map_err(|error| error.to_string())?;
         app.wait_for("text:夹具输入")?;
         app.type_text("text:夹具输入", "kept")?;
         app.press("设置")?;

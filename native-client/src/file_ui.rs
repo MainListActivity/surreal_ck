@@ -357,7 +357,10 @@ impl Files {
         commands: async_channel::Sender<Command>,
         connected: Signal<bool>,
     ) -> impl IntoElement {
-        self.panel_with_source(commands, connected, crate::file_dialogs::select_source)
+        let language = crate::lang::current();
+        self.panel_with_source(commands, connected, move || {
+            crate::file_dialogs::select_source(language.get_untracked())
+        })
     }
 
     // The production caller always supplies the native selector. The isolated
@@ -390,22 +393,35 @@ impl Files {
             .rounded(move || theme().radius);
         let details = view()
             .gap_2()
-            .child(text("文件传输").text_size(px(16.0)))
-            .child(text(
+            .child(text(crate::lang::known_label("文件传输")).text_size(px(16.0)))
+            .child(text(crate::lang::known_label(
                 "每个文件最多 1 GiB，涉及 Android 时最多 256 MiB。断线后请重新发送。",
-            ))
+            )))
             .child(when(
                 || crate::file_dialogs::available() && !crate::file_dialogs::can_receive(),
-                || text(crate::file_dialogs::RECEIVE_UNAVAILABLE),
+                || {
+                    text(crate::lang::known_label(
+                        crate::file_dialogs::RECEIVE_UNAVAILABLE,
+                    ))
+                },
             ))
-            .child(text(move || self.status.get()).text_color(move || theme().muted_foreground))
+            .child(
+                text(move || {
+                    crate::lang::display_status(crate::lang::english(), &self.status.get())
+                })
+                .text_color(move || theme().muted_foreground),
+            )
             .child(when(
                 || !crate::file_dialogs::available(),
                 || {
-                    text(if crate::file_dialogs::available() {
-                        "Android接收会保存到应用私有文件区；导出是单独的用户操作。"
-                    } else {
-                        "Android 文件收发即将推出。"
+                    text(move || {
+                        if crate::file_dialogs::available() {
+                            crate::lang::known(
+                                "Android接收会保存到应用私有文件区；导出是单独的用户操作。",
+                            )
+                        } else {
+                            crate::lang::known("Android 文件收发即将推出。")
+                        }
                     })
                 },
             ));
@@ -510,8 +526,13 @@ impl Files {
                 self.selected
                     .get()
                     .and_then(|p| {
-                        p.file_name()
-                            .map(|s| format!("待发送：{}", s.to_string_lossy()))
+                        p.file_name().map(|s| {
+                            if crate::lang::english() {
+                                format!("Ready to send: {}", s.to_string_lossy())
+                            } else {
+                                format!("待发送：{}", s.to_string_lossy())
+                            }
+                        })
                     })
                     .unwrap_or_default()
             }))
@@ -524,7 +545,13 @@ impl Files {
                         .child(text(move || {
                             self.pending
                                 .get()
-                                .map(|o| format!("接收请求：{} · {} 字节", o.name, o.size))
+                                .map(|o| {
+                                    if crate::lang::english() {
+                                        format!("Receive request: {} · {} bytes", o.name, o.size)
+                                    } else {
+                                        format!("接收请求：{} · {} 字节", o.name, o.size)
+                                    }
+                                })
                                 .unwrap_or_default()
                         }))
                         .child(
@@ -569,6 +596,7 @@ impl Files {
                                                 return;
                                             }
                                             let accept = accept.clone();
+                                            let english = crate::lang::english();
                                             let scope = self.scope();
                                             self.choosing.set(true);
                                             self.dialog(async move {
@@ -576,6 +604,7 @@ impl Files {
                                                     crate::file_dialogs::receive_destination(
                                                         &offer.id,
                                                         &offer.name,
+                                                        english,
                                                     )
                                                     .await;
                                                 if !current(&scope) {
@@ -759,7 +788,7 @@ impl Files {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nsh_engine::{EngineConfig, Root};
+    use nsh_engine::Root;
     use nsh_testing::Headless;
     fn source_scope() -> (FileScope, Arc<Mutex<Vec<PathBuf>>>) {
         let released = Arc::new(Mutex::new(Vec::new()));
@@ -881,7 +910,7 @@ mod tests {
 
     #[test]
     fn failed_destination_leaves_the_offer_available() -> Result<(), String> {
-        let mut app = Headless::start(EngineConfig::new(Root::of::<FailedDestination>())).unwrap();
+        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<FailedDestination>())).unwrap();
         app.wait_for("无法接收文件：保存位置不可写")?;
         app.wait_for("接收请求：合同.pdf · 4096 字节")?;
         Ok(())
@@ -889,7 +918,7 @@ mod tests {
 
     #[test]
     fn incoming_request_requires_explicit_destination_and_consent() -> Result<(), String> {
-        let mut app = Headless::start(EngineConfig::new(Root::of::<IncomingRequest>())).unwrap();
+        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<IncomingRequest>())).unwrap();
         app.wait_for("接收请求：合同.pdf · 4096 字节")?;
         app.wait_for(if cfg!(target_os = "android") {
             "接收到应用文件区"

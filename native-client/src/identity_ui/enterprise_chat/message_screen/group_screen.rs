@@ -122,7 +122,7 @@ pub(in crate::identity_ui) struct Controller {
     snapshot: Signal<v2::Snapshot>,
     active: Signal<bool>,
     setup: Signal<bool>,
-    english: Signal<bool>,
+    english: crate::lang::Language,
     pending: Signal<bool>,
     selected: Signal<Option<String>>,
     mobile: Signal<bool>,
@@ -142,7 +142,7 @@ impl Controller {
             snapshot: signal(v2::Snapshot::default()),
             active: signal(false),
             setup: signal(false),
-            english: signal(false),
+            english: crate::lang::current(),
             pending: signal(false),
             selected: signal(None),
             mobile: signal(false),
@@ -366,7 +366,7 @@ impl Controller {
                 .into(),
                 picture: None,
             },
-            |id| controls::person_for(&state, id),
+            |id| controls::person_for(&state, id, self.english.get()),
         );
         let mut conversations = vec![];
         let available =
@@ -383,7 +383,7 @@ impl Controller {
                         } else {
                             vm::MessageId::Stable(m.row.id.as_str().into())
                         },
-                        sender: controls::person_for(&state, &m.sender),
+                        sender: controls::person_for(&state, &m.sender, self.english.get()),
                         sequence: None,
                         time_label: String::new(),
                         time_at: Some(m.row.at),
@@ -415,7 +415,7 @@ impl Controller {
                         .meta
                         .roster
                         .iter()
-                        .map(|id| controls::person_for(&state, id))
+                        .map(|id| controls::person_for(&state, id, self.english.get()))
                         .collect(),
                     member_count: Some(room.meta.roster.len()),
                     summary: messages.last().map_or_else(String::new, |m| m.body.clone()),

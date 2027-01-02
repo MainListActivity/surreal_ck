@@ -100,7 +100,7 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                         })
                         .multiline(true)
                         .submit_behavior(SubmitBehavior::Submit)
-                        .placeholder("输入消息，Shift + Enter 换行")
+                        .placeholder(crate::lang::known_label("输入消息，Shift + Enter 换行"))
                         .value(move || {
                             data.get()
                                 .selected()
@@ -191,8 +191,8 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                 ))
                 .child(when(full_tools, move || {
                     let ask = ask.clone();
-                    button()
-                        .accessibility_label("问问吉吉")
+                    crate::low_window_probe!("问问吉吉", button())
+                        .accessibility_label(crate::lang::known_a11y("问问吉吉"))
                         .on_press(move || ask(Intent::OpenTool(Tool::Ask)))
                         .flex_row()
                         .items_center()
@@ -203,7 +203,10 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                         .py(|| px(if narrow() { 4. } else { 5. }))
                         .bg(rgb(0xfff8de))
                         .child(brand(21.))
-                        .child(text("问问吉吉").text_size(|| px(if narrow() { 11. } else { 13. })))
+                        .child(
+                            text(crate::lang::known_label("问问吉吉"))
+                                .text_size(|| px(if narrow() { 11. } else { 13. })),
+                        )
                 }))
                 .child(view().flex_1())
                 .child(
@@ -215,14 +218,13 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                         .bg(rgb(GOLD))
                         .child(
                             button()
-                                .accessibility_label(
-                                    if data.get_untracked().scope.provenance == Provenance::Example
-                                    {
-                                        "示例发送（不连接真实会话）"
+                                .accessibility_label(move || Some(SharedString::from(
+                                    if data.get().scope.provenance == Provenance::Example {
+                                        crate::lang::known("示例发送（不连接真实会话）")
                                     } else {
-                                        "发送消息"
-                                    },
-                                )
+                                        crate::lang::known("发送消息")
+                                    }
+                                )))
                                 .on_press(move || {
                                     // The sender is within the overlay's toolbar
                                     // anchor. A mouse/tap closes an open menu,
@@ -247,12 +249,12 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                                 .w(|| px(if narrow() { 43. } else { 78. }))
                                 .h(px(37.))
                                 .child(when(|| !narrow(), || glyph(Icon::Send, 16.)))
-                                .child(text("发送").text_size(px(14.))),
+                                .child(text(crate::lang::known_label("发送")).text_size(px(14.))),
                         )
                         .child(view().w(px(1.)).h(px(15.)).bg(rgba(0x20212735).to_hsla()))
                         .child(
-                            button()
-                                .accessibility_label("发送方式")
+                            crate::low_window_probe!("发送方式", button())
+                                .accessibility_label(crate::lang::known_a11y("发送方式"))
                                 .disabled(move || !menu_tools())
                                 .on_press({
                                     let dispatch = ui.intent_dispatch();

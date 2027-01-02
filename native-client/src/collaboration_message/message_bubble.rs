@@ -35,13 +35,27 @@ pub fn history(ui: Presentation, conversation: String) -> impl IntoElement {
                 empty_state::message(
                     move || {
                         data.get().selected().map_or_else(
-                            || "选择一段会话".to_owned(),
+                            || crate::lang::known("选择一段会话").to_owned(),
                             |item| match item.thread_phase {
-                                ReadPhase::Ready => format!("和{}打个招呼吧", item.title),
-                                ReadPhase::Loading => "正在读取消息…".to_owned(),
-                                ReadPhase::Failed => "读取消息失败，请重试。".to_owned(),
-                                ReadPhase::Offline => "连接已断开，等待恢复。".to_owned(),
-                                ReadPhase::Unavailable => "消息暂不可用。".to_owned(),
+                                ReadPhase::Ready => {
+                                    if crate::lang::english() {
+                                        format!("Say hello to {}", item.title)
+                                    } else {
+                                        format!("和{}打个招呼吧", item.title)
+                                    }
+                                }
+                                ReadPhase::Loading => {
+                                    crate::lang::known("正在读取消息…").to_owned()
+                                }
+                                ReadPhase::Failed => {
+                                    crate::lang::known("读取消息失败，请重试。").to_owned()
+                                }
+                                ReadPhase::Offline => {
+                                    crate::lang::known("连接已断开，等待恢复。").to_owned()
+                                }
+                                ReadPhase::Unavailable => {
+                                    crate::lang::known("消息暂不可用。").to_owned()
+                                }
                             },
                         )
                     },
@@ -253,10 +267,12 @@ fn stale_notice(ui: Presentation, target: String) -> impl IntoElement {
                 .items_center()
                 .gap_2()
                 .child(
-                    text("显示上次读取的消息 · 可能不是最新")
-                        .flex_1()
-                        .text_size(px(12.))
-                        .text_color(rgb(MUTED)),
+                    text(crate::lang::known_label(
+                        "显示上次读取的消息 · 可能不是最新",
+                    ))
+                    .flex_1()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED)),
                 )
                 .child(when(
                     move || {
@@ -275,7 +291,7 @@ fn stale_notice(ui: Presentation, target: String) -> impl IntoElement {
                             .py_1()
                             .rounded(px(8.))
                             .bg(rgb(TINT))
-                            .child(text("重试").text_size(px(12.)))
+                            .child(text(crate::lang::known_label("重试")).text_size(px(12.)))
                     },
                 ))
         },
@@ -291,7 +307,7 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
     let mine = move || data.with(|snapshot| snapshot.own_message(&entry.get().1));
     let clip = move || entry.get().1.attachment;
     let open_file = button()
-        .accessibility_label("打开附件")
+        .accessibility_label(crate::lang::known_a11y("打开附件"))
         .on_press(move || {
             let (conversation, message, _) = entry.get_untracked();
             if let Some(attachment) = message.attachment
@@ -372,7 +388,7 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                     .child(
                                         text(move || {
                                             let row = entry.get().1;
-                                            crate::local_time::display(row.time_at, row.time_label)
+                                            crate::local_time::display_unconfirmed(crate::lang::english() && row.time_at.is_some(), crate::local_time::display(row.time_at, row.time_label))
                                         })
                                         .text_size(px(12.))
                                         .line_height(px(18.))
@@ -506,9 +522,11 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                                             match clip().map(|file| file.kind) {
                                                                 Some(AttachmentKind::Pdf) => "PDF",
                                                                 Some(AttachmentKind::Image) => {
-                                                                    "图片"
+                                                                    crate::lang::known("图片")
                                                                 }
-                                                                _ => "文件",
+                                                                _ => crate::lang::copy(
+                                                                    "文件", "File",
+                                                                ),
                                                             }
                                                         })
                                                         .text_size(px(10.))
@@ -584,14 +602,22 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                     .py_1()
                                     .rounded(px(8.))
                                     .bg(rgb(SURFACE))
-                                    .child(text("核对后重发").text_size(px(12.)))
+                                    .child(
+                                        text(crate::lang::known_label("核对后重发"))
+                                            .text_size(px(12.)),
+                                    )
                             },
                         ))
                         .child(when(
                             move || entry.get().1.delivery.label().is_some(),
                             move || {
                                 let label = text(move || {
-                                    entry.get().1.delivery.label().unwrap_or_default()
+                                    entry
+                                        .get()
+                                        .1
+                                        .delivery
+                                        .label_for(crate::lang::english())
+                                        .unwrap_or_default()
                                 })
                                 .text_size(px(11.))
                                 .text_color(rgb(MUTED));

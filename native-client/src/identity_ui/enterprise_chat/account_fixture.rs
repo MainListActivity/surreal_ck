@@ -60,6 +60,7 @@ pub(in crate::identity_ui) fn witness_enabled(label: &str) -> bool {
 
 #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
 pub(in crate::identity_ui) fn measure(label: &'static str, reference: ElementRef) {
+    let locale_fixture = std::env::args().any(|arg| arg == "--language-from-host");
     spawn(async move {
         let mut last = None;
         loop {
@@ -74,7 +75,7 @@ pub(in crate::identity_ui) fn measure(label: &'static str, reference: ElementRef
                     found.frame.size.width.0,
                     found.frame.size.height.0,
                 );
-                if last != Some(bounds) {
+                if locale_fixture || last != Some(bounds) {
                     eprintln!(
                         "account-layout:bounds:{label}:{:.0}x{:.0}:{:.2},{:.2},{:.2},{:.2}",
                         bounds.0, bounds.1, bounds.2, bounds.3, bounds.4, bounds.5
@@ -210,7 +211,7 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nsh_engine::{EngineConfig, Root};
+    use nsh_engine::Root;
     use std::{io::Write, time::Instant};
 
     struct Trace {
@@ -253,7 +254,7 @@ mod tests {
 
     fn open(trace: &Trace) -> Result<nsh_testing::Headless, String> {
         trace.at("engine-start");
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
             AccountLayoutHeadlessRoot,
         >()))
         .map_err(|e| e.to_string())?;

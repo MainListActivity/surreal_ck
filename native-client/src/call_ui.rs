@@ -1,4 +1,5 @@
 //! 真实媒体控制面板。按钮发出请求与设备确认分离，失败不擦除采集隐私指示。
+use crate::lang;
 use crate::{
     bridge::Command,
     call_bridge::{self, Control, Notice, Source},
@@ -88,17 +89,37 @@ impl CaptureState {
         clear
     }
 
+    #[cfg(test)]
     fn label(self) -> &'static str {
+        self.label_for(false)
+    }
+    fn label_for(self, english: bool) -> &'static str {
         if self.close_unconfirmed {
-            "关闭未获确认：设备可能仍在采集，请重试停止或检查系统隐私设置"
+            lang::select(
+                english,
+                "关闭未获确认：设备可能仍在采集，请重试停止或检查系统隐私设置",
+                "Closure not confirmed: the device may still be capturing. Retry stopping or check system privacy settings.",
+            )
         } else if self.request == Request::Stop {
-            "正在请求停止，设备关闭尚未确认"
+            lang::select(
+                english,
+                "正在请求停止，设备关闭尚未确认",
+                "Stop requested; device closure is not confirmed yet.",
+            )
         } else if self.active {
-            "采集已启动，向当前对端发送已启用"
+            lang::select(
+                english,
+                "采集已启动，向当前对端发送已启用",
+                "Capture started; sending to the current peer is enabled.",
+            )
         } else if self.request == Request::Start {
-            "正在启用设备，等待真实采集确认"
+            lang::select(
+                english,
+                "正在启用设备，等待真实采集确认",
+                "Enabling the device; waiting for actual capture confirmation.",
+            )
         } else {
-            "未启用"
+            lang::select(english, "未启用", "Not enabled")
         }
     }
 }
@@ -111,10 +132,13 @@ fn index(source: Source) -> usize {
     }
 }
 fn name(source: Source) -> &'static str {
+    name_for(source, false)
+}
+fn name_for(source: Source, english: bool) -> &'static str {
     match source {
-        Source::Microphone => "麦克风",
-        Source::Camera => "摄像头",
-        Source::Screen => "屏幕共享",
+        Source::Microphone => lang::select(english, "麦克风", "Microphone"),
+        Source::Camera => lang::select(english, "摄像头", "Camera"),
+        Source::Screen => lang::select(english, "屏幕共享", "Screen sharing"),
     }
 }
 
@@ -766,11 +790,11 @@ impl CallUi {
     }
 
     pub fn stop_control(self, sender: Sender<Command>, source: Source) -> impl IntoElement {
-        ui::danger(
+        ui::reactive_danger(
             match source {
-                Source::Microphone => "关闭麦克风",
-                Source::Camera => "关闭摄像头",
-                Source::Screen => "停止共享",
+                Source::Microphone => lang::label("关闭麦克风", "Turn off microphone"),
+                Source::Camera => lang::label("关闭摄像头", "Turn off camera"),
+                Source::Screen => lang::label("停止共享", "Stop sharing"),
             },
             move || !self.captures[index(source)].get().attention(),
             move || self.stop(&sender, source),
@@ -782,9 +806,27 @@ impl CallUi {
         let state = self.captures[slot].get();
         let target = self.requested_targets[slot].get();
         if state.attention() && !target.is_empty() {
-            format!("{} · {} · 目标：{}", name(source), state.label(), target)
+            if lang::english() {
+                format!(
+                    "{} · {} · Target: {}",
+                    name_for(source, true),
+                    state.label_for(true),
+                    target
+                )
+            } else {
+                format!(
+                    "{} · {} · 目标：{}",
+                    name(source),
+                    state.label_for(false),
+                    target
+                )
+            }
         } else {
-            format!("{} · {}", name(source), state.label())
+            format!(
+                "{} · {}",
+                name_for(source, lang::english()),
+                state.label_for(lang::english())
+            )
         }
     }
 
@@ -798,7 +840,7 @@ impl CallUi {
             .child(when(
                 move || self.audio_unconfirmed.get() || self.video_unconfirmed.get(),
                 || {
-                    text("远端媒体关闭未获确认，请关闭接收或断开并检查本机播放状态。")
+                    text(lang::label("远端媒体关闭未获确认，请关闭接收或断开并检查本机播放状态。", "Remote media closure is not confirmed. Turn off reception or disconnect and check local playback."))
                         .text_color(move || theme().destructive)
                 },
             ))
@@ -830,19 +872,19 @@ impl CallUi {
         let screen_start = sender;
         view().gap_2().p_3().border_1()
             .border_color(move || theme().border).rounded(move || theme().radius)
-            .child(text("原生媒体").text_size(px(16.0)))
+            .child(text(lang::label("原生媒体", "Native media")).text_size(px(16.0)))
             .child(when(call_bridge::experimental_video_host, || {
-                text("实验原生视频宿主：尚未通过本平台设备与画面验收，请勿作为正式发布功能。")
+                text(lang::label("实验原生视频宿主：尚未通过本平台设备与画面验收，请勿作为正式发布功能。", "Experimental native video host: devices and video have not been verified on this platform. Do not treat this as a released feature."))
                     .text_color(move || theme().destructive)
             }))
             .child(self.privacy_view())
-            .child(text(move || self.status.get()).text_color(move || theme().muted_foreground))
+            .child(text(move || display_status(lang::english(), &self.status.get())).text_color(move || theme().muted_foreground))
             .child(self.android_controls(android_controls, connected))
             .child(when(|| !call_bridge::capture_supported() && !call_bridge::android_media_supported(), || {
-                text(if cfg!(target_os = "android") {
-                    "Android 媒体宿主尚未接通，不能启用摄像头、麦克风、屏幕共享或远端播放。"
+                text(move || if cfg!(target_os = "android") {
+                    lang::copy("Android 媒体宿主尚未接通，不能启用摄像头、麦克风、屏幕共享或远端播放。", "The Android media host is not connected. Camera, microphone, screen sharing and remote playback cannot be enabled.")
                 } else {
-                    "此平台尚未接通媒体采集和播放。"
+                    lang::copy("此平台尚未接通媒体采集和播放。", "Media capture and playback are not connected on this platform.")
                 }).text_color(move || theme().muted_foreground)
             }))
             .child(when(call_bridge::capture_supported, move || {
@@ -853,35 +895,35 @@ impl CallUi {
                 let video_off = video_off.clone();
                 view().gap_2()
                     .child(view().flex_row().gap_2()
-                        .child(ui::action("停止麦克风", move || !self.captures[0].get().attention() || self.captures[0].get().request == Request::Stop, move || self.stop(&mic_stop, Source::Microphone)))
-                        .child(ui::action("停止摄像头", move || !self.captures[1].get().attention() || self.captures[1].get().request == Request::Stop, move || self.stop(&camera_stop, Source::Camera)))
-                        .child(ui::action("停止屏幕共享", move || !self.captures[2].get().attention() || self.captures[2].get().request == Request::Stop, move || self.stop(&screen_stop, Source::Screen))))
-                    .child(ui::action("展开/收起媒体设备与接收设置", || false, move || self.expanded.set(!self.expanded.get_untracked())))
+                        .child(ui::reactive_action(lang::label("停止麦克风", "Stop microphone"), move || !self.captures[0].get().attention() || self.captures[0].get().request == Request::Stop, move || self.stop(&mic_stop, Source::Microphone)))
+                        .child(ui::reactive_action(lang::label("停止摄像头", "Stop camera"), move || !self.captures[1].get().attention() || self.captures[1].get().request == Request::Stop, move || self.stop(&camera_stop, Source::Camera)))
+                        .child(ui::reactive_action(lang::label("停止屏幕共享", "Stop screen sharing"), move || !self.captures[2].get().attention() || self.captures[2].get().request == Request::Stop, move || self.stop(&screen_stop, Source::Screen))))
+                    .child(ui::reactive_action(lang::label("展开/收起媒体设备与接收设置", "Expand/collapse media device and reception settings"), || false, move || self.expanded.set(!self.expanded.get_untracked())))
                     .child(view().gap_3().style_when(move || !self.expanded.get(), |style| style.hidden())
-                        .child(text("所有采集默认关闭。填写已确认的设备或区域后，点击开始才会访问设备并向当前对端发送；收起设置不会停止采集。"))
+                        .child(text(lang::label("所有采集默认关闭。填写已确认的设备或区域后，点击开始才会访问设备并向当前对端发送；收起设置不会停止采集。", "All capture is off by default. Enter a confirmed device or area, then press Start to access it and send to the current peer. Collapsing settings does not stop capture.")))
                         .child(self.capture_controls(Source::Microphone, mic_start.clone(), connected))
                         .child(self.capture_controls(Source::Camera, camera_start.clone(), connected))
                         .child(self.capture_controls(Source::Screen, screen_start.clone(), connected))
-                        .child(text("远端接收单独授权，不会开启本机设备。"))
-                        .child(text(move || format!("远端音频：{}", reception_label(self.remote_audio.get(), self.audio_pending.get(), self.audio_unconfirmed.get()))))
+                        .child(text(lang::label("远端接收单独授权，不会开启本机设备。", "Remote reception is authorized separately and does not enable local devices.")))
+                        .child(text(move || if lang::english() { format!("Remote audio: {}", reception_label_for(self.remote_audio.get(), self.audio_pending.get(), self.audio_unconfirmed.get(), true)) } else { format!("远端音频：{}", reception_label_for(self.remote_audio.get(), self.audio_pending.get(), self.audio_unconfirmed.get(), false)) }))
                         .child(view().flex_row().gap_2()
-                            .child(ui::action("允许远端音频", move || !connected.get() || self.remote_audio.get() || self.audio_pending.get().is_some() || self.audio_unconfirmed.get(), {
+                            .child(ui::reactive_action(lang::label("允许远端音频", "Allow remote audio"), move || !connected.get() || self.remote_audio.get() || self.audio_pending.get().is_some() || self.audio_unconfirmed.get(), {
                                 let sender = audio_on.clone();
                                 move || { if self.send(&sender, Control::RemoteAudio(true)) { self.audio_pending.set(Some(true)); } }
                             }))
-                            .child(ui::action("关闭远端音频", move || self.audio_pending.get() == Some(false) || (!self.remote_audio.get() && self.audio_pending.get().is_none() && !self.audio_unconfirmed.get()), {
+                            .child(ui::reactive_action(lang::label("关闭远端音频", "Turn off remote audio"), move || self.audio_pending.get() == Some(false) || (!self.remote_audio.get() && self.audio_pending.get().is_none() && !self.audio_unconfirmed.get()), {
                                 let sender = audio_off.clone();
                                 move || { if self.send(&sender, Control::RemoteAudio(false)) { self.audio_pending.set(Some(false)); } }
                             })))
-                        .child(text(move || format!("远端视频：{}", reception_label(self.remote_video.get(), self.video_pending.get(), self.video_unconfirmed.get()))))
-                        .child(when(|| !call_bridge::video_supported(), || text("此平台尚未实现原生视频纹理，不能接收显示远端视频；不会用占位图冒充视频。")))
+                        .child(text(move || if lang::english() { format!("Remote video: {}", reception_label_for(self.remote_video.get(), self.video_pending.get(), self.video_unconfirmed.get(), true)) } else { format!("远端视频：{}", reception_label_for(self.remote_video.get(), self.video_pending.get(), self.video_unconfirmed.get(), false)) }))
+                        .child(when(|| !call_bridge::video_supported(), || text(lang::label("此平台尚未实现原生视频纹理，不能接收显示远端视频；不会用占位图冒充视频。", "Native video textures are not implemented on this platform. Remote video cannot be received and displayed; placeholders will not be passed off as video."))))
                         .child(when(call_bridge::video_supported, move || {
                             view().flex_row().gap_2()
-                                .child(ui::action("允许远端视频", move || !connected.get() || self.remote_video.get() || self.video_pending.get().is_some() || self.video_unconfirmed.get(), {
+                                .child(ui::reactive_action(lang::label("允许远端视频", "Allow remote video"), move || !connected.get() || self.remote_video.get() || self.video_pending.get().is_some() || self.video_unconfirmed.get(), {
                                     let sender = video_on.clone();
                                     move || { if self.send(&sender, Control::RemoteVideo(true)) { self.video_pending.set(Some(true)); } }
                                 }))
-                                .child(ui::action("关闭远端视频", move || self.video_pending.get() == Some(false) || (!self.remote_video.get() && self.video_pending.get().is_none() && !self.video_unconfirmed.get()), {
+                                .child(ui::reactive_action(lang::label("关闭远端视频", "Turn off remote video"), move || self.video_pending.get() == Some(false) || (!self.remote_video.get() && self.video_pending.get().is_none() && !self.video_unconfirmed.get()), {
                                     let sender = video_off.clone();
                                     move || { if self.send(&sender, Control::RemoteVideo(false)) { self.video_pending.set(Some(false)); } }
                                 }))
@@ -904,10 +946,10 @@ impl CallUi {
                 let open = open.clone();
                 let stop = sender.clone();
                 view().gap_2()
-                    .child(text("原生通话页逐项申请系统权限并控制采集、接收和Surface画面；打开页面不会自动启用设备。"))
-                    .child(ui::action("打开原生通话控制", move || !connected.get(), move || { self.send(&open, Control::OpenNativeMedia); }))
-                    .child(ui::action("停止全部Android媒体", move || !connected.get() && !self.captures.iter().any(|s| s.get().attention()), move || { self.send(&stop, Control::StopAllNativeMedia); }))
-                    .child(text("停止全部媒体后需重新建立连接才能再打开通话，现有聊天连接保留。"))
+                    .child(text(lang::label("原生通话页逐项申请系统权限并控制采集、接收和Surface画面；打开页面不会自动启用设备。", "The native call page requests system permissions and controls capture, reception, and Surface video item by item. Opening it will not enable devices automatically.")))
+                    .child(ui::reactive_action(lang::label("打开原生通话控制", "Open native call controls"), move || !connected.get(), move || { self.send(&open, Control::OpenNativeMedia); }))
+                    .child(ui::reactive_action(lang::label("停止全部Android媒体", "Stop all Android media"), move || !connected.get() && !self.captures.iter().any(|s| s.get().attention()), move || { self.send(&stop, Control::StopAllNativeMedia); }))
+                    .child(text(lang::label("停止全部媒体后需重新建立连接才能再打开通话，现有聊天连接保留。", "After stopping all media, reconnect before opening the call again. The existing chat connection is retained.")))
             }).into_element()
         }
         #[cfg(not(all(target_os = "android", feature = "android-native-media")))]
@@ -924,19 +966,22 @@ impl CallUi {
         connected: Signal<bool>,
     ) -> impl IntoElement {
         let slot = index(source);
-        let (hint, placeholder, button) = selection_labels(source);
+        let language = lang::current();
+        let hint = move || selection_labels(source, language.get()).0;
+        let placeholder = move || selection_labels(source, language.get()).1;
+        let button = move || selection_labels(source, language.get()).2;
         view()
             .gap_1()
             .child(text(hint).text_color(move || theme().muted_foreground))
-            .child(ui::field(self.selections[slot], placeholder))
+            .child(ui::reactive_field(self.selections[slot], placeholder))
             .child(when(
                 move || source == Source::Screen,
                 move || {
-                    text(move || screen_scope(&self.selections[slot].get()))
+                    text(move || screen_scope_for(&self.selections[slot].get(), lang::english()))
                         .text_color(move || theme().destructive)
                 },
             ))
-            .child(ui::action(
+            .child(ui::reactive_action(
                 button,
                 move || {
                     !connected.get()
@@ -949,8 +994,16 @@ impl CallUi {
 
     fn remote_view(self, source: Source) -> impl IntoElement {
         let (stream, received, title) = match source {
-            Source::Camera => (self.camera_stream, self.camera_received, "对方摄像头"),
-            Source::Screen => (self.screen_stream, self.screen_received, "对方屏幕共享"),
+            Source::Camera => (
+                self.camera_stream,
+                self.camera_received,
+                lang::label("对方摄像头", "Peer camera"),
+            ),
+            Source::Screen => (
+                self.screen_stream,
+                self.screen_received,
+                lang::label("对方屏幕共享", "Peer screen sharing"),
+            ),
             Source::Microphone => unreachable!("音频不创建视频视图"),
         };
         when(
@@ -965,12 +1018,12 @@ impl CallUi {
                         text(move || {
                             #[cfg(feature = "experimental-enterprise-media")]
                             if self.enterprise_snapshot.get().is_some() {
-                                return "原生视频画面；是否收到帧以实际画面为准";
+                                return lang::copy("原生视频画面；是否收到帧以实际画面为准", "Native video; the actual image indicates whether frames are received.");
                             }
                             if received.get() {
-                                "已收到真实解码帧"
+                                lang::copy("已收到真实解码帧", "Actual decoded frames received")
                             } else {
-                                "等待对端视频帧"
+                                lang::copy("等待对端视频帧", "Waiting for the peer’s video frames")
                             }
                         })
                         .text_color(move || theme().muted_foreground),
@@ -993,79 +1046,412 @@ impl CallUi {
     }
 }
 
+#[cfg(test)]
 fn reception_label(enabled: bool, pending: Option<bool>, unconfirmed: bool) -> &'static str {
+    reception_label_for(enabled, pending, unconfirmed, false)
+}
+fn reception_label_for(
+    enabled: bool,
+    pending: Option<bool>,
+    unconfirmed: bool,
+    english: bool,
+) -> &'static str {
     if unconfirmed {
-        return "状态未确认，请先重试关闭";
+        return lang::select(
+            english,
+            "状态未确认，请先重试关闭",
+            "State unconfirmed; retry turning it off first.",
+        );
     }
     match pending {
-        Some(true) => "允许请求待确认",
-        Some(false) => "关闭请求待确认",
-        None if enabled => "已允许",
-        None => "关闭",
+        Some(true) => lang::select(english, "允许请求待确认", "Allow request unconfirmed"),
+        Some(false) => lang::select(english, "关闭请求待确认", "Stop request unconfirmed"),
+        None if enabled => lang::select(english, "已允许", "Allowed"),
+        None => lang::select(english, "关闭", "Off"),
     }
 }
 
-fn selection_labels(source: Source) -> (&'static str, &'static str, &'static str) {
+fn selection_labels(source: Source, english: bool) -> (&'static str, &'static str, &'static str) {
     match source {
         Source::Microphone => (
             if cfg!(target_os = "linux") {
-                "麦克风：填写已确认的 PulseAudio / PipeWire-Pulse source 名称。"
+                lang::select(
+                    english,
+                    "麦克风：填写已确认的 PulseAudio / PipeWire-Pulse source 名称。",
+                    "Microphone: enter the confirmed PulseAudio/PipeWire-Pulse source name.",
+                )
             } else if cfg!(target_os = "windows") {
-                "麦克风：填写已确认的 DirectShow 音频设备名。"
+                lang::select(
+                    english,
+                    "麦克风：填写已确认的 DirectShow 音频设备名。",
+                    "Microphone: enter the confirmed DirectShow audio device name.",
+                )
             } else {
-                "麦克风：填写已确认的 AVFoundation 音频设备索引，并确认系统麦克风授权。"
+                lang::select(
+                    english,
+                    "麦克风：填写已确认的 AVFoundation 音频设备索引，并确认系统麦克风授权。",
+                    "Microphone: enter the confirmed AVFoundation audio device index and check system microphone permission.",
+                )
             },
-            "明确选择麦克风设备，不自动使用默认设备",
-            "开始麦克风采集并发送",
+            lang::select(
+                english,
+                "明确选择麦克风设备，不自动使用默认设备",
+                "Explicitly choose a microphone; the default is not selected automatically.",
+            ),
+            lang::select(
+                english,
+                "开始麦克风采集并发送",
+                "Start capturing and sending microphone audio",
+            ),
         ),
         Source::Camera => (
             if cfg!(target_os = "linux") {
-                "摄像头：填写已确认的 /dev/videoN 节点，发送 640×360、15fps 的真实视频。"
+                lang::select(
+                    english,
+                    "摄像头：填写已确认的 /dev/videoN 节点，发送 640×360、15fps 的真实视频。",
+                    "Camera: enter the confirmed /dev/videoN node; sends actual 640×360 video at 15fps.",
+                )
             } else if cfg!(target_os = "windows") {
-                "摄像头：填写已确认的 DirectShow 视频设备名，发送 640×360、15fps。"
+                lang::select(
+                    english,
+                    "摄像头：填写已确认的 DirectShow 视频设备名，发送 640×360、15fps。",
+                    "Camera: enter the confirmed DirectShow video device name; sends 640×360 at 15fps.",
+                )
             } else {
-                "摄像头：填写已确认的 AVFoundation 摄像头索引，确认系统相机授权，发送 640×360、15fps。"
+                lang::select(
+                    english,
+                    "摄像头：填写已确认的 AVFoundation 摄像头索引，确认系统相机授权，发送 640×360、15fps。",
+                    "Camera: enter the confirmed AVFoundation camera index; check camera permission. Sends 640×360 at 15fps.",
+                )
             },
-            "明确选择摄像头设备",
-            "开始摄像头采集并发送",
+            lang::select(english, "明确选择摄像头设备", "Explicitly choose a camera"),
+            lang::select(
+                english,
+                "开始摄像头采集并发送",
+                "Start capturing and sending camera video",
+            ),
         ),
         Source::Screen => (
             if cfg!(target_os = "linux") {
-                "仅 X11 区域共享：填写 display.screen+x,y，例如 :0.0+0,0。Wayland 门户未实现，不能绕过。"
+                lang::select(
+                    english,
+                    "仅 X11 区域共享：填写 display.screen+x,y，例如 :0.0+0,0。Wayland 门户未实现，不能绕过。",
+                    "X11 region sharing only: enter display.screen+x,y, for example :0.0+0,0. The Wayland portal is not implemented and cannot be bypassed.",
+                )
             } else if cfg!(target_os = "windows") {
-                "桌面区域共享：填写明确的左上角 x,y 坐标，不是窗口选择器。"
+                lang::select(
+                    english,
+                    "桌面区域共享：填写明确的左上角 x,y 坐标，不是窗口选择器。",
+                    "Desktop region sharing: enter explicit top-left x,y coordinates; this is not a window picker.",
+                )
             } else {
-                "填写已确认的 AVFoundation 屏幕索引；此操作发送所选屏幕内容，先确认屏幕录制授权。"
+                lang::select(
+                    english,
+                    "填写已确认的 AVFoundation 屏幕索引；此操作发送所选屏幕内容，先确认屏幕录制授权。",
+                    "Enter the confirmed AVFoundation screen index. This sends the selected screen; first confirm screen recording permission.",
+                )
             },
-            "明确选择共享区域或屏幕，不自动填入",
-            "开始所选屏幕采集并发送",
+            lang::select(
+                english,
+                "明确选择共享区域或屏幕，不自动填入",
+                "Explicitly choose the region or screen; nothing is filled in automatically.",
+            ),
+            lang::select(
+                english,
+                "开始所选屏幕采集并发送",
+                "Start capturing and sending the selected screen",
+            ),
         ),
-    }
-}
-
-fn screen_scope(selection: &str) -> String {
-    let selected = selection.trim();
-    if selected.is_empty() {
-        return "尚未选择共享范围，不会采集屏幕。".into();
-    }
-    if cfg!(target_os = "linux") {
-        format!(
-            "将发送 X11 {selected} 起点的 640×360 像素区域，15fps；不是整个屏幕，也不是窗口选择器。请先核对区域内没有敏感内容。"
-        )
-    } else if cfg!(target_os = "windows") {
-        format!(
-            "将发送桌面 ({selected}) 起点的 640×360 像素区域，15fps；不是整个屏幕，也不是窗口选择器。请先核对区域内没有敏感内容。"
-        )
-    } else {
-        format!(
-            "将发送已确认屏幕索引 {selected} 的完整画面，缩放为 640×360、15fps。请先核对屏幕内没有敏感内容。"
-        )
     }
 }
 
 #[cfg(test)]
+fn screen_scope(selection: &str) -> String {
+    screen_scope_for(selection, false)
+}
+fn screen_scope_for(selection: &str, english: bool) -> String {
+    let selected = selection.trim();
+    if selected.is_empty() {
+        return lang::select(
+            english,
+            "尚未选择共享范围，不会采集屏幕。",
+            "No sharing area selected. The screen will not be captured.",
+        )
+        .into();
+    }
+    if cfg!(target_os = "linux") {
+        if english {
+            format!(
+                "Sends a 640×360 pixel X11 region starting at {selected}, at 15fps. This is neither the full screen nor a window picker. Check the area for sensitive content first."
+            )
+        } else {
+            format!(
+                "将发送 X11 {selected} 起点的 640×360 像素区域，15fps；不是整个屏幕，也不是窗口选择器。请先核对区域内没有敏感内容。"
+            )
+        }
+    } else if cfg!(target_os = "windows") {
+        if english {
+            format!(
+                "Sends a 640×360 pixel desktop region starting at ({selected}), at 15fps. This is neither the full screen nor a window picker. Check the area for sensitive content first."
+            )
+        } else {
+            format!(
+                "将发送桌面 ({selected}) 起点的 640×360 像素区域，15fps；不是整个屏幕，也不是窗口选择器。请先核对区域内没有敏感内容。"
+            )
+        }
+    } else {
+        if english {
+            format!(
+                "Sends the full image of confirmed screen index {selected}, scaled to 640×360 at 15fps. Check for sensitive content first."
+            )
+        } else {
+            format!(
+                "将发送已确认屏幕索引 {selected} 的完整画面，缩放为 640×360、15fps。请先核对屏幕内没有敏感内容。"
+            )
+        }
+    }
+}
+
+/// Translate known client media diagnostics at display time, never change the actor messages or device status.
+pub(crate) fn display_status(english: bool, value: &str) -> String {
+    display_status_depth(english, value, 0)
+}
+
+fn display_status_depth(english: bool, value: &str, depth: u8) -> String {
+    if !english || depth >= 5 {
+        return value.to_owned();
+    }
+    let exact = match value {
+        "视频帧尺寸超出允许范围" => "Video frame dimensions exceed the allowed range.",
+        "RGBA 行跨度或缓冲区长度不正确" => "Invalid RGBA stride or buffer length.",
+        "视频帧缓冲区超过内存上限" => {
+            "The video frame buffer exceeds the memory limit."
+        }
+        "视频流已经关闭" => "The video stream is closed.",
+        "视频流数量已达上限" => "The video stream limit was reached.",
+        "视频流不存在或已关闭" => "The video stream does not exist or is closed.",
+        "无效的会议标识" => "Invalid meeting identifier.",
+        "无效的边端点" => "Invalid connection endpoint.",
+        "协商状态或轮次不匹配" => "Negotiation state or attempt does not match.",
+        "协商已过期" => "Negotiation expired.",
+        "应答未绑定原始 offer" => "The answer is not bound to the original offer.",
+        "未配置授权中继" => "No authorized relay configured.",
+        "传输操作失败" => "Transport operation failed.",
+        "设备正被占用" => "The device is in use.",
+        "通话已停止" => "The call has stopped.",
+        "媒体必须在 SDP 协商前且只附加一次" => {
+            "Media must be attached once, before SDP negotiation."
+        }
+        "采集类型与所选轨不匹配" => "Capture type does not match the selected track.",
+        "无效的媒体帧或配置" => "Invalid media frame or configuration.",
+        "媒体操作超时" => "Media operation timed out.",
+        "设备未启用；远端音频和视频默认关闭。" => {
+            "Devices are not enabled; remote audio and video are off by default."
+        }
+        "旧媒体会话仍有未确认的设备或播放状态，不能用新会话清除隐私警告。" => {
+            "The previous media session has unconfirmed device or playback state. A new session cannot clear the privacy warning."
+        }
+        "已允许远端视频，等待真实解码帧。" => {
+            "Remote video allowed; waiting for actual decoded frames."
+        }
+        "远端视频已关闭，原生画面已清除。" => {
+            "Remote video is off and the native image has been cleared."
+        }
+        "已允许播放远端音频；本机麦克风不会因此启用。" => {
+            "Remote audio playback allowed. This does not enable the local microphone."
+        }
+        "远端音频播放已关闭。" => "Remote audio playback is off.",
+        "媒体会话已结束；本机设备状态以上方逐项确认指示为准。" => {
+            "Media session ended. See the individual device confirmation indicators above."
+        }
+        "媒体关闭未获确认，请检查设备状态并重试停止。" => {
+            "Media closure was not confirmed. Check device status and retry stopping."
+        }
+        "连接已断开，等待媒体关闭确认；不会把断线当成设备已关闭。" => {
+            "Disconnected; waiting for media closure confirmation. Disconnection does not mean devices are closed."
+        }
+        "媒体UI请求编号耗尽，请停止并重启客户端。" => {
+            "Media UI request identifiers are exhausted. Stop and restart the client."
+        }
+        "媒体请求未送出：控制队列繁忙或已关闭。设备状态没有改变，请重试。" => {
+            "Media request not sent: the control queue is busy or closed. Device state did not change. Retry."
+        }
+        "平台未实现权威采集状态" => {
+            "Authoritative capture state is not implemented on this platform."
+        }
+        "媒体控制任务结束，设备停止未确认" => {
+            "The media control task ended; device stop is not confirmed."
+        }
+        "成员会话已失效或正在关闭，媒体未启动" => {
+            "The member session is invalid or closing. Media did not start."
+        }
+        "媒体操作编号耗尽，已请求停止，请重启客户端" => {
+            "Media operation identifiers are exhausted. Stop requested; restart the client."
+        }
+        "媒体操作队列已满或已关闭，请重试" => {
+            "The media operation queue is full or closed. Retry."
+        }
+        "此平台未接通企业原生媒体；不会协商或启用设备" => {
+            "Native enterprise media is not connected on this platform. No negotiation or devices will be enabled."
+        }
+        "成员会话已失效，媒体未建立" => {
+            "The member session is invalid; media was not established."
+        }
+        "媒体会话编号已耗尽，请重启客户端" => {
+            "Media session identifiers are exhausted. Restart the client."
+        }
+        "采集终态发布未获确认；不能确认设备停止" => {
+            "The final capture state was not confirmed. Device stop cannot be confirmed."
+        }
+        "媒体关闭任务异常，设备停止未确认" => {
+            "The media close task failed; device stop is not confirmed."
+        }
+        "请在原生通话控制页逐项操作设备权限和播放；不会隐式启用媒体。" => {
+            "Use the native call controls to manage device permissions and playback item by item. Media will not start implicitly."
+        }
+        "Android设备释放没有权威确认，媒体会话保持阻止重用。" => {
+            "Android device release was not authoritatively confirmed; the media session remains blocked from reuse."
+        }
+        "视频流状态异常" => "Video stream state is invalid.",
+        "远端视频视图未启用" => "The remote video view is not enabled.",
+        "企业控制标签未通过受控句柄，未执行设备操作" => {
+            "The enterprise control tag did not pass the controlled handle. No device operation was performed."
+        }
+        "当前平台尚无已接线的原生视频视图，不能开启远端视频" => {
+            "This platform has no connected native video view; remote video cannot be enabled."
+        }
+        "请先明确填写并确认本次采集设备或640×360屏幕区域" => {
+            "First explicitly enter and confirm the capture device or 640×360 screen area."
+        }
+        "请填写本次枚举并确认的AVFoundation数字索引" => {
+            "Enter the AVFoundation numeric index enumerated and confirmed for this capture."
+        }
+        "屏幕区域必须是明确的x,y左上角，宽640高360" => {
+            "The screen region must have explicit top-left x,y coordinates, width 640 and height 360."
+        }
+        "屏幕x坐标无效" => "Invalid screen x coordinate.",
+        "屏幕y坐标无效" => "Invalid screen y coordinate.",
+        "屏幕x坐标越界" => "Screen x coordinate out of bounds.",
+        "屏幕y坐标越界" => "Screen y coordinate out of bounds.",
+        "请填写明确X11区域，例如 :0.0+0,0；宽640高360，不是全屏或窗口选择器" => {
+            "Enter an explicit X11 region, for example :0.0+0,0; 640×360, not the full screen or a window picker."
+        }
+        "仅支持明确的本机X11 display" => "Only explicit local X11 displays are supported.",
+        "X11 display无效" => "Invalid X11 display.",
+        "X11 screen无效" => "Invalid X11 screen.",
+        "X11区域必须明确给出+x,y" => "The X11 region must specify +x,y.",
+        "X11 x坐标无效" => "Invalid X11 x coordinate.",
+        "X11 y坐标无效" => "Invalid X11 y coordinate.",
+        "X11区域坐标越界" => "X11 region coordinates out of bounds.",
+        "此平台的原生通话权限/采集/播放桥接尚未接通；不会打开设备" => {
+            "Native call permissions, capture and playback are not connected on this platform. No devices will be opened."
+        }
+        "麦克风已确认开始采集。" => "Microphone capture start confirmed.",
+        "麦克风已确认停止采集。" => "Microphone capture stop confirmed.",
+        "对方的麦克风轨已结束。" => "The peer’s microphone track ended.",
+        "摄像头已确认开始采集。" => "Camera capture start confirmed.",
+        "摄像头已确认停止采集。" => "Camera capture stop confirmed.",
+        "对方的摄像头轨已结束。" => "The peer’s camera track ended.",
+        "屏幕共享已确认开始采集。" => "Screen sharing capture start confirmed.",
+        "屏幕共享已确认停止采集。" => "Screen sharing capture stop confirmed.",
+        "对方的屏幕共享轨已结束。" => "The peer’s screen sharing track ended.",
+        _ => "",
+    };
+    if !exact.is_empty() {
+        return exact.to_owned();
+    }
+    for (before, after, en_before, en_after) in [
+        (
+            "媒体关闭未获确认：",
+            "。逐设备真实状态保留。",
+            "Media closure is not confirmed: ",
+            ". Actual per-device state is retained.",
+        ),
+        (
+            "媒体宿主报告错误：",
+            "。逐设备真实状态保留。",
+            "Media host reported an error: ",
+            ". Actual per-device state is retained.",
+        ),
+        (
+            "媒体请求未入队：",
+            "。已保留真实设备与播放状态。",
+            "Media request was not queued: ",
+            ". Actual device and playback state is retained.",
+        ),
+        (
+            "媒体操作失败：",
+            "。采集状态以权威快照为准。",
+            "Media operation failed: ",
+            ". Capture state follows the authoritative snapshot.",
+        ),
+        (
+            "媒体操作失败：",
+            "。采集关闭以设备确认通知为准。",
+            "Media operation failed: ",
+            ". Capture closure requires device confirmation.",
+        ),
+        (
+            "远端麦克风播放操作失败：",
+            "。本机采集状态未改变。",
+            "Remote microphone playback failed: ",
+            ". Local capture state is unchanged.",
+        ),
+        (
+            "远端摄像头播放操作失败：",
+            "。本机采集状态未改变。",
+            "Remote camera playback failed: ",
+            ". Local capture state is unchanged.",
+        ),
+        (
+            "远端屏幕共享播放操作失败：",
+            "。本机采集状态未改变。",
+            "Remote screen sharing playback failed: ",
+            ". Local capture state is unchanged.",
+        ),
+        (
+            "远端媒体播放操作失败：",
+            "。本机采集状态未改变。",
+            "Remote media playback failed: ",
+            ". Local capture state is unchanged.",
+        ),
+    ] {
+        if let Some(detail) = value
+            .strip_prefix(before)
+            .and_then(|v| v.strip_suffix(after))
+        {
+            return format!(
+                "{en_before}{}{en_after}",
+                display_status_depth(true, detail, depth + 1)
+            );
+        }
+    }
+    if let Some(detail) = value.strip_prefix("采集进程关闭未获确认：") {
+        return format!("Capture process closure not confirmed: {detail}");
+    }
+    if let Some(detail) = value.strip_prefix("原生视频视图错误：") {
+        return format!("Native video view error: {detail}");
+    }
+    crate::bridge::display_error(english, value)
+}
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn english_capture_status_does_not_confirm_stop_or_translate_raw_detail() {
+        let state = CaptureState { close_unconfirmed: true, ..CaptureState::default() };
+        assert!(state.label_for(true).contains("may still be capturing"));
+        let raw = "设备原始日志 - Fixture";
+        assert_eq!(display_status(true, raw), raw);
+        assert_eq!(
+            display_status(
+                true,
+                "媒体关闭未获确认：设备原始日志 - Fixture。逐设备真实状态保留。"
+            ),
+            "Media closure is not confirmed: 设备原始日志 - Fixture. Actual per-device state is retained."
+        );
+    }
 
     #[cfg(feature = "experimental-enterprise-media")]
     #[test]

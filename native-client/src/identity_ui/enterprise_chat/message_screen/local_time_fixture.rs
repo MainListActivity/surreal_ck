@@ -135,7 +135,7 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nsh_engine::{EngineConfig, Root};
+    use nsh_engine::Root;
     use std::{
         path::Path,
         time::{Duration, Instant},
@@ -174,7 +174,7 @@ mod tests {
     fn live_mounted_time_labels_follow_device_timezone_without_new_reads() -> Result<(), String> {
         let root = std::env::var("JIJI_LIVE_TIMEZONE_FIXTURE").map_err(|e| e.to_string())?;
         let root = Path::new(&root);
-        let mut app = nsh_testing::Headless::start(EngineConfig::new(Root::of::<
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
             DeviceTimezoneHeadlessRoot,
         >()))
         .map_err(|e| e.to_string())?;

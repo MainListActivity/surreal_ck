@@ -163,7 +163,7 @@ fn rail(ui: Presentation, vertical: bool, include_profile: bool) -> impl IntoEle
                         dispatch(Intent::BackToList);
                     }
                 })
-                .accessibility_label(name)
+                .accessibility_label(crate::lang::known_a11y(name))
                 .w(move || px(if tiny() { 40. } else { 58. }))
                 .h(move || {
                     px(if tiny() {
@@ -209,7 +209,7 @@ fn rail(ui: Presentation, vertical: bool, include_profile: bool) -> impl IntoEle
                         ),
                 )
                 .child(
-                    text(name)
+                    crate::locale_label_probe!(name, text(crate::lang::known_label(name)))
                         .text_size(move || px(if tiny() { 10. } else { 12. }))
                         .text_color(if tool.is_none() {
                             rgb(0x202127)
@@ -242,7 +242,7 @@ fn rail(ui: Presentation, vertical: bool, include_profile: bool) -> impl IntoEle
     bar.child(when(move || vertical && !short(), || view().flex_1()))
         .child(
             crate::low_window_probe!("设置", button())
-                .accessibility_label("设置")
+                .accessibility_label(crate::lang::known_a11y("设置"))
                 .on_press(move || settings(Intent::OpenTool(Tool::Settings)))
                 .w(move || px(if tiny() { 40. } else { 44. }))
                 .h(move || px(if tiny() { 32. } else { 44. }))
@@ -264,7 +264,7 @@ fn rail_profile(ui: Presentation, fixed: bool) -> impl IntoElement {
     let profile = ui.intent_dispatch();
     let resolver = ui.resolve_asset;
     crate::low_window_probe!("个人资料", button())
-        .accessibility_label("个人资料")
+        .accessibility_label(crate::lang::known_a11y("个人资料"))
         .on_press(move || profile(Intent::OpenTool(Tool::Profile)))
         .style_when(
             move || fixed,
@@ -397,7 +397,7 @@ fn thread(ui: Presentation) -> impl IntoElement {
                     .flex_1()
                     .child(chat_header::header(&ui))
                     .child(empty_state::message(
-                        || "选择一段会话".to_owned(),
+                        || crate::lang::known("选择一段会话").to_owned(),
                         || false,
                         model::ReadTarget::Conversations,
                         ui.clone(),
@@ -414,7 +414,7 @@ fn thread(ui: Presentation) -> impl IntoElement {
                                 .py_3()
                                 .rounded(px(10.))
                                 .bg(rgb(GOLD))
-                                .child(text("打开连接设置"))
+                                .child(text(crate::lang::known_label("打开连接设置")))
                         },
                     ))
             },
@@ -430,9 +430,11 @@ pub fn screen(ui: Presentation) -> impl IntoElement {
             move || screen_inner(ui.clone()),
         )
         .otherwise(|| {
-            text("当前会话范围已失效，请重新打开消息。")
-                .text_color(rgb(MUTED))
-                .p_3()
+            text(crate::lang::known_label(
+                "当前会话范围已失效，请重新打开消息。",
+            ))
+            .text_color(rgb(MUTED))
+            .p_3()
         }),
     )
 }
@@ -468,8 +470,12 @@ where
             move || {
                 text(move || {
                     format!(
-                        "会话状态未确认：{}",
-                        data.get().list_status.unwrap_or_default()
+                        "{}{}",
+                        crate::lang::copy("会话状态未确认：", "Conversation status unconfirmed: "),
+                        crate::lang::display_status(
+                            crate::lang::english(),
+                            &data.get().list_status.unwrap_or_default()
+                        )
                     )
                 })
                 .px_3()
@@ -576,9 +582,14 @@ where
                     .p_3()
                     .bg(rgb(TINT))
                     .child(
-                        text(move || data.get().notice.unwrap_or_default())
-                            .flex_1()
-                            .text_size(px(13.)),
+                        text(move || {
+                            crate::lang::display_status(
+                                crate::lang::english(),
+                                &data.get().notice.unwrap_or_default(),
+                            )
+                        })
+                        .flex_1()
+                        .text_size(px(13.)),
                     )
                     .child(
                         button()
@@ -587,7 +598,7 @@ where
                             .py_1()
                             .rounded(px(8.))
                             .bg(rgb(GOLD))
-                            .child(text("关闭").text_size(px(13.))),
+                            .child(text(crate::lang::known_label("关闭")).text_size(px(13.))),
                     )
             },
         ))
@@ -625,9 +636,11 @@ where
             },
         )
         .otherwise(|| {
-            text("当前会话范围已失效，请重新打开消息。")
-                .text_color(rgb(MUTED))
-                .p_3()
+            text(crate::lang::known_label(
+                "当前会话范围已失效，请重新打开消息。",
+            ))
+            .text_color(rgb(MUTED))
+            .p_3()
         }),
     )
 }
@@ -682,7 +695,17 @@ where
                                                     data.get().selected().map_or_else(
                                                         String::new,
                                                         |entry| {
-                                                            format!("和{}打个招呼吧", entry.title)
+                                                            if crate::lang::english() {
+                                                                format!(
+                                                                    "Say hello to {}",
+                                                                    entry.title
+                                                                )
+                                                            } else {
+                                                                format!(
+                                                                    "和{}打个招呼吧",
+                                                                    entry.title
+                                                                )
+                                                            }
                                                         },
                                                     )
                                                 })
@@ -773,9 +796,11 @@ where
                 },
             )
             .otherwise(|| {
-                text("当前会话范围已失效，请重新打开消息。")
-                    .text_color(rgb(MUTED))
-                    .p_3()
+                text(crate::lang::known_label(
+                    "当前会话范围已失效，请重新打开消息。",
+                ))
+                .text_color(rgb(MUTED))
+                .p_3()
             }),
         )
 }
@@ -813,9 +838,9 @@ where
                             .py(px(8.))
                             .gap_1()
                             .bg(rgb(TINT))
-                            .child(text("所有成员要同时在线，离线期间收不到消息。所有成员须互相连接，仅支持文字。")
+                            .child(text(crate::lang::known_label("所有成员要同时在线，离线期间收不到消息。所有成员须互相连接，仅支持文字。"))
                                 .text_size(px(12.)))
-                            .child(text(move || data.get().selected().and_then(|c| c.connection_note.clone()).unwrap_or_else(|| "连接尚未确认。".into()))
+                            .child(text(move || data.get().selected().and_then(|c| c.connection_note.clone()).unwrap_or_else(|| crate::lang::known("连接尚未确认。").into()))
                                 .text_size(px(12.)))
                     },
                 ))

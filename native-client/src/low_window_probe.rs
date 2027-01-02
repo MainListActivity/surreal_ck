@@ -9,7 +9,7 @@ pub fn measure(label: &'static str, reference: ElementRef) {
     // This one explicitly synthetic group fixture needs fresh observations
     // even when a control retains exactly the same rectangle across a reply.
     // Every sample is a new real measure; other fixture logs remain unchanged.
-    let group_fixture = std::env::args().any(|arg| arg == "--group-control-fixture");
+    let group_fixture = std::env::args().any(|arg| arg == "--group-control-fixture" || arg == "--language-from-host");
     spawn(async move {
         let mut last = None;
         loop {

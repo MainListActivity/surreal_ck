@@ -1,0 +1,559 @@
+源文件	行号(0=组合格式简述)	原中文固定界面/已知状态	英文显示
+native-client/src/bridge.rs	605	文件操作队列已满或已关闭，请重试；未改变媒体状态	The file operation queue is full or closed. Retry; media state did not change.
+native-client/src/bridge.rs	608	已保存文件的最终回执未送达，结果需要核查	The final receipt for saved files was not delivered; check the result.
+native-client/src/bridge.rs	611	存在先于停止完成的文件；保存结果通知未送达，不能声称全部已取消	Some files finished before stopping; the save notification was not delivered, so not all files can be claimed as canceled.
+native-client/src/bridge.rs	614	连接码过长	The connection code is too long.
+native-client/src/bridge.rs	615	请先尝试直连；仅直连失败后可明确选择 TURN 中继重试	Try a direct connection first. Only after it fails can you explicitly retry through TURN.
+native-client/src/bridge.rs	618	无法初始化连接，请检查网络服务配置	Unable to initialize the connection; check your network service configuration.
+native-client/src/bridge.rs	621	文件接收队列已满，已停止会话；未完成文件不算成功。	The file receive queue is full and the session stopped. Unfinished files are not successful.
+native-client/src/bridge.rs	624	连接已中断，已请求停止全部媒体和文件。	The connection was interrupted; stopping all media and files has been requested.
+native-client/src/bridge.rs	627	聊天通道已关闭，已请求停止全部媒体和文件。	The chat channel closed; stopping all media and files has been requested.
+native-client/src/bridge.rs	630	界面事件队列已满或关闭，已停止会话；未确认数据不算送达。	The UI event queue is full or closed and the session stopped. Unconfirmed data is not considered delivered.
+native-client/src/bridge.rs	633	生成连接码失败，请检查连接码格式、网络及所选 ICE 服务	Unable to generate a connection code. Check the format, network, and selected ICE service.
+native-client/src/bridge.rs	636	请先创建邀请	Create an invitation first.
+native-client/src/bridge.rs	637	应用应答失败，请检查完整连接码和当前邀请	Unable to apply the answer. Check the complete connection code and current invitation.
+native-client/src/bridge.rs	551	尚未连接	Not connected.
+native-client/src/bridge.rs	561	请先建立与对方的连接，再明确开启媒体	Connect to the other person first, then explicitly enable media.
+native-client/src/bridge.rs	644	此设备无法验证应用链接，请改用网页版 https://l.maplayer.top	This device cannot verify app links. Use the web version at https://l.maplayer.top instead.
+native-client/src/bridge.rs	647	无法确认 Android 应用链接或打开浏览器。请改用网页版 https://l.maplayer.top	Unable to verify the Android app link or open a browser. Use the web version at https://l.maplayer.top instead.
+native-client/src/bridge.rs	656	网络关闭未确认：	Network closure not confirmed:\u0020
+native-client/src/bridge.rs	657	媒体关闭未确认：	Media closure not confirmed:\u0020
+native-client/src/bridge.rs	658	文件清理未确认：	File cleanup not confirmed:\u0020
+native-client/src/bridge.rs	659	对端已确认的文件\u0020	File confirmed by the peer:\u0020
+native-client/src/bridge.rs	661	会话已停止；以下文件先于停止完成，未撤回或删除：	The session stopped; these files finished before stopping and were not withdrawn or deleted:\u0020
+native-client/src/call_ui.rs	0	原生视频视图错误：{detail}	Native video view error: {detail}
+native-client/src/call_ui.rs	0	媒体关闭未获确认：{detail}。逐设备真实状态保留。	Media closure is not confirmed: {detail}. Actual per-device state is retained.
+native-client/src/call_ui.rs	0	媒体宿主报告错误：{detail}。逐设备真实状态保留。	Media host reported an error: {detail}. Actual per-device state is retained.
+native-client/src/call_ui.rs	0	媒体操作失败：{detail}。采集关闭以设备确认通知为准。	Media operation failed: {detail}. Capture closure requires device confirmation.
+native-client/src/call_ui.rs	0	媒体操作失败：{detail}。采集状态以权威快照为准。	Media operation failed: {detail}. Capture state follows the authoritative snapshot.
+native-client/src/call_ui.rs	0	媒体请求未入队：{detail}。已保留真实设备与播放状态。	Media request was not queued: {detail}. Actual device and playback state is retained.
+native-client/src/call_ui.rs	0	远端[麦克风/摄像头/屏幕共享/媒体]播放操作失败：{detail}。本机采集状态未改变。	Remote [microphone/camera/screen sharing/media] playback failed: {detail}. Local capture state is unchanged.
+native-client/src/call_ui.rs	0	采集进程关闭未获确认：{detail}	Capture process closure not confirmed: {detail}
+native-client/src/call_ui.rs	100	关闭未获确认：设备可能仍在采集，请重试停止或检查系统隐私设置	Closure not confirmed: the device may still be capturing. Retry stopping or check system privacy settings.
+native-client/src/call_ui.rs	106	正在请求停止，设备关闭尚未确认	Stop requested; device closure is not confirmed yet.
+native-client/src/call_ui.rs	112	采集已启动，向当前对端发送已启用	Capture started; sending to the current peer is enabled.
+native-client/src/call_ui.rs	118	正在启用设备，等待真实采集确认	Enabling the device; waiting for actual capture confirmation.
+native-client/src/call_ui.rs	122	未启用	Not enabled
+native-client/src/call_ui.rs	139	麦克风	Microphone
+native-client/src/call_ui.rs	140	摄像头	Camera
+native-client/src/call_ui.rs	141	屏幕共享	Screen sharing
+native-client/src/call_ui.rs	795	关闭麦克风	Turn off microphone
+native-client/src/call_ui.rs	796	关闭摄像头	Turn off camera
+native-client/src/call_ui.rs	797	停止共享	Stop sharing
+native-client/src/call_ui.rs	818	{} · {} · 目标：{}	{} · {} · Target: {}
+native-client/src/call_ui.rs	843	远端媒体关闭未获确认，请关闭接收或断开并检查本机播放状态。	Remote media closure is not confirmed. Turn off reception or disconnect and check local playback.
+native-client/src/call_ui.rs	875	原生媒体	Native media
+native-client/src/call_ui.rs	877	实验原生视频宿主：尚未通过本平台设备与画面验收，请勿作为正式发布功能。	Experimental native video host: devices and video have not been verified on this platform. Do not treat this as a released feature.
+native-client/src/call_ui.rs	885	Android 媒体宿主尚未接通，不能启用摄像头、麦克风、屏幕共享或远端播放。	The Android media host is not connected. Camera, microphone, screen sharing and remote playback cannot be enabled.
+native-client/src/call_ui.rs	887	此平台尚未接通媒体采集和播放。	Media capture and playback are not connected on this platform.
+native-client/src/call_ui.rs	898	停止麦克风	Stop microphone
+native-client/src/call_ui.rs	899	停止摄像头	Stop camera
+native-client/src/call_ui.rs	900	停止屏幕共享	Stop screen sharing
+native-client/src/call_ui.rs	901	展开/收起媒体设备与接收设置	Expand/collapse media device and reception settings
+native-client/src/call_ui.rs	903	所有采集默认关闭。填写已确认的设备或区域后，点击开始才会访问设备并向当前对端发送；收起设置不会停止采集。	All capture is off by default. Enter a confirmed device or area, then press Start to access it and send to the current peer. Collapsing settings does not stop capture.
+native-client/src/call_ui.rs	907	远端接收单独授权，不会开启本机设备。	Remote reception is authorized separately and does not enable local devices.
+native-client/src/call_ui.rs	908	远端音频：{}	Remote audio: {}
+native-client/src/call_ui.rs	910	允许远端音频	Allow remote audio
+native-client/src/call_ui.rs	914	关闭远端音频	Turn off remote audio
+native-client/src/call_ui.rs	918	远端视频：{}	Remote video: {}
+native-client/src/call_ui.rs	919	此平台尚未实现原生视频纹理，不能接收显示远端视频；不会用占位图冒充视频。	Native video textures are not implemented on this platform. Remote video cannot be received and displayed; placeholders will not be passed off as video.
+native-client/src/call_ui.rs	922	允许远端视频	Allow remote video
+native-client/src/call_ui.rs	926	关闭远端视频	Turn off remote video
+native-client/src/call_ui.rs	949	原生通话页逐项申请系统权限并控制采集、接收和Surface画面；打开页面不会自动启用设备。	The native call page requests system permissions and controls capture, reception, and Surface video item by item. Opening it will not enable devices automatically.
+native-client/src/call_ui.rs	950	打开原生通话控制	Open native call controls
+native-client/src/call_ui.rs	951	停止全部Android媒体	Stop all Android media
+native-client/src/call_ui.rs	952	停止全部媒体后需重新建立连接才能再打开通话，现有聊天连接保留。	After stopping all media, reconnect before opening the call again. The existing chat connection is retained.
+native-client/src/call_ui.rs	1000	对方摄像头	Peer camera
+native-client/src/call_ui.rs	1005	对方屏幕共享	Peer screen sharing
+native-client/src/call_ui.rs	1021	原生视频画面；是否收到帧以实际画面为准	Native video; the actual image indicates whether frames are received.
+native-client/src/call_ui.rs	1024	已收到真实解码帧	Actual decoded frames received
+native-client/src/call_ui.rs	1026	等待对端视频帧	Waiting for the peer’s video frames
+native-client/src/call_ui.rs	1062	状态未确认，请先重试关闭	State unconfirmed; retry turning it off first.
+native-client/src/call_ui.rs	1067	允许请求待确认	Allow request unconfirmed
+native-client/src/call_ui.rs	1068	关闭请求待确认	Stop request unconfirmed
+native-client/src/call_ui.rs	1069	已允许	Allowed
+native-client/src/call_ui.rs	1070	关闭	Off
+native-client/src/call_ui.rs	1080	麦克风：填写已确认的 PulseAudio / PipeWire-Pulse source 名称。	Microphone: enter the confirmed PulseAudio/PipeWire-Pulse source name.
+native-client/src/call_ui.rs	1086	麦克风：填写已确认的 DirectShow 音频设备名。	Microphone: enter the confirmed DirectShow audio device name.
+native-client/src/call_ui.rs	1092	麦克风：填写已确认的 AVFoundation 音频设备索引，并确认系统麦克风授权。	Microphone: enter the confirmed AVFoundation audio device index and check system microphone permission.
+native-client/src/call_ui.rs	1098	明确选择麦克风设备，不自动使用默认设备	Explicitly choose a microphone; the default is not selected automatically.
+native-client/src/call_ui.rs	1103	开始麦克风采集并发送	Start capturing and sending microphone audio
+native-client/src/call_ui.rs	1111	摄像头：填写已确认的 /dev/videoN 节点，发送 640×360、15fps 的真实视频。	Camera: enter the confirmed /dev/videoN node; sends actual 640×360 video at 15fps.
+native-client/src/call_ui.rs	1117	摄像头：填写已确认的 DirectShow 视频设备名，发送 640×360、15fps。	Camera: enter the confirmed DirectShow video device name; sends 640×360 at 15fps.
+native-client/src/call_ui.rs	1123	摄像头：填写已确认的 AVFoundation 摄像头索引，确认系统相机授权，发送 640×360、15fps。	Camera: enter the confirmed AVFoundation camera index; check camera permission. Sends 640×360 at 15fps.
+native-client/src/call_ui.rs	1127	明确选择摄像头设备	Explicitly choose a camera
+native-client/src/call_ui.rs	1130	开始摄像头采集并发送	Start capturing and sending camera video
+native-client/src/call_ui.rs	1138	仅 X11 区域共享：填写 display.screen+x,y，例如 :0.0+0,0。Wayland 门户未实现，不能绕过。	X11 region sharing only: enter display.screen+x,y, for example :0.0+0,0. The Wayland portal is not implemented and cannot be bypassed.
+native-client/src/call_ui.rs	1144	桌面区域共享：填写明确的左上角 x,y 坐标，不是窗口选择器。	Desktop region sharing: enter explicit top-left x,y coordinates; this is not a window picker.
+native-client/src/call_ui.rs	1150	填写已确认的 AVFoundation 屏幕索引；此操作发送所选屏幕内容，先确认屏幕录制授权。	Enter the confirmed AVFoundation screen index. This sends the selected screen; first confirm screen recording permission.
+native-client/src/call_ui.rs	1156	明确选择共享区域或屏幕，不自动填入	Explicitly choose the region or screen; nothing is filled in automatically.
+native-client/src/call_ui.rs	1161	开始所选屏幕采集并发送	Start capturing and sending the selected screen
+native-client/src/call_ui.rs	1177	尚未选择共享范围，不会采集屏幕。	No sharing area selected. The screen will not be captured.
+native-client/src/call_ui.rs	1189	将发送 X11 {selected} 起点的 640×360 像素区域，15fps；不是整个屏幕，也不是窗口选择器。请先核对区域内没有敏感内容。	Sends a 640×360 pixel X11 region starting at {selected}, at 15fps. This is neither the full screen nor a window picker. Check the area for sensitive content first.
+native-client/src/call_ui.rs	1199	将发送桌面 ({selected}) 起点的 640×360 像素区域，15fps；不是整个屏幕，也不是窗口选择器。请先核对区域内没有敏感内容。	Sends a 640×360 pixel desktop region starting at ({selected}), at 15fps. This is neither the full screen nor a window picker. Check the area for sensitive content first.
+native-client/src/call_ui.rs	1209	将发送已确认屏幕索引 {selected} 的完整画面，缩放为 640×360、15fps。请先核对屏幕内没有敏感内容。	Sends the full image of confirmed screen index {selected}, scaled to 640×360 at 15fps. Check for sensitive content first.
+native-client/src/call_ui.rs	1225	视频帧尺寸超出允许范围	Video frame dimensions exceed the allowed range.
+native-client/src/call_ui.rs	1226	RGBA 行跨度或缓冲区长度不正确	Invalid RGBA stride or buffer length.
+native-client/src/call_ui.rs	1227	视频帧缓冲区超过内存上限	The video frame buffer exceeds the memory limit.
+native-client/src/call_ui.rs	1230	视频流已经关闭	The video stream is closed.
+native-client/src/call_ui.rs	1231	视频流数量已达上限	The video stream limit was reached.
+native-client/src/call_ui.rs	1232	视频流不存在或已关闭	The video stream does not exist or is closed.
+native-client/src/call_ui.rs	1233	无效的会议标识	Invalid meeting identifier.
+native-client/src/call_ui.rs	1234	无效的边端点	Invalid connection endpoint.
+native-client/src/call_ui.rs	1235	协商状态或轮次不匹配	Negotiation state or attempt does not match.
+native-client/src/call_ui.rs	1236	协商已过期	Negotiation expired.
+native-client/src/call_ui.rs	1237	应答未绑定原始 offer	The answer is not bound to the original offer.
+native-client/src/call_ui.rs	1238	未配置授权中继	No authorized relay configured.
+native-client/src/call_ui.rs	1239	传输操作失败	Transport operation failed.
+native-client/src/call_ui.rs	1240	设备正被占用	The device is in use.
+native-client/src/call_ui.rs	1241	通话已停止	The call has stopped.
+native-client/src/call_ui.rs	1242	媒体必须在 SDP 协商前且只附加一次	Media must be attached once, before SDP negotiation.
+native-client/src/call_ui.rs	1245	采集类型与所选轨不匹配	Capture type does not match the selected track.
+native-client/src/call_ui.rs	1246	无效的媒体帧或配置	Invalid media frame or configuration.
+native-client/src/call_ui.rs	1247	媒体操作超时	Media operation timed out.
+native-client/src/call_ui.rs	1248	设备未启用；远端音频和视频默认关闭。	Devices are not enabled; remote audio and video are off by default.
+native-client/src/call_ui.rs	1251	旧媒体会话仍有未确认的设备或播放状态，不能用新会话清除隐私警告。	The previous media session has unconfirmed device or playback state. A new session cannot clear the privacy warning.
+native-client/src/call_ui.rs	1254	已允许远端视频，等待真实解码帧。	Remote video allowed; waiting for actual decoded frames.
+native-client/src/call_ui.rs	1257	远端视频已关闭，原生画面已清除。	Remote video is off and the native image has been cleared.
+native-client/src/call_ui.rs	1260	已允许播放远端音频；本机麦克风不会因此启用。	Remote audio playback allowed. This does not enable the local microphone.
+native-client/src/call_ui.rs	1263	远端音频播放已关闭。	Remote audio playback is off.
+native-client/src/call_ui.rs	1264	媒体会话已结束；本机设备状态以上方逐项确认指示为准。	Media session ended. See the individual device confirmation indicators above.
+native-client/src/call_ui.rs	1267	媒体关闭未获确认，请检查设备状态并重试停止。	Media closure was not confirmed. Check device status and retry stopping.
+native-client/src/call_ui.rs	1270	连接已断开，等待媒体关闭确认；不会把断线当成设备已关闭。	Disconnected; waiting for media closure confirmation. Disconnection does not mean devices are closed.
+native-client/src/call_ui.rs	1273	媒体UI请求编号耗尽，请停止并重启客户端。	Media UI request identifiers are exhausted. Stop and restart the client.
+native-client/src/call_ui.rs	1276	媒体请求未送出：控制队列繁忙或已关闭。设备状态没有改变，请重试。	Media request not sent: the control queue is busy or closed. Device state did not change. Retry.
+native-client/src/call_ui.rs	1279	平台未实现权威采集状态	Authoritative capture state is not implemented on this platform.
+native-client/src/call_ui.rs	1282	媒体控制任务结束，设备停止未确认	The media control task ended; device stop is not confirmed.
+native-client/src/call_ui.rs	1285	成员会话已失效或正在关闭，媒体未启动	The member session is invalid or closing. Media did not start.
+native-client/src/call_ui.rs	1288	媒体操作编号耗尽，已请求停止，请重启客户端	Media operation identifiers are exhausted. Stop requested; restart the client.
+native-client/src/call_ui.rs	1291	媒体操作队列已满或已关闭，请重试	The media operation queue is full or closed. Retry.
+native-client/src/call_ui.rs	1294	此平台未接通企业原生媒体；不会协商或启用设备	Native enterprise media is not connected on this platform. No negotiation or devices will be enabled.
+native-client/src/call_ui.rs	1297	成员会话已失效，媒体未建立	The member session is invalid; media was not established.
+native-client/src/call_ui.rs	1300	媒体会话编号已耗尽，请重启客户端	Media session identifiers are exhausted. Restart the client.
+native-client/src/call_ui.rs	1303	采集终态发布未获确认；不能确认设备停止	The final capture state was not confirmed. Device stop cannot be confirmed.
+native-client/src/call_ui.rs	1306	媒体关闭任务异常，设备停止未确认	The media close task failed; device stop is not confirmed.
+native-client/src/call_ui.rs	1309	请在原生通话控制页逐项操作设备权限和播放；不会隐式启用媒体。	Use the native call controls to manage device permissions and playback item by item. Media will not start implicitly.
+native-client/src/call_ui.rs	1312	Android设备释放没有权威确认，媒体会话保持阻止重用。	Android device release was not authoritatively confirmed; the media session remains blocked from reuse.
+native-client/src/call_ui.rs	1315	视频流状态异常	Video stream state is invalid.
+native-client/src/call_ui.rs	1316	远端视频视图未启用	The remote video view is not enabled.
+native-client/src/call_ui.rs	1317	企业控制标签未通过受控句柄，未执行设备操作	The enterprise control tag did not pass the controlled handle. No device operation was performed.
+native-client/src/call_ui.rs	1320	当前平台尚无已接线的原生视频视图，不能开启远端视频	This platform has no connected native video view; remote video cannot be enabled.
+native-client/src/call_ui.rs	1323	请先明确填写并确认本次采集设备或640×360屏幕区域	First explicitly enter and confirm the capture device or 640×360 screen area.
+native-client/src/call_ui.rs	1326	请填写本次枚举并确认的AVFoundation数字索引	Enter the AVFoundation numeric index enumerated and confirmed for this capture.
+native-client/src/call_ui.rs	1329	屏幕区域必须是明确的x,y左上角，宽640高360	The screen region must have explicit top-left x,y coordinates, width 640 and height 360.
+native-client/src/call_ui.rs	1332	屏幕x坐标无效	Invalid screen x coordinate.
+native-client/src/call_ui.rs	1333	屏幕y坐标无效	Invalid screen y coordinate.
+native-client/src/call_ui.rs	1334	屏幕x坐标越界	Screen x coordinate out of bounds.
+native-client/src/call_ui.rs	1335	屏幕y坐标越界	Screen y coordinate out of bounds.
+native-client/src/call_ui.rs	1336	请填写明确X11区域，例如 :0.0+0,0；宽640高360，不是全屏或窗口选择器	Enter an explicit X11 region, for example :0.0+0,0; 640×360, not the full screen or a window picker.
+native-client/src/call_ui.rs	1339	仅支持明确的本机X11 display	Only explicit local X11 displays are supported.
+native-client/src/call_ui.rs	1340	X11 display无效	Invalid X11 display.
+native-client/src/call_ui.rs	1341	X11 screen无效	Invalid X11 screen.
+native-client/src/call_ui.rs	1342	X11区域必须明确给出+x,y	The X11 region must specify +x,y.
+native-client/src/call_ui.rs	1343	X11 x坐标无效	Invalid X11 x coordinate.
+native-client/src/call_ui.rs	1344	X11 y坐标无效	Invalid X11 y coordinate.
+native-client/src/call_ui.rs	1345	X11区域坐标越界	X11 region coordinates out of bounds.
+native-client/src/call_ui.rs	1346	此平台的原生通话权限/采集/播放桥接尚未接通；不会打开设备	Native call permissions, capture and playback are not connected on this platform. No devices will be opened.
+native-client/src/call_ui.rs	1349	麦克风已确认开始采集。	Microphone capture start confirmed.
+native-client/src/call_ui.rs	1350	麦克风已确认停止采集。	Microphone capture stop confirmed.
+native-client/src/call_ui.rs	1351	对方的麦克风轨已结束。	The peer’s microphone track ended.
+native-client/src/call_ui.rs	1352	摄像头已确认开始采集。	Camera capture start confirmed.
+native-client/src/call_ui.rs	1353	摄像头已确认停止采集。	Camera capture stop confirmed.
+native-client/src/call_ui.rs	1354	对方的摄像头轨已结束。	The peer’s camera track ended.
+native-client/src/call_ui.rs	1355	屏幕共享已确认开始采集。	Screen sharing capture start confirmed.
+native-client/src/call_ui.rs	1356	屏幕共享已确认停止采集。	Screen sharing capture stop confirmed.
+native-client/src/call_ui.rs	1357	对方的屏幕共享轨已结束。	The peer’s screen sharing track ended.
+native-client/src/github_update_ui.rs	0	发现新版本 N（预发布），可下载并校验。	New version N (prerelease) found, ready to download and verify.
+native-client/src/github_update_ui.rs	0	已存在相同的已校验安装包 / 下载完成；SHA-256 已校验。预览版不会自动安装或升级；请手动打开 DMG，将「吉吉」拖入应用程序替换旧版，重新启动后确认版本	An identical verified installer already exists / Download complete; SHA-256 verified. Preview builds do not install or upgrade automatically: open DMG, drag Jiji into Applications, replace, restart, confirm version.
+native-client/src/github_update_ui.rs	0	当前已是最新版本（本地 A，远端 B）。	You have the latest version (installed A, available B).
+native-client/src/github_update_ui.rs	0	正在通过来源下载并校验 SHA-256…	Downloading through source and verifying SHA-256…
+native-client/src/github_update_ui.rs	0	远端版本：{}（未知时：未知（尚未成功检查））	Available version: {} (Unknown (not checked successfully))
+native-client/src/github_update_ui.rs	12	版本号与 SHA-256 始终直接从 GitHub API（TLS）读取；第三方代理只用于下载安装包，内容必须与 GitHub 官方摘要一致才会保存，代理可能记录你的 IP。GitHub API 不可达时检查会失败，不会改信代理提供的版本或校验值。	Version and SHA-256 always come directly from the GitHub API over TLS. A third-party proxy only downloads installer bytes, which must match the official digest before saving. The proxy may log your IP address. If the GitHub API is unavailable, the check fails; the app will not trust proxy-provided versions or digests.
+native-client/src/github_update_ui.rs	13	安装方式：预览版仅下载并校验，需手动安装；不会自动升级。	Installation: preview builds only download and verify. Install manually; no automatic upgrade.
+native-client/src/github_update_ui.rs	28	尚未检查。点击“检查更新”联网查询 GitHub Release。	Not checked yet. Select Check for updates to query GitHub Releases.
+native-client/src/github_update_ui.rs	44	本地版本：{LOCAL_VERSION}	Installed version: {LOCAL_VERSION}
+native-client/src/github_update_ui.rs	67	正在检查 GitHub Release…	Checking GitHub Releases…
+native-client/src/github_update_ui.rs	94	检查失败：{error}	Check failed: {error}
+native-client/src/github_update_ui.rs	122	下载未完成：{error}	Download incomplete: {error}
+native-client/src/github_update_ui.rs	136	GitHub API 返回 HTTP N，未能读取发布信息。	GitHub API returned HTTP N; unable to read release information.
+native-client/src/github_update_ui.rs	137	GitHub API 拒绝访问（HTTP N，触发速率限制），请稍后再检查。	GitHub API refused access (HTTP N, rate limit reached). Check again later.
+native-client/src/github_update_ui.rs	138	无法连接 host：原诊断。	Unable to connect to host: original detail.
+native-client/src/github_update_ui.rs	138	连接 host 超时（60 秒无响应）。	Connection to host timed out (no response for 60 seconds).
+native-client/src/github_update_ui.rs	139	与 host 的 TLS 安全连接失败（证书或握手错误），已停止，不会降级为不安全连接。	The secure TLS connection to host failed (certificate or handshake error). Stopped without downgrading to an insecure connection.
+native-client/src/github_update_ui.rs	141	地址不是允许的官方 HTTPS 主机，已拒绝。	The address is not an allowed official HTTPS host and was rejected.
+native-client/src/github_update_ui.rs	142	GitHub 返回的发布信息格式无效。	GitHub returned invalid release metadata.
+native-client/src/github_update_ui.rs	143	GitHub 上尚无已发布的正式版本。	No official release is available on GitHub yet.
+native-client/src/github_update_ui.rs	144	远端版本 N 没有兼容的 Apple 芯片安装包。	Available version N has no compatible Apple Silicon installer.
+native-client/src/github_update_ui.rs	145	GitHub 未提供安装包 SHA-256 摘要，不能安全下载。	GitHub did not provide the installer SHA-256 digest. The download cannot be performed safely.
+native-client/src/github_update_ui.rs	146	安装包 SHA-256 摘要格式无效，不能安全下载。	The installer SHA-256 digest is invalid. The download cannot be performed safely.
+native-client/src/github_update_ui.rs	147	安装包不是官方 GitHub Release 资产或大小无效，已拒绝。	The installer is not an official GitHub Release asset or its size is invalid. Rejected.
+native-client/src/github_update_ui.rs	148	发布版本号无效。	The release version is invalid.
+native-client/src/github_update_ui.rs	149	通过来源下载安装包失败：原诊断。可切换下载来源后重试。	Unable to download the installer through source: original detail. You can switch download sources and retry.
+native-client/src/github_update_ui.rs	150	下载大小与 GitHub 官方记录不一致，文件未保存。	The download size does not match GitHub’s official record. The file was not saved.
+native-client/src/github_update_ui.rs	151	下载内容的 SHA-256 与 GitHub 官方摘要不一致，文件未保存。	The downloaded SHA-256 does not match GitHub’s official digest. The file was not saved.
+native-client/src/github_update_ui.rs	152	目标文件已存在且内容不同：原路径。未覆盖，请移走或删除后重试。	A different file already exists at original path. It was not overwritten. Move or delete it and retry.
+native-client/src/github_update_ui.rs	153	找不到下载目录。	The download folder could not be found.
+native-client/src/github_update_ui.rs	154	保存下载文件失败：原诊断。	Unable to save the downloaded file: original detail.
+native-client/src/github_update_ui.rs	166	软件更新	Software update
+native-client/src/github_update_ui.rs	182	下载来源	Download source
+native-client/src/github_update_ui.rs	194	第三方代理	Third-party proxy
+native-client/src/github_update_ui.rs	213	检查更新	Check for updates
+native-client/src/github_update_ui.rs	233	下载并校验	Download and verify
+native-client/src/network_config.rs	28	已连接 · P2P 直连	Connected · P2P direct
+native-client/src/network_config.rs	31	已连接 · TURN 中继	Connected · TURN relay
+native-client/src/network_config.rs	35	已连接 · 对端提供中继，实际路径待核验	Connected · Peer provided a relay; actual route unverified
+native-client/src/network_config.rs	208	本版本尚未实现 STUN over TLS（stuns:）；请显式选择支持的 stun: 服务，不会降级连接	This version does not support STUN over TLS (stuns:). Explicitly choose a supported stun: service; the connection will not be downgraded.
+native-client/src/network_config.rs	209	请填写 TURN 服务、用户名和密码，且不可包含控制字符	Enter a TURN service, username and password. Control characters are not allowed.
+native-client/src/network_config.rs	210	ICE 服务列表过长或含非法字符	The ICE service list is too long or contains invalid characters.
+native-client/src/network_config.rs	211	TURN 地址格式无效：使用 turn:主机:端口 或 turns:主机:端口，可附 ?transport=udp/tcp；禁止用户名、密码、路径和片段	Invalid TURN address: use turn:host:port or turns:host:port, optionally with ?transport=udp/tcp. Usernames, passwords, paths and fragments are not allowed.
+native-client/src/network_config.rs	212	STUN 地址格式无效：使用 stun:主机:端口；禁止用户名、密码、路径和查询参数	Invalid STUN address: use stun:host:port. Usernames, passwords, paths and query parameters are not allowed.
+native-client/src/network_config.rs	213	操作繁忙，请重试	The operation is busy. Try again.
+native-client/src/network_config.rs	214	正在新建 TURN 中继会话，需重新交换连接码…	Creating a new TURN relay session. Exchange new connection codes…
+native-client/src/network_ui.rs	46	高级连接设置：P2P 优先，TURN 仅手动备选	Advanced connection settings: P2P first, TURN as a manual fallback
+native-client/src/network_ui.rs	47	默认不联系第三方，只使用本地网络候选。可选 STUN 仅帮助发现公网地址，不承载媒体或文件；留空可用于局域网。本版本不支持 stuns:，不会自动降级。	By default, no third party is contacted; only local network candidates are used. Optional STUN finds your public address and does not carry media or files. Leave it blank for LAN use. This version does not support stuns: and will not downgrade automatically.
+native-client/src/network_ui.rs	48	可选 stun:你选择的主机:3478（多个地址用空格分隔）	Optional stun:host-of-your-choice:3478 (separate addresses with spaces)
+native-client/src/network_ui.rs	49	明确接受可信对端的连接码时，可能联系对端配置的中继；无需双方都有 TURN 账户。对端提供中继候选不代表已经选择该路径，界面会标明路径待核验。	When you explicitly accept a trusted peer’s connection code, the app may contact their configured relay. Both sides do not need TURN accounts. A relay candidate does not prove that route was selected; the app marks it unverified.
+native-client/src/network_ui.rs	50	STUN / TURN 服务可见你的网络地址。TURN 将承载加密媒体和文件，可能计费；请选择可信且获准使用的服务。不会通过 surreal_ck 转发这些流量。凭据仅留在内存，不保存。	STUN/TURN providers can see your network address. TURN carries encrypted media and files and may charge fees. Choose a trusted, authorized service. This traffic is not relayed through surreal_ck. Credentials stay in memory and are not saved.
+native-client/src/network_ui.rs	51	备选 turn:你选择的主机:3478 或 turns:主机:5349	Fallback turn:host-of-your-choice:3478 or turns:host:5349
+native-client/src/network_ui.rs	52	TURN 用户名	TURN username
+native-client/src/network_ui.rs	56	TURN 密码（仅内存）	TURN password (memory only)
+native-client/src/network_ui.rs	61	直连已失败。双方需重新交换完整连接码：一方创建中继邀请，另一方接受新邀请并返回新应答；旧连接码不可复用。	The direct connection failed. Exchange complete new connection codes: one person creates a relay invitation, the other accepts it and returns a new answer. Old codes cannot be reused.
+native-client/src/network_ui.rs	62	先尝试直连。只有确认直连失败后，才能明确选择下面的中继重试。	Try a direct connection first. Only after it has failed can you explicitly choose a relay retry below.
+native-client/src/network_ui.rs	64	改用 TURN 中继创建新邀请	Create a new invitation using TURN
+native-client/src/network_ui.rs	67	改用 TURN 中继接受新邀请	Accept a new invitation using TURN
+native-client/src/roster_ui.rs	41	名册核验大会	Roster-verified meeting
+native-client/src/roster_ui.rs	53	粘贴名册邀请链接	Paste the roster invitation link
+native-client/src/roster_ui.rs	55	访问码	Access code
+native-client/src/roster_ui.rs	59	附加核验字段（若邀请要求）	Additional verification field (if required by the invitation)
+native-client/src/roster_ui.rs	64	核验并加入	Verify and join
+native-client/src/roster_ui.rs	88	协办大会编号	Co-host meeting code
+native-client/src/roster_ui.rs	97	进入协办席位	Enter co-host seat
+native-client/src/roster_ui.rs	113	主持名册大会	Host roster meeting
+native-client/src/roster_ui.rs	133	离开名册会议	Leave roster meeting
+native-client/src/roster_ui.rs	174	举手申请发言	Raise hand to speak
+native-client/src/roster_ui.rs	186	已获准发言 · 开启麦克风	Permission granted · Turn on microphone
+native-client/src/roster_ui.rs	202	关闭麦克风	Turn off microphone
+native-client/src/roster_ui.rs	230	共享整个屏幕	Share entire screen
+native-client/src/roster_ui.rs	241	停止屏幕共享	Stop screen sharing
+native-client/src/roster_ui.rs	286	进入主持席位	Enter host seat
+native-client/src/roster_ui.rs	310	会场已锁定	Meeting locked
+native-client/src/roster_ui.rs	312	会场开放	Meeting open
+native-client/src/roster_ui.rs	318	锁定／解除锁定会议	Lock / unlock meeting
+native-client/src/roster_ui.rs	328	焦点：自动	Focus: Automatic
+native-client/src/roster_ui.rs	336	焦点：主讲画面	Focus: Speaker
+native-client/src/roster_ui.rs	344	焦点：共享画面	Focus: Shared screen
+native-client/src/roster_ui.rs	352	一键全员静音	Mute everyone
+native-client/src/roster_ui.rs	374	协办大会编号：{}	Co-host meeting code: {}
+native-client/src/roster_ui.rs	383	工作区成员的 OIDC 主体 ID	Workspace member OIDC subject ID
+native-client/src/roster_ui.rs	391	指定协办人（仅共享屏幕）	Designate co-host (screen sharing only)
+native-client/src/roster_ui.rs	402	举手队列与参会人	Raised hands and participants
+native-client/src/roster_ui.rs	428	时间未确认	Time not confirmed
+native-client/src/roster_ui.rs	435	{} · 举手时间：{}	{} · Hand raised at: {}
+native-client/src/roster_ui.rs	454	{} · 可发言	{} · May speak
+native-client/src/roster_ui.rs	462	允许发言	Allow speaking
+native-client/src/roster_ui.rs	471	收回发言权	Revoke speaking permission
+native-client/src/roster_ui.rs	480	移出并吊销资格	Remove and revoke access
+native-client/src/roster_ui.rs	490	确认吊销	Confirm revocation
+native-client/src/roster_ui.rs	501	取消	Cancel
+native-client/src/roster_ui.rs	511	结束全体会议	End meeting for everyone
+native-client/src/roster_ui.rs	522	确认结束全体会议	Confirm ending the meeting for everyone
+native-client/src/roster_ui.rs	548	无法启动原生名册会议	Unable to start the native roster meeting.
+native-client/src/roster_ui.rs	549	正在核验名册	Verifying roster…
+native-client/src/roster_ui.rs	550	正在读取名册会议	Reading roster meetings…
+native-client/src/roster_ui.rs	551	正在连接协办席位	Connecting to co-host seat…
+native-client/src/roster_ui.rs	552	选择要主持的正式会议	Select the meeting to host.
+native-client/src/roster_ui.rs	553	正在连接主持席位	Connecting to host seat…
+native-client/src/roster_ui.rs	554	已进入主持席位	Host seat entered.
+native-client/src/roster_ui.rs	555	已结束全体会议	The meeting ended for everyone.
+native-client/src/roster_ui.rs	556	已授权协办人共享屏幕	The co-host has been authorized to share their screen.
+native-client/src/roster_ui.rs	559	已进入协办席位 · 仅可共享屏幕	Co-host seat entered · Screen sharing only
+native-client/src/roster_ui.rs	562	主持人已结束会议	The host ended the meeting.
+native-client/src/roster_ui.rs	563	此席位已在另一台设备核验	This seat has been verified on another device.
+native-client/src/roster_ui.rs	566	主持人已移出此席位	The host removed this seat.
+native-client/src/roster_ui.rs	567	本场参会资格已失效	Your access to this meeting is no longer valid.
+native-client/src/roster_ui.rs	570	等待主持人准入	Waiting for the host to admit you.
+native-client/src/roster_ui.rs	571	等待主持人开启媒体	Waiting for the host to enable media.
+native-client/src/roster_ui.rs	572	会议已锁定，暂不接受新入场	The meeting is locked and is not accepting new participants.
+native-client/src/roster_ui.rs	575	正在加入私有 SFU	Joining private media server…
+native-client/src/roster_ui.rs	576	已加入 · 默认只听	Joined · Listen only by default
+native-client/src/roster_ui.rs	577	会议连接已关闭	The meeting connection closed.
+native-client/src/roster_ui.rs	578	已离开会议	Left the meeting.
+native-client/src/roster_ui.rs	579	请授权麦克风，并再次点击开启	Allow microphone access, then click to turn it on again.
+native-client/src/roster_ui.rs	582	已提交举手申请	Request to speak submitted.
+native-client/src/roster_ui.rs	583	无法捕获屏幕，请检查显示环境与系统授权	Unable to capture the screen. Check the display environment and system permission.
+native-client/src/roster_ui.rs	587	屏幕共享发布失败	Unable to publish screen sharing.
+native-client/src/startup.rs	32	无法访问应用私有目录。	Unable to access the app’s private folder.
+native-client/src/startup.rs	36	请检查本机用户目录的读写权限，再重新检查更新。	Check read/write access to your local user folder, then check for updates again.
+native-client/src/startup.rs	56	正在验证最新版本…	Verifying the latest version…
+native-client/src/startup.rs	59	正在下载必需更新…	Downloading the required update…
+native-client/src/startup.rs	61	正在校验更新文件…	Verifying the update file…
+native-client/src/startup.rs	63	正在准备安装更新…	Preparing to install the update…
+native-client/src/startup.rs	65	正在完成更新…	Finishing the update…
+native-client/src/startup.rs	76	系统更新流程已结束，当前版本仍需验证。	The system update process ended. The current version still needs to be verified.
+native-client/src/startup.rs	81	已打开系统更新安装器，当前版本仍需验证。	The system update installer opened. The current version still needs to be verified.
+native-client/src/startup.rs	87	请确认安装是否完成，再重新启动吉吉。若安装未完成，可重新检查更新。	Confirm that installation has finished, then restart Jiji. If it has not finished, check for updates again.
+native-client/src/startup.rs	97	更新已安装，但无法重新启动。	The update was installed, but the app could not restart.
+native-client/src/startup.rs	101	请检查系统运行库是否齐全，然后关闭应用并重新启动。	Check that the required system libraries are installed, then close and restart the app.
+native-client/src/startup/diagnostic.rs	28	更新检查意外停止。	The update check stopped unexpectedly.
+native-client/src/startup/diagnostic.rs	32	请重新检查更新。若问题持续，请关闭应用后重新启动。	Check for updates again. If this continues, close and restart the app.
+native-client/src/startup/diagnostic.rs	39	尚未配置可信更新服务，暂不能打开应用。	A trusted update service has not been configured. The app cannot open yet.
+native-client/src/startup/diagnostic.rs	43	请从官方发布页获取适用于此设备的版本。	Get the version for this device from the official release page.
+native-client/src/startup/diagnostic.rs	69	请检查网络、DNS 或代理设置，恢复连接后重试，也可稍后再试。	Check your network, DNS or proxy settings, then retry when connected. You can also try again later.
+native-client/src/startup/diagnostic.rs	73	请稍后重试。若问题持续，请向支持人员提供此提示和客户端版本。	Try again later. If the problem continues, give support this message and your client version.
+native-client/src/startup/diagnostic.rs	77	请从官方发布页获取适用于此设备的安装包。	Get the installer for this device from the official release page.
+native-client/src/startup/diagnostic.rs	81	请检查磁盘空间及应用数据目录的读写权限，再重试。	Check disk space and read/write access to the app data folder, then retry.
+native-client/src/startup/diagnostic.rs	90	无法连接更新服务。	Unable to connect to the update service.
+native-client/src/startup/diagnostic.rs	97	更新策略签名验证失败。	The update policy signature could not be verified.
+native-client/src/startup/diagnostic.rs	104	更新策略无效或不适用于此客户端。	The update policy is invalid or does not apply to this client.
+native-client/src/startup/diagnostic.rs	110	更新策略已过期。	The update policy has expired.
+native-client/src/startup/diagnostic.rs	115	系统时间早于上次检查。	The system time is earlier than the last check.
+native-client/src/startup/diagnostic.rs	119	请检查系统日期和时间，启用自动时间同步后重试。	Check the system date and time, turn on automatic time synchronization, and retry.
+native-client/src/startup/diagnostic.rs	125	更新策略或版本低于已验证的记录。	The update policy or version is older than the verified record.
+native-client/src/startup/diagnostic.rs	132	更新策略未提供此系统或架构的版本。	The update policy does not include a version for this system or architecture.
+native-client/src/startup/diagnostic.rs	139	更新下载地址未通过安全检查。	The update download address did not pass security checks.
+native-client/src/startup/diagnostic.rs	146	更新文件与可信策略记录不符。	The update file does not match the trusted policy.
+native-client/src/startup/diagnostic.rs	153	此更新需要系统安装器。	This update requires the system installer.
+native-client/src/startup/diagnostic.rs	161	无法读取或写入更新数据。	Unable to read or write update data.
+native-client/src/startup/diagnostic.rs	168	更新配置或本地验证记录异常。	The update configuration or local verification record is invalid.
+native-client/src/startup/diagnostic.rs	175	另一项更新检查尚未结束。	Another update check is still running.
+native-client/src/startup/diagnostic.rs	179	请等待检查完成，或关闭其他吉吉窗口后重试。	Wait for the check to finish, or close other Jiji windows and retry.
+native-client/src/startup/diagnostic.rs	185	更新包未通过安全检查。	The update package did not pass security checks.
+native-client/src/startup/diagnostic.rs	192	无法启动系统更新安装器。	Unable to start the system update installer.
+native-client/src/startup/diagnostic.rs	199	Android 需要系统安装授权。	Android requires system permission to install this update.
+native-client/src/startup/diagnostic.rs	203	请在系统设置中授权安装，然后重新启动吉吉。	Allow installation in system settings, then restart Jiji.
+native-client/src/startup/diagnostic.rs	209	无法下载必需更新。	Unable to download the required update.
+native-client/src/ui/meeting/fixture.rs	0	夹具工作区 N	Fixture workspace N
+native-client/src/ui/meeting/fixture.rs	0	网页入口 N	Web opens N
+native-client/src/ui/meeting/fixture.rs	0	请求 N	Requests N
+native-client/src/ui/meeting/fixture.rs	84	示例 · 未连接真实会议	Fixture · No live meeting
+native-client/src/ui/meeting/fixture.rs	337	网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。	Use web meetings to start or join, use your microphone, and see participants. Your browser may ask you to sign in again.
+native-client/src/ui/meeting/fixture.rs	400	夹具工作区	Fixture workspace
+native-client/src/ui/meeting/formal.rs	79	发起新会议	Start a new meeting
+native-client/src/ui/meeting/formal.rs	89	与 {} 发起会议	Start a meeting with {}
+native-client/src/ui/meeting/formal.rs	95	与所选工作区成员发起会议	Start a meeting with the selected workspace member
+native-client/src/ui/meeting/formal.rs	104	加入会议 · {room_code}	Join meeting · {room_code}
+native-client/src/ui/meeting/formal.rs	107	会议请求未确认	Meeting request not confirmed
+native-client/src/ui/meeting/formal.rs	264	返回消息	Back to messages
+native-client/src/ui/meeting/formal.rs	277	消息	Messages
+native-client/src/ui/meeting/formal.rs	278	会议	Meetings
+native-client/src/ui/meeting/formal.rs	279	通讯录	Contacts
+native-client/src/ui/meeting/formal.rs	280	文件	Files
+native-client/src/ui/meeting/formal.rs	314	设置	Settings
+native-client/src/ui/meeting/formal.rs	330	账号	Account
+native-client/src/ui/meeting/formal.rs	339	我	Me
+native-client/src/ui/meeting/formal.rs	388	快速会议	Quick meeting
+native-client/src/ui/meeting/formal.rs	430	发起会议	Start meeting
+native-client/src/ui/meeting/formal.rs	474	输入会议号	Enter meeting code
+native-client/src/ui/meeting/formal.rs	482	加入	Join
+native-client/src/ui/meeting/formal.rs	518	打开网页版会议	Open web meetings
+native-client/src/ui/meeting/formal.rs	520	在浏览器打开工作区会议	Open workspace meetings in your browser
+native-client/src/ui/meeting/formal.rs	528	当前版本的原生会议暂未开放	Native meetings are not available in this version
+native-client/src/ui/meeting/formal.rs	624	关闭会前检查背景	Dismiss pre-meeting check
+native-client/src/ui/meeting/formal.rs	652	会前检查	Pre-meeting check
+native-client/src/ui/meeting/formal.rs	659	关闭会前检查	Close pre-meeting check
+native-client/src/ui/meeting/formal.rs	711	摄像头默认关闭	Camera off by default
+native-client/src/ui/meeting/formal.rs	717	本机设备检测须主动选择	Choose a local device check to begin
+native-client/src/ui/meeting/formal.rs	737	有参会成员正在连接，音视频连通尚未确认。	Some participants are connecting. Audio and video connectivity is not yet confirmed.
+native-client/src/ui/meeting/formal.rs	747	有参会成员连接失败，请查看实际连接状态。	Some participant connections failed. Check their actual connection status.
+native-client/src/ui/meeting/formal.rs	759	未观测到媒体	No media observed
+native-client/src/ui/meeting/formal.rs	760	已观测到媒体	Media observed
+native-client/src/ui/meeting/formal.rs	761	启动中	Starting
+native-client/src/ui/meeting/formal.rs	762	停止中	Stopping
+native-client/src/ui/meeting/formal.rs	763	停止未确认	Stop not confirmed
+native-client/src/ui/meeting/model.rs	0	N 秒后过期	Expires in Ns
+native-client/src/ui/meeting/model.rs	0	工作区成员	Workspace member
+native-client/src/ui/meeting/model.rs	21	此版本的会议功能即将推出。	Meeting features are coming in a future version.
+native-client/src/ui/meeting/model.rs	26	请先登录企业账号，再发起或加入会议。	Sign in to your company account before starting or joining a meeting.
+native-client/src/ui/meeting/model.rs	31	请先选择工作区，再发起或加入会议。	Choose a workspace before starting or joining a meeting.
+native-client/src/ui/meeting/model.rs	36	当前工作区尚未迁移会议 schema，请联系管理员。	The current workspace has not migrated the meeting schema. Contact your administrator.
+native-client/src/ui/meeting/model.rs	41	当前平台不支持原生会议。	Native meetings are not supported on this platform.
+native-client/src/ui/meeting/model.rs	68	麦克风	Microphone
+native-client/src/ui/meeting/model.rs	69	摄像头	Camera
+native-client/src/ui/meeting/model.rs	70	屏幕共享	Screen sharing
+native-client/src/ui/meeting/model.rs	91	已关闭	Off
+native-client/src/ui/meeting/model.rs	92	启动中	Starting
+native-client/src/ui/meeting/model.rs	93	已开启	On
+native-client/src/ui/meeting/model.rs	94	停止中	Stopping
+native-client/src/ui/meeting/model.rs	97	停止未确认，请检查系统设备指示灯	Stop not confirmed. Check your system device indicator.
+native-client/src/ui/meeting/model.rs	122	连接中	Connecting
+native-client/src/ui/meeting/model.rs	123	直连	Direct
+native-client/src/ui/meeting/model.rs	124	中继	Relay
+native-client/src/ui/meeting/model.rs	125	连接失败	Connection failed
+native-client/src/ui/meeting/model.rs	126	路径未知	Route unknown
+native-client/src/ui/meeting/model.rs	221	无法加入会议，请检查会议号或联系邀请人。	Unable to join. Check the meeting code or contact the person who invited you.
+native-client/src/ui/meeting/model.rs	227	会议已满员，最多支持 4 人。	The meeting is full (up to 4 people).
+native-client/src/ui/meeting/model.rs	233	会期已失效，请重新创建会议。	The meeting has expired. Create a new meeting.
+native-client/src/ui/meeting/model.rs	239	无法邀请自己参加会议。	You cannot invite yourself to a meeting.
+native-client/src/ui/meeting/model.rs	247	操作失败：{msg}	Operation failed: {translated diagnostic}
+native-client/src/ui/meeting/model.rs	566	会议已过期	Meeting expired
+native-client/src/ui/meeting/model.rs	567	会议已结束	Meeting ended
+native-client/src/ui/meeting/model.rs	568	主持人已结束会议	The host ended the meeting
+native-client/src/ui/meeting/model.rs	569	已离开会议	Left the meeting
+native-client/src/ui/meeting/model.rs	570	视频输出不可用	Video output unavailable
+native-client/src/ui/meeting/model.rs	571	边事件通道缺失	Connection event channel unavailable
+native-client/src/ui/meeting/model.rs	572	设备正被 1:1 通话占用	The device is in use by a 1:1 call
+native-client/src/ui/meeting/model.rs	573	未在会议中	Not in a meeting
+native-client/src/ui/meeting/model.rs	574	成员已离开	The member has left
+native-client/src/ui/meeting/model.rs	586	访客	Guest
+native-client/src/ui/meeting/page.rs	21	{member} · {}画面即将推出	{member} · {} video coming soon
+native-client/src/ui/meeting/page.rs	77	关闭麦克风	Turn off microphone
+native-client/src/ui/meeting/page.rs	78	关闭摄像头	Turn off camera
+native-client/src/ui/meeting/page.rs	79	停止共享	Stop sharing
+native-client/src/ui/meeting/page.rs	105	停止全部媒体	Stop all media
+native-client/src/ui/meeting/page.rs	364	当前会议连接未确认，未能提交该操作。请稍后重试。	The meeting connection is unconfirmed. The action was not submitted. Try again shortly.
+native-client/src/ui/meeting/page.rs	380	隐私告警：{}停止未确认，请检查系统设备指示灯。	Privacy warning: {} stop is not confirmed. Check your system device indicator.
+native-client/src/ui/meeting/page.rs	407	重试	Retry
+native-client/src/ui/meeting/page.rs	427	关闭提示	Dismiss notice
+native-client/src/ui/meeting/page.rs	458	正在等待会议请求确认；确认前不能再次发起或加入。	Waiting for the meeting request to be confirmed. Do not start or join again until confirmed.
+native-client/src/ui/meeting/page.rs	460	进行中 · 本机	In progress · This device
+native-client/src/ui/meeting/page.rs	464	正在结束本机会议状态，等待确认。	Ending the meeting state on this device; waiting for confirmation.
+native-client/src/ui/meeting/page.rs	466	本机会议状态尚未确认。	The meeting state on this device is not confirmed.
+native-client/src/ui/meeting/page.rs	471	收到的邀请	Received invitations
+native-client/src/ui/meeting/page.rs	474	当前工作区邀请尚未确认。	Invitations for the current workspace are not confirmed yet.
+native-client/src/ui/meeting/page.rs	478	等待当前工作区收到的邀请。	Waiting for invitations for the current workspace.
+native-client/src/ui/meeting/page.rs	486	暂无收到的邀请	No invitations received
+native-client/src/ui/meeting/page.rs	505	{} 邀请你加入 · {} · {}	{} invited you to join · {} · {}
+native-client/src/ui/meeting/page.rs	510	接受邀请并加入	Accept invitation and join
+native-client/src/ui/meeting/page.rs	527	最近结束	Recently ended
+native-client/src/ui/meeting/page.rs	530	当前工作区会议记录尚未确认。	Meeting history for the current workspace is not confirmed yet.
+native-client/src/ui/meeting/page.rs	534	暂无会议记录	No meeting history
+native-client/src/ui/meeting/page.rs	569	设备检测仅在本机运行，不会发起会议。	Device checks run only on this device and do not start a meeting.
+native-client/src/ui/meeting/page.rs	585	切换入会时的麦克风状态	Change microphone setting for joining
+native-client/src/ui/meeting/page.rs	603	入会时开启麦克风	Join with mic on
+native-client/src/ui/meeting/page.rs	605	静音入会	Join muted
+native-client/src/ui/meeting/page.rs	610	取消	Cancel
+native-client/src/ui/meeting/page.rs	617	确认入会	Confirm and join
+native-client/src/ui/meeting/page.rs	651	工作区身份正在切换，等待本机会议状态确认。	Switching workspace identity; waiting for the meeting state on this device to be confirmed.
+native-client/src/ui/meeting/page.rs	678	返回消息	Back to messages
+native-client/src/ui/meeting/page.rs	691	会议号：{}（可选中复制后发送给受邀成员）	Meeting code: {} (select and copy to send to invited participants)
+native-client/src/ui/meeting/page.rs	698	邀请成员	Invite members
+native-client/src/ui/meeting/page.rs	710	选择工作区成员	Select workspace members
+native-client/src/ui/meeting/page.rs	753	发送邀请	Send invitation
+native-client/src/ui/meeting/page.rs	766	取消邀请	Cancel invitation
+native-client/src/ui/meeting/page.rs	789	你正在共享。此处已暂停显示共享画面。	You are sharing. The shared screen preview is paused here.
+native-client/src/ui/meeting/page.rs	794	共享优先 · 选择共享人	Screen sharing · Choose a presenter
+native-client/src/ui/meeting/page.rs	796	会议舞台 · 暂无屏幕共享	Meeting stage · No screen sharing
+native-client/src/ui/meeting/page.rs	822	本机成员信息未确认	Local member information is not confirmed
+native-client/src/ui/meeting/page.rs	828	{} · 本人	{} · You
+native-client/src/ui/meeting/page.rs	873	{} 正在共享	{} is sharing
+native-client/src/ui/meeting/page.rs	904	观看 {} 的共享	View {}’s shared screen
+native-client/src/ui/meeting/page.rs	942	 · 主持人	 · Host
+native-client/src/ui/meeting/page.rs	946	 · 本人	 · You
+native-client/src/ui/meeting/page.rs	957	麦克风{} · 摄像头{}	Microphone: {} · Camera: {}
+native-client/src/ui/meeting/page.rs	967	麦克风：{} · 摄像头：{}	Microphone: {} · Camera: {}
+native-client/src/ui/meeting/page.rs	994	重试连接	Retry connection
+native-client/src/ui/meeting/page.rs	1020	参会人数：{} / 4	Participants: {} / 4
+native-client/src/ui/meeting/page.rs	1030	离开会议	Leave meeting
+native-client/src/ui/meeting/page.rs	1042	结束会议（全体）	End meeting for everyone
+native-client/src/ui/meeting/page.rs	1057	确认结束全体会议？所有成员将离开。	End the meeting for everyone? All participants will leave.
+native-client/src/ui/meeting/page.rs	1059	确认结束	Confirm end
+native-client/src/ui/meeting/page.rs	1067	取消结束	Cancel end
+native-client/src/ui/meeting/page.rs	1089	你正在共享屏幕	You are sharing your screen
+native-client/src/ui/meeting/page.rs	1105	选择共享内容	Choose what to share
+native-client/src/ui/meeting/page.rs	1111	窗口	Window
+native-client/src/ui/meeting/page.rs	1119	整个屏幕	Entire screen
+native-client/src/ui/meeting/page.rs	1128	当前设备仅支持共享屏幕。	This device supports screen sharing only.
+native-client/src/ui/meeting/page.rs	1136	你的通知和打开的内容可能对参会者可见。	Your notifications and open content may be visible to participants.
+native-client/src/ui/meeting/page.rs	1145	已选择 · {}	Selected · {}
+native-client/src/ui/meeting/page.rs	1158	取消共享	Cancel sharing
+native-client/src/ui/meeting/page.rs	1163	开始共享	Start sharing
+native-client/src/ui/meeting/page.rs	1244	正在共享 · 停止共享	Sharing · Stop sharing
+native-client/src/ui/meeting/page.rs	1270	打开摄像头权限设置	Open camera permission settings
+native-client/src/ui/meeting/page.rs	1275	打开麦克风权限设置	Open microphone permission settings
+native-client/src/ui/meeting/page.rs	1300	主屏幕	Main screen
+native-client/src/ui/meeting/page.rs	1304	桌面区域（1280 × 720）	Desktop area (1280 × 720)
+native-client/src/ui/meeting/page.rs	1336	会议进行中 · 正在共享	Meeting in progress · Sharing
+native-client/src/ui/meeting/page.rs	1338	会议进行中	Meeting in progress
+native-client/src/ui/meeting/page.rs	1357	静音	Mute
+native-client/src/ui/meeting/page.rs	1369	返回会议	Back to meeting
+native-client/src/ui/meeting/prejoin.rs	24	预览摄像头	Preview camera
+native-client/src/ui/meeting/prejoin.rs	25	检测麦克风	Test microphone
+native-client/src/ui/meeting/prejoin.rs	26	测试扬声器	Test speaker
+native-client/src/ui/meeting/prejoin.rs	169	停止检测	Stop test
+native-client/src/ui/meeting/prejoin.rs	206	麦克风音量 · {}%	Microphone level · {}%
+native-client/src/ui/meeting/prejoin.rs	413	无法确认检测已停止，请检查系统设备指示灯。	The test has not been confirmed stopped. Check the system device indicator.
+native-client/src/ui/meeting/prejoin.rs	416	无法显示摄像头预览。	Unable to show the camera preview.
+native-client/src/ui/meeting/prejoin.rs	417	无法启动设备检测。	Unable to start the device test.
+native-client/src/ui/meeting/prejoin.rs	418	正在启动检测…	Starting the test…
+native-client/src/ui/meeting/prejoin.rs	419	扬声器测试结束。	Speaker test finished.
+native-client/src/ui/meeting/prejoin.rs	420	设备检测已中断。	The device test was interrupted.
+native-client/src/ui/meeting/prejoin.rs	421	安装包缺少媒体运行时，无法检测设备。	The installation package is missing the media runtime; device testing is unavailable.
+native-client/src/ui/meeting/prejoin.rs	424	当前平台暂不支持检测此设备。	This platform does not support testing this device.
+native-client/src/ui/meeting/prejoin.rs	427	无法启动媒体检测。	Unable to start the media test.
+native-client/src/ui/meeting/prejoin.rs	428	设备没有返回数据，请检查系统权限与设备连接。	The device did not return data. Check system permissions and the device connection.
+native-client/src/ui/meeting/prejoin.rs	431	无法读取设备，请检查系统权限与设备连接。	Unable to read the device. Check system permissions and the device connection.
+native-client/src/ui/meeting/prejoin.rs	434	无法显示摄像头画面。	Unable to show the camera image.
+native-client/src/ui/meeting/prejoin.rs	435	摄像头预览已关闭。	The camera preview closed.
+native-client/src/ui/meeting/prejoin.rs	436	无法播放测试音，请检查扬声器。	Unable to play the test sound. Check your speaker.
+native-client/src/update_gate.rs	0	尝试次数：N	Attempts: N
+native-client/src/update_gate.rs	7	正在验证更新…	Verifying updates…
+native-client/src/update_gate.rs	66	吉吉 · 安全更新	Jiji · Secure update
+native-client/src/update_gate.rs	79	重新检查更新	Check again
+native-client/src/update_gate.rs	88	更新完成前不可进入协作空间。	You can’t enter the workspace until the update is complete.
+native-client/src/verification_ui.rs	303	查看连接指纹	View connection fingerprint
+native-client/src/verification_ui.rs	306	人工连接核对：请通过既有可信渠道（例如当面）逐字对照双方完整材料。不要使用本次待核对聊天发送材料来自证身份。	Manual connection verification: compare both complete sets of material character by character using an existing trusted channel (for example, in person). Do not use the chat being verified to exchange material as proof of identity.
+native-client/src/verification_ui.rs	307	这里只记录此次快照的人工断言，不是持续连接认证，也不代表企业身份、成员资格或角色。	This records only your manual confirmation of this snapshot. It is not continuous connection authentication or proof of company identity, membership or role.
+native-client/src/verification_ui.rs	312	正在读取当前实际连接…	Reading the actual current connection…
+native-client/src/verification_ui.rs	313	正在复核原显示材料与当前连接…	Rechecking the original displayed material against the current connection…
+native-client/src/verification_ui.rs	314	已记录：你声明通过可信渠道对照了此次快照的完整材料。	Recorded: you confirmed that you compared all the material from this snapshot through a trusted channel.
+native-client/src/verification_ui.rs	317	复制完整核对材料	Copy all verification material
+native-client/src/verification_ui.rs	322	已通过可信渠道对照完整材料	I compared all material through a trusted channel
+native-client/src/verification_ui.rs	326	取消并清除核对	Cancel and clear verification
+native-client/src/verification_ui.rs	335	连接已变化，旧核对材料和人工断言已清除，请重新查看指纹。	The connection changed. Previous verification material and your confirmation were cleared; view the fingerprint again.
+native-client/src/verification_ui.rs	336	请先与对方建立连接，再查看实际连接指纹。	Connect to the other person first, then view the actual connection fingerprint.
+native-client/src/verification_ui.rs	337	操作队列已满，请重新查看指纹。	The operation queue is full. View the fingerprint again.
+native-client/src/verification_ui.rs	338	确认未送达，请重新查看并核对完整材料。	Confirmation was not delivered. View and compare all the material again.
+native-client/src/verification_ui.rs	339	连接尚未完成或正在重新协商，不能核对	The connection is incomplete or renegotiating; it cannot be verified yet.
+native-client/src/verification_ui.rs	340	当前 SDP 类型、结构或媒体会话不匹配	The current SDP type, structure or media session does not match.
+native-client/src/verification_ui.rs	341	DTLS 指纹缺失、重复、冲突或格式不受支持	The DTLS fingerprint is missing, duplicated, conflicting, or in an unsupported format.
+native-client/src/verification_ui.rs	342	实际 DTLS 证书与当前 SDP 不匹配	The actual DTLS certificate does not match the current SDP.
+native-client/src/verification_ui.rs	343	连接或协商已变化，请重新核对	The connection or negotiation changed. Compare the material again.
+native-client/src/verification_ui.rs	344	确认材料不匹配，不能标记已核对	The confirmation material does not match; verification cannot be marked complete.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	57	原生通话控制 · 所有采集默认关闭	Native call controls · All capture off by default
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	58	每次开启需系统许可。离开此窗口会停止采集和播放。系统屏幕选择器取消不会停止已授权的其他轨。媒体未接通或设备不支持时会明确报错。	System permission is required each time capture starts. Leaving this window stops capture and playback. Canceling the system screen picker does not stop other authorized tracks. If media is not connected or the device is unsupported, an error will be shown.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	59	前次采集尚未确认停止，请等待资源释放完成。	The previous capture has not been confirmed stopped. Wait for resources to be released.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	59	尚未启动采集或远端播放。	Capture and remote playback have not started.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	63	前置摄像头\u0020	Front camera\u0020
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	63	摄像头\u0020	Camera\u0020
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	64	无法列出摄像头：	Unable to list cameras:\u0020
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	66	停止摄像头	Stop camera
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	66	开启所选摄像头	Start selected camera
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	67	停止麦克风	Stop microphone
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	67	开启麦克风	Start microphone
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	68	停止屏幕共享	Stop screen sharing
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	68	选择并共享屏幕	Choose and share screen
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	69	允许远端视频解码，等待真实帧。	Remote video decoding allowed; waiting for actual frames.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	69	开启/关闭远端视频	Toggle remote video
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	69	远端视频已关闭。	Remote video is off.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	70	远端摄像头（仅显示实际解码帧）	Remote camera (actual decoded frames only)
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	71	远端屏幕（仅显示实际解码帧）	Remote screen (actual decoded frames only)
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	72	允许远端音频播放。	Remote audio playback allowed.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	72	开启/关闭远端音频	Toggle remote audio
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	72	远端音频已关闭。	Remote audio is off.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	73	停止全部采集	Stop all capture
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	73	关闭媒体窗口	Close media window
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	85	该采集已开启，请先停止后再更换。	This capture is already on. Stop it before changing devices.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	86	请先完成或取消当前系统许可请求。	Finish or cancel the current system permission request first.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	87	没有可用摄像头。	No camera available.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	88	无法授权采集请求：	Unable to authorize capture request:\u0020
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	98	权限被拒绝，未启动请求的采集。可再次点击按钮重试。	Permission denied; the requested capture did not start. Press the button again to retry.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	103	此采集请求已被停止，请重新点击开启。	This capture request was stopped. Press Start again.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	104	无法打开屏幕选择器：	Unable to open the screen picker:\u0020
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	109	屏幕选择已取消，其他已授权轨保持原状。	Screen selection canceled. Other authorized tracks are unchanged.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	112	此采集请求已被停止。	This capture request was stopped.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	119	采集请求已失效，未启动设备。	The capture request is no longer valid. The device did not start.
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	120	等待真实设备或编码器启动…	Waiting for the actual device or encoder to start…
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	133	媒体错误：	Media error:\u0020
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	134	停止/状态未确认	Stop/state not confirmed
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	134	屏幕	Screen
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	134	已停止	Stopped
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	134	摄像头	Camera
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	134	正在停止，释放待确认	Stopping; waiting for release confirmation
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	134	正在启动	Starting
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	134	真实采集中	Capturing
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCallActivity.java	134	麦克风	Microphone
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCaptureService.java	30	正在采集通话媒体	Call media is being captured
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCaptureService.java	87	摄像头、麦克风或屏幕采集中；点击停止可立即结束采集	Camera, microphone or screen capture is active; select Stop to stop capture immediately
+native-media-platform/android/src/top/maplayer/collaboration/media/NativeCaptureService.java	88	停止采集	Stop capture
+native-updater-platform/macos/CKUpdater.m	69	Appcast 与已签名策略不一致	The Appcast does not match the signed policy
+native-updater-platform/macos/CKUpdater.m	98	更新桥配置不完整或应用不可写	Update bridge configuration incomplete or the app is not writable

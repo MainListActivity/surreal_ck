@@ -49,7 +49,7 @@ fn frame(
                                 .right(px(0.))
                                 .top(px(0.))
                                 .bottom(px(0.))
-                                .accessibility_label("关闭成员弹层")
+                                .accessibility_label(crate::lang::known_a11y("关闭成员弹层"))
                                 .on_press(move || close(Action::Close)),
                         )
                         .child(
@@ -82,7 +82,7 @@ fn frame(
                                         .items_center()
                                         .justify_between()
                                         .child(
-                                            text(title)
+                                            text(crate::lang::known_label(title))
                                                 .text_size(px(17.))
                                                 .line_height(px(25.))
                                                 .font_weight(FontWeight::BOLD),
@@ -91,7 +91,9 @@ fn frame(
                                         .child(header_action)
                                         .child(
                                             button()
-                                                .accessibility_label(close_label)
+                                                .accessibility_label(crate::lang::known_a11y(
+                                                    close_label,
+                                                ))
                                                 .on_press(move || action(Action::Close))
                                                 .w(px(44.))
                                                 .h(px(44.))
@@ -137,7 +139,7 @@ fn action_button_with_width(
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     button()
-        .accessibility_label(accessibility)
+        .accessibility_label(crate::lang::known_a11y(accessibility))
         .disabled(disabled)
         .on_press(press)
         .h(px(44.))
@@ -148,7 +150,7 @@ fn action_button_with_width(
         .disabled_style(|s| s.bg(rgb(SECONDARY)).opacity(0.65))
         .items_center()
         .justify_center()
-        .child(text(label).text_size(px(14.)))
+        .child(text(crate::lang::known_label(label)).text_size(px(14.)))
 }
 
 pub(crate) fn profile(
@@ -183,7 +185,7 @@ pub(crate) fn profile(
                 text(move || {
                     let person = data().person;
                     if person.email.is_empty() {
-                        "邮箱未提供".to_owned()
+                        crate::lang::known("邮箱未提供").to_owned()
                     } else {
                         person.email
                     }
@@ -196,11 +198,11 @@ pub(crate) fn profile(
                 text(move || {
                     let profile = data();
                     let mut info = vec![if profile.person.pending {
-                        "待加入".to_owned()
+                        crate::lang::known("待加入").to_owned()
                     } else if profile.person.admin {
-                        "管理员".to_owned()
+                        crate::lang::known("管理员").to_owned()
                     } else {
-                        "成员".to_owned()
+                        crate::lang::known("成员").to_owned()
                     }];
                     if let Some(workspace) = profile.workspace {
                         info.push(workspace);
@@ -214,10 +216,15 @@ pub(crate) fn profile(
             .child(when(
                 move || data().hint.is_some(),
                 move || {
-                    text(move || data().hint.unwrap_or_default())
-                        .text_size(px(13.))
-                        .line_height(px(19.5))
-                        .text_color(rgb(MUTED))
+                    text(move || {
+                        crate::lang::display_status(
+                            crate::lang::english(),
+                            &data().hint.unwrap_or_default(),
+                        )
+                    })
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
+                    .text_color(rgb(MUTED))
                 },
             ))
             .child(
@@ -301,7 +308,7 @@ pub(crate) fn new_conversation(
             move || {
                 let setup = setup.clone();
                 button()
-                    .accessibility_label("连接设置")
+                    .accessibility_label(crate::lang::known_a11y("连接设置"))
                     .on_press(move || setup(Action::ConnectionSettings))
                     .min_w(px(44.))
                     .h(px(44.))
@@ -312,7 +319,7 @@ pub(crate) fn new_conversation(
                     .justify_center()
                     .hover(|s| s.bg(rgb(SURFACE)))
                     .child(
-                        text("连接设置 / 收到的邀请")
+                        text(crate::lang::known_label("连接设置 / 收到的邀请"))
                             .text_size(px(13.))
                             .line_height(px(20.)),
                     )
@@ -348,7 +355,7 @@ pub(crate) fn new_conversation(
                             .test_id("member-dialog-search")
                             .value(move || data().query)
                             .on_change(move |value: &str| search(Action::Search(value.to_owned())))
-                            .placeholder("搜索团队成员")
+                            .placeholder(crate::lang::known_label("搜索团队成员"))
                             .flex_1()
                             .text_size(px(14.)),
                     ),
@@ -356,10 +363,15 @@ pub(crate) fn new_conversation(
             .child(when(
                 move || data().failure.is_some() || data().status.is_some(),
                 move || {
-                    text(move || data().failure.or(data().status).unwrap_or_default())
-                        .text_size(px(13.))
-                        .line_height(px(19.5))
-                        .text_color(rgb(MUTED))
+                    text(move || {
+                        crate::lang::display_status(
+                            crate::lang::english(),
+                            &data().failure.or(data().status).unwrap_or_default(),
+                        )
+                    })
+                    .text_size(px(13.))
+                    .line_height(px(19.5))
+                    .text_color(rgb(MUTED))
                 },
             ))
             .child(each(
@@ -399,7 +411,7 @@ pub(crate) fn new_conversation(
                                 .child(when(
                                     move || person.get().pending,
                                     || {
-                                        text("待加入 · 不可邀请")
+                                        text(crate::lang::known_label("待加入 · 不可邀请"))
                                             .text_size(px(12.))
                                             .text_color(rgb(MUTED))
                                     },
@@ -411,7 +423,7 @@ pub(crate) fn new_conversation(
             .child(when(
                 move || data().empty_text().is_some(),
                 move || {
-                    text(move || data().empty_text().unwrap_or_default())
+                    text(move || crate::lang::known(data().empty_text().unwrap_or_default()))
                         .text_size(px(14.))
                         .text_color(rgb(MUTED))
                 },

@@ -2,6 +2,13 @@
 #import <Sparkle/Sparkle.h>
 #import <Security/Security.h>
 
+static NSString *CKLocalizedDescription(NSString *zh, NSString *en) {
+    NSString *language = NSLocale.preferredLanguages.firstObject;
+    if (!language.length) return zh;
+    NSString *subtag = [[language componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-_"]] firstObject];
+    return [subtag caseInsensitiveCompare:@"en"] == NSOrderedSame ? en : zh;
+}
+
 @class CKRequiredUpdater;
 static CKRequiredUpdater *activeUpdater;
 
@@ -59,7 +66,7 @@ static CKRequiredUpdater *activeUpdater;
     BOOL valid = contentBound && !item.deltaUpdate && item.deltaUpdates.count == 0
         && item.contentLength == self.verifiedArchive.length && [item.versionString isEqualToString:self.version] && [item.fileURL isEqual:self.assetURL]
         && !item.informationOnlyUpdate && !item.majorUpgrade;
-    if (!valid && error) *error = [NSError errorWithDomain:@"SurrealCK.Update" code:2 userInfo:@{NSLocalizedDescriptionKey:@"Appcast 与已签名策略不一致"}];
+    if (!valid && error) *error = [NSError errorWithDomain:@"SurrealCK.Update" code:2 userInfo:@{NSLocalizedDescriptionKey:CKLocalizedDescription(@"Appcast 与已签名策略不一致", @"The Appcast does not match the signed policy")}];
     return valid;
 }
 - (BOOL)updater:(SPUUpdater *)updater shouldDownloadReleaseNotesForUpdate:(SUAppcastItem *)item { return NO; }
@@ -88,7 +95,7 @@ BOOL CKStartRequiredUpdate(NSString *version, NSURL *assetURL, NSString *teamID,
         teamID.length != 10 || ![[bundle objectForInfoDictionaryKey:@"SUVerifyUpdateBeforeExtraction"] boolValue] || ![assetURL.scheme isEqual:@"https"] || ![feed.scheme isEqual:@"https"] ||
         [[NSData alloc] initWithBase64EncodedString:key ?: @"" options:0].length != 32 ||
         ![[NSFileManager defaultManager] isWritableFileAtPath:bundle.bundlePath]) {
-        if (error) *error = [NSError errorWithDomain:@"SurrealCK.Update" code:1 userInfo:@{NSLocalizedDescriptionKey:@"更新桥配置不完整或应用不可写"}];
+        if (error) *error = [NSError errorWithDomain:@"SurrealCK.Update" code:1 userInfo:@{NSLocalizedDescriptionKey:CKLocalizedDescription(@"更新桥配置不完整或应用不可写", @"Update bridge configuration incomplete or the app is not writable")}];
         return NO;
     }
     // 固定当前宿主的 Developer ID Team。Sparkle 负责更新包 Ed25519 和代码签名校验。

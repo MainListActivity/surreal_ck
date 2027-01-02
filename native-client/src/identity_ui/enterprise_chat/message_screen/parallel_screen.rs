@@ -152,20 +152,43 @@ fn group_note(
     state: &IdentityViewState,
     snapshot: &parallel::Snapshot,
     group: &parallel::Group,
+    english: bool,
 ) -> String {
     let missing = group
         .members
         .iter()
         .filter(|id| !group.joined.contains(*id) || !group_peer_ready(snapshot, id))
-        .map(|id| person(state, id).map_or_else(|| "未确认成员".into(), |p| p.name))
+        .map(|id| {
+            person(state, id).map_or_else(
+                || crate::lang::known_for(english, "未确认成员").into(),
+                |p| p.name,
+            )
+        })
         .collect::<Vec<_>>();
     if group.ready && missing.is_empty() {
-        "你已连接所有成员，大家均已加入；其他成员之间能否互相连接尚未确认。".into()
+        crate::lang::known_for(
+            english,
+            "你已连接所有成员，大家均已加入；其他成员之间能否互相连接尚未确认。",
+        )
+        .into()
     } else if missing.is_empty() {
-        "群聊连接尚未就绪，暂时不能发送。".into()
+        crate::lang::known_for(english, "群聊连接尚未就绪，暂时不能发送。").into()
     } else {
-        format!("尚未连接或加入：{}。暂时不能发送。", missing.join("、"))
+        if english {
+            format!(
+                "Not connected or joined: {}. Sending is unavailable.",
+                missing.join(", ")
+            )
+        } else {
+            format!("尚未连接或加入：{}。暂时不能发送。", missing.join("、"))
+        }
     }
+}
+
+struct ProjectionOptions {
+    pending: bool,
+    authority_live: bool,
+    english: bool,
 }
 
 fn project(
@@ -174,10 +197,10 @@ fn project(
     snapshot: &parallel::Snapshot,
     drafts: &BTreeMap<String, String>,
     previous: Option<&vm::ScreenData>,
-    availability: (bool, bool),
+    options: ProjectionOptions,
     error: Option<&str>,
 ) -> vm::ScreenData {
-    let (pending, authority_live) = availability;
+    let ProjectionOptions { pending, authority_live, english } = options;
     let account = if Key::current(state).as_ref() == Some(key) {
         person(state, &snapshot.local)
     } else {
@@ -186,7 +209,7 @@ fn project(
     let known = account.is_some();
     let account = account.unwrap_or(vm::Person {
         id: String::new(),
-        name: "当前账号".into(),
+        name: crate::lang::known_for(english, "当前账号").into(),
         picture: None,
     });
     let mut entries = BTreeMap::new();
@@ -245,13 +268,23 @@ fn project(
                     text_only: true,
                     draft_writable: authority_live,
                     connection_note: Some(if !authority_live {
-                        "无法更新连接状态；以下为上次确认的记录。".into()
+                        crate::lang::known_for(english, "无法更新连接状态；以下为上次确认的记录。")
+                            .into()
                     } else if channel_confirmed(channel) {
-                        "已与对方连接；这里只显示本机连接情况。".to_owned()
+                        crate::lang::known_for(english, "已与对方连接；这里只显示本机连接情况。")
+                            .to_owned()
                     } else if !channel.status.is_empty() {
-                        format!("尚未连接对方：{} 无法确认成员是否在线。", channel.status)
+                        if english {
+                            format!(
+                                "Not connected: {}. Member online status is unknown.",
+                                crate::lang::display_status(true, &channel.status)
+                            )
+                        } else {
+                            format!("尚未连接对方：{} 无法确认成员是否在线。", channel.status)
+                        }
                     } else {
-                        "尚未连接对方；无法确认成员是否在线。".to_owned()
+                        crate::lang::known_for(english, "尚未连接对方；无法确认成员是否在线。")
+                            .to_owned()
                     }),
                     announcement: None,
                     messages: rows,
@@ -319,12 +352,12 @@ fn project(
                 .filter(|m| m.id != account.id)
                 .map(|m| m.name.as_str())
                 .collect::<Vec<_>>()
-                .join("、");
+                .join(if english { ", " } else { "、" });
             entries.insert(
                 cid.clone(),
                 vm::Conversation {
                     id: cid.as_str().into(),
-                    title: format!("在线群聊 · {names}"),
+                    title: format!("{} · {names}", crate::lang::known_for(english, "在线群聊")),
                     picture: None,
                     kind: vm::ConversationKind::Group,
                     member_count: Some(members.len()),
@@ -332,9 +365,9 @@ fn project(
                     summary: rows.last().map_or_else(
                         || {
                             if joined {
-                                "在线群聊".into()
+                                crate::lang::known_for(english, "在线群聊").into()
                             } else {
-                                "等待加入群聊".into()
+                                crate::lang::known_for(english, "等待加入群聊").into()
                             }
                         },
                         |r| r.body.clone(),
@@ -349,9 +382,13 @@ fn project(
                     text_only: true,
                     draft_writable: authority_live,
                     connection_note: Some(if authority_live {
-                        group_note(state, snapshot, group)
+                        group_note(state, snapshot, group, english)
                     } else {
-                        "无法更新群聊状态；以下为上次确认的记录，暂时不能发送。".into()
+                        crate::lang::known_for(
+                            english,
+                            "无法更新群聊状态；以下为上次确认的记录，暂时不能发送。",
+                        )
+                        .into()
                     }),
                     announcement: None,
                     messages: rows,
@@ -394,11 +431,14 @@ fn project(
             vm::ReadPhase::Ready
         },
         parallel_mode: true,
-        list_status: snapshot.error.clone(),
+        list_status: snapshot
+            .error
+            .as_deref()
+            .map(|e| crate::lang::display_status(english, e)),
         query: String::new(),
         filter: previous.map_or(vm::Filter::All, |d| d.filter),
         expanded_composer: previous.is_some_and(|d| d.expanded_composer),
-        notice: error.map(str::to_owned),
+        notice: error.map(|e| crate::lang::display_status(english, e)),
     }
 }
 
@@ -856,10 +896,11 @@ impl Controller {
             &self.snapshot.get_untracked(),
             &self.drafts.get_untracked(),
             None,
-            (
-                self.pending.get_untracked(),
-                self.authority_live.get_untracked(),
-            ),
+            ProjectionOptions {
+                pending: self.pending.get_untracked(),
+                authority_live: self.authority_live.get_untracked(),
+                english: crate::lang::english(),
+            },
             self.error.get_untracked().as_deref(),
         ));
         let detail = signal(false);
@@ -890,7 +931,11 @@ impl Controller {
                 &self.snapshot.get(),
                 &self.drafts.get(),
                 Some(&data.get_untracked()),
-                (self.pending.get(), self.authority_live.get()),
+                ProjectionOptions {
+                    pending: self.pending.get(),
+                    authority_live: self.authority_live.get(),
+                    english: crate::lang::english(),
+                },
                 self.error.get().as_deref(),
             );
             if current != data.get_untracked() {
@@ -969,10 +1014,11 @@ impl Controller {
                         &self.snapshot.get_untracked(),
                         &self.drafts.get_untracked(),
                         Some(&current),
-                        (
-                            self.pending.get_untracked(),
-                            self.authority_live.get_untracked(),
-                        ),
+                        ProjectionOptions {
+                            pending: self.pending.get_untracked(),
+                            authority_live: self.authority_live.get_untracked(),
+                            english: crate::lang::english(),
+                        },
                         None,
                     );
                     if fresh
@@ -1205,17 +1251,17 @@ impl Controller {
         let create_key = key.clone();
         let ready_key = key.clone();
         let select_key = key.clone();
-        let content = scroll()
+        let content = crate::locale_control_probe!("locale-legacy-scroll",scroll())
                 .test_id("parallel-chat-scroll")
                 .bg(rgb(0xffffff))
                 .keyboard_taps(KeyboardTaps::Handled)
                 .max_h(|| px((window().height.0 - keyboard_height().0 - 100.).max(140.)))
                 .child(ui::card()
                     .child(ui::page_title("多会话 / 在线群聊 · 实验功能"))
-                    .child(ui::note(|| "所有成员要同时在线，离线期间收不到消息。每位成员都须与其他成员建立连接。多会话模式仅支持文字，暂不支持会话历史搜索、文件侧栏、群文件、附件或通话。原单聊仍支持本机历史搜索、文件收发及通话。".into()))
-                    .child(ui::note(move || if let Some(me) = person(&self.state.get(), &self.snapshot.get().local) { format!("当前成员：{}；无法确认成员是否在线。", me.name) } else { "尚未确认当前成员身份，请先等待连接。".into() }))
-                    .child(when(move || !self.authority_live.get(), || ui::note(|| "无法更新连接状态，只能查看上次确认的记录。请退出多会话模式，确认停止后再启用。".into())))
-                    .child(when(move || self.error.get().is_some() || self.snapshot.get().error.is_some(), move || ui::note(move || self.error.get().or_else(|| self.snapshot.get().error).unwrap_or_default())))
+                    .child(ui::note(|| crate::lang::known("所有成员要同时在线，离线期间收不到消息。每位成员都须与其他成员建立连接。多会话模式仅支持文字，暂不支持会话历史搜索、文件侧栏、群文件、附件或通话。原单聊仍支持本机历史搜索、文件收发及通话。").into()))
+                    .child(ui::note(move || if let Some(me) = person(&self.state.get(), &self.snapshot.get().local) { if crate::lang::english(){format!("Current member: {}; online status unknown.",me.name)}else{format!("当前成员：{}；无法确认成员是否在线。",me.name)} } else { crate::lang::known("尚未确认当前成员身份，请先等待连接。").into() }))
+                    .child(when(move || !self.authority_live.get(), || ui::note(|| crate::lang::known("无法更新连接状态，只能查看上次确认的记录。请退出多会话模式，确认停止后再启用。").into())))
+                    .child(when(move || self.error.get().is_some() || self.snapshot.get().error.is_some(), move || ui::note(move || crate::lang::display_status(crate::lang::english(),&self.error.get().or_else(|| self.snapshot.get().error).unwrap_or_default()))))
                     .child(view().flex_row().flex_wrap().gap_2()
                         .child(ui::action("新增成员连接（直连）", move || self.requests_blocked() || self.snapshot.get().directs.len() >= 8, move || self.request(add_direct.clone(), parallel::Request::Listen { relay: false }, None)))
                         .child(ui::secondary("新增成员连接（中继）", move || self.requests_blocked() || self.snapshot.get().directs.len() >= 8, move || self.request(add_relay.clone(), parallel::Request::Listen { relay: true }, None))))
@@ -1225,26 +1271,26 @@ impl Controller {
                             let current = lane.get_untracked();
                             let close = lane_key.clone();
                             let invite = lane_key.clone();
-                            view().gap_2().p_3().rounded(px(8.)).bg(rgb(0xf5f6f8))
+                            crate::locale_control_probe!(if current == 1 { "locale-legacy-connected-first" } else if current == 2 { "locale-legacy-connected-second" } else { "locale-legacy-other-connection" },view()).gap_2().p_3().rounded(px(8.)).bg(rgb(0xf5f6f8))
                                 .child(text(move || {
                                     let snapshot = self.snapshot.get();
-                                    snapshot.directs.get(&current).map_or_else(|| "连接已关闭".into(), |channel| {
-                                        let name = channel.peer.as_deref().and_then(|id| person(&self.state.get(), id)).map_or_else(|| "待连接成员".into(), |p| p.name);
-                                        format!("连接 {current} · {name} · {}", if channel_confirmed(channel) { "已连接" } else { "尚未连接" })
+                                    snapshot.directs.get(&current).map_or_else(|| crate::lang::known("连接已关闭").into(), |channel| {
+                                        let name = channel.peer.as_deref().and_then(|id| person(&self.state.get(), id)).map_or_else(|| crate::lang::known("待连接成员").into(), |p| p.name);
+                                        format!("{} {current} · {name} · {}",crate::lang::copy("连接","Connection"),crate::lang::known(if channel_confirmed(channel) {"已连接"}else{"尚未连接"}))
                                     })
                                 }).font_weight(FontWeight::SEMIBOLD))
-                                .child(ui::note(move || self.snapshot.get().directs.get(&current).map_or_else(String::new, |c| c.status.clone())))
+                                .child(ui::note(move || self.snapshot.get().directs.get(&current).map_or_else(String::new, |c|crate::lang::display_status(crate::lang::english(),&c.status))))
                                 .child(when(move || self.snapshot.get().directs.get(&current).is_some_and(|c| c.listening) && !self.snapshot.get().local.is_empty(),
                                     move || {
                                         let own = invite.clone();
-                                        view().gap_1().child(ui::note(|| "邀请一位工作区成员；两次发送邀请至少间隔10秒。".into()))
+                                        view().gap_1().child(ui::note(|| crate::lang::known("邀请一位工作区成员；两次发送邀请至少间隔10秒。").into()))
                                             .child(each(move || {
                                                 let s = self.snapshot.get();
                                                 self.state.get().directory.chat_members.into_iter().filter(|m| !m.pending && m.id != s.local && !s.directs.values().any(|c| c.peer.as_ref() == Some(&m.id)))
                                                     .map(|m| (m.id, m.name)).collect::<Vec<_>>()
                                             }, |member| member.0.clone(), move |member, _| {
                                                 let scope = own.clone();
-                                                nsh_base::button().accessibility_label(move || Some(SharedString::from(format!("邀请{}", member.get().1))))
+                                                nsh_base::button().accessibility_label(move || Some(SharedString::from(if crate::lang::english() { format!("Invite {}", member.get().1) } else { format!("邀请{}", member.get().1) })))
                                                     .on_press(move || {
                                                         let (id, _) = member.get_untracked();
                                                         let snapshot = self.snapshot.get_untracked();
@@ -1255,7 +1301,7 @@ impl Controller {
                                                         }
                                                     }).disabled(move || self.requests_blocked())
                                                     .h(px(44.)).px_3().items_start().justify_center().rounded(px(8.)).bg(rgb(0xffffff))
-                                                    .child(text(move || format!("邀请 {}", member.get().1)))
+                                                    .child(text(move || if crate::lang::english() { format!("Invite {}", member.get().1) } else { format!("邀请 {}", member.get().1) }))
                                             }))
                                     }))
                                 .child(ui::secondary("关闭此连接", move || self.requests_blocked(), move || self.request(close.clone(), parallel::Request::Close(current), None)))
@@ -1273,7 +1319,7 @@ impl Controller {
                     }, |item| item.1.clone(), move |item, _| {
                         let accept = invite_key.clone();
                         let reject = invite_key.clone();
-                        view().gap_2().child(text(move || format!("{} 的邀请", item.get().3)))
+                        view().gap_2().child(text(move || if crate::lang::english() { format!("Invitation from {}", item.get().3) } else { format!("{} 的邀请", item.get().3) }))
                             .child(view().flex_row().gap_2()
                                 .child(ui::action("接受邀请", move || self.requests_blocked(), move || {
                                     let (lane, id, sender, _) = item.get_untracked();
@@ -1293,13 +1339,13 @@ impl Controller {
                                 })))
                     }))
                     .child(ui::section_label("创建在线群聊（固定3–8名成员，含自己）"))
-                    .child(ui::note(|| "请选择已连接且支持群聊的成员；每人都须自行加入。".into()))
+                    .child(ui::note(|| crate::lang::known("请选择已连接且支持群聊的成员；每人都须自行加入。").into()))
                     .child(each(move || {
                         let snapshot = self.snapshot.get();
                         self.state.get().directory.chat_members.into_iter().filter(|m| !m.pending && m.id != snapshot.local && group_peer_ready(&snapshot, &m.id)).map(|m| (m.id, m.name)).collect::<Vec<_>>()
                     }, |m| m.0.clone(), move |member, _| {
                         let controller = select_key.clone();
-                        nsh_base::button().accessibility_label(move || Some(SharedString::from(format!("选择群聊成员 {}", member.get().1))))
+                        crate::locale_control_probe!(match member.get_untracked().0.as_str() { "example-member-0" => "locale-legacy-member-first", "example-member-1" => "locale-legacy-member-second", _ => "locale-legacy-other-member" },nsh_base::button()).accessibility_label(move || Some(SharedString::from(format!("{} {}",crate::lang::copy("选择群聊成员","Select group member"),member.get().1))))
                             .on_press(move || {
                                 let (id, _) = member.get_untracked();
                                 let snapshot = self.snapshot.get_untracked();
@@ -1312,13 +1358,13 @@ impl Controller {
                             .bg(move || rgb(if self.roster.get().contains(&member.get().0) {0xffefaa} else {0xf5f6f8}))
                             .child(text(move || format!("{} {}", if self.roster.get().contains(&member.get().0) {"✓"} else {"＋"},member.get().1)))
                     }))
-                    .child(ui::action("创建或加入群聊", move || !self.roster_ready(&ready_key), move || {
+                    .child(crate::locale_control_probe!("locale-legacy-create",ui::action("创建或加入群聊", move || !self.roster_ready(&ready_key), move || {
                         if self.roster_ready(&create_key) {
                             let Some(local) = self.local(&create_key) else { return; };
                             let mut ids = self.roster.get_untracked().into_iter().collect::<Vec<_>>(); ids.push(local);
                             self.request(create_key.clone(), parallel::Request::Join(ids), None);
                         }
-                    }))
+                    })))
                     .child(ui::secondary("清空已选成员", move || self.roster.get().is_empty(), move || self.roster.set(BTreeSet::new())))
                     .child(ui::section_label("群聊邀请与已加入的群聊"))
                     .child(each(move || self.snapshot.get().groups.keys().cloned().collect::<Vec<_>>(), |cid| cid.clone(), move |cid, _| {
@@ -1335,26 +1381,26 @@ impl Controller {
                         view().gap_2().p_3().rounded(px(8.)).bg(rgb(0xf5f6f8))
                             .child(text(move || {
                                 let snapshot = self.snapshot.get();
-                                snapshot.groups.get(&display_id).map_or_else(|| "在线群聊已关闭".into(), |g| format!("在线群聊 · {}", g.members.iter().filter_map(|id| person(&self.state.get(), id).map(|p| p.name)).collect::<Vec<_>>().join("、")))
+                                snapshot.groups.get(&display_id).map_or_else(|| crate::lang::known("在线群聊已关闭").into(), |g| format!("{} · {}",crate::lang::known("在线群聊"),g.members.iter().filter_map(|id|person(&self.state.get(),id).map(|p|p.name)).collect::<Vec<_>>().join(if crate::lang::english(){", "}else{"、"})))
                             }).font_weight(FontWeight::SEMIBOLD))
                             .child(ui::note(move || {
                                 let snapshot = self.snapshot.get();
-                                snapshot.groups.get(&status_id).map_or_else(|| "群聊已关闭。".into(), |g| group_note(&self.state.get(), &snapshot, g))
+                                snapshot.groups.get(&status_id).map_or_else(|| crate::lang::known("群聊已关闭。").into(), |g| group_note(&self.state.get(), &snapshot, g,crate::lang::english()))
                             }))
-                            .child(ui::reactive_action(move || {
+                            .child(crate::locale_control_probe!("locale-legacy-join",ui::reactive_action(move || {
                                 let snapshot = self.snapshot.get();
                                 if !snapshot.local.is_empty()
                                     && person(&self.state.get(), &snapshot.local).is_some()
                                     && snapshot.groups.get(&join_label_id).is_some_and(|g| g.joined.contains(&snapshot.local)) {
-                                    "重新加入"
+                                    crate::lang::known("重新加入")
                                 } else {
-                                    "加入群聊"
+                                    crate::lang::known("加入群聊")
                                 }
                             }, move || !self.group_join_ready(&gate_key, &join_gate_id), move || {
                                 if self.group_join_ready(&join_key, &join_id) && let Some(group) = self.snapshot.get_untracked().groups.get(&join_id) {
                                     self.request(join_key.clone(), parallel::Request::Join(group.members.clone()), None);
                                 }
-                            }))
+                            })))
                             .child(ui::secondary("不加入或退出群聊（保留本机历史）", move || self.requests_blocked(), move || {
                                 if self.snapshot.get_untracked().groups.contains_key(&leave_id) { self.request(leave_key.clone(), parallel::Request::Leave(leave_id.clone()), None); }
                             }))

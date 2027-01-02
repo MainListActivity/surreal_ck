@@ -6,6 +6,14 @@ use nsh_core::prelude::*;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const UNCONFIRMED: &str = "时间未确认";
+/// Localized presentation of a formatter result; real dates are unchanged.
+pub fn display_unconfirmed(english: bool, label: String) -> String {
+    if english && label == UNCONFIRMED {
+        "Time unconfirmed".into()
+    } else {
+        label
+    }
+}
 
 fn utc_instant(at: SystemTime) -> Option<DateTime<Utc>> {
     let (seconds, nanos) = match at.duration_since(UNIX_EPOCH) {

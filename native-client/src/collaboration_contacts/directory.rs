@@ -32,7 +32,7 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                 .mb(px(24.))
                                 .translate_y(px(-2.))
                                 .child(
-                                    text("通讯录")
+                                    text(crate::lang::known_label("通讯录"))
                                         .text_size(px(24.))
                                         .line_height(px(36.))
                                         .font_weight(FontWeight::BOLD),
@@ -66,9 +66,9 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                             query(Intent::Search(value.to_owned()))
                                         })
                                         .placeholder(if live {
-                                            "按姓名或邮箱搜索"
+                                            crate::lang::known("按姓名或邮箱搜索")
                                         } else {
-                                            "搜索团队成员"
+                                            crate::lang::known("搜索团队成员")
                                         })
                                         .flex_1()
                                         .text_size(px(14.)),
@@ -84,10 +84,12 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                     .gap_2()
                                     .py_2()
                                     .child(
-                                        text("显示上次读取的通讯录 · 可能不是最新")
-                                            .text_size(px(13.))
-                                            .text_color(rgb(MUTED))
-                                            .flex_1(),
+                                        text(crate::lang::known_label(
+                                            "显示上次读取的通讯录 · 可能不是最新",
+                                        ))
+                                        .text_size(px(13.))
+                                        .text_color(rgb(MUTED))
+                                        .flex_1(),
                                     )
                                     .child(when(
                                         move || data.get().can_retry(),
@@ -107,9 +109,9 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                                         if data.get().scope.provenance
                                                             == super::model::Provenance::Live
                                                         {
-                                                            "选择工作区后重试"
+                                                            crate::lang::known("选择工作区后重试")
                                                         } else {
-                                                            "重试"
+                                                            crate::lang::known("重试")
                                                         }
                                                     })
                                                     .text_size(px(13.)),
@@ -148,9 +150,11 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                         },
                                     ))
                                     .child(
-                                        text(move || data.get().empty_label().to_owned())
-                                            .text_size(px(14.))
-                                            .text_color(rgb(MUTED)),
+                                        text(move || {
+                                            crate::lang::known(data.get().empty_label()).to_owned()
+                                        })
+                                        .text_size(px(14.))
+                                        .text_color(rgb(MUTED)),
                                     )
                                     .child(when(
                                         move || data.get().empty_detail.is_some(),
@@ -182,9 +186,9 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                                         if data.get().scope.provenance
                                                             == super::model::Provenance::Live
                                                         {
-                                                            "选择工作区后重试"
+                                                            crate::lang::known("选择工作区后重试")
                                                         } else {
-                                                            "重试"
+                                                            crate::lang::known("重试")
                                                         }
                                                     })
                                                     .text_size(px(13.)),
@@ -198,7 +202,13 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                             |member| member.id.clone(),
                             move |member, _| {
                                 let send = select.clone();
-                                button()
+                                let control = button();
+                                #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop", feature = "experimental-enterprise-files"))]
+                                let control = if std::env::args().any(|arg| arg == "--language-from-host")
+                                    && member.get_untracked().id == super::model::MemberId::Live("example-member-1".into()) {
+                                    crate::low_window_probe!("locale-member-profile", control)
+                                } else { control };
+                                control
                                     .on_press(move || {
                                         send(Intent::OpenProfile(member.get_untracked().id))
                                     })
@@ -239,7 +249,11 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                                 text(move || {
                                                     let contact = member.get();
                                                     if contact.pending {
-                                                        format!("{} · 待加入", contact.name)
+                                                        format!(
+                                                            "{} · {}",
+                                                            contact.name,
+                                                            crate::lang::known("待加入")
+                                                        )
                                                     } else {
                                                         contact.name
                                                     }
@@ -250,10 +264,9 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                                             )
                                             .child(
                                                 text(move || {
-                                                    member
-                                                        .get()
-                                                        .job
-                                                        .unwrap_or_else(|| "职务未提供".into())
+                                                    member.get().job.unwrap_or_else(|| {
+                                                        crate::lang::known("职务未提供").into()
+                                                    })
                                                 })
                                                 .text_color(rgb(0x888c96))
                                                 .text_size(px(13.))

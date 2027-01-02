@@ -51,7 +51,7 @@ fn confirmed_list(ui: Presentation) -> impl IntoElement {
                                 .mb(px(24.))
                                 .translate_y(px(-2.))
                                 .child(
-                                    text("文件")
+                                    text(crate::lang::known_label("文件"))
                                         .text_size(px(24.))
                                         .line_height(px(36.))
                                         .font_weight(FontWeight::BOLD),
@@ -82,23 +82,23 @@ fn transfer_card(ui: Presentation) -> impl IntoElement {
                 .rounded(px(12.))
                 .border_1()
                 .border_color(rgb(0xe5e6ea))
-                .child(text("当前会话文件传输").font_weight(FontWeight::MEDIUM))
+                .child(text(crate::lang::known_label("当前会话文件传输")).font_weight(FontWeight::MEDIUM))
                 .child(
                     text(move || {
                         data.get().current_transfer
-                            .map_or("当前文件通道状态未确认。", |state| state.label())
+                            .map_or(crate::lang::known("当前文件通道状态未确认。"), |state| crate::lang::known(state.label()))
                     })
                     .text_size(px(14.))
                     .text_color(rgb(MUTED)),
                 )
                 .child(
-                    text("连接成员后，在消息页选择文件或确认接收。单文件上限：桌面 1 GiB，Android 256 MiB。")
+                    text(crate::lang::known_label("连接成员后，在消息页选择文件或确认接收。单文件上限：桌面 1 GiB，Android 256 MiB。"))
                         .text_size(px(13.))
                         .text_color(rgb(MUTED)),
                 )
                 .child(
                     button()
-                        .accessibility_label("前往消息收发文件")
+                        .accessibility_label(crate::lang::known_a11y("前往消息收发文件"))
                         .on_press(move || send(Intent::Navigate(super::model::Destination::Messages)))
                         .min_h(px(44.))
                         .px_3()
@@ -106,7 +106,7 @@ fn transfer_card(ui: Presentation) -> impl IntoElement {
                         .bg(rgb(GOLD))
                         .items_center()
                         .justify_center()
-                        .child(text("前往消息收发文件").text_size(px(14.))),
+                        .child(text(crate::lang::known_label("前往消息收发文件")).text_size(px(14.))),
                 )
         },
     )
@@ -134,7 +134,7 @@ fn legacy_file_list(ui: Presentation) -> impl IntoElement {
                             .mb(px(24.))
                             .translate_y(px(-2.))
                             .child(
-                                text("文件")
+                                text(crate::lang::known_label("文件"))
                                     .text_size(px(24.))
                                     .line_height(px(36.))
                                     .font_weight(FontWeight::BOLD),
@@ -160,12 +160,12 @@ fn legacy_file_list(ui: Presentation) -> impl IntoElement {
                                         .on_change(move |value: &str| {
                                             query(Intent::Search(value.to_owned()))
                                         })
-                                        .placeholder("搜索文件")
+                                        .placeholder(crate::lang::known_label("搜索文件"))
                                         .flex_1()
                                         .text_size(px(14.))
                                 },
                             ).otherwise(|| {
-                                text("文件汇总搜索暂未开通")
+                                text(crate::lang::known_label("文件汇总搜索暂未开通"))
                                     .flex_1()
                                     .text_size(px(14.))
                                     .text_color(rgb(MUTED))
@@ -181,7 +181,7 @@ fn legacy_file_list(ui: Presentation) -> impl IntoElement {
                                 .gap_2()
                                 .py_2()
                                 .child(
-                                    text("显示上次读取的文件列表 · 可能不是最新")
+                                    text(crate::lang::known_label("显示上次读取的文件列表 · 可能不是最新"))
                                         .text_size(px(13.))
                                         .text_color(rgb(MUTED))
                                         .flex_1(),
@@ -196,7 +196,7 @@ fn legacy_file_list(ui: Presentation) -> impl IntoElement {
                                             .py_1()
                                             .rounded(px(8.))
                                             .bg(rgb(TINT))
-                                            .child(text("重试").text_size(px(13.)))
+                                            .child(text(crate::lang::known_label("重试")).text_size(px(13.)))
                                     },
                                 ))
                         },
@@ -210,7 +210,7 @@ fn legacy_file_list(ui: Presentation) -> impl IntoElement {
                                 .gap_2()
                                 .p_3()
                                 .child(
-                                    text(move || data.get().empty_label().to_owned())
+                                    text(move || crate::lang::known(data.get().empty_label()).to_owned())
                                         .text_size(px(14.))
                                         .text_color(rgb(MUTED)),
                                 )
@@ -224,7 +224,7 @@ fn legacy_file_list(ui: Presentation) -> impl IntoElement {
                                             .py_1()
                                             .rounded(px(8.))
                                             .bg(rgb(TINT))
-                                            .child(text("重试").text_size(px(13.)))
+                                            .child(text(crate::lang::known_label("重试")).text_size(px(13.)))
                                     },
                                 ))
                         },
@@ -240,7 +240,7 @@ fn legacy_file_list(ui: Presentation) -> impl IntoElement {
                                         text(move || {
                                             file.get()
                                                 .conversation_name
-                                                .unwrap_or_else(|| "会话名称未提供".into())
+                                                .unwrap_or_else(|| crate::lang::known("会话名称未提供").into())
                                         })
                                         .text_size(px(14.))
                                         .font_weight(FontWeight::MEDIUM)
@@ -359,7 +359,7 @@ fn legacy_file_list(ui: Presentation) -> impl IntoElement {
                                                                 file.get()
                                                                     .size_label
                                                                     .unwrap_or_else(|| {
-                                                                        "大小未提供".into()
+                                                                        crate::lang::known("大小未提供").into()
                                                                     })
                                                             })
                                                             .text_size(px(12.))

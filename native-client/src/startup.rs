@@ -1,12 +1,12 @@
 //! 启动只读取编译时固化的公开更新信任配置；不接受网络或环境变量覆盖。
 mod diagnostic;
 
-pub use diagnostic::Diagnostic;
+pub use diagnostic::{Diagnostic, Text};
 use std::path::PathBuf;
 use surreal_ck_native_updater::runtime::{self, Progress, StartupOutcome};
 
 pub enum Event {
-    Progress(&'static str),
+    Progress(Text),
     Blocked(Diagnostic),
     Ready,
 }
@@ -28,8 +28,14 @@ fn check(data_dir: Option<PathBuf>, tx: &async_channel::Sender<Event>) -> Event 
     };
     let Some(dir) = data_dir else {
         return Event::Blocked(Diagnostic::new(
-            "无法访问应用私有目录。",
-            "请检查本机用户目录的读写权限，再重新检查更新。",
+            Text::new(
+                "无法访问应用私有目录。",
+                "Unable to access the app’s private folder.",
+            ),
+            Text::new(
+                "请检查本机用户目录的读写权限，再重新检查更新。",
+                "Check read/write access to your local user folder, then check for updates again.",
+            ),
         ));
     };
     let result = (|| {
@@ -46,11 +52,17 @@ fn check(data_dir: Option<PathBuf>, tx: &async_channel::Sender<Event>) -> Event 
         }
         run_config(&config, |progress| {
             let text = match progress {
-                Progress::Checking => "正在验证最新版本…",
-                Progress::Downloading => "正在下载必需更新…",
-                Progress::Verifying => "正在校验更新文件…",
-                Progress::Installing => "正在准备安装更新…",
-                Progress::Restarting => "正在完成更新…",
+                Progress::Checking => {
+                    Text::new("正在验证最新版本…", "Verifying the latest version…")
+                }
+                Progress::Downloading => {
+                    Text::new("正在下载必需更新…", "Downloading the required update…")
+                }
+                Progress::Verifying => Text::new("正在校验更新文件…", "Verifying the update file…"),
+                Progress::Installing => {
+                    Text::new("正在准备安装更新…", "Preparing to install the update…")
+                }
+                Progress::Restarting => Text::new("正在完成更新…", "Finishing the update…"),
                 Progress::Ready => return,
             };
             let _ = tx.send_blocking(Event::Progress(text));
@@ -60,20 +72,35 @@ fn check(data_dir: Option<PathBuf>, tx: &async_channel::Sender<Event>) -> Event 
         Ok(StartupOutcome::Ready) => Event::Ready,
         Ok(StartupOutcome::PlatformInstallerStarted) => {
             #[cfg(all(target_os = "macos", feature = "macos-auto-update"))]
-            let reason = "系统更新流程已结束，当前版本仍需验证。";
+            let reason = Text::new(
+                "系统更新流程已结束，当前版本仍需验证。",
+                "The system update process ended. The current version still needs to be verified.",
+            );
             #[cfg(not(all(target_os = "macos", feature = "macos-auto-update")))]
-            let reason = "已打开系统更新安装器，当前版本仍需验证。";
+            let reason = Text::new(
+                "已打开系统更新安装器，当前版本仍需验证。",
+                "The system update installer opened. The current version still needs to be verified.",
+            );
             Event::Blocked(Diagnostic::new(
                 reason,
-                "请确认安装是否完成，再重新启动吉吉。若安装未完成，可重新检查更新。",
+                Text::new(
+                    "请确认安装是否完成，再重新启动吉吉。若安装未完成，可重新检查更新。",
+                    "Confirm that installation has finished, then restart Jiji. If it has not finished, check for updates again.",
+                ),
             ))
         }
         Ok(StartupOutcome::RestartRequired(path)) => {
             // 成功时新进程替换当前进程，并重新验证更新策略。
             let _ = runtime::restart_linux(&path);
             Event::Blocked(Diagnostic::new(
-                "更新已安装，但无法重新启动。",
-                "请检查系统运行库是否齐全，然后关闭应用并重新启动。",
+                Text::new(
+                    "更新已安装，但无法重新启动。",
+                    "The update was installed, but the app could not restart.",
+                ),
+                Text::new(
+                    "请检查系统运行库是否齐全，然后关闭应用并重新启动。",
+                    "Check that the required system libraries are installed, then close and restart the app.",
+                ),
             ))
         }
         Err(error) => Event::Blocked(Diagnostic::from(error)),

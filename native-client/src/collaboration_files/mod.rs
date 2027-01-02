@@ -81,9 +81,9 @@ fn rail(ui: Presentation) -> impl IntoElement {
         let send = ui.intent_dispatch();
         let active = page == Destination::Files;
         bar = bar.child(
-            button()
+            crate::low_window_probe!(name, button())
                 .on_press(move || send(Intent::Navigate(page)))
-                .accessibility_label(name)
+                .accessibility_label(crate::lang::known_a11y(name))
                 .w(px(58.))
                 .h(px(61.))
                 .items_center()
@@ -104,7 +104,7 @@ fn rail(ui: Presentation) -> impl IntoElement {
                         )),
                 )
                 .child(
-                    text(name)
+                    crate::locale_label_probe!(name, text(crate::lang::known_label(name)))
                         .text_size(px(12.))
                         .text_color(rgb(if active { 0x202127 } else { 0x60636e }))
                         .style_when(active, |s| s.font_weight(FontWeight::SEMIBOLD)),
@@ -134,8 +134,8 @@ fn rail(ui: Presentation) -> impl IntoElement {
     }
     bar.child(when(|| !narrow(), || view().flex_1()))
         .child(
-            button()
-                .accessibility_label("设置")
+            crate::low_window_probe!("设置", button())
+                .accessibility_label(crate::lang::known_a11y("设置"))
                 .on_press(move || settings(Intent::Navigate(Destination::Settings)))
                 .w(px(44.))
                 .h(px(44.))
@@ -150,13 +150,13 @@ fn rail(ui: Presentation) -> impl IntoElement {
             move || {
                 let send = account.clone();
                 button()
-                    .accessibility_label(
-                        if data.get_untracked().scope.provenance == Provenance::Live {
-                            "账号和工作区"
+                    .accessibility_label(move || Some(SharedString::from(
+                        if data.get().scope.provenance == Provenance::Live {
+                            crate::lang::known("账号和工作区")
                         } else {
-                            "个人资料"
-                        },
-                    )
+                            crate::lang::known("个人资料")
+                        }
+                    )))
                     .on_press(move || {
                         let current = data.get_untracked();
                         send(if current.scope.provenance == Provenance::Live {
@@ -214,9 +214,11 @@ pub fn screen(ui: Presentation) -> impl IntoElement {
             move || screen_inner(ui.clone()),
         )
         .otherwise(|| {
-            text("当前文件列表范围已失效，请重新打开。")
-                .text_color(rgb(MUTED))
-                .p_3()
+            text(crate::lang::known_label(
+                "当前文件列表范围已失效，请重新打开。",
+            ))
+            .text_color(rgb(MUTED))
+            .p_3()
         }),
     )
 }
@@ -267,7 +269,7 @@ fn screen_inner(ui: Presentation) -> impl IntoElement {
                             .py_1()
                             .rounded(px(8.))
                             .bg(rgb(GOLD))
-                            .child(text("关闭").text_size(px(13.))),
+                            .child(text(crate::lang::known_label("关闭")).text_size(px(13.))),
                     )
             },
         ))

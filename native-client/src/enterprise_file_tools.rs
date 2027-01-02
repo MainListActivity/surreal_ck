@@ -245,6 +245,7 @@ impl FileTools {
     }
     fn receipts_view(self) -> impl IntoElement {
         dynamic(move || {
+            let english = crate::lang::english();
             let Some(epoch) = self.identity.get() else {
                 return view().into_element();
             };
@@ -266,30 +267,50 @@ impl FileTools {
                 } else {
                     "文件关闭未确认；可能已有文件保存，不能据此判定没有保存"
                 };
-                let mut card = view()
-                    .gap_2()
-                    .child(text(format!("原会话 {}：{label}", key.generation)));
+                let mut card = view().gap_2().child(text(if english {
+                    format!(
+                        "Original conversation {}: {}",
+                        key.generation,
+                        crate::lang::known_for(true, label)
+                    )
+                } else {
+                    format!("原会话 {}：{label}", key.generation)
+                }));
                 for saved in closure.committed() {
                     let label = match &saved.destination {
-                        Some(path) => format!("已校验并保存：{}", path.display()),
-                        None => format!("对方已确认保存文件（传输 {}）", saved.id),
+                        Some(path) => {
+                            if english {
+                                format!("Verified and saved: {}", path.display())
+                            } else {
+                                format!("已校验并保存：{}", path.display())
+                            }
+                        }
+                        None => {
+                            if english {
+                                format!("The other person confirmed saving (transfer {})", saved.id)
+                            } else {
+                                format!("对方已确认保存文件（传输 {}）", saved.id)
+                            }
+                        }
                     };
                     card = card.child(text(label));
                 }
                 if let Some(reason) = &closure.stop_reason {
-                    card = card.child(text(reason.clone()));
+                    card = card.child(text(crate::lang::display_status(english, reason)));
                 }
                 if let Some(error) = &closure.cleanup_error {
-                    card = card.child(text(error.clone()));
+                    card = card.child(text(crate::lang::display_status(english, error)));
                 }
                 if let Err(error) = &closure.result {
-                    card = card.child(text(error.clone())).child(text(
-                        "以上仅为已确认的保存结果，清单可能不完整，也可能另有文件已经保存。",
-                    ));
+                    card = card
+                        .child(text(crate::lang::display_status(english, error)))
+                        .child(text(crate::lang::known_label(
+                            "以上仅为已确认的保存结果，清单可能不完整，也可能另有文件已经保存。",
+                        )));
                 }
-                card = card.child(text(
+                card = card.child(text(crate::lang::known_label(
                     "这条提示只在本次运行期间保留。清除提示不会删除已保存的文件。",
-                ));
+                )));
                 card = card.child(crate::ui::action(
                     "已查看，清除提示",
                     move || self.identity.get() != Some(key.epoch),
@@ -311,11 +332,17 @@ impl FileTools {
                 |style| style.flex_shrink_0(),
             )
             .child(
-                crate::low_window_probe!("file-bound-status", text(move || self.status.get()))
-                    .style_when(
-                        || cfg!(all(feature = "desktop", not(target_os = "android"))),
-                        |style| style.flex_shrink_0(),
-                    ),
+                crate::low_window_probe!(
+                    "file-bound-status",
+                    text(move || crate::lang::display_status(
+                        crate::lang::english(),
+                        &self.status.get()
+                    ))
+                )
+                .style_when(
+                    || cfg!(all(feature = "desktop", not(target_os = "android"))),
+                    |style| style.flex_shrink_0(),
+                ),
             )
             .child(self.receipts_view());
         if cfg!(all(feature = "desktop", not(target_os = "android"))) {
