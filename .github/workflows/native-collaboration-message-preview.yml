@@ -2302,6 +2302,8 @@ jobs:
           printf 'candidate=%s\nbaseline=405e978a37d1663140df687cc464b6d00384f8b4\nqa_script_commit=8c52ea708f64a9d9965e8208244e6105d76d4646\nqa_script_blob=825cba58fe8f32c36dc33484666ef3140a2113f5\n' "$EXPECTED_HEAD" > views/provenance.txt
           qa_script="$PWD/first-chat-qa/scripts/candidate38/layout.py"
           expected_ref="$RUNNER_TEMP/first-chat-independent-time-reference"
+          diagnostics="$PWD/views/diagnostics"
+          diagnostic_runner="$PWD/scripts/native-client/diagnose-first-chat-reference.py"
           for dir in baseline .; do
             args=(--locked --offline --manifest-path "$dir/native-client/Cargo.toml" --features desktop,experimental-enterprise-files)
             cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview --example collaboration_assistant_dialog_preview --example collaboration_file_index_preview
@@ -2309,20 +2311,20 @@ jobs:
               # First capture the untouched historical renderer. Then derive
               # an independently proved expectation from that same frozen
               # source, changing only the two authorized display expressions.
-              xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" base
+              xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$diagnostic_runner" --stage historical-baseline --output "$diagnostics" "$qa_script" base
               python3 scripts/native-client/prepare-first-chat-time-reference.py baseline | tee views/independent-reference-source.txt
               cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview --example collaboration_assistant_dialog_preview --example collaboration_file_index_preview
               mkdir -p "$expected_ref"
-              (cd "$expected_ref"; xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" base)
+              (cd "$expected_ref"; xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$diagnostic_runner" --stage independent-time-reference --output "$diagnostics" "$qa_script" base)
             else
               cargo test "${args[@]}" --lib first_chat::tests
               # Obtain a fresh preclosed candidate, never dismiss then copy.
               current_ref="$RUNNER_TEMP/first-chat-current-reference"
               mkdir -p "$current_ref"
-              (cd "$current_ref"; xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" base)
+              (cd "$current_ref"; xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$diagnostic_runner" --stage candidate-fresh-reference --output "$diagnostics" "$qa_script" base)
               /usr/bin/python3 scripts/native-client/compare-first-chat-time-reference.py "$current_ref/views" "$expected_ref/views"
               printf 'home_reference=fresh candidate preclosed base; historical 405e retained; exact witnessed 8704 intended pixels\ntime_reference=independent 405e renderer plus two display-only changes, entire candidate frame zero difference\n' >> views/provenance.txt
-              xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$qa_script" compare
+              xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$diagnostic_runner" --stage candidate-comparison --output "$diagnostics" "$qa_script" compare
             fi
           done
       - name: Retain all available original reference frames even on failure

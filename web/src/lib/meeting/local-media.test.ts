@@ -95,3 +95,28 @@ test("交接确认等候未完成的设备权限请求，后来获得的轨道�
   expect(late.readyState).toBe("ended");
   expect(media.has("camera")).toBe(false);
 });
+
+test("短时暂停只恢复原轨，长期失联停止采集且迟到的设备许可不能开麦", async () => {
+  let resolve!: (value: MediaStream) => void;
+  const media = new LocalMedia({ getUserMedia: () => new Promise(r => { resolve = r; }) });
+  const first = new FakeTrack("audio");
+  const open = media.start("microphone");
+  resolve(stream(first));
+  await open;
+  media.setAudioState("paused");
+  expect(media.track("microphone")?.enabled).toBe(false);
+  media.setAudioState("active");
+  expect(media.track("microphone")?.enabled).toBe(true);
+  media.setAudioState("stopped");
+  media.setAudioState("active");
+  expect(first.readyState).toBe("ended");
+  expect(media.has("microphone")).toBe(false);
+  const pending = media.start("microphone");
+  media.setAudioState("stopped");
+  media.setAudioState("active");
+  const late = new FakeTrack("audio");
+  resolve(stream(late));
+  await pending;
+  expect(late.readyState).toBe("ended");
+  expect(media.has("microphone")).toBe(false);
+});

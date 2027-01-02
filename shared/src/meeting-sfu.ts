@@ -24,6 +24,8 @@ export type MeetingSfuCredentials = {
   token: string;
   role: MeetingSfuRole;
   leaseExpiresAt: number;
+  /** Negative confirmation for local mute only. Never authorizes a microphone. */
+  rosterSpeaking?: boolean;
   /** Present for a speaker re-authorized after a confirmed stop; bound to the freshly signed grant. */
   publicationEpoch?: number;
   /** 房间经服务重启收养恢复的时间（毫秒）；转写在重启窗口内的片段未持久，客户端应提示。 */

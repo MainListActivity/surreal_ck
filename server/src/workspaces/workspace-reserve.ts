@@ -25,7 +25,11 @@ const entry = z.object({
 export type Reserve = z.infer<typeof entry>;
 type Db = CreateWorkspaceClient;
 
-const candidateSql = `SELECT * FROM workspace_reserve WHERE ready AND version = $version LIMIT ${RESERVE_LIMIT};`;
+// 126 是已验证可从封存检查点续跑的基线。发布只改变新建目标，旧库存随认领逐个升级。
+// 旧进程不能认领或检查新版本的封印；真正分配仍由认领事务复核版本与物理身份。
+const minimumReserveVersion = 126;
+const usable = `ready AND version >= ${minimumReserveVersion} AND version <= $version`;
+const candidateSql = `SELECT * FROM workspace_reserve WHERE ${usable} ORDER BY version DESC LIMIT ${RESERVE_LIMIT};`;
 
 /** 只有降到低水位才开启连续补池，补到目标后关闭本轮补池。 */
 export function shouldRefillReserve(count: number, refillActive: boolean) {
@@ -61,7 +65,7 @@ function parseCandidates(result: unknown) {
   const [rows] = z.tuple([z.array(z.unknown())]).parse(result);
   return rows.flatMap(raw => {
     const parsed = entry.safeParse(raw);
-    return parsed.success && parsed.data.ready && parsed.data.version === version ? [parsed.data] : [];
+    return parsed.success && parsed.data.ready && parsed.data.version >= minimumReserveVersion && parsed.data.version <= version ? [parsed.data] : [];
   });
 }
 
@@ -99,12 +103,12 @@ const registeredGuard = `
 
 const builderGuard = `
   LET $locked = (UPDATE workspace_reserve:builder SET ready = false
-    WHERE marker = $marker AND db_name = $name AND physical_id = $physicalId AND ready = false RETURN AFTER);
+    WHERE marker = $marker AND db_name = $name AND physical_id = $physicalId AND version = $version AND ready = false RETURN AFTER);
   IF array::len($locked) != 1 { THROW "reserve-ownership-lost"; };
   ${registeredGuard}`;
 
 function bindings(row: Reserve) {
-  return { name: row.db_name, marker: row.marker, physicalId: row.physical_id, version };
+  return { name: row.db_name, marker: row.marker, physicalId: row.physical_id, version: row.version };
 }
 
 // 未登记或身份不一致的库只隔离，不根据名称删库；只有仍持有登记和物理身份时才能销毁。
@@ -113,7 +117,7 @@ export async function retireReserve(system: Db, row: Reserve, staleOnly = false)
   await retryAtomicConflict(() => system.query(`
     BEGIN;
     LET $removed = (DELETE workspace_reserve WHERE marker = $marker AND db_name = $name
-      AND physical_id = $physicalId AND ready = $ready
+      AND physical_id = $physicalId AND version = $version AND ready = $ready
       AND (!$staleOnly OR touched < time::now() - 10m) RETURN BEFORE);
     LET $physical = (INFO FOR NS STRUCTURE).databases[WHERE name = $name][0];
     IF array::len($removed) = 1 AND $physical != NONE AND $physical.comment = $marker AND $physical.id = $physicalId
@@ -193,11 +197,51 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
     if (String(error).includes("reserve-busy")) return;
     throw error;
   }
+  return completeBuilder(get, namespace, system, marker, start, 0, signal, alerts);
+}
+
+// 满池时一次只借一个位置，失败后先补足再动下一个。和前台竞争同一条登记，
+// 无论谁先提交，另一方都不能再改这个库。中断沿用 builder 的租约及过期回收。
+export async function upgradeOneReserve(get: CreateWorkspaceSessionFactory, namespace: string, signal?: AbortSignal, alerts?: ReserveAlerts) {
+  if (refillPriority.busy || signal?.aborted) return;
+  const system = await get("_system", namespace);
+  const slot = (await candidates(system)).find(row => row.version < version);
+  if (!slot) return;
+  const start = performance.now();
+  const name = slot.db_name;
+  try {
+    await system.query(`
+      BEGIN;
+      IF record::exists(workspace_reserve:builder)
+        OR array::len((SELECT VALUE id FROM workspace_reserve WHERE ${usable})) < 2 {
+        THROW "reserve-busy";
+      };
+      LET $catalog = (INFO FOR NS STRUCTURE);
+      IF array::len((SELECT VALUE id FROM workspace WHERE db_name = $name LIMIT 1)) != 0 {
+        THROW "reserve-ownership-lost";
+      };
+      ${claimReserveSql(name)}
+      CREATE ONLY workspace_reserve:builder CONTENT {
+        db_name: $name, physical_id: $physicalId, marker: $marker, version: $version, ready: false
+      };
+      COMMIT;
+    `,
+    { ...bindings(slot), version, dbName: name, poolVersion: slot.version });
+  } catch (error) {
+    if (isAtomicConflict(error) || /reserve-busy|reserve-unavailable/u.test(String(error))) return;
+    throw error;
+  }
+  return completeBuilder(get, namespace, system, slot.marker, start, slot.version, signal, alerts);
+}
+
+async function completeBuilder(get: CreateWorkspaceSessionFactory, namespace: string, system: Db,
+  marker: string, start: number, fromVersion: number, signal?: AbortSignal, alerts?: ReserveAlerts) {
   const [rows] = z.tuple([z.array(entry)]).parse(await system.query(
-    "SELECT * FROM workspace_reserve:builder WHERE marker = $marker;", { marker }));
+    "SELECT * FROM workspace_reserve:builder WHERE marker = $marker AND version = $version;", { marker, version }));
   const row = rows[0];
   if (!row) throw new Error("reserve lease missing");
-  console.info("[reserve] refill started", { dbName: name, version });
+  const name = row.db_name;
+  console.info("[reserve] refill started", { dbName: name, fromVersion, version });
   try {
     const db = await get(name, namespace);
     const scripts = await loadTemplateScripts();
@@ -226,7 +270,7 @@ export async function buildOneReserve(get: CreateWorkspaceSessionFactory, namesp
           await waitForDefinedIndexes(db, body);
         });
       });
-    }, yieldToForeground);
+    }, yieldToForeground, { fromVersion });
     signal?.throwIfAborted();
     await runReserveWriteWithYield(yieldToForeground, signal, () => system.query(`
       BEGIN;
@@ -262,7 +306,45 @@ export async function quarantineReserve(system: Db, row: Reserve) {
     AND db_name = $name AND physical_id = $physicalId AND version = $version;`, bindings(row));
 }
 
-export async function reconcileReserves(system: Db, alerts?: ReserveAlerts) {
+// 新旧进程短暂共存时保留高版本库存。仅正式补池进程连续观察到回退后，
+// 才允许在容量被占满时逐个换回；重启、出现更新版本均重新等待。
+export class ReserveRollback {
+  private highest = 0;
+  private since = 0;
+
+  constructor(private readonly clock = () => performance.now()) {}
+
+  async reconcile(system: Db, rows: Reserve[]) {
+    const newer = rows.filter(row => row.ready && row.version > version);
+    const highest = Math.max(0, ...newer.map(row => row.version));
+    if (!highest || highest > this.highest) {
+      this.since = this.clock();
+      if (highest) console.warn("[reserve] newer inventory detected", { version, highest });
+    }
+    this.highest = highest;
+    if (!highest || this.clock() - this.since < 10 * 60_000 || rows.length < RESERVE_LIMIT
+      || rows.some(row => !row.ready) || refillPriority.busy) return;
+    const slot = newer[0]!;
+    const name = slot.db_name;
+    // 与认领竞争同一条记录。再次核实库内无人、无入口、封印完整且未分配。
+    await system.query(`
+      BEGIN;
+      IF record::exists(workspace_reserve:builder)
+        OR array::len((SELECT VALUE id FROM workspace_reserve WHERE ready)) < ${RESERVE_LIMIT}
+        OR array::len((SELECT VALUE id FROM workspace WHERE db_name = $name LIMIT 1)) != 0 {
+        THROW "reserve-busy";
+      };
+      LET $catalog = (INFO FOR NS STRUCTURE);
+      ${claimReserveSql(name)}
+      REMOVE DATABASE ${name};
+      COMMIT;
+    `, { ...bindings(slot), dbName: name, poolVersion: slot.version });
+    console.info("[reserve] retired newer reserve", { version, previous: slot.version });
+    return true;
+  }
+}
+
+export async function reconcileReserves(system: Db, alerts?: ReserveAlerts, rollback?: ReserveRollback) {
   const [all, catalog, assigned] = z.tuple([
     z.array(entry.extend({ stale: z.boolean() })),
     z.object({ databases: z.array(z.object({ name: z.string(), id: z.number(), comment: z.string().nullish() })) }),
@@ -285,9 +367,9 @@ export async function reconcileReserves(system: Db, alerts?: ReserveAlerts) {
   for (const row of all) {
     if (refillPriority.busy) return;
     const matches = catalog.databases.some(d => d.name === row.db_name && d.id === row.physical_id && d.comment === row.marker);
-    if (!matches || owned.has(row.db_name) || (row.ready && row.version < version) || (!row.ready && row.stale)) {
+    if (!matches || owned.has(row.db_name) || (row.ready && row.version < minimumReserveVersion) || (!row.ready && row.stale)) {
       await retireReserve(system, row, !row.ready && row.stale && matches);
-    } else if (row.ready && row.version === version) {
+    } else if (row.ready && row.version <= version) {
       await system.query(`
         BEGIN;
         USE DB ${row.db_name};
@@ -302,13 +384,14 @@ export async function reconcileReserves(system: Db, alerts?: ReserveAlerts) {
       `, bindings(row));
     }
   }
+  return rollback?.reconcile(system, all);
 }
 
 const reportInventory = inventoryReporter(count => console.info("[reserve] inventory", { count, version }));
 
 export async function checkReserveHealth(system: Db, alerts?: ReserveAlerts, confirm = confirmEmpty) {
   const [count, monitor] = z.tuple([z.number(), z.array(z.object({ due: z.boolean(), generation: z.number() }))]).parse(await system.query(`
-    RETURN array::len((SELECT VALUE id FROM workspace_reserve WHERE ready AND version = $version));
+    RETURN array::len((SELECT VALUE id FROM workspace_reserve WHERE ${usable}));
     SELECT generation, empty_since != NONE AND empty_since <= time::now() - 30m AND !alerted AS due FROM workspace_reserve_monitor:pool;
   `, { version }));
   reportInventory(count);
@@ -340,6 +423,7 @@ export function startReserveWorker() {
   // 目标提高后，首次启动必须把旧池补到新目标；之后才由低水位触发。
   let refillActive = true;
   const alerts = new ReserveAlerts();
+  const rollback = new ReserveRollback();
   // 即使补池在等备份目录消失或没有下一次建库，也独立观察并补投。
   const monitor = () => {
     alerts.observe("backup", backupStatus() === undefined);
@@ -352,12 +436,16 @@ export function startReserveWorker() {
     try {
       await withRootDatabaseSessions(async get => {
         const system = await get("_system", env.SURREAL_NS);
-        await reconcileReserves(system, alerts);
+        if (await reconcileReserves(system, alerts, rollback)) refillActive = true;
         const count = await checkReserveHealth(system, alerts);
         if (count <= RESERVE_LOW_WATERMARK) refillActive = true;
         if (count >= RESERVE_LIMIT) refillActive = false;
         if (shouldRefillReserve(count, refillActive) && !refillPriority.busy && !controller.signal.aborted) {
           built = Boolean(await buildOneReserve(get, env.SURREAL_NS, controller.signal, alerts));
+        } else if (count >= RESERVE_LIMIT) {
+          refillActive = true;
+          built = Boolean(await upgradeOneReserve(get, env.SURREAL_NS, controller.signal, alerts));
+          refillActive = built;
         }
       });
       if (built || !refillActive) {
