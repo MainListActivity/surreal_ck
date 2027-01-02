@@ -33,9 +33,8 @@ use surreal_ck_native_identity::{
     IceServer, IceServers, IdentityClient, Session, SurrealConfig,
     meeting::{MeetingConnection, RoomStatus, Route, valid_v2_code},
 };
-use surreal_ck_native_signaling::{
-    Error as SignalingError,
-    meeting::{AuthenticatedMeetingAnswer, AuthenticatedMeetingOffer, Meeting},
+use surreal_ck_native_signaling::meeting::{
+    AuthenticatedMeetingAnswer, AuthenticatedMeetingOffer, Meeting,
 };
 use surreal_ck_native_video_view::{COMPONENT_NAME, FramePublisher, RgbaFrame, open_stream};
 use surreal_ck_peer_transport::{
