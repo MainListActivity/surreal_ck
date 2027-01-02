@@ -49,3 +49,14 @@ patch('identity_ui/enterprise_chat/parallel_v2.rs', [
     room.clock = Some(clock);"""),
 ('for p in stale {','if !stale.is_empty(){eprintln!("QA38 stale_edges {}",stale.len());} for p in stale {'),
 ])
+
+patch('identity_ui/enterprise_chat/parallel_v2.rs', [
+('async fn close(&mut self) -> bool {','async fn close(&mut self) -> bool { if self.phase==Phase::Connected { eprintln!("QA38 link_closed"); }'),
+('fn advise(&mut self, error: gc::Error) {','fn advise(&mut self, error: gc::Error) { eprintln!("QA38 fault {error:?}");'),
+])
+identity=src.parent.parent/'native-identity/src/group_control.rs'
+source=identity.read_text(encoding='utf-8')
+anchor='validate_sync(&value, self.database(), self.actor(), members, rooms)?;'
+assert source.count(anchor)==1
+identity.write_text(source.replace(anchor,'''if value.groups.iter().any(|g| matches!(g,GroupStatus::View(v) if v.joined.iter().any(|s|s.lease_expires_unix==value.server_unix))) || value.invites.iter().any(|i|i.expires_unix==value.server_unix){eprintln!("QA38 same_second");}
+        '''+anchor),encoding='utf-8')

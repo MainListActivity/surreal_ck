@@ -13,7 +13,9 @@ assert fixture['email']==f'qa-jiji-016-group38-{role}@qa.maplayer.top'
 account=dict(email=fixture['email'],password=fixture['pass'])
 cross=sys.platform in ('win32','darwin')
 appenv=dict(os.environ,JIJI_QA38='isolated')
+trial=os.environ.get('JIJI_TRIAL','3')
 if cross:
+    base=base/('trial-'+trial)
     home=base/('client-'+role)
     home.mkdir(mode=0o700)
     os.environ['JIJI_TEST_PROFILE']=str(home/'browser')
@@ -45,7 +47,7 @@ def barrier(tag,roles='abc',timeout=240):
         time.sleep(.2)
 def watch(stream):
     for line in stream:
-        if re.fullmatch(r'QA38 (?:leases [0-9]+ [0-9]+|stale_edges [0-9]+|started|signed|listener A|transport_ready|restore_ok|restore_failed|state (?:none|other|A|B|C) [A-Za-z]+ [0-9]+ [0-9]+|group (?:true|false)(?: (?:true|false|[0-9]+)){9})\n',line):
+        if re.fullmatch(r'QA38 (?:link_closed|fault [A-Za-z]+|same_second|leases [0-9]+ [0-9]+|stale_edges [0-9]+|started|signed|listener A|transport_ready|restore_ok|restore_failed|state (?:none|other|A|B|C) [A-Za-z]+ [0-9]+ [0-9]+|group (?:true|false)(?: (?:true|false|[0-9]+)){9})\n',line):
             item=line[5:].strip()
             if not events or events[-1]!=item: out(item)
             events.append(item)
@@ -132,13 +134,16 @@ def observe(case, predicate, timeout=90):
     while time.monotonic()<until:
         check()
         pos=cmd('poll:'+case)
-        time.sleep(.45)
+        limit=time.monotonic()+.45
+        while time.monotonic()<limit and not any(x.startswith('group ') for x in events[pos:]):
+            time.sleep(.025)
         for item in events[pos:]:
             if item.startswith('group '):
                 fields=item.split()[1:]
                 values=[int(x) if x.isdigit() else x=='true' for x in fields]
                 snap=SimpleNamespace(**dict(zip('supported online invite room links mask count flags ack pending'.split(),values,strict=True)))
                 if not snap.pending and predicate(snap): return snap
+        time.sleep(.25)
     raise RuntimeError('condition timeout')
 def act(case,action):
     out('case',case,'command',{'offline':'send','early':'send','alpha':'send','bravo':'send','charlie':'send'}.get(action,action))
@@ -160,11 +165,17 @@ def group():
         observe('live',lambda s:s.mask==1 and (role=='b' or s.ack==1))
     barrier('beforeC')
     out('PASS short path: three online, created, invited and first delivery acknowledged')
-    if role=='c':act('live','join')
+    if role=='c':
+        mark('click').write_text(str(time.monotonic_ns()))
+        act('live','join')
     observe('live',lambda s:s.links==2 and (role!='c' or s.count==0))
+    elapsed=(time.monotonic_ns()-int(mark('click','c').read_text()))/1e9
+    out('two links after join seconds',elapsed)
     barrier('alljoined')
     act('live',dict(a='alpha',b='bravo',c='charlie')[role])
     observe('live',lambda s:exact(s) and s.ack==dict(a=3,b=4,c=8)[role])
+    confirmed=(time.monotonic_ns()-int(mark('click','c').read_text()))/1e9
+    out('messages confirmed after join seconds',confirmed)
     barrier('confirmed')
     until=time.monotonic()+65
     while time.monotonic()<until:
@@ -172,7 +183,11 @@ def group():
         require(snap.links==2 and exact(snap),'link lost across renewal')
         time.sleep(.55)
     barrier('renewed')
+    require('link_closed' not in events,'original connected edge closed')
     out('PASS links across renewal')
+    if sys.platform=='darwin':
+        require(elapsed<=30 and confirmed<=30,'Mac three peers not connected within 30 seconds')
+        if trial!='3': return
     create('negative')
     if role=='b':act('negative','reject')
     if role=='a':
@@ -231,7 +246,7 @@ def exercise():
         barrier('history')
         out('PASS local history')
 if not cross:shutil.copy2(base/'candidate-bin',binary)
-for phase in (['group','restart'] if mode=='group' else ['new']):
+for phase in ((['group','restart'] if trial=='3' else ['group']) if mode=='group' else ['new']):
     events=[]
     proc=subprocess.Popen([binary],env=appenv,stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,errors='replace')

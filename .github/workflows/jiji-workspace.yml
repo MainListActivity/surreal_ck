@@ -17,7 +17,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   linux-diagnostic:
-    if: inputs.mode != 'cross' && github.ref == 'refs/heads/qa/jiji-016-group38'
+    needs: cross
+    if: always() && !cancelled() && github.ref == 'refs/heads/qa/jiji-016-group38'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     environment: jiji-016-group38
@@ -31,7 +32,7 @@ jobs:
       - name: Check requested commit
         env:
           SHA: ${{ inputs.candidate }}
-        run: '[[ "$SHA" =~ ^[0-9a-f]{40}$ ]]'
+        run: test "$SHA" = 0a3461312f3ffdea4bfb5fce123a34be22bfa0e0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.candidate }}
@@ -63,10 +64,10 @@ jobs:
           sha256sum "$RUNNER_TEMP/candidate-bin"
       - name: Run Linux diagnostic clients
         env:
-          JIJI_MODE: ${{ inputs.mode }}
-          QA_A: ${{ inputs.mode == 'group' && secrets.JIJI_GROUP_A || '' }}
+          JIJI_MODE: ${{ inputs.mode == 'echo' && 'echo' || 'group' }}
+          QA_A: ${{ inputs.mode != 'echo' && secrets.JIJI_GROUP_A || '' }}
           QA_B: ${{ secrets.JIJI_GROUP_B }}
-          QA_C: ${{ inputs.mode == 'group' && secrets.JIJI_GROUP_C || '' }}
+          QA_C: ${{ inputs.mode != 'echo' && secrets.JIJI_GROUP_C || '' }}
         run: |
           set -euo pipefail
           umask 077

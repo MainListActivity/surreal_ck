@@ -34,7 +34,8 @@ impl Controller {
         let Ok(run) = std::env::var("GITHUB_RUN_ID") else {
             return;
         };
-        let name = format!("qa-{run}-{}-{case}",std::env::consts::OS);
+        let trial=std::env::var("JIJI_TRIAL").unwrap_or_default();
+        let name = format!("qa-{run}-{}-{trial}-{case}",std::env::consts::OS);
         let room = s
             .rooms
             .iter()

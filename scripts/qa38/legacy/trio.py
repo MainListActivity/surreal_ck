@@ -213,10 +213,23 @@ def group_test():
         elif role=="c":
             screen("当前无待确认",avoid=["加入群聊","9"+room],scroll=True,timeout=80,key=room+"-no-access")
         barrier(room+"-done")
+def settings_from_home():
+    s=d.Screen()
+    if s.find("打开连接设置"):s.click("打开连接设置")
+    s=screen("连接设置",timeout=35)
+    if s.find("收到的邀请") and s.find("新建会话"):
+        s.click("收到的邀请")
+    elif s.find("新建会话"):
+        # Use the settings link inside the foreground dialog, never its dimmed background.
+        hits=[(x,y) for x,y in s.matches("连接设置") if y<gui.size().height/2]
+        d.require(len(hits)==1,"single settings link")
+        gui.click(*hits[0])
+    time.sleep(1)
+    screen("连接团队会话",avoid=["新建会话"],key="settings")
 def control():
     start("new")
     barrier("ready")
-    if d.Screen().find("打开连接设置"):click("打开连接设置")
+    settings_from_home()
     click("连接团队会话")
     if role=="a":
         time.sleep(32)
@@ -234,7 +247,7 @@ def control():
     barrier("old-visible")
 def legacy_group():
     start("new")
-    if d.Screen().find("打开连接设置"):click("打开连接设置")
+    settings_from_home()
     Screen,wait,require,COMPOSE=d.Screen,d.wait,d.require,d.COMPOSE
     def press_text(text, seconds=60):
         wait(text,seconds,True).click(text)
