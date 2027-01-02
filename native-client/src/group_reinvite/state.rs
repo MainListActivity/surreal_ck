@@ -1,8 +1,8 @@
 //! Presentation only: no RPC, credentials, timer, persistent data or automatic actions.
-//! Each card belongs to one target in the immutable original roster. A future
-//! authenticated adapter supplies scoped snapshots and interprets explicit intents.
+//! Each card belongs to one target in the immutable original roster. The
+//! authenticated workspace adapter supplies scoped views and interprets explicit intents.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) struct Scope {
+pub(crate) struct Scope {
     pub workspace: String,
     pub room: String,
     pub actor: String,
@@ -13,7 +13,7 @@ pub(super) struct Scope {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Capability {
+pub(crate) enum Capability {
     Unknown,
     Legacy,
     Reinvite,
@@ -21,7 +21,7 @@ pub(super) enum Capability {
 
 /// Only the dedicated capability response counts. A transport/error result
 /// must not be mistaken for positive evidence of an older workspace.
-pub(super) enum Probe<'a> {
+pub(crate) enum Probe<'a> {
     Value(&'a str),
     ConfirmedAbsent,
     Failed,
@@ -37,14 +37,14 @@ impl Capability {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Access {
+pub(crate) enum Access {
     Unknown,
     ReadOnly,
     Writable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum State {
+pub(crate) enum State {
     Pending,
     Declined,
     Withdrawn,
@@ -54,10 +54,10 @@ pub(super) enum State {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) struct Generation(pub String); // Empty denotes an original invitation; otherwise opaque.
+pub(crate) struct Generation(pub String); // Empty denotes an original invitation; otherwise opaque.
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum View {
+pub(crate) enum View {
     Unknown,
     NoInvitation,
     OwnJoinedSeat {
@@ -81,7 +81,7 @@ pub(super) enum View {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Snapshot {
+pub(crate) struct Snapshot {
     pub capability: Capability,
     pub access: Access,
     pub view: View,
@@ -98,7 +98,7 @@ impl Default for Snapshot {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) enum Action {
+pub(crate) enum Action {
     Invite,
     Join,
     Decline,
@@ -106,14 +106,14 @@ pub(super) enum Action {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) struct Choice {
+pub(crate) struct Choice {
     pub scope: Scope,
     pub action: Action,
     pub expected: Generation,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Intent {
+pub(crate) struct Intent {
     pub scope: Scope,
     pub action: Action,
     pub expected: Generation,
@@ -123,17 +123,18 @@ pub(super) struct Intent {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ResultKind {
+pub(crate) enum ResultKind {
     Recorded,
     Uncertain,
     RateLimited,
     Conflict,
     Unavailable,
     Denied,
+    RejectionAckRequired,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Notice {
+pub(crate) enum Notice {
     Unknown,
     Legacy,
     ReadOnly,
@@ -156,16 +157,17 @@ pub(super) enum Notice {
     Conflict,
     Failed,
     Denied,
+    RejectionAckRequired,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Read {
+pub(crate) struct Read {
     scope: Scope,
     serial: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Panel {
+pub(crate) struct Panel {
     scope: Scope,
     fresh: Snapshot,
     read: u64,
@@ -279,6 +281,7 @@ impl Panel {
                         | ResultKind::Conflict
                         | ResultKind::Unavailable
                         | ResultKind::Denied
+                        | ResultKind::RejectionAckRequired
                 )
             );
             let transitioned = match &incoming.view {
@@ -305,11 +308,11 @@ impl Panel {
     fn options(&self, now: u64) -> (Notice, Option<&Generation>, Vec<Action>, bool) {
         use {Action as A, Notice as N};
         match (self.fresh.capability, self.fresh.access) {
+            (_, Access::ReadOnly) => return (N::ReadOnly, None, vec![], false),
             (Capability::Legacy, _) => return (N::Legacy, None, vec![], false),
             (Capability::Unknown, _) | (_, Access::Unknown) => {
                 return (N::Unknown, None, vec![], false);
             }
-            (_, Access::ReadOnly) => return (N::ReadOnly, None, vec![], false),
             _ => {}
         }
         match &self.fresh.view {
@@ -367,6 +370,7 @@ impl Panel {
                 Some(ResultKind::Conflict) => Notice::Conflict,
                 Some(ResultKind::Unavailable) => Notice::Failed,
                 Some(ResultKind::Denied) => Notice::Denied,
+                Some(ResultKind::RejectionAckRequired) => Notice::RejectionAckRequired,
             };
         }
         if self.prompt.is_some() {

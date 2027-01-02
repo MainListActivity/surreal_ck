@@ -936,3 +936,472 @@ async fn real_group_control_client_contract() {
     assert_ok_statements(&result);
     assert_eq!(a.capability().await, Err(gc::Error::ReadOnly));
 }
+
+#[tokio::test]
+#[ignore = "requires SURREAL_TEST_BINARY pointing to the verified local fork; no production connections"]
+async fn real_group_reinvite_client_contract() {
+    use crate::group_control::{self as gc, reinvite as v2};
+    let binary = std::env::var("SURREAL_TEST_BINARY").expect("fixed fork binary required");
+    let mut fixture = ForkFixture::start_current_group(&binary).await;
+    fixture.root_id += 1;
+    rpc(
+        &mut fixture.root,
+        fixture.root_id,
+        "use",
+        json!(["local", "ws_signal"]),
+    )
+    .await
+    .unwrap();
+    // Use the repository's actual prerequisite definitions and exact 127.
+    // 092 also defines an unrelated roster API; use only the original
+    // preceding write-state definitions in this minimal native fixture.
+    let state_sql =
+        include_str!("../../shared/sql/workspace-template/092-hosted-workspace-read-only.surql")
+            .split_once("DEFINE API OVERWRITE '/internal/roster-meeting/archive'")
+            .expect("known migration 092 boundary")
+            .0;
+    for sql in [
+        state_sql,
+        include_str!(
+            "../../shared/sql/workspace-template/102-workspace-write-state-required.surql"
+        ),
+        include_str!("../../shared/sql/workspace-template/117-workspace-upgrade-hold.surql"),
+        include_str!("../../shared/sql/workspace-template/069-native-meeting.surql"),
+        include_str!("../../shared/sql/workspace-template/125-meeting-response.surql"),
+        include_str!("../../shared/sql/workspace-template/126-meeting-page-exit.surql"),
+        include_str!("../../shared/sql/workspace-template/127-native-group-control.surql"),
+    ] {
+        fixture.root_id += 1;
+        let result = rpc(
+            &mut fixture.root,
+            fixture.root_id,
+            "query",
+            json!([sql, {}]),
+        )
+        .await
+        .unwrap();
+        assert_ok_statements(&result);
+    }
+
+    let mut a = gc::Connection::connect(
+        &fixture.client,
+        fixture.session("a", "ws_signal").await,
+        &fixture.config,
+        "ws_signal",
+    )
+    .await
+    .unwrap();
+    let mut b = gc::Connection::connect(
+        &fixture.client,
+        fixture.session("b", "ws_signal").await,
+        &fixture.config,
+        "ws_signal",
+    )
+    .await
+    .unwrap();
+    let mut c = gc::Connection::connect(
+        &fixture.client,
+        fixture.session("c", "ws_signal").await,
+        &fixture.config,
+        "ws_signal",
+    )
+    .await
+    .unwrap();
+    for conn in [&mut a, &mut b, &mut c] {
+        assert_eq!(conn.capability().await.unwrap(), gc::Capability::Supported);
+        assert_eq!(
+            conn.reinvite_capability().await.unwrap(),
+            gc::Capability::Unsupported
+        );
+    }
+    let members = vec!["a".into(), "b".into(), "c".into()];
+    assert!(matches!(
+        a.sync_v2(&members, &[]).await,
+        Err(gc::Error::Unavailable)
+    ));
+    for conn in [&mut a, &mut b, &mut c] {
+        conn.sync(&members, &[]).await.unwrap();
+    }
+    let compat_pa = gc::Proof::new().unwrap();
+    let compat_pb = gc::Proof::new().unwrap();
+    let original = a
+        .create(
+            "Existing 127 joined group",
+            &["b".into(), "c".into()],
+            &gc::random_id().unwrap(),
+            &compat_pa,
+        )
+        .await
+        .unwrap();
+    let original_group = original.group.clone();
+    let old_a_epoch = original.seat("a").unwrap().epoch.clone();
+    let (incoming, _) = b.sync(&members, &[]).await.unwrap();
+    assert_eq!(
+        incoming
+            .invites
+            .iter()
+            .filter(|v| v.group == original_group)
+            .count(),
+        1
+    );
+    let original_join = b.join(&original_group, &compat_pb, "").await.unwrap();
+    let old_b_epoch = original_join.seat("b").unwrap().epoch.clone();
+    assert_eq!(original_join.joined.len(), 2);
+    fixture.root_id += 1;
+    let migration = rpc(
+        &mut fixture.root,
+        fixture.root_id,
+        "query",
+        json!([
+            include_str!("../../shared/sql/workspace-template/128-native-group-reinvite.surql"),
+            {}
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_ok_statements(&migration);
+    // Keep the original authenticated sockets and proofs; refresh only
+    // the dedicated extension capability, not authentication or original 127.
+    for conn in [&mut a, &mut b, &mut c] {
+        assert_eq!(conn.ensure_current(), Ok(()));
+        assert_eq!(
+            conn.reinvite_capability().await.unwrap(),
+            gc::Capability::Supported
+        );
+    }
+    for (conn, proof) in [(&mut a, &compat_pa), (&mut b, &compat_pb)] {
+        let (view, _) = conn
+            .sync_v2(&members, &[(&original_group.id, proof)])
+            .await
+            .unwrap();
+        let group = match &view.groups[0] {
+            v2::GroupStatusV2::View(v) => v.legacy(),
+            _ => panic!("healthy original 127 group lost after optional probe"),
+        };
+        assert_eq!(group.joined.len(), 2);
+        assert_eq!(group.seat("a").unwrap().epoch, old_a_epoch);
+        assert_eq!(group.seat("b").unwrap().epoch, old_b_epoch);
+    }
+    c.sync_v2(&members, &[]).await.unwrap();
+    let pa = gc::Proof::new().unwrap();
+    let pb = gc::Proof::new().unwrap();
+    let pc = gc::Proof::new().unwrap();
+    let group = a
+        .create(
+            "Actual 128 client contract",
+            &["b".into(), "c".into()],
+            &gc::random_id().unwrap(),
+            &pa,
+        )
+        .await
+        .unwrap()
+        .group;
+    let second_proof = gc::Proof::new().unwrap();
+    let second = a
+        .create(
+            "Independent 128 room",
+            &["b".into(), "c".into()],
+            &gc::random_id().unwrap(),
+            &second_proof,
+        )
+        .await
+        .unwrap()
+        .group;
+    let (bs, _) = b.sync_v2(&members, &[]).await.unwrap();
+    assert_eq!(
+        bs.invites
+            .iter()
+            .find(|v| v.group == group)
+            .unwrap()
+            .invite_generation,
+        ""
+    );
+    let joined = b.join_v2(&group, &pb, "").await.unwrap();
+    assert_eq!(joined.joined.len(), 2);
+    assert!(joined.outgoing.is_none());
+    let (cs, _) = c.sync_v2(&members, &[]).await.unwrap();
+    assert_eq!(
+        cs.invites
+            .iter()
+            .find(|v| v.group == group)
+            .unwrap()
+            .invite_generation,
+        ""
+    );
+    c.reject_v2(&group.id, &pc, "").await.unwrap();
+    c.reject_v2(&second.id, &pc, "").await.unwrap();
+    let (asnap, _) = a.sync_v2(&members, &[(&group.id, &pa)]).await.unwrap();
+    match &asnap.groups[0] {
+        v2::GroupStatusV2::View(v) => {
+            let row = v.outgoing("c").unwrap();
+            assert_eq!(row.state, gc::State::Rejected);
+            assert!(row.previously_rejected);
+            assert_eq!(row.invite_generation, "");
+        }
+        _ => panic!("missing actual creator view"),
+    }
+    let request_nonce = gc::random_id().unwrap();
+    let req = |ack| v2::Reinvite {
+        member: "c",
+        expected: "",
+        nonce: &request_nonce,
+        acknowledge_rejection: ack,
+    };
+    assert!(matches!(
+        a.reinvite(&group, &pa, req(true)).await,
+        Err(gc::Error::RateLimited)
+    ));
+    // Shorten only the already-created synthetic initial deadline in the
+    // real memory fork. No production clock, rate law or membership changes.
+    fixture.root_id += 1;
+    let expired = rpc(
+        &mut fixture.root,
+        fixture.root_id,
+        "query",
+        json!([
+            "UPDATE native_group_room SET invite_until=time::now()-1s;",
+            {}
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_ok_statements(&expired);
+    assert!(matches!(
+        a.reinvite(&group, &pa, req(false)).await,
+        Err(gc::Error::RejectionAckRequired)
+    ));
+    assert!(matches!(
+        b.reinvite(&group, &pb, req(true)).await,
+        Err(gc::Error::Binding)
+    ));
+    let mut a2 = gc::Connection::connect(
+        &fixture.client,
+        fixture.session("a", "ws_signal").await,
+        &fixture.config,
+        "ws_signal",
+    )
+    .await
+    .unwrap();
+    assert_eq!(a2.capability().await.unwrap(), gc::Capability::Supported);
+    assert_eq!(
+        a2.reinvite_capability().await.unwrap(),
+        gc::Capability::Supported
+    );
+    let rival = gc::random_id().unwrap();
+    let (first, other) = tokio::join!(
+        a.reinvite(&group, &pa, req(true)),
+        a2.reinvite(
+            &group,
+            &pa,
+            v2::Reinvite {
+                member: "c",
+                expected: "",
+                nonce: &rival,
+                acknowledge_rejection: true
+            }
+        )
+    );
+    let (accepted, winner) = match (first, other) {
+        (Ok(view), Err(_)) => (view, &request_nonce),
+        (Err(_), Ok(view)) => (view, &rival),
+        _ => panic!("one and only one actual supplemental invitation may win"),
+    };
+    let row = accepted.outgoing("c").unwrap();
+    let generation = row.invite_generation.clone();
+    assert!(!generation.is_empty() && v2::valid_generation(&generation));
+    assert_eq!(row.state, gc::State::Pending);
+    assert!(row.previously_rejected);
+    assert_eq!(accepted.joined.len(), 2);
+    assert_eq!(accepted.outgoing("b").unwrap().state, gc::State::Accepted);
+    let repeat = a
+        .reinvite(
+            &group,
+            &pa,
+            v2::Reinvite {
+                member: "c",
+                expected: "",
+                nonce: winner,
+                acknowledge_rejection: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(repeat.revision, accepted.revision);
+    assert_eq!(repeat.outgoing("c").unwrap().invite_generation, generation);
+    let (old, _) = c.sync(&members, &[]).await.unwrap();
+    assert!(!old.invites.iter().any(|i| i.group.id == group.id));
+    assert!(matches!(
+        c.join(&group, &pc, "").await,
+        Err(gc::Error::Conflict)
+    ));
+    assert!(matches!(
+        c.join_v2(&group, &pc, "").await,
+        Err(gc::Error::Conflict)
+    ));
+    assert!(matches!(
+        c.reject_v2(&group.id, &pc, "").await,
+        Err(gc::Error::Conflict)
+    ));
+    assert!(matches!(
+        a.revoke_v2(&group, &pa, "c", "").await,
+        Err(gc::Error::Conflict)
+    ));
+    let (current, _) = c.sync_v2(&members, &[]).await.unwrap();
+    let invite = current
+        .invites
+        .iter()
+        .find(|i| i.group.id == group.id)
+        .unwrap();
+    assert_eq!(invite.invite_generation, generation);
+    assert!(
+        invite.expires_unix > current.server_unix
+            && invite.expires_unix <= current.server_unix + 120
+    );
+    let n = gc::random_id().unwrap();
+    assert!(matches!(
+        a.reinvite(
+            &second,
+            &second_proof,
+            v2::Reinvite {
+                member: "c",
+                expected: "",
+                nonce: &n,
+                acknowledge_rejection: true
+            }
+        )
+        .await,
+        Err(gc::Error::RateLimited)
+    ));
+    let b_nonce = gc::random_id().unwrap();
+    let replacement = a
+        .reinvite(
+            &second,
+            &second_proof,
+            v2::Reinvite {
+                member: "b",
+                expected: "",
+                nonce: &b_nonce,
+                acknowledge_rejection: false,
+            },
+        )
+        .await
+        .unwrap();
+    let b_gen = replacement.outgoing("b").unwrap().invite_generation.clone();
+    assert_ne!(b_gen, "");
+    let withdrawn = a
+        .revoke_v2(&second, &second_proof, "b", &b_gen)
+        .await
+        .unwrap();
+    assert_eq!(withdrawn.outgoing("b").unwrap().state, gc::State::Revoked);
+    assert!(matches!(
+        b.join_v2(&second, &gc::Proof::new().unwrap(), &b_gen).await,
+        Err(gc::Error::RoomUnavailable)
+    ));
+    let cv = c.join_v2(&group, &pc, &generation).await.unwrap();
+    assert_eq!(cv.joined.len(), 3);
+    assert!(cv.outgoing.is_none());
+    let (actual, _) = a.sync_v2(&members, &[(&group.id, &pa)]).await.unwrap();
+    match &actual.groups[0] {
+        v2::GroupStatusV2::View(v) => {
+            assert_eq!(v.joined.len(), 3);
+            assert_eq!(v.outgoing("c").unwrap().state, gc::State::Accepted);
+            assert_eq!(v.outgoing("c").unwrap().invite_generation, generation);
+        }
+        _ => panic!("final true creator view missing"),
+    }
+    // Same authenticated member in a different real workspace with exactly
+    // the same migration cannot see or alter this group's ID.
+    fixture.root_id += 1;
+    rpc(
+        &mut fixture.root,
+        fixture.root_id,
+        "use",
+        json!(["local", "ws_other"]),
+    )
+    .await
+    .unwrap();
+    for sql in [
+        state_sql,
+        include_str!(
+            "../../shared/sql/workspace-template/102-workspace-write-state-required.surql"
+        ),
+        include_str!("../../shared/sql/workspace-template/117-workspace-upgrade-hold.surql"),
+        include_str!("../../shared/sql/workspace-template/069-native-meeting.surql"),
+        include_str!("../../shared/sql/workspace-template/125-meeting-response.surql"),
+        include_str!("../../shared/sql/workspace-template/126-meeting-page-exit.surql"),
+        include_str!("../../shared/sql/workspace-template/127-native-group-control.surql"),
+        include_str!("../../shared/sql/workspace-template/128-native-group-reinvite.surql"),
+    ] {
+        fixture.root_id += 1;
+        let migrated = rpc(
+            &mut fixture.root,
+            fixture.root_id,
+            "query",
+            json!([sql, {}]),
+        )
+        .await
+        .unwrap();
+        assert_ok_statements(&migrated);
+    }
+    let mut other = gc::Connection::connect(
+        &fixture.client,
+        fixture.session("a", "ws_other").await,
+        &fixture.config,
+        "ws_other",
+    )
+    .await
+    .unwrap();
+    assert_eq!(other.capability().await.unwrap(), gc::Capability::Supported);
+    assert_eq!(
+        other.reinvite_capability().await.unwrap(),
+        gc::Capability::Supported
+    );
+    let (isolated, _) = other.sync_v2(&members, &[(&group.id, &pa)]).await.unwrap();
+    assert_eq!(isolated.workspace, "ws_other");
+    assert!(isolated.invites.is_empty());
+    assert!(matches!(
+        &isolated.groups[0],
+        v2::GroupStatusV2::Unavailable(_)
+    ));
+    assert!(matches!(
+        other.reinvite(&group, &pa, req(true)).await,
+        Err(gc::Error::RoomUnavailable)
+    ));
+    fixture.root_id += 1;
+    rpc(
+        &mut fixture.root,
+        fixture.root_id,
+        "use",
+        json!(["local", "ws_signal"]),
+    )
+    .await
+    .unwrap();
+    fixture.root_id += 1;
+    let readonly = rpc(
+        &mut fixture.root,
+        fixture.root_id,
+        "query",
+        json!([
+            "UPDATE workspace_write_state:current SET hosted=true,writable_until=time::now()-1s;",
+            {}
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_ok_statements(&readonly);
+    assert!(matches!(
+        a.reinvite(
+            &second,
+            &second_proof,
+            v2::Reinvite {
+                member: "c",
+                expected: "",
+                nonce: &n,
+                acknowledge_rejection: true
+            }
+        )
+        .await,
+        Err(gc::Error::ReadOnly)
+    ));
+    assert_eq!(a.reinvite_capability().await, Err(gc::Error::ReadOnly));
+}

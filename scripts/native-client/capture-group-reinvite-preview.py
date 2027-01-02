@@ -225,6 +225,23 @@ with tempfile.TemporaryDirectory(prefix="reinvite-panel-") as home:
                 controls = ["invite"] if mode in {"expired", "withdrawn"} else ["refresh"]
                 capture("result", extra[mode], controls)
                 need(intent_count("Invite") == int(mode in {"rate", "uncertain"}), "Unexpected invitation")
+                if (width, height) in {(1180, 760), (800, 560), (1440, 900)}:
+                    # Additional desktop cases only. Keep the original 80
+                    # scenes and their original assertions unchanged. Verify
+                    # the visible next step is a real physical action, not
+                    # simply the presence of a text label.
+                    if mode in {"expired", "withdrawn"}:
+                        click("invite")
+                        state("Recorded")
+                        need(intent_count("Invite") == 1, "Expired/withdrawn must request exactly one invitation")
+                    click("refresh")
+                    mark = "reinvite-fixture:read:Some(Invite)" if mode in {"rate", "uncertain", "expired", "withdrawn"} else "reinvite-fixture:read:None"
+                    wait(lambda: lines().count(mark) == 1, "One physical refresh must read back the exact local intent")
+                    expected_after = {"expired": "Pending", "withdrawn": "Pending", "rate": "Unavailable"}.get(mode, extra[mode])
+                    state(expected_after)
+                    need(intent_count("Invite") == int(mode in {"rate", "uncertain", "expired", "withdrawn"}), "Unexpected automatic invite")
+                    for action in ("Join", "Decline", "Withdraw"):
+                        need(intent_count(action) == 0, "A negative-state check must not act for someone else")
         except Exception:
             # Preserve the literal failed state before closing the app, but never
             # capture another window, an unverified PID or an inactive surface.

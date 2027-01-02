@@ -1,14 +1,16 @@
-//! One normal authenticated workspace coordinator for 127. The old bilateral
+//! One normal authenticated workspace coordinator for 127 and optional 128. The old bilateral
 //! workers and group/1 remain independent. Only data-channel Chat is used.
 use super::*;
 use crate::collaboration::MessageId;
 use crate::collaboration::history::group_v2::{self, Body, Meta};
+use crate::group_reinvite::state as ri;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::atomic::{AtomicBool, Ordering},
     time::{Instant, SystemTime},
 };
+use surreal_ck_native_identity::group_control::reinvite as wire128;
 use surreal_ck_native_identity::{IceServers, group_control as gc};
 use surreal_ck_peer_transport::{Route as TransportRoute, chat::Chat};
 use tokio::{
@@ -18,6 +20,7 @@ use tokio::{
 const UNAVAILABLE: &str = "群聊状态未确认，请检查连接后重试。";
 const HISTORY: &str = "无法读取或保存群聊的本机加密记录，原记录保留。";
 const LIMIT: usize = 8;
+const MAX_UNRESOLVED_INVITATIONS: usize = LIMIT * 7;
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PENDING_PER_ROOM: usize = 8;
 
@@ -28,6 +31,25 @@ pub(crate) enum Availability {
     Supported,
     Unsupported,
     Failed,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RefreshAction {
+    Reconnect,
+    ProbeReinvite,
+    Sync,
+}
+fn refresh_action(
+    availability: Availability,
+    extension: ri::Capability,
+    healthy_socket: bool,
+) -> RefreshAction {
+    if availability == Availability::Unsupported || !healthy_socket {
+        RefreshAction::Reconnect
+    } else if extension != ri::Capability::Reinvite {
+        RefreshAction::ProbeReinvite
+    } else {
+        RefreshAction::Sync
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MemberStatus {
@@ -85,6 +107,7 @@ pub(crate) enum Issue {
     ReadOnly,
     Conflict,
     RateLimited,
+    RejectionAckRequired,
     Uncertain,
     RoomUnavailable,
     CreateUnrecoverable,
@@ -131,6 +154,22 @@ pub(crate) struct PendingLocalView {
     pub created: bool,
     pub recoverable: bool,
 }
+pub(crate) use crate::group_reinvite::adapter::InvitationControls;
+#[derive(Clone)]
+struct InviteFlight {
+    expected: String,
+    // A lost receipt never generates another nonce for that unresolved action.
+    _nonce: String,
+}
+impl InviteFlight {
+    fn unresolved(&self, observed: Option<&wire128::OutgoingV2>) -> bool {
+        // Missing rows/old poll cannot prove failure. Only an actual 128
+        // read with a replacement generation or accepted seat resolves it.
+        observed.is_none_or(|row| {
+            row.invite_generation == self.expected && row.state != gc::State::Accepted
+        })
+    }
+}
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Snapshot {
     pub availability: Availability,
@@ -145,6 +184,7 @@ pub(crate) struct Snapshot {
     pub issue: Option<Issue>,
     pub pending_create: Option<PendingCreateView>,
     pub pending_local: Vec<PendingLocalView>,
+    pub invitation_controls: Option<InvitationControls>,
 }
 #[derive(Clone)]
 pub(crate) enum Request {
@@ -161,6 +201,7 @@ pub(crate) enum Request {
     Leave(ConversationId),
     Rejoin(ConversationId),
     Revoke(ConversationId, String),
+    Invitation(ri::Intent),
     RetryLink(ConversationId, String),
     WaitRetry(ConversationId, String),
     Send(ConversationId, String),
@@ -171,6 +212,11 @@ pub(crate) enum Response {
     Accepted,
     Joined(ConversationId),
     Queued,
+    Invitation {
+        intent: ri::Intent,
+        result: ri::ResultKind,
+        joined: Option<ConversationId>,
+    },
 }
 type Call = (Request, oneshot::Sender<Result<Response, String>>);
 pub(crate) struct Handle {
@@ -1009,6 +1055,7 @@ impl LocalGrant {
 }
 struct Hub {
     authority: Arc<AtomicBool>,
+    generation: u64,
     session: Arc<Session>,
     slug: String,
     directory: Vec<String>,
@@ -1031,10 +1078,17 @@ struct Hub {
     ice_requested: Option<Instant>,
     // A lost create receipt is retried only on another explicit click of the same request.
     create_flight: Option<CreateFlight>,
-    join_flights: BTreeMap<String, (gc::Group, String, gc::Proof, Instant)>,
+    join_flights: BTreeMap<String, (gc::Group, String, gc::Proof, Instant, Option<String>)>,
     local_grants: BTreeMap<String, LocalGrant>,
     invite_deadlines: BTreeMap<String, Instant>,
     online_deadline: Option<Instant>,
+    reinvite_capability: ri::Capability,
+    reinvite_clock: Option<gc::Clock>,
+    reinvite_server_unix: u64,
+    reinvite_read: u64,
+    reinvite_incoming: BTreeMap<String, wire128::InviteV2>,
+    reinvite_outgoing: BTreeMap<String, wire128::ViewV2>,
+    reinvite_flights: BTreeMap<(String, String), InviteFlight>,
 }
 impl Hub {
     fn new(
@@ -1042,6 +1096,7 @@ impl Hub {
         slug: String,
         members: Vec<MemberChoice>,
         authority: Arc<AtomicBool>,
+        generation: u64,
     ) -> Self {
         let mut directory = members
             .iter()
@@ -1053,6 +1108,7 @@ impl Hub {
         let now = Instant::now();
         Self {
             authority,
+            generation,
             session,
             slug,
             directory,
@@ -1078,7 +1134,19 @@ impl Hub {
             local_grants: BTreeMap::new(),
             invite_deadlines: BTreeMap::new(),
             online_deadline: None,
+            reinvite_capability: ri::Capability::Unknown,
+            reinvite_clock: None,
+            reinvite_server_unix: 0,
+            reinvite_read: 0,
+            reinvite_incoming: BTreeMap::new(),
+            reinvite_outgoing: BTreeMap::new(),
+            reinvite_flights: BTreeMap::new(),
         }
+    }
+    fn clear_invitation_reads(&mut self) {
+        self.reinvite_clock = None;
+        self.reinvite_incoming.clear();
+        self.reinvite_outgoing.clear();
     }
     fn connection(&mut self) -> Result<&mut gc::Connection, String> {
         self.connection.as_mut().ok_or_else(|| UNAVAILABLE.into())
@@ -1104,6 +1172,7 @@ impl Hub {
             gc::Error::ReadOnly => Issue::ReadOnly,
             gc::Error::Conflict => Issue::Conflict,
             gc::Error::RateLimited => Issue::RateLimited,
+            gc::Error::RejectionAckRequired => Issue::RejectionAckRequired,
             gc::Error::Uncertain => Issue::Uncertain,
             gc::Error::RoomUnavailable => Issue::RoomUnavailable,
             _ => Issue::Connection,
@@ -1114,6 +1183,7 @@ impl Hub {
                 gc::Error::ReadOnly => "当前工作区为只读，不能创建、加入或续租群聊。",
                 gc::Error::Conflict => "群聊状态已变化，请刷新确认，不会自动再次操作。",
                 gc::Error::RateLimited => "群聊请求较多，请稍后再试。",
+                gc::Error::RejectionAckRequired => "对方曾拒绝本群邀请，请刷新并明确确认后再邀请。",
                 gc::Error::Uncertain => "操作结果尚未确认，请先刷新状态，不会自动重发。",
                 gc::Error::RoomUnavailable => "群聊或邀请已失效；请确认是否需要重新加入或另建群。",
                 _ => UNAVAILABLE,
@@ -1133,6 +1203,8 @@ impl Hub {
             self.state.invites.clear();
             self.online_deadline = None;
             self.invite_deadlines.clear();
+            self.clear_invitation_reads();
+            self.reinvite_capability = ri::Capability::Unknown;
             self.connection = None;
             self.next_connect = Instant::now()
                 + Duration::from_secs(
@@ -1172,11 +1244,28 @@ impl Hub {
                 self.state.local = format!("user:{}", self.actor);
                 match c.capability().await {
                     Ok(gc::Capability::Unsupported) => {
+                        self.reinvite_capability = ri::Capability::Legacy;
                         self.state.availability = Availability::Unsupported;
                         self.state.error = None;
                         self.state.issue = None;
                     }
                     Ok(gc::Capability::Supported) => {
+                        // Dedicated 128 probe. Failed/denied/unknown is not a legacy response.
+                        self.reinvite_capability = match c.reinvite_capability().await {
+                            Ok(gc::Capability::Supported) => ri::Capability::from_probe(
+                                ri::Probe::Value("group_control_reinvite_v1"),
+                            ),
+                            Ok(gc::Capability::Unsupported) => {
+                                ri::Capability::from_probe(ri::Probe::ConfirmedAbsent)
+                            }
+                            Err(error) => {
+                                if c.ensure_current().is_err() || error == gc::Error::ReadOnly {
+                                    self.advise(error);
+                                    return;
+                                }
+                                ri::Capability::from_probe(ri::Probe::Failed)
+                            }
+                        };
                         self.connection = Some(c);
                         self.next_sync = Instant::now();
                         self.state.availability = Availability::Checking;
@@ -1363,16 +1452,55 @@ impl Hub {
             .chain(
                 self.join_flights
                     .iter()
-                    .map(|(id, (_, _, proof, _))| (id.as_str(), proof)),
+                    .map(|(id, (_, _, proof, _, _))| (id.as_str(), proof)),
             )
             .collect::<Vec<_>>();
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
-        let result = connection.sync(&members, &rooms).await;
+        let result = if self.reinvite_capability == ri::Capability::Reinvite {
+            connection
+                .sync_v2(&members, &rooms)
+                .await
+                .map(|(v, clock)| (v.legacy(), clock, Some(v)))
+        } else {
+            connection
+                .sync(&members, &rooms)
+                .await
+                .map(|(v, clock)| (v, clock, None))
+        };
         match result {
-            Ok((snapshot, clock)) => {
+            Ok((snapshot, clock, versioned)) => {
                 self.state.availability = Availability::Supported;
+                self.clear_invitation_reads();
+                self.reinvite_read = self.reinvite_read.saturating_add(1);
+                if let Some(v2) = versioned {
+                    self.reinvite_clock = Some(clock);
+                    self.reinvite_server_unix = v2.server_unix;
+                    self.reinvite_incoming = v2
+                        .invites
+                        .into_iter()
+                        .map(|i| (i.group.id.clone(), i))
+                        .collect();
+                    self.reinvite_outgoing = v2
+                        .groups
+                        .into_iter()
+                        .filter_map(|g| match g {
+                            wire128::GroupStatusV2::View(v) if v.group.creator == self.actor => {
+                                Some((v.group.id.clone(), v))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    // An unresolved same-generation request is never assumed to have failed.
+                    self.reinvite_flights.retain(|(room, member), flight| {
+                        flight.unresolved(
+                            self.reinvite_outgoing
+                                .get(room)
+                                .and_then(|v| v.outgoing(member)),
+                        )
+                    });
+                }
                 self.online_deadline = clock.deadline(snapshot.server_unix.saturating_add(30));
                 self.state.online = snapshot
                     .presence
@@ -1400,7 +1528,7 @@ impl Hub {
                     let id = group.id().to_owned();
                     if self.join_flights.contains_key(&id) {
                         if let gc::GroupStatus::View(view) = group
-                            && let Some((expected, _, proof, original_deadline)) =
+                            && let Some((expected, _, proof, original_deadline, _)) =
                                 self.join_flights.remove(&id)
                         {
                             if view.group == expected {
@@ -1473,6 +1601,7 @@ impl Hub {
                 self.state.invites.clear();
                 self.online_deadline = None;
                 self.invite_deadlines.clear();
+                self.clear_invitation_reads();
                 self.advise(error);
                 self.next_sync = now + Duration::from_secs(10);
             }
@@ -1535,7 +1664,7 @@ impl Hub {
     async fn expire_edges(&mut self) {
         let now = Instant::now();
         self.join_flights
-            .retain(|_, (_, _, _, deadline)| now < *deadline);
+            .retain(|_, (_, _, _, deadline, _)| now < *deadline);
         for grant in self.local_grants.values_mut() {
             grant.expire(now);
         }
@@ -2178,11 +2307,15 @@ impl Hub {
         &mut self,
         group: gc::Group,
         previous: String,
+        invitation: Option<String>,
     ) -> Result<Response, String> {
         let key = group.id.clone();
         let (proof, deadline) = match self.join_flights.remove(&key) {
-            Some((same, old, proof, deadline))
-                if same == group && old == previous && Instant::now() < deadline =>
+            Some((same, old, proof, deadline, expected))
+                if same == group
+                    && old == previous
+                    && expected == invitation
+                    && Instant::now() < deadline =>
             {
                 (proof, deadline)
             }
@@ -2195,14 +2328,21 @@ impl Hub {
                 Instant::now() + Duration::from_secs(59),
             ),
         };
-        match self.connection()?.join(&group, &proof, &previous).await {
+        let result = if let Some(generation) = invitation.as_deref() {
+            self.connection()?.join_v2(&group, &proof, generation).await
+        } else {
+            self.connection()?.join(&group, &proof, &previous).await
+        };
+        match result {
             Ok(v) => Ok(Response::Joined(
                 self.record_grant(v, proof, deadline, false).await?,
             )),
             Err(e) => {
-                if e == gc::Error::Uncertain {
+                if e == gc::Error::Uncertain
+                    || (invitation.is_some() && matches!(e, gc::Error::Binding | gc::Error::Closed))
+                {
                     self.join_flights
-                        .insert(key, (group, previous, proof, deadline));
+                        .insert(key, (group, previous, proof, deadline, invitation));
                 }
                 self.advise(e);
                 self.next_sync = Instant::now();
@@ -2317,9 +2457,42 @@ impl Hub {
                 return Err(HISTORY.into());
             }
             Request::Refresh => {
-                if self.state.availability == Availability::Unsupported {
-                    self.state.availability = Availability::Checking;
-                    self.connection = None;
+                let healthy = self
+                    .connection
+                    .as_ref()
+                    .is_some_and(|c| c.ensure_current().is_ok());
+                match refresh_action(self.state.availability, self.reinvite_capability, healthy) {
+                    RefreshAction::Reconnect => {
+                        self.clear_invitation_reads();
+                        self.state.availability = Availability::Checking;
+                        self.connection = None;
+                    }
+                    RefreshAction::ProbeReinvite => {
+                        // A legacy or unknown extension does NOT invalidate
+                        // a healthy original 127 connection or joined seats.
+                        // This occurs only on one explicit refresh, on the
+                        // same authenticated socket. No new background cycle.
+                        self.clear_invitation_reads();
+                        if let Some(c) = self.connection.as_mut() {
+                            let probe = c.reinvite_capability().await;
+                            let still_healthy = c.ensure_current().is_ok();
+                            self.reinvite_capability = match probe {
+                                Ok(gc::Capability::Supported) => ri::Capability::from_probe(
+                                    ri::Probe::Value("group_control_reinvite_v1"),
+                                ),
+                                Ok(gc::Capability::Unsupported) => {
+                                    ri::Capability::from_probe(ri::Probe::ConfirmedAbsent)
+                                }
+                                Err(error) => {
+                                    if !still_healthy || error == gc::Error::ReadOnly {
+                                        self.advise(error);
+                                    }
+                                    ri::Capability::from_probe(ri::Probe::Failed)
+                                }
+                            };
+                        }
+                    }
+                    RefreshAction::Sync => {}
                 }
                 self.history_failed = false;
                 self.next_connect = Instant::now();
@@ -2339,6 +2512,7 @@ impl Hub {
                 self.next_sync = Instant::now();
                 return Ok(Response::Accepted);
             }
+            Request::Invitation(intent) => return self.invitation_action(intent).await,
             _ => {}
         }
         if !self.available() {
@@ -2380,6 +2554,9 @@ impl Hub {
                 self.submit_create(flight, true).await
             }
             Request::Join(id) => {
+                if self.reinvite_capability != ri::Capability::Legacy {
+                    return Err(UNAVAILABLE.into());
+                }
                 if self.local_grants.contains_key(&id) {
                     return Err("已获服务器确认，请恢复原群的本机记录。".into());
                 }
@@ -2402,13 +2579,16 @@ impl Hub {
                 {
                     return Err("邀请已超时，请对方重新邀请。".into());
                 }
-                let result = self.confirm_join(group, String::new()).await;
+                let result = self.confirm_join(group, String::new(), None).await;
                 if result.is_ok() {
                     self.state.invites.retain(|v| v.group.id != id);
                 }
                 result
             }
             Request::Reject(id) => {
+                if self.reinvite_capability != ri::Capability::Legacy {
+                    return Err(UNAVAILABLE.into());
+                }
                 if self.local_grants.contains_key(&id)
                     || !self.state.invites.iter().any(|v| v.group.id == id)
                 {
@@ -2438,7 +2618,7 @@ impl Hub {
                 if self.active_count() >= LIMIT && !self.join_flights.contains_key(&group.id) {
                     return Err(UNAVAILABLE.into());
                 }
-                self.confirm_join(group, previous).await
+                self.confirm_join(group, previous, None).await
             }
             Request::Leave(cid) => {
                 let room = self.rooms.get_mut(&cid).ok_or(UNAVAILABLE)?;
@@ -2457,6 +2637,9 @@ impl Hub {
                 Ok(Response::Accepted)
             }
             Request::Revoke(cid, member) => {
+                if self.reinvite_capability != ri::Capability::Legacy {
+                    return Err(UNAVAILABLE.into());
+                }
                 let room = self.rooms.get(&cid).ok_or(UNAVAILABLE)?;
                 if !room
                     .status(&self.actor, &member, &self.state.online, Instant::now())
@@ -2512,6 +2695,318 @@ impl Hub {
                 Ok(Response::Accepted)
             }
             _ => Err(UNAVAILABLE.into()),
+        }
+    }
+    // A v1 poll is intentionally insufficient to grant invitation authority.
+    // Only sync_v2 supplied these generations and the server time anchor.
+    fn invitation_view(&self, now: Instant) -> InvitationControls {
+        let available = self.available();
+        let access = if self.state.issue == Some(Issue::ReadOnly) {
+            ri::Access::ReadOnly
+        } else if available {
+            ri::Access::Writable
+        } else {
+            ri::Access::Unknown
+        };
+        let mut incoming = BTreeMap::new();
+        let mut outgoing = BTreeMap::new();
+        if available
+            && self.reinvite_capability == ri::Capability::Reinvite
+            && let Some(clock) = self.reinvite_clock
+        {
+            incoming.extend(
+                self.reinvite_incoming
+                    .iter()
+                    .filter(|(id, invite)| {
+                        !self.local_grants.contains_key(*id)
+                            && clock.deadline(invite.expires_unix).is_some_and(|d| now < d)
+                    })
+                    .map(|(id, invite)| (id.clone(), invite.clone())),
+            );
+            for (id, view) in &self.reinvite_outgoing {
+                if self.rooms.values().any(|room| {
+                    room.meta.group == view.group
+                        && room.live(&self.actor, now)
+                        && room.view.as_ref().is_some_and(|old| {
+                            old.revision == view.revision
+                                && old.seat(&self.actor).is_some_and(|p| {
+                                    view.joined
+                                        .iter()
+                                        .find(|q| q.member == self.actor)
+                                        .is_some_and(|q| p.epoch == q.epoch)
+                                })
+                        })
+                }) {
+                    let mut fresh = view.clone();
+                    // Do not present an expired pending row as a current
+                    // withdrawal or a freshly observed re-invite option.
+                    if let Some(rows) = fresh.outgoing.as_mut() {
+                        rows.retain(|row| {
+                            row.state != gc::State::Pending
+                                || row
+                                    .invite_expires_unix
+                                    .and_then(|u| clock.deadline(u))
+                                    .is_some_and(|d| now < d)
+                        });
+                    }
+                    outgoing.insert(id.clone(), fresh);
+                }
+            }
+        }
+        InvitationControls {
+            capability: self.reinvite_capability,
+            access,
+            workspace: self.database.clone(),
+            actor: self.actor.clone(),
+            session: self.generation,
+            read: self.reinvite_read,
+            server_now: self.reinvite_server_unix,
+            incoming,
+            outgoing,
+            uncertain: self.reinvite_flights.keys().cloned().collect(),
+            joined: self
+                .rooms
+                .values()
+                .filter(|r| available && r.live(&self.actor, now))
+                .map(|r| r.meta.group.id.clone())
+                .collect(),
+        }
+    }
+    fn invitation_scope(&self, intent: &ri::Intent, group: &gc::Group) -> bool {
+        let s = &intent.scope;
+        s.workspace == self.database
+            && s.actor == self.actor
+            && s.session == self.generation
+            && s.room == group.id
+            && s.creator == group.creator
+            && s.roster.len() == group.roster.len()
+            && s.roster.iter().map(|(id, _)| id).collect::<BTreeSet<_>>()
+                == group.roster.iter().collect::<BTreeSet<_>>()
+            && group.roster.contains(&s.target)
+            && s.target != group.creator
+            && wire128::valid_generation(&intent.expected.0)
+    }
+    fn invitation_error(error: gc::Error) -> ri::ResultKind {
+        match error {
+            gc::Error::RateLimited => ri::ResultKind::RateLimited,
+            gc::Error::RejectionAckRequired => ri::ResultKind::RejectionAckRequired,
+            gc::Error::Conflict => ri::ResultKind::Conflict,
+            gc::Error::RoomUnavailable => ri::ResultKind::Unavailable,
+            gc::Error::Denied | gc::Error::ReadOnly => ri::ResultKind::Denied,
+            _ => ri::ResultKind::Uncertain,
+        }
+    }
+    async fn invitation_action(&mut self, intent: ri::Intent) -> Result<Response, String> {
+        let (result, joined) = self.perform_invitation(&intent).await;
+        Ok(Response::Invitation {
+            intent,
+            result,
+            joined,
+        })
+    }
+    async fn perform_invitation(
+        &mut self,
+        intent: &ri::Intent,
+    ) -> (ri::ResultKind, Option<ConversationId>) {
+        use ri::{Action as A, ResultKind as R};
+        let now = Instant::now();
+        let projection = self.invitation_view(now);
+        if projection.capability != ri::Capability::Reinvite
+            || projection.access != ri::Access::Writable
+            || self.reinvite_clock.is_none()
+        {
+            return (R::Denied, None);
+        }
+        let room_id = &intent.scope.room;
+        let member = &intent.scope.target;
+        let generation = &intent.expected.0;
+        if matches!(intent.action, A::Join | A::Decline) {
+            let Some(invite) = projection.incoming.get(room_id) else {
+                return (R::Conflict, None);
+            };
+            if !self.invitation_scope(intent, &invite.group)
+                || member != &self.actor
+                || invite.invite_generation != *generation
+                || intent.acknowledge_rejection
+            {
+                return (R::Conflict, None);
+            }
+            if self.local_grants.contains_key(room_id) {
+                return (R::Recorded, None);
+            }
+            if intent.action == A::Join {
+                if self.active_count() >= LIMIT && !self.join_flights.contains_key(room_id) {
+                    return (R::Unavailable, None);
+                }
+                let group = invite.group.clone();
+                let result = self
+                    .confirm_join(group, String::new(), Some(generation.clone()))
+                    .await;
+                return match result {
+                    Ok(Response::Joined(id)) => {
+                        self.state.invites.retain(|v| v.group.id != *room_id);
+                        self.reinvite_incoming.remove(room_id);
+                        (R::Recorded, Some(id))
+                    }
+                    _ if self.local_grants.contains_key(room_id) => (R::Recorded, None),
+                    _ => {
+                        let r = match self.state.issue {
+                            Some(Issue::RateLimited) => R::RateLimited,
+                            Some(Issue::Conflict) => R::Conflict,
+                            Some(Issue::Denied | Issue::ReadOnly) => R::Denied,
+                            Some(Issue::RoomUnavailable) => R::Unavailable,
+                            _ => R::Uncertain,
+                        };
+                        (r, None)
+                    }
+                };
+            }
+            let Ok(proof) = gc::Proof::new() else {
+                return (R::Unavailable, None);
+            };
+            let result = match self.connection.as_mut() {
+                Some(c) => c.reject_v2(room_id, &proof, generation).await,
+                _ => Err(gc::Error::Closed),
+            };
+            return match result {
+                Ok(()) => {
+                    self.state.invites.retain(|v| v.group.id != *room_id);
+                    self.reinvite_incoming.remove(room_id);
+                    self.next_sync = Instant::now();
+                    (R::Recorded, None)
+                }
+                Err(e) => {
+                    let kind = Self::invitation_error(e);
+                    if matches!(
+                        e,
+                        gc::Error::ReadOnly
+                            | gc::Error::Closed
+                            | gc::Error::Uncertain
+                            | gc::Error::Binding
+                    ) {
+                        self.advise(e);
+                    }
+                    (kind, None)
+                }
+            };
+        }
+        let Some(view) = projection.outgoing.get(room_id) else {
+            return (R::Conflict, None);
+        };
+        let Some(row) = view.outgoing(member) else {
+            return (R::Conflict, None);
+        };
+        if !self.invitation_scope(intent, &view.group)
+            || view.group.creator != self.actor
+            || row.invite_generation != *generation
+        {
+            return (R::Conflict, None);
+        }
+        let key = (room_id.clone(), member.clone());
+        if self.reinvite_flights.contains_key(&key) {
+            return (R::Uncertain, None);
+        }
+        let eligible = match intent.action {
+            A::Invite => match row.state {
+                gc::State::Expired | gc::State::Rejected | gc::State::Revoked => row
+                    .invite_expires_unix
+                    .is_some_and(|u| u <= projection.server_now),
+                gc::State::Unavailable => true,
+                _ => false,
+            },
+            A::Withdraw => row.state == gc::State::Pending && !intent.acknowledge_rejection,
+            _ => false,
+        };
+        if !eligible {
+            return (R::Conflict, None);
+        }
+        let prior = row.previously_rejected || row.state == gc::State::Rejected;
+        if intent.action == A::Invite && intent.acknowledge_rejection != prior {
+            return (
+                if prior {
+                    R::RejectionAckRequired
+                } else {
+                    R::Conflict
+                },
+                None,
+            );
+        }
+        let Some((cid, room)) = self
+            .rooms
+            .iter()
+            .find(|(_, r)| r.meta.group == view.group && r.live(&self.actor, Instant::now()))
+        else {
+            return (R::Denied, None);
+        };
+        let cid = cid.clone();
+        let group = room.meta.group.clone();
+        let Some(proof) = room.proof.as_ref() else {
+            return (R::Denied, None);
+        };
+        let Some(connection) = self.connection.as_mut() else {
+            return (R::Uncertain, None);
+        };
+        let outcome = if intent.action == A::Invite {
+            if self.reinvite_flights.len() >= MAX_UNRESOLVED_INVITATIONS {
+                return (R::Unavailable, None);
+            }
+            let Ok(nonce) = gc::random_id() else {
+                return (R::Unavailable, None);
+            };
+            self.reinvite_flights.insert(
+                key.clone(),
+                InviteFlight {
+                    expected: generation.clone(),
+                    _nonce: nonce.clone(),
+                },
+            );
+            connection
+                .reinvite(
+                    &group,
+                    proof,
+                    wire128::Reinvite {
+                        member,
+                        expected: generation,
+                        nonce: &nonce,
+                        acknowledge_rejection: intent.acknowledge_rejection,
+                    },
+                )
+                .await
+        } else {
+            connection
+                .revoke_v2(&group, proof, member, generation)
+                .await
+        };
+        match outcome {
+            Ok(v) => {
+                self.reinvite_flights.remove(&key);
+                self.reinvite_outgoing.remove(room_id);
+                if let Some(room) = self.rooms.get_mut(&cid) {
+                    room.apply_poll_view(&self.actor, v.legacy()).await;
+                }
+                self.next_sync = Instant::now();
+                (R::Recorded, None)
+            }
+            Err(error) => {
+                let result = Self::invitation_error(error);
+                if result != R::Uncertain {
+                    self.reinvite_flights.remove(&key);
+                }
+                if matches!(
+                    error,
+                    gc::Error::ReadOnly
+                        | gc::Error::Closed
+                        | gc::Error::Uncertain
+                        | gc::Error::Binding
+                ) {
+                    self.advise(error);
+                }
+                if matches!(result, R::Conflict | R::RejectionAckRequired | R::Uncertain) {
+                    self.reinvite_outgoing.remove(room_id);
+                    self.next_sync = Instant::now();
+                }
+                (result, None)
+            }
         }
     }
     fn snapshot(&mut self) -> Snapshot {
@@ -2580,17 +3075,23 @@ impl Hub {
                 )
             })
             .collect();
+        self.state.invitation_controls = Some(self.invitation_view(now));
         self.state.clone()
     }
 }
-pub(crate) fn start(session: Arc<Session>, slug: String, members: Vec<MemberChoice>) -> Handle {
+pub(crate) fn start(
+    session: Arc<Session>,
+    slug: String,
+    members: Vec<MemberChoice>,
+    generation: u64,
+) -> Handle {
     let (calls, rx) = async_channel::bounded::<Call>(32);
     let (send, updates) = watch::channel(Snapshot::default());
     let (stop, mut stopped) = oneshot::channel();
     let authority = Arc::new(AtomicBool::new(true));
     let actor_authority = authority.clone();
     let task = tokio::spawn(async move {
-        let mut hub = Hub::new(session, slug, members, actor_authority.clone());
+        let mut hub = Hub::new(session, slug, members, actor_authority.clone(), generation);
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -2671,6 +3172,60 @@ pub(crate) fn start(session: Arc<Session>, slug: String, members: Vec<MemberChoi
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refresh_existing_healthy_127_does_not_reconnect_or_withdraw_joined_authority() {
+        for extension in [ri::Capability::Legacy, ri::Capability::Unknown] {
+            assert_eq!(
+                refresh_action(Availability::Supported, extension, true),
+                RefreshAction::ProbeReinvite
+            );
+            assert!(control_available(Availability::Supported, true, true));
+        }
+        assert_eq!(
+            refresh_action(Availability::Supported, ri::Capability::Reinvite, true),
+            RefreshAction::Sync
+        );
+        assert_eq!(
+            refresh_action(Availability::Unsupported, ri::Capability::Legacy, false),
+            RefreshAction::Reconnect
+        );
+        for extension in [
+            ri::Capability::Legacy,
+            ri::Capability::Unknown,
+            ri::Capability::Reinvite,
+        ] {
+            assert_eq!(
+                refresh_action(Availability::Supported, extension, false),
+                RefreshAction::Reconnect
+            );
+            assert!(!control_available(Availability::Supported, true, false));
+        }
+    }
+    #[test]
+    fn lost_reinvite_reply_remains_bound_until_actual_generation_or_acceptance() {
+        let flight = InviteFlight {
+            expected: "3".repeat(64),
+            _nonce: "4".repeat(64),
+        };
+        let mut row = wire128::OutgoingV2 {
+            member: "c".into(),
+            state: gc::State::Rejected,
+            invite_generation: flight.expected.clone(),
+            invite_expires_unix: Some(100),
+            previously_rejected: true,
+        };
+        assert!(flight.unresolved(None));
+        assert!(flight.unresolved(Some(&row)));
+        row.state = gc::State::Expired;
+        assert!(flight.unresolved(Some(&row)));
+        row.invite_generation = "5".repeat(64);
+        assert!(!flight.unresolved(Some(&row)));
+        row.invite_generation = flight.expected.clone();
+        row.state = gc::State::Accepted;
+        assert!(!flight.unresolved(Some(&row)));
+        assert_eq!(flight._nonce, "4".repeat(64));
+        assert_eq!(MAX_UNRESOLVED_INVITATIONS, 56);
+    }
     #[tokio::test]
     async fn stop_revokes_immediately_and_never_confirms_pending_local_write() {
         let (calls, _rx) = async_channel::bounded(1);

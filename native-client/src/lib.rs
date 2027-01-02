@@ -1691,9 +1691,10 @@ pub fn CollaborationGroupControlFixture() -> impl IntoElement {
     identity_ui::group_control_preview_fixture()
 }
 
-// Stage one of same-group reinvites: the authenticated v1 screens remain unchanged.
+// The optional same-group extension uses the existing authenticated group coordinator.
 #[cfg(any(
     test,
+    feature = "experimental-enterprise-signaling",
     all(
         debug_assertions,
         target_os = "linux",
@@ -1701,7 +1702,7 @@ pub fn CollaborationGroupControlFixture() -> impl IntoElement {
         feature = "experimental-enterprise-files"
     )
 ))]
-mod group_reinvite;
+pub(crate) mod group_reinvite;
 #[cfg(all(
     debug_assertions,
     target_os = "linux",

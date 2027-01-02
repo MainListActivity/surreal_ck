@@ -557,7 +557,12 @@ impl GroupWorker {
         };
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let actor = enterprise_chat::parallel_v2::start(session, slug, d.view.chat_members.clone());
+        let actor = enterprise_chat::parallel_v2::start(
+            session,
+            slug,
+            d.view.chat_members.clone(),
+            generation,
+        );
         let updates = actor.updates.clone();
         self.actor = Some(actor);
         if out

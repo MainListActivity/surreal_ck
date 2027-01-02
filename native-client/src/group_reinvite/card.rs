@@ -9,7 +9,7 @@ fn tr(en: bool, zh: &'static str, english: &'static str) -> &'static str {
     if en { english } else { zh }
 }
 
-pub(super) fn copy(n: Notice, en: bool) -> &'static str {
+pub(crate) fn copy(n: Notice, en: bool) -> &'static str {
     use Notice::*;
     let (zh, english) = match n {
         Unknown => (
@@ -97,12 +97,16 @@ pub(super) fn copy(n: Notice, en: bool) -> &'static str {
             "当前不能更改邀请。请刷新并检查你是否有权限。",
             "You cannot change this invitation right now. Refresh and check your access.",
         ),
+        RejectionAckRequired => (
+            "对方曾拒绝本群邀请。请刷新并重新明确确认后再邀请。",
+            "They previously declined. Refresh and explicitly confirm before inviting again.",
+        ),
     };
     tr(en, zh, english)
 }
 
-fn button(tag: &'static str, label: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
-    crate::low_window_probe!(tag, nsh_base::button())
+fn button(_tag: &'static str, label: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
+    crate::low_window_probe!(_tag, nsh_base::button())
         .on_press(press)
         .min_h(px(44.))
         .min_w(px(0.))
@@ -145,12 +149,13 @@ fn change(
     }
 }
 
-pub(super) fn card(
+pub(crate) fn card(
     panel: Signal<Panel>,
     server_now: Signal<u64>,
     en: bool,
     dispatch: Rc<dyn Fn(Intent)>,
     refresh: impl Fn() + Copy + 'static,
+    blocked: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     let send = dispatch.clone();
     let current = panel.get_untracked();
@@ -185,6 +190,9 @@ pub(super) fn card(
                 let (tag, label) = control(shown.action, en);
                 let send = send.clone();
                 button(tag, label, move || {
+                    if blocked() {
+                        return;
+                    }
                     change(
                         panel,
                         |p| p.click(&shown, server_now.get_untracked()),
@@ -217,6 +225,9 @@ pub(super) fn card(
                         "reinvite-confirm",
                         tr(en, "仍然邀请", "Invite anyway"),
                         move || {
+                            if blocked() {
+                                return;
+                            }
                             change(
                                 panel,
                                 |p| p.answer(&shown, true, server_now.get_untracked()),
@@ -229,6 +240,10 @@ pub(super) fn card(
         .child(button(
             "reinvite-refresh",
             tr(en, "刷新邀请状态", "Refresh invitation status"),
-            refresh,
+            move || {
+                if !blocked() {
+                    refresh();
+                }
+            },
         ))
 }

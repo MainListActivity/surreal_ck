@@ -14,6 +14,89 @@ fn outgoing(state: State, version: &str, until: Option<u64>, prior: bool) -> Vie
         previously_rejected: prior,
     }
 }
+fn through_adapter(scope: &Scope, label: &str, input: Snapshot) -> Snapshot {
+    use super::adapter::{self, InvitationControls};
+    use surreal_ck_native_identity::group_control::{self as gc, reinvite as wire};
+    let mut controls = InvitationControls {
+        capability: input.capability,
+        access: input.access,
+        workspace: scope.workspace.clone(),
+        actor: scope.actor.clone(),
+        session: scope.session,
+        read: 1,
+        server_now: 300,
+        incoming: Default::default(),
+        outgoing: Default::default(),
+        uncertain: Default::default(),
+        joined: Default::default(),
+    };
+    let group = gc::Group {
+        id: scope.room.clone(),
+        name: label.into(),
+        creator: scope.creator.clone(),
+        roster: scope.roster.iter().map(|(id, _)| id.clone()).collect(),
+    };
+    match &input.view {
+        View::Outgoing {
+            member,
+            generation,
+            state,
+            until,
+            previously_rejected,
+            ..
+        } => {
+            let state = match state {
+                State::Pending => gc::State::Pending,
+                State::Declined => gc::State::Rejected,
+                State::Withdrawn => gc::State::Revoked,
+                State::Expired => gc::State::Expired,
+                State::Unavailable => gc::State::Unavailable,
+                State::Accepted => gc::State::Accepted,
+            };
+            controls.outgoing.insert(
+                group.id.clone(),
+                wire::ViewV2 {
+                    group,
+                    revision: 1,
+                    own_state: gc::State::Accepted,
+                    joined: vec![gc::Seat {
+                        member: scope.actor.clone(),
+                        epoch: "a".repeat(64),
+                        lease_expires_unix: 360,
+                    }],
+                    outgoing: Some(vec![wire::OutgoingV2 {
+                        member: member.clone(),
+                        state,
+                        invite_generation: generation.0.clone(),
+                        invite_expires_unix: *until,
+                        previously_rejected: *previously_rejected,
+                    }]),
+                },
+            );
+        }
+        View::Incoming {
+            generation, until, ..
+        } => {
+            controls.incoming.insert(
+                group.id.clone(),
+                wire::InviteV2 {
+                    group,
+                    expires_unix: *until,
+                    invite_generation: generation.0.clone(),
+                },
+            );
+        }
+        View::OwnJoinedSeat { .. } => {
+            controls.joined.insert(group.id.clone());
+        }
+        View::NoInvitation | View::Unknown => {}
+    }
+    let projected = adapter::project(scope, &controls);
+    // Exact existing rendered state for every positive fixture; negative capability
+    // remains an independent gate regardless of whether a row is present.
+    assert_eq!(projected, input);
+    projected
+}
 pub(crate) fn preview() -> impl IntoElement {
     let args = std::env::args().collect::<Vec<_>>();
     assert!(args.iter().any(|arg| arg == "--group-reinvite-fixture"));
@@ -31,7 +114,7 @@ pub(crate) fn preview() -> impl IntoElement {
     };
     let scope = Scope {
         workspace: "synthetic-workspace".into(),
-        room: "synthetic-room".into(),
+        room: "0".repeat(64),
         actor: if recipient { "guest" } else { "owner" }.into(),
         session: 1,
         creator: "owner".into(),
@@ -68,8 +151,18 @@ pub(crate) fn preview() -> impl IntoElement {
         capability: cap,
         access,
         view: match mode {
-            "expired" => outgoing(State::Expired, "synthetic-previous", Some(250), false),
-            "withdrawn" => outgoing(State::Withdrawn, "synthetic-previous", Some(250), false),
+            "expired" => outgoing(
+                State::Expired,
+                "1111111111111111111111111111111111111111111111111111111111111111",
+                Some(250),
+                false,
+            ),
+            "withdrawn" => outgoing(
+                State::Withdrawn,
+                "1111111111111111111111111111111111111111111111111111111111111111",
+                Some(250),
+                false,
+            ),
             "cooldown" => outgoing(State::Declined, "", Some(420), true),
             "unavailable" | "rate" | "uncertain" | "conflict" | "failed" | "denied" => {
                 outgoing(State::Unavailable, "", None, false)
@@ -77,12 +170,15 @@ pub(crate) fn preview() -> impl IntoElement {
             "accepted" => outgoing(State::Accepted, "", None, false),
             _ if recipient => View::Incoming {
                 recipient: "guest".into(),
-                generation: Generation("synthetic-current".into()),
+                generation: Generation(
+                    "2222222222222222222222222222222222222222222222222222222222222222".into(),
+                ),
                 until: 420,
             },
             _ => outgoing(State::Declined, "", Some(250), true),
         },
     };
+    let initial = through_adapter(&scope, room, initial);
     let chosen = signal(None::<Action>);
     let upstream = signal(initial.clone());
     let mut model = Panel::new(scope);
@@ -93,7 +189,7 @@ pub(crate) fn preview() -> impl IntoElement {
     effect(move || eprintln!("reinvite-fixture:lifecycle={}", lifecycle().name()));
     effect(move || eprintln!("reinvite-fixture:view={:?}", panel.get().notice(now.get())));
     let sink = Rc::new(move |intent: Intent| {
-        assert_eq!(intent.scope.room, "synthetic-room");
+        assert_eq!(intent.scope.room, "0".repeat(64));
         assert_eq!(intent.scope.target, "guest");
         let old = upstream.get_untracked();
         let (expected, ack) = match &old.view {
@@ -114,7 +210,12 @@ pub(crate) fn preview() -> impl IntoElement {
         assert_eq!(intent.acknowledge_rejection, ack);
         if outcome == ResultKind::Recorded {
             let next = match intent.action {
-                Action::Invite => outgoing(State::Pending, "synthetic-next", Some(420), ack),
+                Action::Invite => outgoing(
+                    State::Pending,
+                    "3333333333333333333333333333333333333333333333333333333333333333",
+                    Some(420),
+                    ack,
+                ),
                 Action::Withdraw => outgoing(
                     State::Withdrawn,
                     &intent.expected.0,
@@ -132,7 +233,11 @@ pub(crate) fn preview() -> impl IntoElement {
                 },
                 Action::Decline => View::NoInvitation,
             };
-            upstream.set(Snapshot { view: next, ..old });
+            upstream.set(through_adapter(
+                &intent.scope,
+                room,
+                Snapshot { view: next, ..old },
+            ));
         }
         chosen.set(Some(intent.action));
         eprintln!("reinvite-fixture:explicit-action:{:?}", intent.action);
@@ -171,6 +276,6 @@ pub(crate) fn preview() -> impl IntoElement {
                 .child(text(title).text_size(px(22.)).font_weight(FontWeight::SEMIBOLD))
                 .child(text(room).text_size(px(18.)))
                 .child(crate::ui::note(move||roster.clone()))
-                .child(card::card(panel,now,en,sink,refresh))
+                .child(card::card(panel,now,en,sink,refresh,||false))
                 .child(crate::ui::note(move||if en{"Only original members can be invited. Members who have joined can keep chatting."}else{"只能再次邀请原名单中的成员。已加入的成员可以继续聊天。"}.into()))))
 }

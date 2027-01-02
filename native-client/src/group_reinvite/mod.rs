@@ -1,14 +1,18 @@
-//! Draft presentation components only. Release builds intentionally have no
-//! production route to these controls until the authenticated 128 adapter lands.
-mod state;
+//! Same-group invitation presentation. The existing authenticated group coordinator owns transport.
+#[cfg(feature = "experimental-enterprise-signaling")]
+pub(crate) mod adapter;
+pub(crate) mod state;
 
-#[cfg(all(
-    debug_assertions,
-    target_os = "linux",
-    feature = "desktop",
-    feature = "experimental-enterprise-files"
+#[cfg(any(
+    feature = "experimental-enterprise-signaling",
+    all(
+        debug_assertions,
+        target_os = "linux",
+        feature = "desktop",
+        feature = "experimental-enterprise-files"
+    )
 ))]
-mod card;
+pub(crate) mod card;
 #[cfg(all(
     debug_assertions,
     target_os = "linux",

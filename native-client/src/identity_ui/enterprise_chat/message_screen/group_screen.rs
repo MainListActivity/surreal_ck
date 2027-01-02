@@ -4,6 +4,7 @@
 use super::super::parallel_v2 as v2;
 use super::parallel_screen::group_controls as controls;
 use super::*;
+use crate::group_reinvite::{card as ri_card, state as ri};
 use std::collections::BTreeMap;
 use surreal_ck_native_identity::group_control as gc;
 
@@ -11,6 +12,14 @@ fn closed_snapshot(mut old: v2::Snapshot) -> v2::Snapshot {
     old.availability = v2::Availability::Failed;
     old.online.clear();
     old.invites.clear();
+    if let Some(controls) = old.invitation_controls.as_mut() {
+        controls.capability = ri::Capability::Unknown;
+        controls.access = ri::Access::Unknown;
+        controls.incoming.clear();
+        controls.outgoing.clear();
+        controls.joined.clear();
+        controls.uncertain.clear();
+    }
     for room in old.rooms.values_mut() {
         room.ready = false;
         room.joined = false;
@@ -36,6 +45,18 @@ fn closed_snapshot(mut old: v2::Snapshot) -> v2::Snapshot {
 fn reply_label(error: &str, english: bool) -> String {
     if !english {
         return error.to_owned();
+    }
+    for notice in [
+        ri::Notice::RateLimited,
+        ri::Notice::RejectionAckRequired,
+        ri::Notice::Conflict,
+        ri::Notice::Uncertain,
+        ri::Notice::Denied,
+        ri::Notice::Failed,
+    ] {
+        if error == ri_card::copy(notice, false) {
+            return ri_card::copy(notice, true).into();
+        }
     }
     let text = match error {
         "本群已有8条消息等待送达确认，请稍后再试；不会自动重发。" => {
@@ -124,6 +145,8 @@ pub(in crate::identity_ui) struct Controller {
     setup: Signal<bool>,
     english: Signal<bool>,
     pending: Signal<bool>,
+    invitation_pending: Signal<Option<ri::Intent>>,
+    invitation_reply: Signal<Option<(ri::Intent, ri::ResultKind)>>,
     selected: Signal<Option<String>>,
     mobile: Signal<bool>,
     drafts: Signal<BTreeMap<String, String>>,
@@ -144,6 +167,8 @@ impl Controller {
             setup: signal(false),
             english: signal(false),
             pending: signal(false),
+            invitation_pending: signal(None),
+            invitation_reply: signal(None),
             selected: signal(None),
             mobile: signal(false),
             drafts: signal(BTreeMap::new()),
@@ -175,6 +200,8 @@ impl Controller {
         self.active.set(false);
         self.setup.set(false);
         self.pending.set(false);
+        self.invitation_pending.set(None);
+        self.invitation_reply.set(None);
         self.selected.set(None);
         self.mobile.set(false);
         self.drafts.set(BTreeMap::new());
@@ -220,6 +247,11 @@ impl Controller {
         self.error.set(frozen.error.clone());
         self.snapshot.set(frozen);
         self.pending.set(false);
+        if let Some(intent) = self.invitation_pending.get_untracked() {
+            self.invitation_reply
+                .set(Some((intent, ri::ResultKind::Uncertain)));
+        }
+        self.invitation_pending.set(None);
         self.submitted.set(None);
     }
     pub(in crate::identity_ui) fn update(
@@ -262,6 +294,8 @@ impl Controller {
         }
         self.pending.set(false);
         let submitted = self.submitted.get_untracked();
+        let pending_invite = self.invitation_pending.get_untracked();
+        self.invitation_pending.set(None);
         self.submitted.set(None);
         match result {
             Ok(v2::Response::Joined(id)) => {
@@ -279,7 +313,42 @@ impl Controller {
                 }
             }
             Ok(v2::Response::Accepted) => {}
-            Err(error) => self.error.set(Some(error)),
+            Ok(v2::Response::Invitation {
+                intent,
+                result,
+                joined,
+            }) => {
+                if pending_invite.as_ref() != Some(&intent) {
+                    return;
+                }
+                self.invitation_reply.set(Some((intent, result)));
+                // Keep the exact last-action result visible even if a newer read
+                // removed the old card. It is not current invitation authority.
+                let failure = match result {
+                    ri::ResultKind::Recorded => None,
+                    ri::ResultKind::RateLimited => Some(ri::Notice::RateLimited),
+                    ri::ResultKind::RejectionAckRequired => Some(ri::Notice::RejectionAckRequired),
+                    ri::ResultKind::Conflict => Some(ri::Notice::Conflict),
+                    ri::ResultKind::Uncertain => Some(ri::Notice::Uncertain),
+                    ri::ResultKind::Denied => Some(ri::Notice::Denied),
+                    ri::ResultKind::Unavailable => Some(ri::Notice::Failed),
+                };
+                if let Some(notice) = failure {
+                    self.error.set(Some(ri_card::copy(notice, false).into()));
+                }
+                if let Some(id) = joined {
+                    self.selected.set(Some(id.as_str().into()));
+                    self.mobile.set(true);
+                    self.setup.set(false);
+                }
+            }
+            Err(error) => {
+                if let Some(intent) = pending_invite {
+                    self.invitation_reply
+                        .set(Some((intent, ri::ResultKind::Uncertain)));
+                }
+                self.error.set(Some(error));
+            }
         }
     }
     fn request(self, key: &Key, request: v2::Request, submitted: Option<(String, String)>) {
@@ -287,6 +356,10 @@ impl Controller {
             return;
         }
         self.pending.set(true);
+        self.invitation_pending.set(match &request {
+            v2::Request::Invitation(intent) => Some(intent.clone()),
+            _ => None,
+        });
         self.submitted.set(submitted);
         self.error.set(None);
         if self
@@ -296,6 +369,11 @@ impl Controller {
             .is_err()
         {
             self.pending.set(false);
+            if let Some(intent) = self.invitation_pending.get_untracked() {
+                self.invitation_reply
+                    .set(Some((intent, ri::ResultKind::Uncertain)));
+            }
+            self.invitation_pending.set(None);
             self.submitted.set(None);
             self.error.set(Some("群聊操作未获后台确认。".into()));
         }
@@ -740,6 +818,7 @@ impl Controller {
                             self.identity,
                             self.english,
                             self.selected,
+                            self.invitation_reply,
                             move || self.pending.get() || !allow_submit() || account_open.get(),
                             dispatch,
                         ))
@@ -847,5 +926,49 @@ mod tests {
             reply_label("邀请已变化，请刷新。", false),
             "邀请已变化，请刷新。"
         );
+    }
+    #[test]
+    fn terminal_invitation_authority_and_actual_feedback_are_scoped() {
+        let mut value = v2::Snapshot::default();
+        let room = "a".repeat(64);
+        value.invitation_controls = Some(v2::InvitationControls {
+            capability: ri::Capability::Reinvite,
+            access: ri::Access::Writable,
+            workspace: "ws_fixture".into(),
+            actor: "a".into(),
+            session: 1,
+            read: 2,
+            server_now: 100,
+            incoming: Default::default(),
+            outgoing: Default::default(),
+            joined: BTreeSet::from([room.clone()]),
+            uncertain: BTreeSet::from([(room, "b".into())]),
+        });
+        let closed = closed_snapshot(value).invitation_controls.unwrap();
+        assert_eq!(closed.capability, ri::Capability::Unknown);
+        assert_eq!(closed.access, ri::Access::Unknown);
+        assert!(
+            closed.incoming.is_empty()
+                && closed.outgoing.is_empty()
+                && closed.joined.is_empty()
+                && closed.uncertain.is_empty()
+        );
+        for notice in [
+            ri::Notice::RateLimited,
+            ri::Notice::RejectionAckRequired,
+            ri::Notice::Conflict,
+            ri::Notice::Uncertain,
+            ri::Notice::Denied,
+            ri::Notice::Failed,
+        ] {
+            assert_eq!(
+                reply_label(ri_card::copy(notice, false), true),
+                ri_card::copy(notice, true)
+            );
+            assert_eq!(
+                reply_label(ri_card::copy(notice, false), false),
+                ri_card::copy(notice, false)
+            );
+        }
     }
 }
