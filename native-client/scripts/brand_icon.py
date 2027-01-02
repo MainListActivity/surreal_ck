@@ -15,19 +15,20 @@ import json
 import re
 import shutil
 import struct
+import tempfile
 import subprocess
 import sys
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
-ICON_VERSION = 2
+ICON_VERSION = 3
 CANVAS = 1024
 # 1024 画布保留原型的透明留白，不二次缩小。
 PADDING = 0
 RASTERIZER = ('rsvg-convert', 'rsvg-convert version 2.60.0')
-# iconutil 对 .iconset 产出的同一组 PNG 条目（类型, 像素边长）。
-ICNS_ENTRIES = (('icp4', 16), ('ic11', 32), ('icp5', 32), ('ic12', 64), ('ic07', 128),
+# iconutil 对 .iconset 产出的图标条目（类型, 像素边长）。
+ICNS_ENTRIES = (('ic04', 16), ('ic11', 32), ('ic05', 32), ('ic12', 64), ('ic07', 128),
                 ('ic13', 256), ('ic08', 256), ('ic14', 512), ('ic09', 512), ('ic10', 1024))
 LEGACY_ICONS = ('assets/icon.icns',)
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
@@ -86,12 +87,25 @@ def desktop_icons(images):
     return {'AppIcon.ico': directory + pixels, 'AppIcon.png': sizes[512]}
 
 
+def mac_entries(images):
+    """macOS 把普通 16/32 像素 PNG 解成噪点。用系统编码器生成这两项的 ARGB 数据。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / 'AppIcon.iconset'
+        folder.mkdir()
+        names = ('16', '16@2x', '32', '32@2x', '128', '128@2x', '256', '256@2x', '512', '512@2x')
+        for name, (_, data) in zip(names, images):
+            (folder / f'icon_{name.split("@")[0]}x{name}.png').write_bytes(data)
+        subprocess.run(['iconutil', '-c', 'icns', str(folder)], check=True)
+        encoded = dict(parse_icns(folder.with_suffix('.icns').read_bytes()))
+    return [(k, encoded[k] if k in ('ic04', 'ic05') else data) for k, data in images]
+
+
 def build_icns(images):
-    """images: [(type, png_bytes)] -> 有效 .icns（PNG 条目，大端长度）。"""
+    """images: [(type, image_bytes)] -> 有效 .icns（大端长度）。"""
     body = b''
     for kind, data in images:
-        if len(kind) != 4 or not data.startswith(PNG_SIGNATURE):
-            raise IconError('icns 条目必须是 4 字节类型 + PNG')
+        if len(kind) != 4 or not data.startswith(b"ARGB" if kind in ("ic04", "ic05") else PNG_SIGNATURE):
+            raise IconError('icns 条目必须是 匹配类型的 ARGB 或 PNG')
         body += kind.encode('ascii') + struct.pack('>I', len(data) + 8) + data
     return b'icns' + struct.pack('>I', len(body) + 8) + body
 
@@ -123,7 +137,10 @@ def check_icns(data):
     if [kind for kind, _ in entries] != [kind for kind, _ in ICNS_ENTRIES]:
         raise IconError('icns 条目集合与锁定规格不一致')
     for (kind, png), (_, size) in zip(entries, ICNS_ENTRIES):
-        if png_size(png) != (size, size):
+        if kind in ('ic04', 'ic05'):
+            if not png.startswith(b'ARGB') or len(png) <= 4:
+                raise IconError('小图标必须使用系统 ARGB 编码')
+        elif png_size(png) != (size, size):
             raise IconError(f'icns 条目 {kind} 尺寸不是 {size}x{size}')
     return {kind: dict(size=size, sha256=sha256(png)) for (kind, png), (_, size) in zip(entries, ICNS_ENTRIES)}
 
@@ -146,7 +163,7 @@ def generate(root=ROOT):
     p['app_icon_svg'].parent.mkdir(parents=True, exist_ok=True)
     p['app_icon_svg'].write_text(app_icon_svg(source), encoding='utf-8')
     images = [(kind, rasterize(p['app_icon_svg'], size)) for kind, size in ICNS_ENTRIES]
-    icns = build_icns(images)
+    icns = build_icns(mac_entries(images))
     if sha256(icns) in legacy_hashes(root).values():
         raise IconError('生成结果与旧 icon.icns 相同，拒绝')
     p['icns'].write_bytes(icns)
@@ -160,6 +177,7 @@ def generate(root=ROOT):
                 canvas=CANVAS, padding=PADDING, background='transparent', foreground='#19191b', accent='#ffda39',
                 rasterizer=RASTERIZER[1],
                 icns='native-client/assets/app-icon/AppIcon.icns', icns_sha256=sha256(icns),
+                desktop_sha256={k: sha256(v) for k, v in desktop_icons(images).items()},
                 icns_entries=check_icns(icns), rejected_legacy=legacy_hashes(root))
     p['lock'].write_text(json.dumps(lock, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     return lock
@@ -188,9 +206,9 @@ def verify(root=ROOT):
         raise IconError('AppIcon.icns 是旧 assets/icon.icns，拒绝回退')
     if digest != lock['icns_sha256'] or check_icns(icns) != lock['icns_entries']:
         raise IconError('AppIcon.icns 与锁定 hash/条目不一致')
-    for name, expected in desktop_icons(parse_icns(icns)).items():
+    for name in ("AppIcon.ico", "AppIcon.png"):
         path = p['icns'].parent / name
-        if not path.is_file() or path.read_bytes() != expected:
+        if not path.is_file() or sha256(path.read_bytes()) != lock['desktop_sha256'][name]:
             raise IconError(f'{name} 与锁定图标不一致')
     return dict(icon_version=ICON_VERSION, source=lock['source'], logo_paths_sha256=lock['logo_paths_sha256'],
                 app_icon_svg_sha256=lock['app_icon_svg_sha256'], icns_sha256=digest,

@@ -50,7 +50,10 @@ class BrandIconTests(unittest.TestCase):
         data = (ROOT / 'native-client/assets/app-icon/AppIcon.icns').read_bytes()
         entries = brand.check_icns(data)
         self.assertEqual(entries['ic10']['size'], 1024)
-        self.assertEqual(entries['icp4']['size'], 16)
+        self.assertEqual(entries['ic04']['size'], 16)
+        self.assertEqual(entries['ic05']['size'], 32)
+        with self.assertRaises(brand.IconError):
+            brand.check_icns(data.replace(b'ARGB', b'junk', 1))
         rebuilt = brand.build_icns(brand.parse_icns(data))
         self.assertEqual(rebuilt, data)
         with self.assertRaises(brand.IconError):
