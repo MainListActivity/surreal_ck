@@ -4,26 +4,26 @@ import sys
 src=Path(sys.argv[1])/'native-client/src'
 def patch(file, pairs):
     p=src/file
-    s=p.read_text()
+    s=p.read_text(encoding='utf-8')
     for old,new in pairs:
         assert s.count(old)==1,old
         s=s.replace(old,new)
-    p.write_text(s)
+    p.write_text(s,encoding='utf-8')
 def log(label):
     return 'if std::env::var_os("JIJI_QA38").is_some(){eprintln!("QA38 '+label+'");}\n'
 patch('identity_ui.rs',[
 ('    let cleanup_commands = commands.clone();','    enterprise_chat::qa_start(state,commands.clone(),group_ui);\n    let cleanup_commands = commands.clone();'),
 ('let browser = next.apply(id, event);','let browser = next.apply(id, event);\n enterprise_chat::qa_watch(&next);'),
 ('self.directory = view;',log('signed')+'self.directory = view;'),
-('mod enterprise_chat {','mod enterprise_chat {\n'+Path(__file__).with_name('probe.rs').read_text()),
+('mod enterprise_chat {','mod enterprise_chat {\n'+Path(__file__).with_name('probe.rs').read_text(encoding='utf-8')),
 ('let mut inbox = Signaling::new(db_connection);','if std::env::var_os("JIJI_QA38").is_some(){eprintln!("QA38 listener {}",qa_slug(&slug));}\nlet mut inbox = Signaling::new(db_connection);'),
 ('let restored=tokio::select!{',log('transport_ready')+'let restored=tokio::select!{'),
 ('Ok(rows)=>rows,','Ok(rows)=>{'+log('restore_ok')+'rows},'),
 ('Err(e)=>break history::restore_error(&e),','Err(e)=>{'+log('restore_failed')+'break history::restore_error(&e)},'),
 ('invitations = rows.into_iter().map(|row| Invitation {','if std::env::var_os("JIJI_QA38").is_some(){eprintln!("QA38 inbox {}",rows.len());}\ninvitations = rows.into_iter().map(|row| Invitation {'),
 ])
-with (src/'identity_ui/enterprise_chat/message_screen/group_screen.rs').open('a') as f:
-    f.write('\n'+Path(__file__).with_name('group.rs').read_text())
+with (src/'identity_ui/enterprise_chat/message_screen/group_screen.rs').open('a',encoding='utf-8') as f:
+    f.write('\n'+Path(__file__).with_name('group.rs').read_text(encoding='utf-8'))
 
 if len(sys.argv)>2:
     platform=sys.argv[2]
@@ -41,3 +41,11 @@ if len(sys.argv)>2:
         original='std::env::var_os("LOCALAPPDATA")'
         patch('main.rs',[('#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]','')])
     patch('startup.rs',[(original,original.replace('"HOME"','"JIJI_DATA"').replace('"LOCALAPPDATA"','"JIJI_DATA"'))])
+
+patch('identity_ui/enterprise_chat/parallel_v2.rs', [
+('room.clock = Some(clock);', """eprintln!("QA38 leases {} {}",
+    view.seat(&self.actor).unwrap().lease_expires_unix.saturating_sub(snapshot.server_unix),
+    view.joined.iter().filter(|s|s.member!=self.actor).map(|s|s.lease_expires_unix.saturating_sub(snapshot.server_unix)).min().unwrap_or(0));
+    room.clock = Some(clock);"""),
+('for p in stale {','if !stale.is_empty(){eprintln!("QA38 stale_edges {}",stale.len());} for p in stale {'),
+])

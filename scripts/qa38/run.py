@@ -45,7 +45,7 @@ def barrier(tag,roles='abc',timeout=240):
         time.sleep(.2)
 def watch(stream):
     for line in stream:
-        if re.fullmatch(r'QA38 (?:started|signed|listener A|transport_ready|restore_ok|restore_failed|state (?:none|other|A|B|C) [A-Za-z]+ [0-9]+ [0-9]+|group (?:true|false)(?: (?:true|false|[0-9]+)){9})\n',line):
+        if re.fullmatch(r'QA38 (?:leases [0-9]+ [0-9]+|stale_edges [0-9]+|started|signed|listener A|transport_ready|restore_ok|restore_failed|state (?:none|other|A|B|C) [A-Za-z]+ [0-9]+ [0-9]+|group (?:true|false)(?: (?:true|false|[0-9]+)){9})\n',line):
             item=line[5:].strip()
             if not events or events[-1]!=item: out(item)
             events.append(item)
@@ -159,12 +159,20 @@ def group():
         if role=='a':act('live','early')
         observe('live',lambda s:s.mask==1 and (role=='b' or s.ack==1))
     barrier('beforeC')
+    out('PASS short path: three online, created, invited and first delivery acknowledged')
     if role=='c':act('live','join')
     observe('live',lambda s:s.links==2 and (role!='c' or s.count==0))
     barrier('alljoined')
     act('live',dict(a='alpha',b='bravo',c='charlie')[role])
     observe('live',lambda s:exact(s) and s.ack==dict(a=3,b=4,c=8)[role])
     barrier('confirmed')
+    until=time.monotonic()+65
+    while time.monotonic()<until:
+        snap=observe('live',lambda s: True,10)
+        require(snap.links==2 and exact(snap),'link lost across renewal')
+        time.sleep(.55)
+    barrier('renewed')
+    out('PASS links across renewal')
     create('negative')
     if role=='b':act('negative','reject')
     if role=='a':

@@ -298,7 +298,17 @@ def authenticate(pw, profile, account):
         browser_profile=Path(os.environ["JIJI_TEST_PROFILE"]+"-"+phase)
         require(not browser_profile.exists(),"fresh phase browser profile required")
         stage = "open-system-browser"
-        login_window=subprocess.check_output(["xdotool","getactivewindow"],text=True).strip()
+        deadline=time.monotonic()+45
+        while time.monotonic()<deadline:
+            group_peer_guard()
+            active=subprocess.run(["xdotool","getactivewindow","getwindowpid"],
+                text=True,capture_output=True)
+            if active.returncode==0 and active.stdout.strip()==str(current_pid):
+                print("PASS active client window",flush=True)
+                break
+            time.sleep(.25)
+        else:
+            raise TimeoutError("client focus before login")
         fd = os.open(Path.home() / "launch.fifo", os.O_RDWR | os.O_NONBLOCK)
         try:
             wait(LOGIN).click(LOGIN)
