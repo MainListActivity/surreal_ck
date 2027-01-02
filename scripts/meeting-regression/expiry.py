@@ -13,21 +13,33 @@ from meeting_audio import rate
 # Credentials, candidates and descriptions never leave the page. Only local ordinals are reported.
 INSTALL = """relay => {
  const Native=window.RTCPeerConnection, sockets=new Set(), pcs=[], generations=new Map(), changes=[];
+ const timeline=[];
+ const log=(name,id=0)=>timeline.push([Date.now(),name,id]);
+ for(const name of ['online','offline'])window.addEventListener(name,()=>log(name));
  const cfg=c=>relay?{...c,iceTransportPolicy:'relay'}:c;
  const ttl=c=>Math.max(-9999,...(c?.iceServers||[]).map(s=>Number(s.username?.split(':')[0])||0).map(n=>Math.floor(n-Date.now()/1000)));
  window.RTCPeerConnection=class extends Native {
    constructor(c,...args){
      super(cfg(c),...args);
      const id=pcs.push(this);
+     log('new',id);
+     this.addEventListener('iceconnectionstatechange',()=>log(this.iceConnectionState,id));
      this.addEventListener('iceconnectionstatechange',()=>changes.push([id,this.iceConnectionState]));
    }
+   close(){log('closed',pcs.indexOf(this)+1);super.close()}
    setConfiguration(c){return super.setConfiguration(cfg(c))}
  };
  window.WebSocket=new Proxy(window.WebSocket,{construct(base,args){
    const socket=Reflect.construct(base,args);
-   if(new URL(socket.url).pathname.endsWith('/rtc')) sockets.add(socket);
+   if(new URL(socket.url).pathname.endsWith('/rtc')){
+     sockets.add(socket);
+     log('signal-attempt');
+     socket.addEventListener('open',()=>log('signal-open'));
+     socket.addEventListener('close',()=>log('signal-close'));
+   }
    return socket;
  }});
+ window.beginCut=()=>{timeline.length=0;window.oldSignals=[...sockets].filter(s=>s.readyState===1);return oldSignals.length};
  window.cutSignal=()=>{let n=0;for(const s of sockets)if(s.readyState===1){s.close(4001);n++}return n};
  window.pathState=async()=>{
    const routes=[];
@@ -43,7 +55,7 @@ INSTALL = """relay => {
          policy:pc.getConfiguration().iceTransportPolicy,ttl:ttl(pc.getConfiguration()),state:pc.iceConnectionState});
      }
    }
-   return {routes,changes:[...changes],closed:pcs.flatMap((pc,i)=>pc.connectionState==="closed"?[i+1]:[])}
+   return {routes,timeline:[...timeline],signalGone:!!window.oldSignals?.every(s=>s.readyState===3),changes:[...changes],closed:pcs.flatMap((pc,i)=>pc.connectionState==="closed"?[i+1]:[])}
  }
 }"""
 
@@ -100,7 +112,11 @@ def run(h, g, kind, api):
     while time.monotonic()<deadline:
         wait(5000)
     passed = True
-    for i,side in enumerate('BA',1):
+    cases = [('B',35),('A',35)]
+    if kind == 'direct' and os.getenv('LOCAL_FIXTURE'):
+        cases.extend([('B',3),('A',12)])
+    for i,(side,seconds) in enumerate(cases,1):
+        short = seconds < 35
         label = kind+str(i)
         caps = {k:capture(k,label) for k in pages}
         installed = []
@@ -109,7 +125,9 @@ def run(h, g, kind, api):
             wait(9500)
             pre = state('pre'+str(i))
             old = pre[side]['routes']
-            good = correct(pre) and all(-9999 < r['ttl'] < 0 for r in old)
+            checks = dict(before=correct(pre), signal_connected=p.evaluate('beginCut()') > 0)
+            if not short:
+                checks['expired'] = all(-9999 < r['ttl'] < 0 for r in old)
             ports = inbound_ports(side)
             cut = time.time()
             try:
@@ -120,8 +138,9 @@ def run(h, g, kind, api):
                         installed.append((exe,args))
                 rule(True,side,[])
                 p.context.set_offline(True)
-                good &= p.evaluate('cutSignal()') > 0
-                wait(35000)
+                if not short:
+                    print(label, 'explicit signal closes', p.evaluate('cutSignal()'), flush=True)
+                wait(seconds*1000)
                 during = state('blocked'+str(i))[side]
             finally:
                 online = time.time()
@@ -133,11 +152,25 @@ def run(h, g, kind, api):
         finally:
             finish(caps)
         post = state('post'+str(i))
-        failed = {n for n,s in during['changes'][len(pre[side]['changes']):] if s in ('failed','closed')}
-        failed.update(during['closed'])
-        good &= {r['id'] for r in old} <= failed
-        good &= correct(post) and all(r['ttl']>0 and r['gen'] not in {x['gen'] for x in old}
-                                     for r in post[side]['routes'])
+        checks['after'] = correct(post)
+        if short:
+            for k in pages:
+                before = {r['id'] for r in pre[k]['routes']}
+                checks['same_pc_'+k] = before == {r['id'] for r in post[k]['routes']}
+                trace = post[k]['timeline'][0 if k == side else len(pre[k]['timeline']):]
+                checks['no_new_pc_'+k] = not any(e == 'new' for _,e,_ in trace)
+        else:
+            failed = {n for n,s in during['changes'][len(pre[side]['changes']):] if s in ('failed','closed')}
+            failed.update(during['closed'])
+            checks['signal_closed'] = during['signalGone']
+            checks['retired'] = {r['id'] for r in old} <= failed
+            checks['fresh'] = all(r['ttl']>0 and r['gen'] not in {x['gen'] for x in old}
+                                  for r in post[side]['routes'])
+        for k,panel in zip(('A','B'),(h,g)):
+            checks['mic_'+k] = button(panel,'关闭麦克风').is_visible()
+        print(label, 'seconds', seconds, 'checks', checks, 'relative-ms',
+              [(round(t-online*1000),e,n) for t,e,n in post[side]['timeline']],flush=True)
+        good = all(checks.values())
         for k in pages:
             try:
                 start,x = recording(events,label+k)
@@ -145,7 +178,6 @@ def run(h, g, kind, api):
             except ValueError as e:
                 print(label,k,str(e)[:80], flush=True)
                 good = False
-        good &= all(button(panel,'关闭麦克风').is_visible() for panel in [h,g])
         print(label,'pass',good,flush=True)
         passed &= good
         wait(8000)

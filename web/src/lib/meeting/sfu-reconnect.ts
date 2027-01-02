@@ -1,26 +1,32 @@
-import { DefaultReconnectPolicy, type ReconnectPolicy } from "livekit-client";
+import { DefaultReconnectPolicy, type ReconnectPolicy, type Room } from "livekit-client";
 
-/** Only abandon the old transport after sustained browser-confirmed loss.
- * Signal-only interruptions (including origin handover) retain the SDK policy.
- */
+export function mediaLost(states: RTCIceConnectionState[]): boolean {
+  return states.some(s => s === "disconnected" || s === "failed")
+    && states.every(s => s === "disconnected" || s === "failed" || s === "closed" || s === "new");
+}
+
+// LiveKit 2.15.6 can still be waiting for a WebSocket close or a retry timer.
+// Measure continuous browser offline time independently of its retry clock.
+export function retireLostMedia(room: Room): boolean {
+  const engine = room.engine;
+  const manager = engine?.pcManager;
+  if (!manager || engine.isClosed || !mediaLost([
+    manager.publisher.getICEConnectionState(), manager.subscriber.getICEConnectionState(),
+  ])) return false;
+  // Leave the Room, local tracks and retry serialization owned by the SDK.
+  engine.fullReconnectOnNext = true;
+  void manager.close().catch(() => { /* SDK retries cleanup on full reconnect. */ });
+  return true;
+}
+
 export function sfuReconnectPolicy(
-  rebuild: () => void,
-  offline = () => navigator.onLine === false,
+  rebuilding: () => boolean,
   standard: ReconnectPolicy = new DefaultReconnectPolicy(),
 ): ReconnectPolicy {
-  let rebuilding = false;
   return {
     nextRetryDelayInMs(context) {
-      const { retryCount, elapsedMs } = context;
-      if (retryCount === 0) rebuilding = false;
-      if (!rebuilding && retryCount >= 2 && elapsedMs >= 18_000 && offline()) {
-        rebuilding = true;
-        rebuild();
-      }
-      if (!rebuilding) return standard.nextRetryDelayInMs(context);
-      // Keep attempts serialized by LiveKit. Bound the remaining retry tail
-      // even when its WebSocket error changed RECONNECTING to DISCONNECTED.
-      if (elapsedMs >= 48_000 || retryCount >= 17) return null;
+      if (!rebuilding()) return standard.nextRetryDelayInMs(context);
+      if (context.elapsedMs >= 48_000 || context.retryCount >= 17) return null;
       return 2500 + Math.floor(Math.random() * 501);
     },
   };
