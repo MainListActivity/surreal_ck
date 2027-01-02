@@ -420,8 +420,11 @@ test.each([
     expect(await client.closeFrame()).toEqual({ code: 4409, reason: "meeting-transcript-service-error" });
     expect(heard).toEqual([]);
     expect(lookups).toBe(1);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(expect.any(String), { workspace: actor.workspace, errorName: "TypeError" });
+    // Other asynchronous services share console.warn. Count every quota warning, including duplicates.
+    const message = "[meeting-transcript] 检查转录额度失败";
+    expect(warn.mock.calls.filter(([tag]) => tag === message)).toEqual([
+      [message, { workspace: actor.workspace, errorName: "TypeError" }],
+    ]);
   } finally {
     warn.mockRestore();
     server.stop(true);

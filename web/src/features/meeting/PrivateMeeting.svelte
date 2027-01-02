@@ -2,6 +2,7 @@
   import RecordingDisclosure from "./RecordingDisclosure.svelte";
   import RecordingIndicator from "./RecordingIndicator.svelte";
   import { PublicationDeadline, silenceLocalAudio, type MuteReason } from "../../lib/meeting/publication-guard";
+  import { sfuReconnectPolicy } from "../../lib/meeting/sfu-reconnect";
   import { leaseDelay } from "../../lib/meeting/lease-delay";
   import { recordingNotice } from "../../lib/meeting/recording-notice";
   import { meetingCatalog } from "../../lib/i18n/meeting";
@@ -477,7 +478,13 @@
     });
     if (!grant) return;
     if (destroyed || attempt !== connectionAttempt) return;
-    const current = new Room({ adaptiveStream: true, dynacast: true });
+    const current: Room = new Room({
+      adaptiveStream: true, dynacast: true,
+      reconnectPolicy: sfuReconnectPolicy(() => {
+        // SDK 2.15.6 在下一次串行尝试前关闭旧传输，由同一 Room 恢复原有发布。
+        if (room === current && !destroyed && deadline.check()) current.engine.fullReconnectOnNext = true;
+      }),
+    });
     room = current;
     roomId = id;
     // A server stop can close the old signal before the permission event
