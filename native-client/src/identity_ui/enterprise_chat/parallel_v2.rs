@@ -352,6 +352,7 @@ struct Room {
     view: Option<gc::View>,
     clock: Option<gc::Clock>,
     initial_deadline: Option<Instant>,
+    discover_until: Instant,
     edges: BTreeMap<String, Edge>,
     activity: Option<Activity>,
     messages: Vec<MessageView>,
@@ -654,6 +655,32 @@ impl Room {
         while sends.join_next().await.is_some() {}
         Ok(Response::Queued)
     }
+    async fn poll_failed(&mut self, error: gc::Error) {
+        // A poll receipt can race a new member, an expiring seat or SDP.
+        // Discard the receipt and require sync, without replacing any clock,
+        // extending any lease, or resetting a live pair's attempt counter.
+        if error == gc::Error::Conflict {
+            return;
+        }
+        self.clock = None;
+        if error == gc::Error::RoomUnavailable {
+            self.proof = None;
+            self.view = None;
+        }
+        self.disconnect().await;
+    }
+
+    fn refresh_at(&self, now: Instant, clock: gc::Clock, view: &gc::View, actor: &str) -> Instant {
+        let next = next_seat_sync(now, clock, view, actor);
+        // Only accelerate discovery during the initial invitation window.
+        // Shared sync budget still applies across all simultaneous groups.
+        if now < self.discover_until && view.joined.len() < view.group.roster.len() {
+            next.min(now + Duration::from_secs(6))
+        } else {
+            next
+        }
+    }
+
     /// Poll has no server clock. It can immediately remove authority, but may
     /// never extend a seat deadline or activate a newly observed epoch. Keep
     /// matching healthy edges and request an authenticated combined sync for
@@ -999,6 +1026,7 @@ impl LocalGrant {
             view: Some(self.view.clone()),
             clock: None,
             initial_deadline: Some(self.deadline),
+            discover_until: Instant::now() + Duration::from_secs(120),
             edges: BTreeMap::new(),
             activity,
             messages,
@@ -1274,6 +1302,7 @@ impl Hub {
                         view: None,
                         clock: None,
                         initial_deadline: None,
+                        discover_until: Instant::now(),
                         edges: BTreeMap::new(),
                         activity,
                         messages,
@@ -1450,7 +1479,7 @@ impl Hub {
                         {
                             self.next_sync =
                                 self.next_sync
-                                    .min(next_seat_sync(now, clock, &view, &self.actor));
+                                    .min(room.refresh_at(now, clock, &view, &self.actor));
                             room.clock = Some(clock);
                             room.initial_deadline = None;
                             room.view = Some(view);
@@ -1478,6 +1507,11 @@ impl Hub {
                 // Passive presence must not prompt the OS key vault at login.
                 // The group panel opens local history explicitly, and create/
                 // join authorize their own archive before any transport.
+            }
+            Err(gc::Error::Conflict) => {
+                // No new authority. Refresh under the existing budget before
+                // the independent deadlines on the last valid snapshot lapse.
+                self.next_sync = now + Duration::from_secs(2);
             }
             Err(error) => {
                 self.state.availability = Availability::Failed;
@@ -1893,17 +1927,12 @@ impl Hub {
                 }
             }
             Err(error) => {
-                // The failed room cannot use a stale control snapshot. No
-                // other room or healthy independent private lane is removed.
                 if let Some(room) = self.rooms.get_mut(&id) {
-                    room.clock = None;
-                    if error == gc::Error::RoomUnavailable {
-                        room.proof = None;
-                        room.view = None;
-                    }
-                    room.disconnect().await;
+                    room.poll_failed(error).await;
                 }
-                self.advise(error);
+                if error != gc::Error::Conflict {
+                    self.advise(error);
+                }
                 self.next_sync = Instant::now();
             }
         }
@@ -2995,6 +3024,7 @@ mod tests {
             view: Some(synthetic_view(group, actor, joined)),
             clock: Some(gc::Clock::from_sync(Instant::now(), &sync)),
             initial_deadline: None,
+            discover_until: Instant::now(),
             edges: BTreeMap::new(),
             activity: Some(Activity::default()),
             messages: Vec::new(),
@@ -3088,6 +3118,54 @@ mod tests {
             offer_hash: None,
         };
         (mk(a, ae, right), mk(b, be, left), router)
+    }
+    #[tokio::test]
+    async fn late_join_conflict_renewal_and_departure_keep_original_channel() {
+        let root = tempfile::tempdir().unwrap();
+        let group:gc::Group=serde_json::from_value(serde_json::json!({"id":"f".repeat(64),"name":"Continuity","creator":"a","roster":["a","b","c"]})).unwrap();
+        let mut a = synthetic_room(root.path(), &group, "a", &["a", "b"]).await;
+        let mut b = synthetic_room(root.path(), &group, "b", &["a", "b"]).await;
+        let (ab, ba, router) = vnet_pair("a", "b", 29).await;
+        let original = ab.target_binding().unwrap();
+        a.edges.insert("b".into(), ab);
+        b.edges.insert("a".into(), ba);
+        let now = Instant::now();
+        a.discover_until = now + Duration::from_secs(120);
+        assert_eq!(
+            a.refresh_at(now, a.clock.unwrap(), a.view.as_ref().unwrap(), "a"),
+            now + Duration::from_secs(6)
+        );
+        let full = synthetic_view(&group, "a", &["a", "b", "c"]);
+        assert!(a.apply_poll_view("a", full.clone()).await);
+        assert!(a.view.as_ref().unwrap().seat("c").is_none());
+        a.view = Some(full);
+        a.poll_failed(gc::Error::Conflict).await;
+        assert!(!a.live("a", now + Duration::from_secs(61)));
+        // Model a subsequent authenticated renewal at server second 140.
+        let snapshot:gc::Sync=serde_json::from_value(serde_json::json!({"workspace":"ws_test","presence":[],"invites":[],"groups":[],"server_unix":140})).unwrap();
+        let mut renewed = synthetic_view(&group, "a", &["a", "b", "c"]);
+        for seat in &mut renewed.joined {
+            seat.lease_expires_unix = 200;
+        }
+        a.clock = Some(gc::Clock::from_sync(now, &snapshot));
+        a.view = Some(renewed);
+        a.edges
+            .insert("c".into(), Edge::waiting("c".repeat(64), now));
+        a.poll_failed(gc::Error::Conflict).await;
+        let mut pair = synthetic_view(&group, "a", &["a", "b"]);
+        for seat in &mut pair.joined {
+            seat.lease_expires_unix = 200;
+        }
+        assert!(!a.apply_poll_view("a", pair).await);
+        assert!(!a.edges.contains_key("c"));
+        assert!(a.edges["b"].target_binding().unwrap() == original);
+        a.send_text("a", "still here".into()).await.unwrap();
+        route_message(&mut a, "a", &mut b, "b").await;
+        assert!(a.pending.is_empty());
+        a.poll_failed(gc::Error::RoomUnavailable).await;
+        assert!(a.proof.is_none() && a.edges.is_empty());
+        b.disconnect().await;
+        router.lock().await.stop().await.unwrap();
     }
     async fn route_message(
         sender: &mut Room,

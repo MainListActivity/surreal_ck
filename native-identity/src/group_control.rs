@@ -251,7 +251,7 @@ impl View {
     }
 }
 fn validate_sync(
-    value: &Sync,
+    value: &mut Sync,
     db: &str,
     actor: &str,
     members: &[String],
@@ -276,7 +276,7 @@ fn validate_sync(
     for invite in &value.invites {
         invite.group.validate(actor)?;
         if invite.group.creator == actor
-            || invite.expires_unix <= value.server_unix
+            || invite.expires_unix < value.server_unix
             || invite.expires_unix - value.server_unix > 120
         {
             return Err(Error::Binding);
@@ -287,7 +287,8 @@ fn validate_sync(
             GroupStatus::View(v) => {
                 v.validate(actor)?;
                 if v.joined.iter().any(|s| {
-                    s.lease_expires_unix <= value.server_unix
+                    s.lease_expires_unix < value.server_unix
+                        || (s.member == actor && s.lease_expires_unix == value.server_unix)
                         || s.lease_expires_unix - value.server_unix > 60
                 }) {
                     return Err(Error::Binding);
@@ -295,6 +296,16 @@ fn validate_sync(
             }
             GroupStatus::Unavailable(v) if v.status == "unavailable" => {}
             _ => return Err(Error::Binding),
+        }
+    }
+    // The server checks precise timestamps but serializes whole seconds.
+    // Validate the complete response first, then discard anything rounding
+    // down to "now". Never grant a fractional second or salvage our own seat.
+    let now = value.server_unix;
+    value.invites.retain(|i| i.expires_unix > now);
+    for group in &mut value.groups {
+        if let GroupStatus::View(v) = group {
+            v.joined.retain(|seat| seat.lease_expires_unix > now);
         }
     }
     Ok(())
@@ -615,10 +626,10 @@ impl Connection {
             .map(|r| json!({"room":r.0,"proof":r.1.expose()}))
             .collect::<Vec<_>>();
         let started = Instant::now();
-        let value: Sync = self
+        let mut value: Sync = self
             .call("sync", json!({"members":members,"groups":groups}), true)
             .await?;
-        validate_sync(&value, self.database(), self.actor(), members, rooms)?;
+        validate_sync(&mut value, self.database(), self.actor(), members, rooms)?;
         let clock = Clock::from_sync(started, &value);
         Ok((value, clock))
     }
@@ -791,6 +802,36 @@ pub struct Post<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rounded_remote_expiry_does_not_authorize_or_invalidate_other_seats() {
+        let id = "f".repeat(64);
+        let proof = Proof::new().unwrap();
+        let rooms = [(id.as_str(), &proof)];
+        let fixture = |own: u64, other: u64| {
+            serde_json::from_value::<Sync>(json!({
+            "workspace":"ws","server_unix":100,"presence":[],
+            "invites":[{"group":{"id":"e".repeat(64),"name":"invite","creator":"a","roster":["a","b","c"]},"expires_unix":100}],
+            "groups":[{"group":{"id":id,"name":"room","creator":"a","roster":["a","b","c"]},
+            "own_state":"accepted","revision":1,"joined":[
+              {"member":"a","epoch":"a".repeat(64),"lease_expires_unix":140},
+              {"member":"b","epoch":"b".repeat(64),"lease_expires_unix":own},
+              {"member":"c","epoch":"c".repeat(64),"lease_expires_unix":other}]}]
+        })).unwrap()
+        };
+        let mut snapshot = fixture(145, 100);
+        validate_sync(&mut snapshot, "ws", "b", &[], &rooms).unwrap();
+        assert!(snapshot.invites.is_empty());
+        let GroupStatus::View(view) = &snapshot.groups[0] else {
+            panic!()
+        };
+        assert!(view.seat("a").is_some() && view.seat("b").is_some() && view.seat("c").is_none());
+        for (own, other) in [(100, 140), (145, 99), (145, 161)] {
+            assert_eq!(
+                validate_sync(&mut fixture(own, other), "ws", "b", &[], &rooms),
+                Err(Error::Binding)
+            );
+        }
+    }
     #[test]
     fn only_exact_missing_function_is_legacy() {
         let exact = json!([{"status":"ERR","kind":"NotFound","details":{"kind":"Function","details":{"name":"fn::group_control_capability"}}}]);
