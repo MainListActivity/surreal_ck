@@ -264,24 +264,95 @@ def direct_button(press):
             return s
         time.sleep(1)
     raise RuntimeError("direct button")
+def listener_ready(s):
+    # The far-right invitation rows become enabled only after connection.
+    from PIL import ImageChops
+    r,g,b=s.image.convert("RGB").split()
+    w,h=r.size
+    mask=ImageChops.multiply(r.point(lambda v:255 if v>236 else 0),b.point(lambda v:255 if v<110 else 0))
+    mask=ImageChops.multiply(mask,g.point(lambda v:255 if 180<v<240 else 0))
+    box=mask.crop((int(w*.7),int(h*.32),w,int(h*.45))).getbbox()
+    return bool(box and 75<=box[2]-box[0]<=135 and box[3]-box[1]>=30)
+def invitation_hit(image,confirm):
+    # The installed 0.1.5 Linux client draws one gold button under the
+    # invitation, and a pair (accept, reject) below it once selected.
+    from PIL import ImageChops
+    r,g,b=image.convert("RGB").split()
+    mask=ImageChops.multiply(r.point(lambda v:255 if v>236 else 0),b.point(lambda v:255 if v<110 else 0))
+    mask=ImageChops.multiply(mask,g.point(lambda v:255 if 180<v<240 else 0))
+    w,h=image.size
+    def runs(bits):
+        start=None
+        for i,v in enumerate([*bits,0]):
+            if v and start is None:start=i
+            if not v and start is not None:
+                yield start,i
+                start=None
+    left=mask.crop((0,0,w//2,h))
+    details=[]
+    pairs=[]
+    for y,end in runs(left.getprojection()[1]):
+        if not 29<=end-y<=36:continue
+        buttons=[(l,r) for l,r in runs(left.crop((0,y,w//2,end)).getprojection()[0]) if 109<=r-l<=123]
+        if len(buttons)==1:
+            details.append((sum(buttons[0])//2,(y+end)//2))
+        if len(buttons)==2 and 4<=buttons[1][0]-buttons[0][1]<=15:
+            pairs.append((sum(buttons[0])//2,(y+end)//2))
+    if len(details)!=1 or details[0][1]<h*.42:return None
+    if not confirm:return details[0]
+    if len(pairs)==1 and abs(details[0][0]-pairs[0][0])<5 and pairs[0][1]>details[0][1]:
+        return pairs[0]
+def choose_invitation(confirm):
+    end=clock()+(45 if confirm else 150)
+    sample=clock()+20
+    while clock()<end:
+        guard()
+        s=d.Screen()
+        hit=invitation_hit(s.image,confirm)
+        if hit:
+            shot(s,'old-confirm' if confirm else 'old-invitation')
+            if confirm:
+                d.require(s.find("验收a") or s.find("group38a") or s.find("吉吉验收A"),"verified A")
+            gui.click(*hit)
+            return
+        if clock()>=sample:
+            shot(s,'waiting-for-confirm' if confirm else 'waiting-for-invite')
+            sample=clock()+30
+        time.sleep(.35)
+    raise TimeoutError('confirmation' if confirm else 'invitation')
 def control():
     start("new")
     barrier("ready")
     settings_from_home()
     click("连接团队会话")
+    for _ in range(16):
+        s=d.Screen()
+        if listener_ready(s):
+            shot(s,"listening")
+            break
+        time.sleep(.5)
+    else:raise TimeoutError("no enabled invitation row")
+    barrier("listening")
     if role=="a":
-        time.sleep(32)
+        time.sleep(12)
         invite_b()
+        time.sleep(5)
+        shot(d.Screen(),"after-click")
     else:
-        click("查看邀请详情",scroll=True,timeout=165)
-        s=screen("接受已选邀请",scroll=True,key="old-confirm")
-        d.require(s.find("验收a") or s.find("group38a") or s.find("吉吉验收A"),"verified A")
-        s.click("接受已选邀请")
+        choose_invitation(False)
+        choose_invitation(True)
+        mark("accepted")
+    await_all("accepted","b",180)
     time.sleep(7)
-    if d.Screen().find("关闭连接设置"):click("关闭连接设置")
+    s=d.Screen()
+    shot(s,"after-accept")
+    if s.find("关闭连接设置"):s.click("关闭连接设置")
     d.stage="exchange"
-    screen(d.COMPOSE,timeout=125)
+    screen(d.COMPOSE,timeout=125,key="composing")
+    barrier("connected")
     send("763421" if role=="a" else "825631")
+    time.sleep(4)
+    shot(d.Screen(),"after-send")
     screen("763421","825631",key="old-both",timeout=90)
     barrier("old-visible")
 def legacy_group():

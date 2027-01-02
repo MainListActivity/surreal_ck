@@ -5,7 +5,9 @@ cd "$(dirname "$0")"
 [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 : "${RUNNER_TEMP:?}"
 mkdir evidence "$RUNNER_TEMP/group38"
-for MODE in legacy legacygroup; do
+modes=(legacy legacygroup)
+if [[ ${PRIVATE_ONLY:-false} == true ]]; then modes=(legacy); fi
+for MODE in "${modes[@]}"; do
   export MODE
   roles=(a b c)
   if [[ $MODE == legacy ]]; then roles=(a b); fi

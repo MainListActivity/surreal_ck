@@ -168,6 +168,7 @@ jobs:
           echo '33b9e7bc1fe93b2c3a66599974b33afbb1c10b50139fe4249bcdd0a16a120a5e  Jiji-linux-x64.tar.gz' | sha256sum -c -
       - name: Exercise three clients
         env:
+          PRIVATE_ONLY: ${{ inputs.mode == 'legacy' }}
           JIJI_MODE: group
           QA_A: ${{ secrets.JIJI_GROUP_A }}
           QA_B: ${{ secrets.JIJI_GROUP_B }}
