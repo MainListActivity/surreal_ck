@@ -2,6 +2,7 @@
 //! this exact card; it does not start, accept or modify an ordinary private chat.
 use super::super::super::parallel_v2 as v2;
 use super::*;
+use crate::group_reinvite::{card as ri_card, state as ri};
 use nsh_base::theme;
 use std::collections::BTreeSet;
 use surreal_ck_native_identity::group_control as gc;
@@ -161,6 +162,103 @@ fn group_field(name: Signal<String>, placeholder: &'static str) -> impl IntoElem
         .text_size(px(15.))
 }
 type Dispatch = Rc<dyn Fn(v2::Request)>;
+fn legacy_controls(s: &v2::Snapshot) -> bool {
+    // None is the original isolated 127 fixture. Actual coordinators always
+    // project a dedicated capability, and unknown never means legacy.
+    s.invitation_controls
+        .as_ref()
+        .is_none_or(|v| v.capability == ri::Capability::Legacy)
+}
+fn invitation_scope(
+    group: &gc::Group,
+    target: &str,
+    controls: &v2::InvitationControls,
+    directory: &IdentityViewState,
+    en: bool,
+) -> ri::Scope {
+    let names = people(directory);
+    ri::Scope {
+        workspace: controls.workspace.clone(),
+        room: group.id.clone(),
+        actor: controls.actor.clone(),
+        session: controls.session,
+        creator: group.creator.clone(),
+        target: target.into(),
+        roster: group
+            .roster
+            .iter()
+            .map(|id| (id.clone(), name_of(&names, id, en)))
+            .collect(),
+    }
+}
+fn invitation_card(
+    scope: ri::Scope,
+    en: bool,
+    snapshot: Signal<v2::Snapshot>,
+    replies: Signal<Option<(ri::Intent, ri::ResultKind)>>,
+    blocked: impl Fn() -> bool + Copy + 'static,
+    dispatch: Dispatch,
+) -> impl IntoElement {
+    let panel = signal(ri::Panel::new(scope.clone()));
+    let now = signal(0u64);
+    let last = signal(None::<(u64, ri::Snapshot)>);
+    let read_scope = scope.clone();
+    effect(move || {
+        let controls = snapshot.get().invitation_controls;
+        let (seq, time, projection) = controls
+            .as_ref()
+            .map(|c| {
+                (
+                    c.read,
+                    c.server_now,
+                    crate::group_reinvite::adapter::project(&read_scope, c),
+                )
+            })
+            .unwrap_or((0, 0, ri::Snapshot::default()));
+        now.set(time);
+        let stamp = (seq, projection.clone());
+        if last.get_untracked().as_ref() != Some(&stamp) {
+            // A UI tick never becomes authority; apply only a new real read
+            // or a negative availability/generation projection, never a v1 poll.
+            let mut current = panel.get_untracked();
+            let ticket = current.begin_read();
+            current.apply(&ticket, projection);
+            panel.set(current);
+            last.set(Some(stamp));
+        }
+    });
+    effect(move || {
+        if let Some((intent, result)) = replies.get() {
+            let mut current = panel.get_untracked();
+            if current.finish(&intent, result) {
+                panel.set(current);
+            }
+        }
+    });
+    let send = dispatch.clone();
+    let refresh = stored(dispatch);
+    view()
+        .gap_1()
+        .min_w(px(0.))
+        .child(when(
+            move || {
+                snapshot.get().invitation_controls.is_some_and(|v| {
+                    v.uncertain
+                        .contains(&(scope.room.clone(), scope.target.clone()))
+                })
+            },
+            move || ui::note(move || ri_card::copy(ri::Notice::Uncertain, en).into()),
+        ))
+        .child(ri_card::card(
+            panel,
+            now,
+            en,
+            Rc::new(move |intent| send(v2::Request::Invitation(intent))),
+            move || refresh.get()(v2::Request::Refresh),
+            blocked,
+        ))
+}
+
 /// The renderer is agnostic to the transport. Production dispatch is the same
 /// authenticated scoped Controller request; isolated fixture records requests.
 pub(crate) fn card(
@@ -168,6 +266,7 @@ pub(crate) fn card(
     directory: Signal<IdentityViewState>,
     english: Signal<bool>,
     selected_room: Signal<Option<String>>,
+    invitation_replies: Signal<Option<(ri::Intent, ri::ResultKind)>>,
     blocked: impl Fn() -> bool + Copy + 'static,
     dispatch: Dispatch,
 ) -> impl IntoElement {
@@ -212,6 +311,15 @@ pub(crate) fn card(
                 v2::Availability::Supported=>tr(english,"在线表示该成员近期联系过工作区，并不表示已加入或连接到本群。","Recently online does not mean that member has joined or connected to this group.").into(),
             }
         }))
+        .child(when(move||snapshot.get().invitation_controls.is_some(),move||ui::note(move||{
+            let Some(c)=snapshot.get().invitation_controls else{return String::new();};
+            match (c.capability,c.access){
+                (_,ri::Access::ReadOnly)=>ri_card::copy(ri::Notice::ReadOnly,english.get()),
+                (ri::Capability::Legacy,_)=>ri_card::copy(ri::Notice::Legacy,english.get()),
+                (ri::Capability::Unknown,_)|(_,ri::Access::Unknown)=>ri_card::copy(ri::Notice::Unknown,english.get()),
+                (ri::Capability::Reinvite,ri::Access::Writable)=>tr(english,"支持原群补邀。拒绝过的成员须再次明确确认；已加入成员不受影响。","Same-group re-invites are available. Confirm again before inviting someone who declined; joined members are unaffected."),
+            }.into()
+        })))
         .child(action("group-refresh",move||tr(english,"刷新群聊状态","Refresh group status"),blocked,move||refresh(v2::Request::Refresh)))
         .child(when(move||snapshot.get().error.is_some(),move||ui::note(move||{
             let s=snapshot.get();
@@ -225,6 +333,7 @@ pub(crate) fn card(
                     Some(v2::Issue::ReadOnly)=>"This workspace is read-only. Groups cannot be created, joined or renewed.",
                     Some(v2::Issue::Conflict)=>"The group state changed. Refresh to confirm; we will not repeat the operation automatically.",
                     Some(v2::Issue::RateLimited)=>"Too many group requests. Please wait and try again.",
+                    Some(v2::Issue::RejectionAckRequired)=>"They previously declined. Refresh and explicitly confirm before inviting again.",
                     Some(v2::Issue::Uncertain)=>"The operation has not been confirmed. Refresh first; nothing is sent again automatically.",
                     Some(v2::Issue::RoomUnavailable)=>"The group or invitation is no longer available. Rejoin if possible or create a new group.",
                     Some(v2::Issue::CreateUnrecoverable)=>"The previous creation can no longer be recovered, or its seat expired. Explicitly abandon it before creating a new group.",
@@ -319,7 +428,7 @@ pub(crate) fn card(
             "No pending invitations. Invitations expire after two minutes and must be sent again."
         ).into())))
         .child(each(move||snapshot.get().invites,|i|i.group.id.clone(),move|invite,_|{
-            let join=invite_dispatch.clone();let reject=invite_dispatch.clone();
+            let join=invite_dispatch.clone();let reject=invite_dispatch.clone();let versioned=invite_dispatch.clone();
             view().gap_2().p_3().rounded(px(8.)).bg(rgb(0xf5f6f8))
                 .child(text(move||invite.get().group.name).font_weight(FontWeight::SEMIBOLD))
                 .child(ui::note(move||{
@@ -329,9 +438,16 @@ pub(crate) fn card(
                     if english.get(){format!("Invited by {creator}. Members: {members}. Join confirms this group only.")}
                     else{format!("{creator} 邀请你。成员：{members}。加入仅确认这个群聊。")}
                 }))
-                .child(view().flex_row().flex_wrap().gap_2()
-                    .child(action("group-join",move||tr(english,"加入群聊","Join group"),blocked,move||join(v2::Request::Join(invite.get_untracked().group.id))))
-                    .child(action("group-reject",move||tr(english,"拒绝","Decline"),blocked,move||reject(v2::Request::Reject(invite.get_untracked().group.id)))))
+                .child(when(move||legacy_controls(&snapshot.get()),move||{
+                    let join=join.clone();let reject=reject.clone();
+                    view().flex_row().flex_wrap().gap_2()
+                        .child(action("group-join",move||tr(english,"加入群聊","Join group"),blocked,move||join(v2::Request::Join(invite.get_untracked().group.id))))
+                        .child(action("group-reject",move||tr(english,"拒绝","Decline"),blocked,move||reject(v2::Request::Reject(invite.get_untracked().group.id))))
+                }))
+                .child(each(move||{
+                    let s=snapshot.get();let group=invite.get().group;
+                    s.invitation_controls.as_ref().filter(|c|c.capability==ri::Capability::Reinvite&&c.incoming.contains_key(&group.id)).map(|c|(invitation_scope(&group,&c.actor,c,&directory.get(),english.get()),english.get())).into_iter().collect::<Vec<_>>()
+                },Clone::clone,move|item,_|{let (scope,en)=item.get_untracked();invitation_card(scope,en,snapshot,invitation_replies,blocked,versioned.clone())}))
         }))
         .child(text(move||tr(english,"我的群聊","My groups")).font_weight(FontWeight::SEMIBOLD))
         .child(when(move||snapshot.get().history!=v2::LocalHistory::Ready,move|| {
@@ -380,17 +496,25 @@ pub(crate) fn card(
                         }))
                 }))
                 .child(each(move||snapshot.get().rooms.get(&members).map(|r|r.members.clone()).unwrap_or_default(),|m|m.member.clone(),move|member,_|{
-                    let revoke=member_control.clone();let retry=member_control.clone();let wait=member_control.clone();
-                    let room_id=cid.get_untracked();let retry_id=room_id.clone();let wait_id=room_id.clone();
+                    let revoke=member_control.clone();let retry=member_control.clone();let wait=member_control.clone();let versioned=member_control.clone();
+                    let room_id=cid.get_untracked();let retry_id=room_id.clone();let wait_id=room_id.clone();let invitation_room=room_id.clone();
                     view().gap_1()
                         .child(ui::note(move||{
                             let m=member.get();let label=name_of(&people(&directory.get()),&m.member,english.get());
-                            format!("{label} · {}",status(english.get(),m.status))
+                            let label_status=if !legacy_controls(&snapshot.get()) {match m.status{
+                                v2::MemberStatus::Rejected=>tr(english,"已拒绝","Declined"),v2::MemberStatus::Revoked=>tr(english,"已撤回","Withdrawn"),v2::MemberStatus::Expired=>tr(english,"邀请已过期","Invitation expired"),v2::MemberStatus::Unavailable=>tr(english,"邀请未能发出","Invitation unavailable"),_=>status(english.get(),m.status),
+                            }}else{status(english.get(),m.status)};
+                            format!("{label} · {label_status}")
                         }))
-                        .child(when(move||member.get().revoke,move||{
+                        .child(when(move||member.get().revoke&&legacy_controls(&snapshot.get()),move||{
                             let revoke=revoke.clone();let room_id=room_id.clone();
                             action("group-revoke",move||tr(english,"移除等待（撤回邀请）","Stop waiting (withdraw invite)"),blocked,move||revoke(v2::Request::Revoke(room_id.clone(),member.get_untracked().member)))
                         }))
+                        .child(each(move||{
+                            let s=snapshot.get();let target=member.get().member;let room=s.rooms.get(&invitation_room);
+                            room.and_then(|r|s.invitation_controls.as_ref().filter(|c|c.capability==ri::Capability::Reinvite && c.actor==r.meta.creator && target!=c.actor && r.joined)
+                                .map(|c|(invitation_scope(&r.meta,&target,c,&directory.get(),english.get()),english.get()))).into_iter().collect::<Vec<_>>()
+                        },Clone::clone,move|item,_|{let (scope,en)=item.get_untracked();invitation_card(scope,en,snapshot,invitation_replies,blocked,versioned.clone())}))
                         .child(when(move||member.get().retry,move||{
                             let retry=retry.clone();let room_id=retry_id.clone();
                             action("group-retry",move||tr(english,"重试连接","Retry connection"),blocked,move||retry(v2::Request::RetryLink(room_id.clone(),member.get_untracked().member)))

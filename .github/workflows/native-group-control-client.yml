@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'native-identity/src/group_control.rs'
+      - 'native-identity/src/group_control/**'
       - 'native-identity/src/signaling_tests.rs'
       - 'native-identity/src/lib.rs'
       - 'native-client/src/identity_ui.rs'
@@ -12,14 +13,20 @@ on:
       - 'native-client/src/collaboration/history/group_v2.rs'
       - 'native-client/src/lib.rs'
       - 'native-client/examples/collaboration_group_control_preview.rs'
+      - 'native-client/src/low_window_probe.rs'
+      - 'scripts/native-client/capture-group-reinvite-preview.py'
+      - 'native-client/examples/collaboration_group_reinvite_preview.rs'
+      - 'native-client/src/group_reinvite/**'
       - 'scripts/native-client/capture-group-control-preview.py'
       - 'native-transport/**'
       - 'shared/sql/workspace-template/127-native-group-control.surql'
+      - 'shared/sql/workspace-template/128-native-group-reinvite.surql'
       - '.github/workflows/native-group-control-client.yml'
   push:
     branches: [main]
     paths:
       - 'native-identity/src/group_control.rs'
+      - 'native-identity/src/group_control/**'
       - 'native-identity/src/signaling_tests.rs'
       - 'native-identity/src/lib.rs'
       - 'native-client/src/identity_ui.rs'
@@ -28,9 +35,14 @@ on:
       - 'native-client/src/collaboration/history/group_v2.rs'
       - 'native-client/src/lib.rs'
       - 'native-client/examples/collaboration_group_control_preview.rs'
+      - 'native-client/src/low_window_probe.rs'
+      - 'scripts/native-client/capture-group-reinvite-preview.py'
+      - 'native-client/examples/collaboration_group_reinvite_preview.rs'
+      - 'native-client/src/group_reinvite/**'
       - 'scripts/native-client/capture-group-control-preview.py'
       - 'native-transport/**'
       - 'shared/sql/workspace-template/127-native-group-control.surql'
+      - 'shared/sql/workspace-template/128-native-group-reinvite.surql'
       - '.github/workflows/native-group-control-client.yml'
 
 permissions:
@@ -64,6 +76,13 @@ jobs:
           set -euo pipefail
           test -x "$SURREAL_BINARY"
           SURREAL_TEST_BINARY="$SURREAL_BINARY" cargo test --locked --manifest-path native-identity/Cargo.toml --lib real_group_control_client_contract -- --ignored
+
+      - name: Verify 128 adapter against the exact fork and 127 compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$SURREAL_BINARY"
+          SURREAL_TEST_BINARY="$SURREAL_BINARY" cargo test --locked --manifest-path native-identity/Cargo.toml --lib real_group_reinvite_client_contract -- --ignored
 
   group-control-native-preview:
     name: Native group/2 real Linux window and control actions (synthetic only)
@@ -108,6 +127,9 @@ jobs:
           cargo test "${flags[@]}" --lib group_screen::tests
           cargo test "${flags[@]}" --lib identity_ui::tests
           cargo build "${flags[@]}" --example collaboration_group_control_preview
+          cargo test "${flags[@]}" --lib group_reinvite::state::tests
+          cargo test "${flags[@]}" --lib group_reinvite::adapter::tests
+          cargo build "${flags[@]}" --example collaboration_group_reinvite_preview
           test -x "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_group_control_preview"
       - name: Capture actual bilingual group setup, messages and member actions (DPR 1)
         shell: bash
@@ -152,6 +174,67 @@ jobs:
                   assert not any(line.startswith('group-fixture:create:') or line.startswith('group-fixture:join:') for line in log)
           print('100 original synthetic native screenshots; 8 bilingual supported runs with 72 exact control intents; 6 old/error/stopped capability runs.')
           PY
+      - name: Check isolated same-group invitation controls in both languages at four sizes
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_group_reinvite_preview"
+          out="$RUNNER_TEMP/native-group-reinvite-preview"
+          capture() {
+            timeout --kill-after=5s 145s xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96 -nolisten tcp' python3 scripts/native-client/capture-group-reinvite-preview.py "$binary" "$out" "$EXPECTED_HEAD" "$@"
+          }
+          for locale in zh en; do
+            for size in 1180:760 800:560 1440:900 390:844; do
+              IFS=: read -r width height <<< "$size"
+              for role in creator recipient; do capture "$locale" "$role" "$width" "$height"; done
+            done
+            for case in legacy unknown readonly rate uncertain expired withdrawn cooldown; do
+              capture "$locale" "$case" 390 844
+            done
+          done
+          # Retain the original 80 scenarios first, then independently apply
+          # every negative path to all three desktop viewport sizes.
+          for locale in zh en; do
+            for size in 1180:760 800:560 1440:900; do
+              IFS=: read -r width height <<< "$size"
+              for case in legacy unknown readonly rate uncertain expired withdrawn cooldown; do
+                capture "$locale" "$case" "$width" "$height"
+              done
+            done
+          done
+          python3 - "$out" "$EXPECTED_HEAD" <<'PY_VERIFY'
+          import hashlib,json,pathlib,struct,sys
+          root=pathlib.Path(sys.argv[1]); head=sys.argv[2]
+          rows=[json.loads(row) for row in (root/"manifest.jsonl").read_text().splitlines()]
+          expected=set()
+          for locale in ("zh","en"):
+              for w,h in ((1180,760),(800,560),(1440,900),(390,844)):
+                  for mode,scenes in {"creator":["before","prior-decline","request-recorded","awaiting-person","withdrawn-wait"],"recipient":["must-choose","request-recorded","joined-seat"]}.items():
+                      expected.update(f"{locale}-{w}x{h}-{mode}-{scene}.png" for scene in scenes)
+              expected.update(f"{locale}-390x844-{case}-result.png" for case in ("legacy","unknown","readonly","rate","uncertain","expired","withdrawn","cooldown"))
+          original=set(expected)
+          assert len(original)==80
+          for locale in ("zh","en"):
+              for w,h in ((1180,760),(800,560),(1440,900)):
+                  expected.update(f"{locale}-{w}x{h}-{case}-result.png" for case in ("legacy","unknown","readonly","rate","uncertain","expired","withdrawn","cooldown"))
+          assert len(expected-original)==48
+          assert len(rows)==128 and {r["file"] for r in rows}==expected=={p.name for p in root.glob("*.png")}
+          for row in rows:
+              raw=(root/row["file"]).read_bytes()
+              assert row["revision"]==head and row["synthetic"] and not row["network"] and row["active"]
+              assert len(raw)==row["bytes"] and hashlib.sha256(raw).hexdigest()==row["sha256"]
+              assert row["dpr"]==1 and list(struct.unpack(">II",raw[16:24]))==row["viewport"]
+          print("128 actual synthetic screenshots: prior 80 unchanged plus 48 bilingual desktop negative-state originals. Shared 128 projection only; no real account, network or P2P meeting.")
+          PY_VERIFY
+      - name: Upload original synthetic reinvite UI evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-group-reinvite-preview
+          path: ${{ runner.temp }}/native-group-reinvite-preview
+          if-no-files-found: error
       - name: Upload original group-control preview PNGs, manifest and logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

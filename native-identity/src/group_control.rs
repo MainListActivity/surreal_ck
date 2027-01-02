@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 
 const IDENTITY: &str = include_str!("../sql/signal-identity.surql");
 const CAPABILITY: &str = "RETURN fn::group_control_capability();";
+pub mod reinvite;
 const CALL: &str = "RETURN fn::group_control_call($op, $input);";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -32,6 +33,8 @@ pub enum Error {
     Conflict,
     #[error("group control rate limited")]
     RateLimited,
+    #[error("prior rejection requires explicit acknowledgement")]
+    RejectionAckRequired,
     #[error("group response binding mismatch")]
     Binding,
     #[error("group operation outcome uncertain")]
@@ -379,18 +382,18 @@ fn validate_signal(s: &Signal, group: &View, actor: &str) -> Result<()> {
     }
     Ok(())
 }
-fn missing_capability(v: &Value) -> bool {
+fn missing_function(v: &Value, name: &str) -> bool {
     let d = v.get("details");
     (v.get("kind").and_then(Value::as_str) == Some("NotFound")
         && d.and_then(|v| v.get("kind")).and_then(Value::as_str) == Some("Function")
         && d.and_then(|v| v.get("details"))
             .and_then(|v| v.get("name"))
             .and_then(Value::as_str)
-            == Some("fn::group_control_capability"))
+            == Some(name))
         || (v.get("kind").and_then(Value::as_str) == Some("Internal")
-            && v.get("result").and_then(Value::as_str).is_some_and(|v| {
-                v.starts_with("Function 'fn::group_control_capability' not found:")
-            }))
+            && v.get("result")
+                .and_then(Value::as_str)
+                .is_some_and(|v| v.starts_with(&format!("Function '{name}' not found:"))))
 }
 fn failure(v: &Value) -> Error {
     if v.get("kind").and_then(Value::as_str) == Some("NotAllowed") {
@@ -414,6 +417,9 @@ fn failure(v: &Value) -> Error {
         Some("group:read_only" | "read_only") => Error::ReadOnly,
         Some("group:conflict" | "conflict") => Error::Conflict,
         Some("group:rate_limited" | "rate_limited") => Error::RateLimited,
+        Some("group:rejection_ack_required" | "rejection_ack_required") => {
+            Error::RejectionAckRequired
+        }
         _ => Error::Unavailable,
     }
 }
@@ -443,7 +449,7 @@ fn capability_result(value: Value) -> Result<Capability> {
             Err(Error::Binding)
         };
     }
-    if missing_capability(v) {
+    if missing_function(v, "fn::group_control_capability") {
         Ok(Capability::Unsupported)
     } else {
         Err(failure(v))
@@ -477,6 +483,7 @@ pub struct Connection {
     request_id: u64,
     closed: bool,
     supported: bool,
+    reinvite_supported: bool,
 }
 impl Connection {
     pub async fn connect(
@@ -511,6 +518,7 @@ impl Connection {
             request_id: 2,
             closed: false,
             supported: false,
+            reinvite_supported: false,
         };
         let response = result(c.query(IDENTITY, json!({}), false).await?)?;
         let row = response
@@ -578,6 +586,7 @@ impl Connection {
     }
     pub async fn capability(&mut self) -> Result<Capability> {
         self.supported = false;
+        self.reinvite_supported = false;
         let value = capability_result(self.query(CAPABILITY, json!({}), false).await?)?;
         self.supported = value == Capability::Supported;
         Ok(value)
@@ -892,6 +901,7 @@ mod tests {
             request_id: 2,
             closed: false,
             supported: false,
+            reinvite_supported: false,
         };
         let (socket, _) = connect_async(format!("ws://{address}/rpc")).await.unwrap();
         let mut first = new_connection(socket, session.clone());
@@ -998,6 +1008,7 @@ mod tests {
             request_id: 2,
             closed: false,
             supported: false,
+            reinvite_supported: false,
         };
         let (socket, _) = connect_async(format!("ws://{address}/rpc")).await.unwrap();
         let mut first = make(socket, session.clone());
@@ -1073,6 +1084,7 @@ mod tests {
             request_id: 2,
             closed: false,
             supported: false,
+            reinvite_supported: false,
         };
         let (socket, _) = connect_async(format!("ws://{address}/rpc")).await.unwrap();
         let mut denied = make(socket, session.clone());

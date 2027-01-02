@@ -1690,3 +1690,27 @@ pub fn CollaborationGroupControlFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::group_control_preview_fixture()
 }
+
+// The optional same-group extension uses the existing authenticated group coordinator.
+#[cfg(any(
+    test,
+    feature = "experimental-enterprise-signaling",
+    all(
+        debug_assertions,
+        target_os = "linux",
+        feature = "desktop",
+        feature = "experimental-enterprise-files"
+    )
+))]
+pub(crate) mod group_reinvite;
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+#[component]
+pub fn CollaborationGroupReinviteFixture() -> impl IntoElement {
+    apply_theme();
+    group_reinvite::preview()
+}
