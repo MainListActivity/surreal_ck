@@ -69,7 +69,9 @@ pub(in crate::identity_ui) fn controls(
     let body = when(authorized, move || {
         view()
             .gap_2()
-            .child(ui::note(move || crate::lang::display_status(crate::lang::english(), &state.get().chat.status)))
+            .child(ui::note(move || {
+                crate::lang::display_status(crate::lang::english(), &state.get().chat.status)
+            }))
             .child(when(
                 move || pending.get().is_none(),
                 move || {

@@ -378,9 +378,10 @@ mod tests {
     #[test]
     fn current_transfer_entry_only_uses_normal_message_navigation() -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<NavigationFixture>()))
-                .map_err(|e| e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            NavigationFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("前往消息收发文件")?;
         app.press("前往消息收发文件")?;
         app.wait_for("text:已导航到消息:1，未发出文件操作")?;
@@ -392,7 +393,11 @@ mod tests {
     #[test]
     fn english_host_file_navigation_is_not_an_open_or_download_action() -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(Root::of::<NavigationFixture>(), true)).map_err(|e|e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(
+            Root::of::<NavigationFixture>(),
+            true,
+        ))
+        .map_err(|e| e.to_string())?;
         app.wait_for("role:button[Files]")?;
         app.press("Open Messages to send or receive files")?;
         app.wait_for("text:已导航到消息:1，未发出文件操作")?;

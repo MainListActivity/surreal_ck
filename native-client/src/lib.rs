@@ -52,12 +52,19 @@ macro_rules! low_window_probe {
 macro_rules! locale_control_probe {
     ($name:expr, $element:expr) => {{
         let element = $element;
-        #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop", feature = "experimental-enterprise-files"))]
+        #[cfg(all(
+            debug_assertions,
+            target_os = "linux",
+            feature = "desktop",
+            feature = "experimental-enterprise-files"
+        ))]
         let element = if std::env::args().any(|a| a == "--language-from-host") {
             let reference = element_ref();
             $crate::low_window_probe::measure($name, reference);
             element.element_ref(&reference)
-        } else { element };
+        } else {
+            element
+        };
         element
     }};
 }
@@ -1013,10 +1020,8 @@ pub fn Collaboration() -> impl IntoElement {
         }))
         .child(meeting_diagnostics)
         .child(
-            text(move || {
-                status.get().display_for(lang::english())
-            })
-            .text_color(move || theme().muted_foreground),
+            text(move || status.get().display_for(lang::english()))
+                .text_color(move || theme().muted_foreground),
         )
         .child(verification.panel(verification_commands, busy))
         .child(

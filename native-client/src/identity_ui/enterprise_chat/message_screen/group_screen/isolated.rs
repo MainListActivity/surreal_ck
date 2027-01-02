@@ -46,8 +46,12 @@ fn room(group: gc::Group, statuses: &[MemberStatus]) -> RoomView {
 pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
     let args = std::env::args().collect::<Vec<_>>();
     assert!(args.iter().any(|a| a == "--group-control-fixture"));
-    let from_host=args.iter().any(|a|a=="--language-from-host");
-    let english = if from_host { crate::lang::english() } else { args.iter().any(|a| a=="--en") };
+    let from_host = args.iter().any(|a| a == "--language-from-host");
+    let english = if from_host {
+        crate::lang::english()
+    } else {
+        args.iter().any(|a| a == "--en")
+    };
     let closed = args.iter().any(|a| a == "--closed");
     let availability = if args.iter().any(|a| a == "--old") {
         Availability::Unsupported
@@ -149,7 +153,9 @@ pub(in crate::identity_ui) fn fixture() -> impl IntoElement {
     let controller = Controller::new(identity, commands);
     controller.scope(42, 1, true);
     controller.update(42, 1, initial.clone());
-    if !from_host {controller.english.set(english);}
+    if !from_host {
+        controller.english.set(english);
+    }
     controller.open();
     if closed {
         controller.update(42, 1, Snapshot::default());

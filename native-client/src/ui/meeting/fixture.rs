@@ -368,11 +368,14 @@ fn native_fixture_with_navigation(go: impl Fn(&'static str) + Copy + 'static) ->
 }
 
 fn fallback_fixture() -> impl IntoElement {
-    fallback_fixture_with_navigation(|name| {
-        if std::env::args().any(|arg| arg == "--language-from-host") {
-            eprintln!("locale-route:{name}");
-        }
-    }, false)
+    fallback_fixture_with_navigation(
+        |name| {
+            if std::env::args().any(|arg| arg == "--language-from-host") {
+                eprintln!("locale-route:{name}");
+            }
+        },
+        false,
+    )
 }
 
 fn fallback_fixture_with_navigation(
@@ -506,8 +509,8 @@ mod tests {
 
     #[test]
     fn formal_meeting_real_controls_scoped_until_authoritative_response() -> Result<(), String> {
-        let mut app =
-            Headless::start(crate::lang::test_chinese_config(Root::of::<Native>())).map_err(|e| e.to_string())?;
+        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<Native>()))
+            .map_err(|e| e.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(922.)))?;
         app.wait_for("text:发起会议")?;
         app.wait_for("示例 · 未连接真实会议 · 请求 0")?;
@@ -562,8 +565,8 @@ mod tests {
 
     #[test]
     fn formal_meeting_scope_loss_discards_pending_microphone_intent() -> Result<(), String> {
-        let mut app =
-            Headless::start(crate::lang::test_chinese_config(Root::of::<Native>())).map_err(|e| e.to_string())?;
+        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<Native>()))
+            .map_err(|e| e.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(922.)))?;
         app.wait_for("text:发起会议")?;
         app.press("立即开会")?;
@@ -586,8 +589,8 @@ mod tests {
 
     #[test]
     fn formal_meeting_real_code_invitation_and_capability_changes() -> Result<(), String> {
-        let mut app =
-            Headless::start(crate::lang::test_chinese_config(Root::of::<Native>())).map_err(|e| e.to_string())?;
+        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<Native>()))
+            .map_err(|e| e.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(922.)))?;
         app.wait_for("id:formal-meeting-code")?;
         app.type_text("id:formal-meeting-code", "123")?;

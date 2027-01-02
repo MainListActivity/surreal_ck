@@ -1881,8 +1881,10 @@ mod tests {
         });
         {
             let mut app =
-                nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<ActivityUiFixture>()))
-                    .map_err(|e| e.to_string())?;
+                nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+                    ActivityUiFixture,
+                >()))
+                .map_err(|e| e.to_string())?;
             app.set_viewport(Size::new(px(1440.), px(900.)))?;
             app.wait_for("text:活动实证:1:0:false:false:Some(0)")?;
             app.wait_for("text:真实隔离收件 2")?;
@@ -1999,8 +2001,10 @@ mod tests {
     #[test]
     fn real_message_component_uses_the_existing_submit_once() -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<SendFixture>()))
-            .map_err(|e| e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            SendFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("发送消息")?;
         app.press("发送消息")?;
         app.wait_for("text:接收命令:1 true:合成回归 · 只提交一次")?;
@@ -2053,9 +2057,10 @@ mod tests {
     fn settings_blocks_the_real_message_submit_without_losing_draft() -> Result<(), String> {
         use nsh_core::prelude::{Size, px};
         use nsh_engine::Root;
-        let mut app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<SettingsGuardFixture>()))
-                .map_err(|error| error.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            SettingsGuardFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         // The desktop layout genuinely exposes the settings rail while the
         // current chat remains mounted. The narrow chat intentionally does not.
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
@@ -2120,9 +2125,10 @@ mod tests {
     fn formal_assistant_availability_preserves_draft_and_never_dispatches() -> Result<(), String> {
         use nsh_core::prelude::{Size, px};
         use nsh_engine::Root;
-        let mut app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<AssistantGuardFixture>()))
-                .map_err(|error| error.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            AssistantGuardFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.wait_for("text:输入消息，Shift + Enter 换行")?;
         app.type_text("text:输入消息，Shift + Enter 换行", "assistant-kept")?;
@@ -2165,9 +2171,10 @@ mod tests {
     {
         use nsh_core::prelude::{Size, px};
         use nsh_engine::Root;
-        let mut app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<AssistantGuardFixture>()))
-                .map_err(|error| error.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            AssistantGuardFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.wait_for("text:输入消息，Shift + Enter 换行")?;
         app.type_text("text:输入消息，Shift + Enter 换行", "menu-kept")?;
@@ -2225,9 +2232,10 @@ mod tests {
     fn formal_input_menus_retry_is_available_after_explicit_close() -> Result<(), String> {
         use nsh_core::prelude::{Size, px};
         use nsh_engine::Root;
-        let mut app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<AssistantGuardFixture>()))
-                .map_err(|error| error.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            AssistantGuardFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.wait_for("发送方式")?;
         app.press("发送方式")?;
@@ -2320,9 +2328,10 @@ mod tests {
     #[test]
     fn existing_listen_and_accept_flow_opens_the_bound_conversation() -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<ConnectionFixture>()))
-                .map_err(|e| e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            ConnectionFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("新建会话")?;
         app.press("新建会话")?;
         app.wait_for("连接团队会话")?;
@@ -2379,8 +2388,10 @@ mod tests {
     #[test]
     fn formal_side_panels_keep_real_member_facts_and_no_file_index() -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<PanelsFixture>()))
-            .map_err(|e| e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            PanelsFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("会话详情")?;
         app.press("会话详情")?;
         app.wait_for("text:成员 · 2")?;
@@ -2397,10 +2408,15 @@ mod tests {
     }
 
     #[test]
-    fn english_host_history_preserves_source_text_and_distinguishes_failed_read() -> Result<(), String> {
+    fn english_host_history_preserves_source_text_and_distinguishes_failed_read()
+    -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(Root::of::<PanelsFixture>(), true)).map_err(|e|e.to_string())?;
-        app.set_viewport(Size::new(px(1180.),px(760.)))?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(
+            Root::of::<PanelsFixture>(),
+            true,
+        ))
+        .map_err(|e| e.to_string())?;
+        app.set_viewport(Size::new(px(1180.), px(760.)))?;
         app.wait_for("text:Cross-chat search unavailable")?;
         assert!(app.press("text:Cross-chat search unavailable").is_err());
         // Like the pre-existing Chinese history test, wait for the actual
@@ -2424,8 +2440,10 @@ mod tests {
     fn formal_archive_search_distinguishes_failures_empty_and_late_keyword_results()
     -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<PanelsFixture>()))
-            .map_err(|e| e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            PanelsFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("查找聊天记录")?;
         app.press("查找聊天记录")?;
         // The panel can mount in a later render batch than the header press.
@@ -2470,8 +2488,10 @@ mod tests {
     #[test]
     fn formal_history_locates_only_a_loaded_stable_message() -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<PanelsFixture>()))
-            .map_err(|e| e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            PanelsFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("查找聊天记录")?;
         app.press("查找聊天记录")?;
         app.wait_for("text:输入关键词")?;
@@ -2621,9 +2641,10 @@ mod tests {
     fn formal_history_paging_preserves_failed_page_and_requeries_from_first() -> Result<(), String>
     {
         use nsh_engine::Root;
-        let mut app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<ArchivePagingFixture>()))
-                .map_err(|e| e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            ArchivePagingFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("查找聊天记录")?;
         app.press("查找聊天记录")?;
         app.wait_for("text:输入关键词")?;
@@ -3117,9 +3138,10 @@ mod tests {
     #[test]
     fn connection_settings_open_and_close_at_phone_widths() -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<NewMemberDialogFixture>()))
-                .map_err(|error| error.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            NewMemberDialogFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         for width in [360., 390.] {
             app.set_viewport(Size::new(px(width), px(800.)))?;
             app.wait_for("新建会话")?;
@@ -3161,9 +3183,10 @@ mod tests {
     #[test]
     fn formal_activity_connection_settings_copy_without_index_enabled() -> Result<(), String> {
         use nsh_engine::Root;
-        let app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<NewMemberDialogFixture>()))
-                .map_err(|error| error.to_string())?;
+        let app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            NewMemberDialogFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         check_connection_settings_copy(app, "text:文件汇总已支持本机确认记录，当前客户端未启用。")
     }
 
@@ -3207,9 +3230,10 @@ mod tests {
     fn formal_new_member_dialog_searches_authorized_members_without_faking_a_conversation()
     -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<NewMemberDialogFixture>()))
-                .map_err(|error| error.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            NewMemberDialogFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         app.set_viewport(Size::new(px(1440.), px(900.)))?;
         app.wait_for("新建会话")?;
         app.press("新建会话")?;

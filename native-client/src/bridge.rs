@@ -56,9 +56,13 @@ pub enum Failure {
     Original(String),
 }
 impl Failure {
-    pub(crate) fn app(value: impl Into<String>) -> Self { Self::App(value.into()) }
+    pub(crate) fn app(value: impl Into<String>) -> Self {
+        Self::App(value.into())
+    }
     pub(crate) fn original(&self) -> &str {
-        match self { Self::App(value) | Self::Original(value) => value }
+        match self {
+            Self::App(value) | Self::Original(value) => value,
+        }
     }
     pub(crate) fn detail_for(&self, english: bool) -> String {
         match self {
@@ -67,15 +71,22 @@ impl Failure {
         }
     }
     pub(crate) fn failed_for(&self, english: bool) -> String {
-        if english { format!("Failed: {}", self.detail_for(true)) }
-        else { format!("失败：{}", self.original()) }
+        if english {
+            format!("Failed: {}", self.detail_for(true))
+        } else {
+            format!("失败：{}", self.original())
+        }
     }
 }
 impl From<&'static str> for Failure {
-    fn from(value: &'static str) -> Self { Self::app(value) }
+    fn from(value: &'static str) -> Self {
+        Self::app(value)
+    }
 }
 impl From<String> for Failure {
-    fn from(value: String) -> Self { Self::Original(value) }
+    fn from(value: String) -> Self {
+        Self::Original(value)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,10 +95,14 @@ pub(crate) enum DisplayStatus {
     Failed(Failure),
 }
 impl From<String> for DisplayStatus {
-    fn from(value: String) -> Self { Self::App(value) }
+    fn from(value: String) -> Self {
+        Self::App(value)
+    }
 }
 impl From<&str> for DisplayStatus {
-    fn from(value: &str) -> Self { Self::App(value.to_owned()) }
+    fn from(value: &str) -> Self {
+        Self::App(value.to_owned())
+    }
 }
 impl DisplayStatus {
     pub(crate) fn display_for(&self, english: bool) -> String {
@@ -674,18 +689,44 @@ mod tests {
     #[test]
     fn english_bridge_keeps_raw_diagnostic_equal_to_static_navigation() {
         for raw in ["设置", "文件", "确认发送", "消息"] {
-            assert_eq!(display_error(true, &format!("失败：{raw}")), format!("Failed: {raw}"));
-            assert_eq!(display_error(false, &format!("失败：{raw}")), format!("失败：{raw}"));
+            assert_eq!(
+                display_error(true, &format!("失败：{raw}")),
+                format!("Failed: {raw}")
+            );
+            assert_eq!(
+                display_error(false, &format!("失败：{raw}")),
+                format!("失败：{raw}")
+            );
         }
-        assert_eq!(display_error(true, "失败：连接码过长"), "Failed: 连接码过长");
+        assert_eq!(
+            display_error(true, "失败：连接码过长"),
+            "Failed: 连接码过长"
+        );
         let authored = Failure::app("连接码过长");
-        assert_eq!(authored.failed_for(true), "Failed: The connection code is too long.");
-        for raw in ["设置", "文件", "连接码过长", "未能读取通讯录，请重试。", "失败：连接码过长"] {
+        assert_eq!(
+            authored.failed_for(true),
+            "Failed: The connection code is too long."
+        );
+        for raw in [
+            "设置",
+            "文件",
+            "连接码过长",
+            "未能读取通讯录，请重试。",
+            "失败：连接码过长",
+        ] {
             // The actual external Runtime error origin and the same Update
             // variant/formatter used in the real UI, not string guessing.
-            let Update::Error(failure) = Update::Error(Failure::Original(raw.into())) else { unreachable!() };
-            assert_eq!(DisplayStatus::Failed(failure.clone()).display_for(true), format!("Failed: {raw}"));
-            assert_eq!(DisplayStatus::Failed(failure.clone()).display_for(false), format!("失败：{raw}"));
+            let Update::Error(failure) = Update::Error(Failure::Original(raw.into())) else {
+                unreachable!()
+            };
+            assert_eq!(
+                DisplayStatus::Failed(failure.clone()).display_for(true),
+                format!("Failed: {raw}")
+            );
+            assert_eq!(
+                DisplayStatus::Failed(failure.clone()).display_for(false),
+                format!("失败：{raw}")
+            );
             let session = crate::first_screen::Session::Failed(failure);
             assert!(session.failed());
             assert_eq!(session.line_for(true), format!("Connection failed: {raw}"));

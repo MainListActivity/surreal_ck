@@ -533,8 +533,10 @@ mod tests {
     #[test]
     fn real_retry_only_opens_explicit_workspace_choice() -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<RetryFixture>()))
-            .map_err(|e| e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            RetryFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("选择工作区后重试")?;
         app.press("选择工作区后重试")?;
         app.wait_for("text:只打开工作区选择入口")?;
@@ -545,9 +547,10 @@ mod tests {
     #[test]
     fn real_directory_component_opens_current_member_profile_by_id() -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<SelectionFixture>()))
-                .map_err(|e| e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            SelectionFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("陈宇 · member-1@example.invalid")?;
         app.press("陈宇 · member-1@example.invalid")?;
         app.wait_for("text:member-1@example.invalid")?;
@@ -557,13 +560,21 @@ mod tests {
     #[test]
     fn english_host_directory_distinguishes_failed_read_and_keeps_names() -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(Root::of::<RetryFixture>(), true)).map_err(|e|e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(
+            Root::of::<RetryFixture>(),
+            true,
+        ))
+        .map_err(|e| e.to_string())?;
         app.wait_for("Could not load contacts. Try again.")?;
         assert!(!app.shows("No members yet"));
         app.press("Select a workspace and try again")?;
         app.wait_for("text:只打开工作区选择入口")?;
         drop(app);
-        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(Root::of::<SelectionFixture>(), true)).map_err(|e|e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(
+            Root::of::<SelectionFixture>(),
+            true,
+        ))
+        .map_err(|e| e.to_string())?;
         app.wait_for("role:button[Contacts]")?;
         app.wait_for("陈宇 · member-1@example.invalid")?;
         app.press("陈宇 · member-1@example.invalid")?;

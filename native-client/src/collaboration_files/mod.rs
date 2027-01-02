@@ -150,13 +150,15 @@ fn rail(ui: Presentation) -> impl IntoElement {
             move || {
                 let send = account.clone();
                 button()
-                    .accessibility_label(move || Some(SharedString::from(
-                        if data.get().scope.provenance == Provenance::Live {
-                            crate::lang::known("账号和工作区")
-                        } else {
-                            crate::lang::known("个人资料")
-                        }
-                    )))
+                    .accessibility_label(move || {
+                        Some(SharedString::from(
+                            if data.get().scope.provenance == Provenance::Live {
+                                crate::lang::known("账号和工作区")
+                            } else {
+                                crate::lang::known("个人资料")
+                            },
+                        ))
+                    })
                     .on_press(move || {
                         let current = data.get_untracked();
                         send(if current.scope.provenance == Provenance::Live {

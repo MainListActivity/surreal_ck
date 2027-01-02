@@ -72,7 +72,10 @@ pub(crate) fn person_for(state: &IdentityViewState, key: &str, english: bool) ->
         .find(|m| gc::member_key(&m.id) == Some(key) && !m.pending);
     vm::Person {
         id: row.map_or_else(|| format!("user:{key}"), |m| m.id.clone()),
-        name: row.map_or_else(|| crate::lang::select(english, "成员不可用", "Unavailable member").into(), |m| m.name.clone()),
+        name: row.map_or_else(
+            || crate::lang::select(english, "成员不可用", "Unavailable member").into(),
+            |m| m.name.clone(),
+        ),
         picture: None,
     }
 }
@@ -145,7 +148,10 @@ pub(crate) fn action(
             }
         }))
 }
-fn group_field(name: Signal<String>, placeholder: impl Fn() -> &'static str + Copy + 'static) -> impl IntoElement {
+fn group_field(
+    name: Signal<String>,
+    placeholder: impl Fn() -> &'static str + Copy + 'static,
+) -> impl IntoElement {
     crate::low_window_probe!("group-name", nsh_base::input())
         .value(move || name.get())
         .on_change(move |s: &str| name.set(s.to_owned()))
@@ -174,8 +180,17 @@ pub(crate) fn card(
     let name = signal(String::new());
     let selected = signal(BTreeSet::<String>::new());
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
-    if std::env::args().any(|arg| arg == "--language-from-host") && std::env::args().any(|arg| arg == "--group-control-fixture") {
-        effect(move || eprintln!("locale-draft:kept={}:selected={}:english={}", name.get() == "Fixture locale draft", selected.get().len(), english.get()));
+    if std::env::args().any(|arg| arg == "--language-from-host")
+        && std::env::args().any(|arg| arg == "--group-control-fixture")
+    {
+        effect(move || {
+            eprintln!(
+                "locale-draft:kept={}:selected={}:english={}",
+                name.get() == "Fixture locale draft",
+                selected.get().len(),
+                english.get()
+            )
+        });
     }
     let create = dispatch.clone();
     let refresh = dispatch.clone();
@@ -426,33 +441,58 @@ mod locale_tests {
         crate::lang::install();
         let lang = crate::lang::current();
         let mut directory = IdentityViewState::new(true);
-        directory.directory.chat_members = [("a","Me"),("b","文件"),("c","会议"),("d","设置")]
-            .into_iter().map(|(id,name)| MemberChoice { id:format!("user:{id}"), name:name.into(), pending:false }).collect();
-        let snapshot=signal(v2::Snapshot {
-            availability:v2::Availability::Supported,
-            local:"user:a".into(),
-            online:BTreeMap::from([("b".into(),true),("c".into(),true),("d".into(),false)]),
-            page_count:1,
+        directory.directory.chat_members =
+            [("a", "Me"), ("b", "文件"), ("c", "会议"), ("d", "设置")]
+                .into_iter()
+                .map(|(id, name)| MemberChoice {
+                    id: format!("user:{id}"),
+                    name: name.into(),
+                    pending: false,
+                })
+                .collect();
+        let snapshot = signal(v2::Snapshot {
+            availability: v2::Availability::Supported,
+            local: "user:a".into(),
+            online: BTreeMap::from([("b".into(), true), ("c".into(), true), ("d".into(), false)]),
+            page_count: 1,
             ..v2::Snapshot::default()
         });
-        let witness=signal(String::from("no request"));
-        view().flex_1().child(view().flex_row()
-            .child(crate::shell::rail(||"消息", |_|{}, ||0, view()))
-            .child(scroll().flex_1().child(card(snapshot,signal(directory),lang,signal(None),||false,
-                Rc::new(move |request| match request {
-                    v2::Request::Create{name,members} => witness.set(format!("synthetic request: {name}|{}", members.join(","))),
-                    _ => panic!("unexpected actor request")
-                }))))
-        ).child(text(move||witness.get()))
+        let witness = signal(String::from("no request"));
+        view()
+            .flex_1()
+            .child(
+                view()
+                    .flex_row()
+                    .child(crate::shell::rail(|| "消息", |_| {}, || 0, view()))
+                    .child(scroll().flex_1().child(card(
+                        snapshot,
+                        signal(directory),
+                        lang,
+                        signal(None),
+                        || false,
+                        Rc::new(move |request| {
+                            match request {
+                                v2::Request::Create { name, members } => witness.set(format!(
+                                    "synthetic request: {name}|{}",
+                                    members.join(",")
+                                )),
+                                _ => panic!("unexpected actor request"),
+                            }
+                        }),
+                    ))),
+            )
+            .child(text(move || witness.get()))
     }
 
     #[test]
-    fn english_host_group_and_shared_navigation_keep_original_names_and_draft() -> Result<(),String> {
-        let mut config=EngineConfig::new(Root::of::<GroupLocaleWitness>());
-        let locale=nsh_core::platform::Locale::parse("en-US").unwrap();
-        config.environment.locale=locale;config.pinned.locale=Some(locale);
-        let mut app=Headless::start(config).map_err(|e|e.to_string())?;
-        app.set_viewport(Size::new(px(1180.),px(900.)))?;
+    fn english_host_group_and_shared_navigation_keep_original_names_and_draft() -> Result<(), String>
+    {
+        let mut config = EngineConfig::new(Root::of::<GroupLocaleWitness>());
+        let locale = nsh_core::platform::Locale::parse("en-US").unwrap();
+        config.environment.locale = locale;
+        config.pinned.locale = Some(locale);
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.set_viewport(Size::new(px(1180.), px(900.)))?;
         app.wait_for("Online group chat · Experimental")?;
         app.wait_for("role:button[Messages]")?;
         app.wait_for("Group name")?;
@@ -460,7 +500,7 @@ mod locale_tests {
         app.wait_for("role:button[文件]")?;
         app.wait_for("role:button[会议]")?;
         assert!(!app.screen().enabled("role:button[设置]")?);
-        app.type_text("text:Group name","Fixture locale draft")?;
+        app.type_text("text:Group name", "Fixture locale draft")?;
         app.press("role:button[文件]")?;
         app.press("role:button[会议]")?;
         app.wait_for("Selected 2 of 2–7 other members")?;

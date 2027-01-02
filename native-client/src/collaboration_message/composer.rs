@@ -218,13 +218,15 @@ pub fn composer(ui: &Presentation, conversation: String) -> impl IntoElement {
                         .bg(rgb(GOLD))
                         .child(
                             button()
-                                .accessibility_label(move || Some(SharedString::from(
-                                    if data.get().scope.provenance == Provenance::Example {
-                                        crate::lang::known("示例发送（不连接真实会话）")
-                                    } else {
-                                        crate::lang::known("发送消息")
-                                    }
-                                )))
+                                .accessibility_label(move || {
+                                    Some(SharedString::from(
+                                        if data.get().scope.provenance == Provenance::Example {
+                                            crate::lang::known("示例发送（不连接真实会话）")
+                                        } else {
+                                            crate::lang::known("发送消息")
+                                        },
+                                    ))
+                                })
                                 .on_press(move || {
                                     // The sender is within the overlay's toolbar
                                     // anchor. A mouse/tap closes an open menu,

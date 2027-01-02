@@ -910,7 +910,10 @@ mod tests {
 
     #[test]
     fn failed_destination_leaves_the_offer_available() -> Result<(), String> {
-        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<FailedDestination>())).unwrap();
+        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<
+            FailedDestination,
+        >()))
+        .unwrap();
         app.wait_for("无法接收文件：保存位置不可写")?;
         app.wait_for("接收请求：合同.pdf · 4096 字节")?;
         Ok(())
@@ -918,7 +921,10 @@ mod tests {
 
     #[test]
     fn incoming_request_requires_explicit_destination_and_consent() -> Result<(), String> {
-        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<IncomingRequest>())).unwrap();
+        let mut app = Headless::start(crate::lang::test_chinese_config(
+            Root::of::<IncomingRequest>(),
+        ))
+        .unwrap();
         app.wait_for("接收请求：合同.pdf · 4096 字节")?;
         app.wait_for(if cfg!(target_os = "android") {
             "接收到应用文件区"

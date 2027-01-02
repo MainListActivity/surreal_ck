@@ -1582,9 +1582,10 @@ mod tests {
     #[test]
     fn formal_meeting_sender_rejects_old_ui_generation_before_new_event() -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<ScopedUiDispatchFixture>()))
-                .map_err(|error| error.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            ScopedUiDispatchFixture,
+        >()))
+        .map_err(|error| error.to_string())?;
         app.wait_for("meeting-scoped-dispatch-ok")?;
         Ok(())
     }

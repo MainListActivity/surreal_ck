@@ -50,7 +50,10 @@ pub fn rail(
                 .accessibility_label(crate::lang::known_a11y(name))
                 .on_press(move || go(name))
                 .w(|| px(crate::lang::navigation_button_width()))
-                .style_when(narrow, |s| s.flex_1().max_w(|| px(crate::lang::navigation_button_width())))
+                .style_when(narrow, |s| {
+                    s.flex_1()
+                        .max_w(|| px(crate::lang::navigation_button_width()))
+                })
                 .h(px(61.))
                 .items_center()
                 .justify_center()

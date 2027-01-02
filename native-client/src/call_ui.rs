@@ -1440,7 +1440,10 @@ mod tests {
 
     #[test]
     fn english_capture_status_does_not_confirm_stop_or_translate_raw_detail() {
-        let state = CaptureState { close_unconfirmed: true, ..CaptureState::default() };
+        let state = CaptureState {
+            close_unconfirmed: true,
+            ..CaptureState::default()
+        };
         assert!(state.label_for(true).contains("may still be capturing"));
         let raw = "设备原始日志 - Fixture";
         assert_eq!(display_status(true, raw), raw);

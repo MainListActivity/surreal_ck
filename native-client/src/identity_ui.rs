@@ -269,9 +269,7 @@ impl IdentityViewState {
                     .strip_prefix("（协作身份未取得：")
                     .and_then(|v| v.strip_suffix("；聊天未启用）"))
                 {
-                    format!(
-                        " (Collaboration identity unavailable: {error}; chat is not enabled)"
-                    )
+                    format!(" (Collaboration identity unavailable: {error}; chat is not enabled)")
                 } else {
                     crate::lang::display_status(true, note)
                 };
@@ -2292,9 +2290,10 @@ mod tests {
     #[test]
     fn formal_meeting_current_generation_rejects_three_stale_receipts() -> Result<(), String> {
         use nsh_engine::Root;
-        let mut app =
-            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<MeetingReceiptFixture>()))
-                .map_err(|e| e.to_string())?;
+        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+            MeetingReceiptFixture,
+        >()))
+        .map_err(|e| e.to_string())?;
         app.wait_for("meeting-generation-receipt-ok")?;
         Ok(())
     }
@@ -3997,8 +3996,10 @@ mod enterprise_chat {
         fn stop_button_invalidates_tools_before_advancing_generation() -> Result<(), String> {
             use nsh_engine::Root;
             let mut app =
-                nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<StopToolsFixture>()))
-                    .unwrap();
+                nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<
+                    StopToolsFixture,
+                >()))
+                .unwrap();
             app.wait_for("断开会话")?;
             app.press("断开会话")?;
             app.wait_for("text:local-stop-first:true generation:8")?;

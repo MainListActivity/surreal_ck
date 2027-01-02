@@ -1,40 +1,40 @@
 source paths (reviewed source location)	Chinese app-authored key	English presentation
-src/lib.rs:79 | src/lib.rs:445 | src/lib.rs:1141 | src/lib.rs:1318 | src/lib.rs:1812 | src/bridge.rs:676 | src/shell.rs:37 | src/shell.rs:43 | src/shell.rs:70 | src/lang.rs:474 | src/lang.rs:564 | src/lang.rs:567 | src/lang.rs:573 | src/collaboration_contacts/mod.rs:77 | src/collaboration_message/mod.rs:151 | src/collaboration_message/session_list.rs:104 | src/collaboration_message/chat_header.rs:79 | src/collaboration_message/chat_header.rs:192 | src/collaboration_files/mod.rs:76 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:440 | src/ui/meeting/fixture.rs:423 | src/ui/meeting/formal.rs:265 | src/ui/meeting/formal.rs:277	消息	Messages
-src/lib.rs:80 | src/lib.rs:809 | src/lib.rs:1124 | src/lib.rs:1142 | src/lib.rs:1319 | src/shell.rs:44 | src/collaboration_contacts/mod.rs:78 | src/collaboration_message/mod.rs:152 | src/collaboration_files/mod.rs:77 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:429 | src/ui/meeting/formal.rs:278 | src/ui/meeting/formal.rs:283 | src/ui/meeting/formal.rs:363	会议	Meetings
-src/lib.rs:81 | src/lib.rs:1129 | src/lib.rs:1143 | src/lib.rs:1320 | src/shell.rs:45 | src/lang.rs:475 | src/collaboration_contacts/mod.rs:79 | src/collaboration_contacts/directory.rs:35 | src/collaboration_message/mod.rs:153 | src/collaboration_files/mod.rs:78 | src/ui/meeting/formal.rs:279	通讯录	Contacts
-src/lib.rs:82 | src/lib.rs:1130 | src/lib.rs:1144 | src/lib.rs:1321 | src/lib.rs:1411 | src/bridge.rs:676 | src/bridge.rs:683 | src/shell.rs:46 | src/lang.rs:473 | src/collaboration_contacts/mod.rs:80 | src/collaboration_message/mod.rs:154 | src/collaboration_message/message_bubble.rs:528 | src/collaboration_files/mod.rs:79 | src/collaboration_files/file_list.rs:54 | src/collaboration_files/file_list.rs:137 | src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs:208 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:429 | src/ui/meeting/formal.rs:280	文件	Files
-src/lib.rs:83 | src/lib.rs:819 | src/lib.rs:1119 | src/lib.rs:1145 | src/lib.rs:1322 | src/bridge.rs:676 | src/bridge.rs:683 | src/shell.rs:90 | src/shell.rs:91 | src/shell.rs:92 | src/shell.rs:98 | src/shell.rs:107 | src/shell.rs:107 | src/lang.rs:472 | src/lang.rs:497 | src/first_screen.rs:484 | src/first_screen.rs:502 | src/collaboration_contacts/mod.rs:138 | src/collaboration_contacts/mod.rs:139 | src/collaboration_message/mod.rs:244 | src/collaboration_message/mod.rs:245 | src/collaboration_files/mod.rs:137 | src/collaboration_files/mod.rs:138 | src/collaboration_settings_dialogs/mod.rs:273 | src/collaboration_settings_dialogs/mod.rs:274 | src/collaboration_settings_dialogs/mod.rs:282 | src/collaboration_settings_dialogs/mod.rs:356 | src/collaboration_settings_dialogs/mod.rs:357 | src/collaboration_settings_dialogs/mod.rs:365 | src/collaboration_settings_dialogs/mod.rs:371 | src/collaboration_settings_dialogs/mod.rs:390 | src/collaboration_settings_dialogs/mod.rs:397 | src/collaboration_settings_dialogs/model.rs:31 | src/identity_ui/enterprise_chat/message_screen.rs:2064 | src/identity_ui/enterprise_chat/message_screen.rs:2065 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:429 | src/ui/meeting/formal.rs:313 | src/ui/meeting/formal.rs:314 | src/ui/meeting/formal.rs:315	设置	Settings
-src/collaboration_contacts/mod.rs:158 | src/collaboration_message/mod.rs:266 | src/collaboration_message/mod.rs:267 | src/collaboration_files/mod.rs:157	个人资料	Profile
-src/collaboration_contacts/mod.rs:156 | src/collaboration_files/mod.rs:155	账号和工作区	Account and workspace
-src/lib.rs:822 | src/collaboration_settings_dialogs/mod.rs:141	账号与工作区	Account and workspace
-src/lang.rs:477 | src/lang.rs:551 | src/lang.rs:551 | src/lang.rs:552 | src/call_ui.rs:1070 | src/call_ui.rs:1614 | src/identity_ui/directory_screen.rs:383 | src/collaboration_contacts/mod.rs:273 | src/collaboration_message/mod.rs:601 | src/collaboration_message/first_chat.rs:134 | src/collaboration_files/mod.rs:272 | src/collaboration_panels/mod.rs:225 | src/collaboration_panels/details.rs:234	关闭	Close
-src/collaboration_panels/mod.rs:120 | src/collaboration_panels/mod.rs:121 | src/identity_ui/enterprise_chat/message_screen.rs:1893 | src/identity_ui/enterprise_chat/message_screen.rs:2391 | src/identity_ui/enterprise_chat/message_screen.rs:2462 | src/identity_ui/enterprise_chat/message_screen.rs:2484 | src/identity_ui/enterprise_chat/message_screen.rs:3087 | src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs:197 | src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs:207 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:969	关闭侧栏	Close sidebar
-src/collaboration_message/mod.rs:434 | src/collaboration_message/mod.rs:640 | src/collaboration_message/mod.rs:800	当前会话范围已失效，请重新打开消息。	This conversation is no longer available. Reopen Messages.
-src/collaboration_contacts/mod.rs:219	当前通讯录范围已失效，请重新打开。	This directory is no longer available. Reopen Contacts.
-src/collaboration_files/mod.rs:218	当前文件列表范围已失效，请重新打开。	This file list is no longer available. Reopen Files.
+src/lib.rs:86 | src/lib.rs:452 | src/lib.rs:1146 | src/lib.rs:1323 | src/lib.rs:1817 | src/bridge.rs:691 | src/shell.rs:37 | src/shell.rs:43 | src/shell.rs:73 | src/lang.rs:474 | src/lang.rs:564 | src/lang.rs:567 | src/lang.rs:573 | src/collaboration_contacts/mod.rs:77 | src/collaboration_message/mod.rs:151 | src/collaboration_message/session_list.rs:111 | src/collaboration_message/chat_header.rs:79 | src/collaboration_message/chat_header.rs:192 | src/collaboration_files/mod.rs:76 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:466 | src/ui/meeting/fixture.rs:426 | src/ui/meeting/formal.rs:265 | src/ui/meeting/formal.rs:277	消息	Messages
+src/lib.rs:87 | src/lib.rs:816 | src/lib.rs:1129 | src/lib.rs:1147 | src/lib.rs:1324 | src/shell.rs:44 | src/collaboration_contacts/mod.rs:78 | src/collaboration_message/mod.rs:152 | src/collaboration_files/mod.rs:77 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:445 | src/ui/meeting/formal.rs:278 | src/ui/meeting/formal.rs:283 | src/ui/meeting/formal.rs:363	会议	Meetings
+src/lib.rs:88 | src/lib.rs:1134 | src/lib.rs:1148 | src/lib.rs:1325 | src/shell.rs:45 | src/lang.rs:475 | src/collaboration_contacts/mod.rs:79 | src/collaboration_contacts/directory.rs:35 | src/collaboration_message/mod.rs:153 | src/collaboration_files/mod.rs:78 | src/ui/meeting/formal.rs:279	通讯录	Contacts
+src/lib.rs:89 | src/lib.rs:1135 | src/lib.rs:1149 | src/lib.rs:1326 | src/lib.rs:1416 | src/bridge.rs:691 | src/bridge.rs:712 | src/shell.rs:46 | src/lang.rs:473 | src/collaboration_contacts/mod.rs:80 | src/collaboration_message/mod.rs:154 | src/collaboration_message/message_bubble.rs:534 | src/collaboration_files/mod.rs:79 | src/collaboration_files/file_list.rs:54 | src/collaboration_files/file_list.rs:137 | src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs:208 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:445 | src/ui/meeting/formal.rs:280	文件	Files
+src/lib.rs:90 | src/lib.rs:826 | src/lib.rs:1124 | src/lib.rs:1150 | src/lib.rs:1327 | src/bridge.rs:691 | src/bridge.rs:711 | src/shell.rs:93 | src/shell.rs:94 | src/shell.rs:95 | src/shell.rs:101 | src/shell.rs:110 | src/shell.rs:110 | src/lang.rs:472 | src/lang.rs:497 | src/first_screen.rs:484 | src/first_screen.rs:502 | src/collaboration_contacts/mod.rs:138 | src/collaboration_contacts/mod.rs:139 | src/collaboration_message/mod.rs:250 | src/collaboration_message/mod.rs:251 | src/collaboration_files/mod.rs:137 | src/collaboration_files/mod.rs:138 | src/collaboration_settings_dialogs/mod.rs:273 | src/collaboration_settings_dialogs/mod.rs:274 | src/collaboration_settings_dialogs/mod.rs:282 | src/collaboration_settings_dialogs/mod.rs:356 | src/collaboration_settings_dialogs/mod.rs:357 | src/collaboration_settings_dialogs/mod.rs:365 | src/collaboration_settings_dialogs/mod.rs:371 | src/collaboration_settings_dialogs/mod.rs:390 | src/collaboration_settings_dialogs/mod.rs:397 | src/collaboration_settings_dialogs/model.rs:31 | src/identity_ui/enterprise_chat/message_screen.rs:2069 | src/identity_ui/enterprise_chat/message_screen.rs:2070 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:445 | src/ui/meeting/formal.rs:313 | src/ui/meeting/formal.rs:314 | src/ui/meeting/formal.rs:315	设置	Settings
+src/collaboration_contacts/mod.rs:159 | src/collaboration_message/mod.rs:272 | src/collaboration_message/mod.rs:273 | src/collaboration_files/mod.rs:158	个人资料	Profile
+src/collaboration_contacts/mod.rs:157 | src/collaboration_files/mod.rs:156	账号和工作区	Account and workspace
+src/lib.rs:829 | src/collaboration_settings_dialogs/mod.rs:141	账号与工作区	Account and workspace
+src/lang.rs:477 | src/lang.rs:551 | src/lang.rs:551 | src/lang.rs:552 | src/call_ui.rs:1070 | src/call_ui.rs:1617 | src/identity_ui/directory_screen.rs:383 | src/collaboration_contacts/mod.rs:275 | src/collaboration_message/mod.rs:607 | src/collaboration_message/first_chat.rs:134 | src/collaboration_files/mod.rs:274 | src/collaboration_panels/mod.rs:225 | src/collaboration_panels/details.rs:234	关闭	Close
+src/collaboration_panels/mod.rs:120 | src/collaboration_panels/mod.rs:121 | src/identity_ui/enterprise_chat/message_screen.rs:1895 | src/identity_ui/enterprise_chat/message_screen.rs:2402 | src/identity_ui/enterprise_chat/message_screen.rs:2480 | src/identity_ui/enterprise_chat/message_screen.rs:2504 | src/identity_ui/enterprise_chat/message_screen.rs:3108 | src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs:197 | src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs:207 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1074	关闭侧栏	Close sidebar
+src/collaboration_message/mod.rs:440 | src/collaboration_message/mod.rs:646 | src/collaboration_message/mod.rs:806	当前会话范围已失效，请重新打开消息。	This conversation is no longer available. Reopen Messages.
+src/collaboration_contacts/mod.rs:221	当前通讯录范围已失效，请重新打开。	This directory is no longer available. Reopen Contacts.
+src/collaboration_files/mod.rs:220	当前文件列表范围已失效，请重新打开。	This file list is no longer available. Reopen Files.
 src/collaboration_panels/mod.rs:80	当前侧栏范围已失效，请重新打开。	This sidebar is no longer available. Open it again.
-src/collaboration_message/mod.rs:417	打开连接设置	Open connection settings
-src/collaboration_message/mod.rs:400 | src/collaboration_message/message_bubble.rs:38	选择一段会话	Choose a conversation
-src/collaboration_message/chat_header.rs:53 | src/collaboration_message/chat_header.rs:175 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:890	返回	Back
+src/collaboration_message/mod.rs:423	打开连接设置	Open connection settings
+src/collaboration_message/mod.rs:406 | src/collaboration_message/message_bubble.rs:38	选择一段会话	Choose a conversation
+src/collaboration_message/chat_header.rs:53 | src/collaboration_message/chat_header.rs:175 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:994	返回	Back
 src/collaboration_message/chat_header.rs:97 | src/collaboration_message/chat_header.rs:211	实验功能	Experimental
-src/local_time.rs:109 | src/collaboration_message/chat_header.rs:110 | src/collaboration_message/chat_header.rs:370 | src/collaboration_panels/model.rs:18 | src/identity_ui/enterprise_chat/message_screen.rs:2429 | src/identity_ui/enterprise_chat/message_screen.rs:2430 | src/identity_ui/enterprise_chat/message_screen.rs:2464 | src/identity_ui/enterprise_chat/message_screen.rs:2475 | src/identity_ui/enterprise_chat/message_screen.rs:2476 | src/identity_ui/enterprise_chat/message_screen.rs:2627 | src/identity_ui/enterprise_chat/message_screen.rs:2628 | src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs:187 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:861	查找聊天记录	Find chat history
-src/collaboration_message/chat_header.rs:122 | src/collaboration_message/chat_header.rs:387 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:860	发起视频会议	Start video meeting
-src/local_time.rs:109 | src/collaboration_message/chat_header.rs:132 | src/collaboration_message/chat_header.rs:395 | src/collaboration_panels/model.rs:16 | src/identity_ui/enterprise_chat/message_screen.rs:1889 | src/identity_ui/enterprise_chat/message_screen.rs:2384 | src/identity_ui/enterprise_chat/message_screen.rs:2385 | src/identity_ui/enterprise_chat/message_screen.rs:2393 | src/identity_ui/enterprise_chat/message_screen.rs:3072 | src/identity_ui/enterprise_chat/message_screen.rs:3073 | src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs:199 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:964	会话详情	Conversation details
-src/collaboration_message/chat_header.rs:338 | src/collaboration_message/chat_header.rs:360 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:968	标为已读	Mark as read
+src/local_time.rs:109 | src/collaboration_message/chat_header.rs:110 | src/collaboration_message/chat_header.rs:370 | src/collaboration_panels/model.rs:18 | src/identity_ui/enterprise_chat/message_screen.rs:2447 | src/identity_ui/enterprise_chat/message_screen.rs:2448 | src/identity_ui/enterprise_chat/message_screen.rs:2482 | src/identity_ui/enterprise_chat/message_screen.rs:2495 | src/identity_ui/enterprise_chat/message_screen.rs:2496 | src/identity_ui/enterprise_chat/message_screen.rs:2648 | src/identity_ui/enterprise_chat/message_screen.rs:2649 | src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs:187 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:965	查找聊天记录	Find chat history
+src/collaboration_message/chat_header.rs:122 | src/collaboration_message/chat_header.rs:387 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:964	发起视频会议	Start video meeting
+src/local_time.rs:109 | src/collaboration_message/chat_header.rs:132 | src/collaboration_message/chat_header.rs:395 | src/collaboration_panels/model.rs:16 | src/identity_ui/enterprise_chat/message_screen.rs:1891 | src/identity_ui/enterprise_chat/message_screen.rs:2395 | src/identity_ui/enterprise_chat/message_screen.rs:2396 | src/identity_ui/enterprise_chat/message_screen.rs:2404 | src/identity_ui/enterprise_chat/message_screen.rs:3093 | src/identity_ui/enterprise_chat/message_screen.rs:3094 | src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs:199 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1069	会话详情	Conversation details
+src/collaboration_message/chat_header.rs:338 | src/collaboration_message/chat_header.rs:360 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1073	标为已读	Mark as read
 src/first_screen.rs:646 | src/collaboration_message/chat_header.rs:358	已读	Read
-src/collaboration_message/chat_header.rs:379 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:859	发起语音通话	Start voice call
+src/collaboration_message/chat_header.rs:379 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:963	发起语音通话	Start voice call
 src/collaboration_message/chat_header.rs:426	群公告	Group announcement
 src/collaboration_message/composer.rs:103	输入消息，Shift + Enter 换行	Type a message; Shift + Enter for a new line
 src/collaboration_message/composer.rs:132 | src/ui/mod.rs:240	切换输入框大小	Resize message box
-src/collaboration_message/composer.rs:154 | src/identity_ui/enterprise_chat/message_screen.rs:2175 | src/identity_ui/enterprise_chat/message_screen.rs:2202 | src/identity_ui/enterprise_chat/message_screen.rs:2211 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:962	表情	Emoji
-src/collaboration_message/composer.rs:163 | src/identity_ui/enterprise_chat/message_screen.rs:2182 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:858	提及成员	Mention someone
-src/collaboration_message/composer.rs:172 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:856	发送图片	Send image
-src/collaboration_message/composer.rs:181 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:857	添加附件	Add attachment
-src/collaboration_message/composer.rs:194 | src/collaboration_message/composer.rs:195 | src/collaboration_message/composer.rs:207 | src/collaboration_assistant_dialog/mod.rs:73 | src/identity_ui/enterprise_chat/message_screen.rs:2130 | src/identity_ui/enterprise_chat/message_screen.rs:2131 | src/identity_ui/enterprise_chat/message_screen.rs:2148 | src/identity_ui/enterprise_chat/message_screen.rs:2153 | src/identity_ui/enterprise_chat/message_screen.rs:2209 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:862	问问吉吉	Ask Jiji
-src/collaboration_message/composer.rs:223	示例发送（不连接真实会话）	Example send (no live conversation)
-src/first_screen.rs:14 | src/collaboration_message/composer.rs:225 | src/identity_ui/enterprise_chat/message_screen.rs:2004 | src/identity_ui/enterprise_chat/message_screen.rs:2005 | src/identity_ui/enterprise_chat/message_screen.rs:2007 | src/identity_ui/enterprise_chat/message_screen.rs:2070 | src/identity_ui/enterprise_chat/message_screen.rs:2076 | src/identity_ui/enterprise_chat/message_screen.rs:2078 | src/identity_ui/enterprise_chat/message_screen.rs:2142 | src/identity_ui/enterprise_chat/message_screen.rs:2198 | src/identity_ui/enterprise_chat/message_screen.rs:2218 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:851 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:870 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:880 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:886 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:951 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:961	发送消息	Send message
-src/collaboration_message/composer.rs:252 | src/ui/mod.rs:284	发送	Send
-src/collaboration_message/composer.rs:256 | src/collaboration_message/composer.rs:257 | src/identity_ui/enterprise_chat/message_screen.rs:2187 | src/identity_ui/enterprise_chat/message_screen.rs:2196 | src/identity_ui/enterprise_chat/message_screen.rs:2232 | src/identity_ui/enterprise_chat/message_screen.rs:2233 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:955 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:963	发送方式	Send options
+src/collaboration_message/composer.rs:154 | src/identity_ui/enterprise_chat/message_screen.rs:2182 | src/identity_ui/enterprise_chat/message_screen.rs:2209 | src/identity_ui/enterprise_chat/message_screen.rs:2218 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1067	表情	Emoji
+src/collaboration_message/composer.rs:163 | src/identity_ui/enterprise_chat/message_screen.rs:2189 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:962	提及成员	Mention someone
+src/collaboration_message/composer.rs:172 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:960	发送图片	Send image
+src/collaboration_message/composer.rs:181 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:961	添加附件	Add attachment
+src/collaboration_message/composer.rs:194 | src/collaboration_message/composer.rs:195 | src/collaboration_message/composer.rs:207 | src/collaboration_assistant_dialog/mod.rs:73 | src/identity_ui/enterprise_chat/message_screen.rs:2136 | src/identity_ui/enterprise_chat/message_screen.rs:2137 | src/identity_ui/enterprise_chat/message_screen.rs:2154 | src/identity_ui/enterprise_chat/message_screen.rs:2159 | src/identity_ui/enterprise_chat/message_screen.rs:2216 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:966	问问吉吉	Ask Jiji
+src/collaboration_message/composer.rs:224	示例发送（不连接真实会话）	Example send (no live conversation)
+src/first_screen.rs:14 | src/collaboration_message/composer.rs:226 | src/identity_ui/enterprise_chat/message_screen.rs:2008 | src/identity_ui/enterprise_chat/message_screen.rs:2009 | src/identity_ui/enterprise_chat/message_screen.rs:2011 | src/identity_ui/enterprise_chat/message_screen.rs:2075 | src/identity_ui/enterprise_chat/message_screen.rs:2081 | src/identity_ui/enterprise_chat/message_screen.rs:2083 | src/identity_ui/enterprise_chat/message_screen.rs:2148 | src/identity_ui/enterprise_chat/message_screen.rs:2205 | src/identity_ui/enterprise_chat/message_screen.rs:2225 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:955 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:974 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:984 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:990 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1056 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1066	发送消息	Send message
+src/collaboration_message/composer.rs:254 | src/ui/mod.rs:284	发送	Send
+src/collaboration_message/composer.rs:258 | src/collaboration_message/composer.rs:259 | src/identity_ui/enterprise_chat/message_screen.rs:2194 | src/identity_ui/enterprise_chat/message_screen.rs:2203 | src/identity_ui/enterprise_chat/message_screen.rs:2240 | src/identity_ui/enterprise_chat/message_screen.rs:2241 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1060 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1068	发送方式	Send options
 src/collaboration_message/first_chat.rs:122 | src/collaboration_message/first_chat.rs:168 | src/collaboration_message/first_chat.rs:170 | src/collaboration_message/first_chat.rs:174	关闭本机聊天记录说明	Dismiss local chat history notice
 src/collaboration_message/first_chat.rs:22	聊天和文件收发记录从这一版开始加密保存在本机。更早版本的记录没有保存，无法显示；已保存到电脑的文件不受影响。	Starting with this version, chat and file transfer records are encrypted on this device. Earlier records were never saved and cannot be shown. Files saved on your device are unaffected.
 src/collaboration_message/first_chat.rs:108	无法记住关闭状态，请检查本机存储权限后重试。	Could not remember dismissal. Check local storage permissions and try again.
@@ -43,20 +43,20 @@ src/collaboration_message/message_bubble.rs:51	读取消息失败，请重试。
 src/collaboration_message/model.rs:247 | src/collaboration_message/message_bubble.rs:54	连接已断开，等待恢复。	Disconnected. Waiting to reconnect.
 src/collaboration_message/message_bubble.rs:57	消息暂不可用。	Messages are unavailable.
 src/collaboration_message/message_bubble.rs:271	显示上次读取的消息 · 可能不是最新	Showing previously loaded messages · May be out of date
-src/collaboration_contacts/directory.rs:114 | src/collaboration_contacts/directory.rs:191 | src/collaboration_message/session_list.rs:227 | src/collaboration_message/message_bubble.rs:294 | src/collaboration_message/empty_state.rs:34 | src/collaboration_files/confirmed.rs:370 | src/collaboration_files/file_list.rs:199 | src/collaboration_files/file_list.rs:227 | src/collaboration_panels/mod.rs:168 | src/identity_ui/enterprise_chat/message_screen.rs:2447 | src/identity_ui/enterprise_chat/message_screen.rs:2637 | src/identity_ui/enterprise_chat/message_screen.rs:2643 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:892 | src/ui/meeting/page.rs:407 | src/ui/meeting/tests.rs:335 | src/ui/meeting/tests.rs:339	重试	Retry
+src/collaboration_contacts/directory.rs:114 | src/collaboration_contacts/directory.rs:191 | src/collaboration_message/session_list.rs:237 | src/collaboration_message/message_bubble.rs:294 | src/collaboration_message/empty_state.rs:34 | src/collaboration_files/confirmed.rs:373 | src/collaboration_files/file_list.rs:199 | src/collaboration_files/file_list.rs:227 | src/collaboration_panels/mod.rs:168 | src/identity_ui/enterprise_chat/message_screen.rs:2465 | src/identity_ui/enterprise_chat/message_screen.rs:2658 | src/identity_ui/enterprise_chat/message_screen.rs:2664 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:996 | src/ui/meeting/page.rs:407 | src/ui/meeting/tests.rs:337 | src/ui/meeting/tests.rs:341	重试	Retry
 src/collaboration_message/message_bubble.rs:310	打开附件	Open attachment
-src/collaboration_message/message_bubble.rs:525	图片	Image
-src/collaboration_message/message_bubble.rs:606 | src/identity_ui/enterprise_chat/message_screen.rs:2071 | src/identity_ui/enterprise_chat/message_screen.rs:2143 | src/identity_ui/enterprise_chat/message_screen.rs:2238	核对后重发	Check and resend
-src/collaboration_message/session_list.rs:17 | src/collaboration_message/session_list.rs:45 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:360 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:368 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1384 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:842 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:843 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:897 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:907 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:908 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:946	在线群聊	Online group chat
-src/collaboration_member_dialogs/mod.rs:301 | src/collaboration_message/session_list.rs:125 | src/collaboration_message/session_list.rs:127 | src/identity_ui/enterprise_chat/message_screen.rs:2326 | src/identity_ui/enterprise_chat/message_screen.rs:2327 | src/identity_ui/enterprise_chat/message_screen.rs:3125 | src/identity_ui/enterprise_chat/message_screen.rs:3126 | src/identity_ui/enterprise_chat/message_screen.rs:3132 | src/identity_ui/enterprise_chat/message_screen.rs:3145 | src/identity_ui/enterprise_chat/message_screen.rs:3155 | src/identity_ui/enterprise_chat/message_screen.rs:3214 | src/identity_ui/enterprise_chat/message_screen.rs:3215 | src/identity_ui/enterprise_chat/message_screen.rs:3222 | src/identity_ui/enterprise_chat/message_screen.rs:3223 | src/identity_ui/enterprise_chat/message_screen.rs:3239 | src/identity_ui/enterprise_chat/message_screen.rs:3241 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:926 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:929	新建会话	New conversation
-src/collaboration_message/session_list.rs:153	跨会话历史搜索未开通	Cross-chat search unavailable
-src/collaboration_message/session_list.rs:168	搜索	Search
-src/first_screen.rs:60 | src/collaboration_message/session_list.rs:190	全部	All
-src/first_screen.rs:61 | src/collaboration_message/session_list.rs:191 | src/collaboration_message/session_list.rs:462	未读	Unread
-src/first_screen.rs:62 | src/collaboration_message/session_list.rs:192 | src/identity_ui/enterprise_chat/message_screen/group_screen.rs:330	群聊	Groups
-src/collaboration_message/session_list.rs:206	显示上次读取的会话 · 可能不是最新	Showing previously loaded conversations · May be out of date
-src/collaboration_message/session_list.rs:261 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:893 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:970	检查连接设置	Check connection settings
-src/collaboration_message/session_list.rs:282 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:909	在线群聊连接设置	Online group chat settings
+src/collaboration_message/message_bubble.rs:531	图片	Image
+src/collaboration_message/message_bubble.rs:612 | src/identity_ui/enterprise_chat/message_screen.rs:2076 | src/identity_ui/enterprise_chat/message_screen.rs:2149 | src/identity_ui/enterprise_chat/message_screen.rs:2246	核对后重发	Check and resend
+src/collaboration_message/session_list.rs:24 | src/collaboration_message/session_list.rs:45@10320887db32 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:364 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:372 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1388 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:946 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:947 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1001 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1012 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1013 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1051	在线群聊	Online group chat
+src/collaboration_member_dialogs/mod.rs:301 | src/collaboration_message/session_list.rs:132 | src/collaboration_message/session_list.rs:134 | src/identity_ui/enterprise_chat/message_screen.rs:2335 | src/identity_ui/enterprise_chat/message_screen.rs:2336 | src/identity_ui/enterprise_chat/message_screen.rs:3147 | src/identity_ui/enterprise_chat/message_screen.rs:3148 | src/identity_ui/enterprise_chat/message_screen.rs:3154 | src/identity_ui/enterprise_chat/message_screen.rs:3167 | src/identity_ui/enterprise_chat/message_screen.rs:3177 | src/identity_ui/enterprise_chat/message_screen.rs:3238 | src/identity_ui/enterprise_chat/message_screen.rs:3239 | src/identity_ui/enterprise_chat/message_screen.rs:3246 | src/identity_ui/enterprise_chat/message_screen.rs:3247 | src/identity_ui/enterprise_chat/message_screen.rs:3263 | src/identity_ui/enterprise_chat/message_screen.rs:3265 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1031 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1034	新建会话	New conversation
+src/collaboration_message/session_list.rs:162	跨会话历史搜索未开通	Cross-chat search unavailable
+src/collaboration_message/session_list.rs:178	搜索	Search
+src/first_screen.rs:60 | src/collaboration_message/session_list.rs:200	全部	All
+src/first_screen.rs:61 | src/collaboration_message/session_list.rs:201 | src/collaboration_message/session_list.rs:475	未读	Unread
+src/first_screen.rs:62 | src/collaboration_message/session_list.rs:202 | src/identity_ui/enterprise_chat/message_screen/group_screen.rs:330	群聊	Groups
+src/collaboration_message/session_list.rs:216	显示上次读取的会话 · 可能不是最新	Showing previously loaded conversations · May be out of date
+src/collaboration_message/session_list.rs:271 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:997 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1075	检查连接设置	Check connection settings
+src/collaboration_message/session_list.rs:292 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1014	在线群聊连接设置	Online group chat settings
 src/collaboration_message/model.rs:65	仅本次会话	This session only
 src/first_screen.rs:353 | src/collaboration_message/model.rs:66	发送中…	Sending…
 src/first_screen.rs:354 | src/collaboration_message/model.rs:67	已送出	Sent to channel
@@ -76,38 +76,38 @@ src/collaboration_message/model.rs:262 | src/identity_ui/enterprise_chat/message
 src/collaboration_message/model.rs:266 | src/identity_ui/enterprise_chat/message_screen.rs:1729	没有未读会话	No unread conversations
 src/collaboration_message/model.rs:268 | src/identity_ui/enterprise_chat/message_screen.rs:1736	当前没有已确认会话	No confirmed conversations
 src/collaboration_message/model.rs:269	没有更多会话	No more conversations
-src/collaboration_message/mod.rs:843	连接尚未确认。	Connection unconfirmed.
-src/collaboration_message/mod.rs:841	所有成员要同时在线，离线期间收不到消息。所有成员须互相连接，仅支持文字。	Everyone must be online at the same time and connected to each other. Offline members receive nothing. Text only.
+src/collaboration_message/mod.rs:849	连接尚未确认。	Connection unconfirmed.
+src/collaboration_message/mod.rs:847	所有成员要同时在线，离线期间收不到消息。所有成员须互相连接，仅支持文字。	Everyone must be online at the same time and connected to each other. Offline members receive nothing. Text only.
 src/collaboration_contacts/directory.rs:69	按姓名或邮箱搜索	Search by name or email
 src/collaboration_contacts/directory.rs:71 | src/collaboration_member_dialogs/mod.rs:358	搜索团队成员	Search team members
 src/collaboration_contacts/directory.rs:88	显示上次读取的通讯录 · 可能不是最新	Showing previously loaded contacts · May be out of date
-src/collaboration_contacts/directory.rs:268 | src/collaboration_panels/details.rs:182	职务未提供	Job title not provided
-src/identity_ui/directory_screen.rs:538 | src/identity_ui/directory_screen.rs:539 | src/collaboration_contacts/directory.rs:112 | src/collaboration_contacts/directory.rs:189 | src/collaboration_member_dialogs/mod.rs:461 | src/collaboration_member_dialogs/mod.rs:462	选择工作区后重试	Select a workspace and try again
+src/collaboration_contacts/directory.rs:278 | src/collaboration_panels/details.rs:182	职务未提供	Job title not provided
+src/identity_ui/directory_screen.rs:540 | src/identity_ui/directory_screen.rs:541 | src/collaboration_contacts/directory.rs:112 | src/collaboration_contacts/directory.rs:189 | src/collaboration_member_dialogs/mod.rs:461 | src/collaboration_member_dialogs/mod.rs:462	选择工作区后重试	Select a workspace and try again
 src/collaboration_contacts/model.rs:124	上次读取未找到成员 · 可能不是最新	No members found in the last read · May be out of date
 src/first_screen.rs:288 | src/first_screen.rs:532 | src/identity_ui/directory_screen.rs:445 | src/collaboration_contacts/model.rs:119	暂无成员	No members yet
-src/bridge.rs:683 | src/lang.rs:499 | src/lang.rs:528 | src/identity_ui/directory_screen.rs:451 | src/collaboration_contacts/model.rs:128	未能读取通讯录，请重试。	Could not load contacts. Try again.
+src/bridge.rs:714 | src/lang.rs:499 | src/lang.rs:528 | src/identity_ui/directory_screen.rs:451 | src/collaboration_contacts/model.rs:128	未能读取通讯录，请重试。	Could not load contacts. Try again.
 src/collaboration_contacts/model.rs:127	正在读取通讯录…	Loading contacts…
 src/identity_ui/member_dialog_screen.rs:412 | src/collaboration_contacts/model.rs:121 | src/collaboration_member_dialogs/model.rs:69	没有匹配的成员	No matching members
 src/collaboration_contacts/model.rs:129 | src/collaboration_files/model.rs:168	网络连接已断开，请在恢复后重试。	Network disconnected. Reconnect and try again.
 src/collaboration_contacts/model.rs:130	通讯录暂不可用。	Contacts are unavailable.
 src/collaboration_files/confirmed.rs:9	仅显示启用后在本机确认完成的私聊文件传输，不代表文件仍在本机。	Only private-chat file transfers confirmed complete on this device after enabling the feature are shown. Files may no longer be on this device.
-src/collaboration_files/confirmed.rs:343 | src/collaboration_panels/history_panel.rs:182 | src/identity_ui/enterprise_chat/message_screen.rs:2633 | src/identity_ui/enterprise_chat/message_screen.rs:2635 | src/identity_ui/enterprise_chat/message_screen.rs:2645 | src/identity_ui/enterprise_chat/message_screen.rs:2647 | src/identity_ui/enterprise_chat/message_screen.rs:2653	加载更多	Load more
-src/collaboration_files/confirmed.rs:336 | src/identity_ui/enterprise_chat/message_screen.rs:3026 | src/identity_ui/enterprise_chat/message_screen.rs:3027 | src/identity_ui/enterprise_chat/message_screen.rs:3036 | src/identity_ui/enterprise_chat/message_screen.rs:3037 | src/identity_ui/enterprise_chat/message_screen.rs:3041	加载更多文件记录	Load more file records
+src/collaboration_files/confirmed.rs:346 | src/collaboration_panels/history_panel.rs:185 | src/identity_ui/enterprise_chat/message_screen.rs:2654 | src/identity_ui/enterprise_chat/message_screen.rs:2656 | src/identity_ui/enterprise_chat/message_screen.rs:2666 | src/identity_ui/enterprise_chat/message_screen.rs:2668 | src/identity_ui/enterprise_chat/message_screen.rs:2674	加载更多	Load more
+src/collaboration_files/confirmed.rs:339 | src/identity_ui/enterprise_chat/message_screen.rs:3047 | src/identity_ui/enterprise_chat/message_screen.rs:3048 | src/identity_ui/enterprise_chat/message_screen.rs:3057 | src/identity_ui/enterprise_chat/message_screen.rs:3058 | src/identity_ui/enterprise_chat/message_screen.rs:3062	加载更多文件记录	Load more file records
 src/collaboration_files/confirmed.rs:35	发送已确认	Send confirmed
-src/collaboration_files/confirmed.rs:278	已保留上次成功记录 · 可能不是最新	Showing last successfully loaded records · May be out of date
+src/collaboration_files/confirmed.rs:281	已保留上次成功记录 · 可能不是最新	Showing last successfully loaded records · May be out of date
 src/collaboration_files/confirmed.rs:140	当前文件索引不可查询	File index cannot be queried now
 src/collaboration_files/confirmed.rs:37	接收已保存	Received and saved
 src/collaboration_files/confirmed.rs:132 | src/collaboration_files/file_list.rs:163	搜索文件	Search files
-src/collaboration_files/confirmed.rs:261	文件索引暂未开通。	File index is unavailable.
-src/collaboration_files/confirmed.rs:265	文件索引读取失败，请重新查询。	Could not read the file index. Search again.
-src/collaboration_files/confirmed.rs:295	暂无已确认完成的文件传输	No confirmed completed file transfers yet
-src/collaboration_files/confirmed.rs:263	正在读取文件索引…	Loading file index…
-src/collaboration_files/confirmed.rs:297	没有匹配的文件传输	No matching file transfers
-src/collaboration_files/confirmed.rs:317	私聊成员名称未提供	Conversation member name unavailable
-src/collaboration_files/confirmed.rs:368	重新查询	Search again
-src/collaboration_files/confirmed.rs:358 | src/identity_ui/enterprise_chat/message_screen.rs:3029 | src/identity_ui/enterprise_chat/message_screen.rs:3033 | src/identity_ui/enterprise_chat/message_screen.rs:3034	重新查询文件记录	Search file records again
+src/collaboration_files/confirmed.rs:264	文件索引暂未开通。	File index is unavailable.
+src/collaboration_files/confirmed.rs:268	文件索引读取失败，请重新查询。	Could not read the file index. Search again.
+src/collaboration_files/confirmed.rs:298	暂无已确认完成的文件传输	No confirmed completed file transfers yet
+src/collaboration_files/confirmed.rs:266	正在读取文件索引…	Loading file index…
+src/collaboration_files/confirmed.rs:300	没有匹配的文件传输	No matching file transfers
+src/collaboration_files/confirmed.rs:320	私聊成员名称未提供	Conversation member name unavailable
+src/collaboration_files/confirmed.rs:371	重新查询	Search again
+src/collaboration_files/confirmed.rs:361 | src/identity_ui/enterprise_chat/message_screen.rs:3050 | src/identity_ui/enterprise_chat/message_screen.rs:3054 | src/identity_ui/enterprise_chat/message_screen.rs:3055	重新查询文件记录	Search file records again
 src/collaboration_files/file_list.rs:243	会话名称未提供	Conversation name unavailable
-src/lib.rs:1419 | src/identity_ui/file_screen.rs:384 | src/identity_ui/file_screen.rs:385 | src/collaboration_files/file_list.rs:101 | src/collaboration_files/file_list.rs:109	前往消息收发文件	Open Messages to send or receive files
+src/lib.rs:1424 | src/identity_ui/file_screen.rs:385 | src/identity_ui/file_screen.rs:386 | src/collaboration_files/file_list.rs:101 | src/collaboration_files/file_list.rs:109	前往消息收发文件	Open Messages to send or receive files
 src/collaboration_files/file_list.rs:362 | src/collaboration_panels/file_panel.rs:128	大小未提供	Size unavailable
 src/collaboration_files/file_list.rs:85	当前会话文件传输	File transfers in this conversation
 src/collaboration_files/file_list.rs:89	当前文件通道状态未确认。	File channel status is unconfirmed.
@@ -125,16 +125,16 @@ src/collaboration_files/model.rs:158 | src/collaboration_panels/file_panel.rs:17
 src/collaboration_files/model.rs:167	未能读取文件列表，请重试。	Could not load files. Try again.
 src/collaboration_files/model.rs:166	正在读取文件列表…	Loading files…
 src/collaboration_files/model.rs:160	没有相关文件	No matching files
-src/local_time.rs:109 | src/collaboration_panels/details.rs:27 | src/collaboration_panels/details.rs:29 | src/collaboration_panels/details.rs:35 | src/collaboration_panels/details.rs:47 | src/collaboration_panels/model.rs:17 | src/identity_ui/enterprise_chat/message_screen.rs:2388 | src/identity_ui/enterprise_chat/message_screen.rs:3074 | src/identity_ui/enterprise_chat/message_screen.rs:3075 | src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs:200	会话文件	Conversation files
-src/collaboration_panels/details.rs:86 | src/identity_ui/enterprise_chat/message_screen.rs:1892 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:967 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:378	免打扰	Mute notifications
+src/local_time.rs:109 | src/collaboration_panels/details.rs:27 | src/collaboration_panels/details.rs:29 | src/collaboration_panels/details.rs:35 | src/collaboration_panels/details.rs:47 | src/collaboration_panels/model.rs:17 | src/identity_ui/enterprise_chat/message_screen.rs:2399 | src/identity_ui/enterprise_chat/message_screen.rs:3095 | src/identity_ui/enterprise_chat/message_screen.rs:3096 | src/identity_ui/enterprise_chat/message_screen/local_time_fixture.rs:200	会话文件	Conversation files
+src/collaboration_panels/details.rs:86 | src/identity_ui/enterprise_chat/message_screen.rs:1894 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1072 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:393	免打扰	Mute notifications
 src/collaboration_panels/details.rs:232	开启	On
 src/collaboration_panels/details.rs:131	成员 · 数量未确认	Members · Count unconfirmed
 src/collaboration_panels/details.rs:133	成员 · 未确认	Members · Unconfirmed
 src/collaboration_panels/details.rs:99	本机会话偏好尚未确认。	Local conversation preferences are unconfirmed.
-src/collaboration_panels/details.rs:74 | src/identity_ui/enterprise_chat/message_screen.rs:1890 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:966	置顶	Pin conversation
-src/collaboration_member_dialogs/mod.rs:311 | src/collaboration_panels/details.rs:58 | src/collaboration_panels/details.rs:66 | src/identity_ui/enterprise_chat/message_screen.rs:2394 | src/identity_ui/enterprise_chat/message_screen.rs:3127 | src/identity_ui/enterprise_chat/message_screen.rs:3128 | src/identity_ui/enterprise_chat/message_screen.rs:3146 | src/identity_ui/enterprise_chat/message_screen.rs:3147 | src/identity_ui/enterprise_chat/message_screen.rs:3218	连接设置	Connection settings
+src/collaboration_panels/details.rs:74 | src/identity_ui/enterprise_chat/message_screen.rs:1892 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1071	置顶	Pin conversation
+src/collaboration_member_dialogs/mod.rs:311 | src/collaboration_panels/details.rs:58 | src/collaboration_panels/details.rs:66 | src/identity_ui/enterprise_chat/message_screen.rs:2405 | src/identity_ui/enterprise_chat/message_screen.rs:3149 | src/identity_ui/enterprise_chat/message_screen.rs:3150 | src/identity_ui/enterprise_chat/message_screen.rs:3168 | src/identity_ui/enterprise_chat/message_screen.rs:3169 | src/identity_ui/enterprise_chat/message_screen.rs:3242	连接设置	Connection settings
 src/collaboration_panels/file_panel.rs:32	请关闭侧栏，使用消息中的文件收发入口。	Close the sidebar and send or receive files in Messages.
-src/collaboration_panels/history_panel.rs:158	不在当前显示范围内，暂不能定位。	Outside the current view; cannot jump to it now.
+src/collaboration_panels/history_panel.rs:161	不在当前显示范围内，暂不能定位。	Outside the current view; cannot jump to it now.
 src/collaboration_panels/history_panel.rs:99 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:589	未找到匹配的本机聊天记录。	No matching local chat records.
 src/collaboration_panels/history_panel.rs:65	本机历史搜索暂未开通	Local history search is unavailable
 src/local_time.rs:109 | src/collaboration_panels/history_panel.rs:45 | src/collaboration_panels/history_panel.rs:48 | src/collaboration_panels/history_panel.rs:59	输入关键词	Enter keywords
@@ -147,33 +147,33 @@ src/collaboration_panels/model.rs:136	正在读取更多，已保留当前搜索
 src/collaboration_panels/model.rs:48	此功能暂不可用。	This feature is unavailable.
 src/collaboration_panels/model.rs:47	连接已断开，请在恢复后重试。	Disconnected. Reconnect and try again.
 src/collaboration_settings_dialogs/mod.rs:218	仅供开发与排障	For development and troubleshooting
-src/lib.rs:828 | src/collaboration_settings_dialogs/mod.rs:117 | src/collaboration_settings_dialogs/mod.rs:142 | src/collaboration_settings_dialogs/mod.rs:369	关于与更新	About and updates
+src/lib.rs:835 | src/collaboration_settings_dialogs/mod.rs:117 | src/collaboration_settings_dialogs/mod.rs:142 | src/collaboration_settings_dialogs/mod.rs:369	关于与更新	About and updates
 src/collaboration_settings_dialogs/mod.rs:172 | src/collaboration_settings_dialogs/mod.rs:366 | src/collaboration_settings_dialogs/mod.rs:367 | src/collaboration_settings_dialogs/mod.rs:372 | src/collaboration_settings_dialogs/mod.rs:373 | src/collaboration_settings_dialogs/model.rs:32	关于吉吉协作	About Jiji
-src/collaboration_settings_dialogs/mod.rs:153 | src/collaboration_settings_dialogs/mod.rs:364 | src/collaboration_settings_dialogs/mod.rs:379 | src/collaboration_settings_dialogs/mod.rs:399 | src/identity_ui/enterprise_chat/message_screen.rs:2072	关闭设置	Close settings
+src/collaboration_settings_dialogs/mod.rs:153 | src/collaboration_settings_dialogs/mod.rs:364 | src/collaboration_settings_dialogs/mod.rs:379 | src/collaboration_settings_dialogs/mod.rs:399 | src/identity_ui/enterprise_chat/message_screen.rs:2077	关闭设置	Close settings
 src/collaboration_settings_dialogs/mod.rs:39	关闭设置弹层	Close settings dialog
 src/collaboration_settings_dialogs/mod.rs:184	团队协作客户端	Team collaboration client
 src/first_screen.rs:16 | src/collaboration_settings_dialogs/mod.rs:207 | src/collaboration_settings_dialogs/mod.rs:374 | src/collaboration_settings_dialogs/mod.rs:375 | src/collaboration_settings_dialogs/model.rs:33	开发者诊断	Developer diagnostics
 src/collaboration_settings_dialogs/mod.rs:171	当前方式，不可更改	Fixed setting
-src/lib.rs:874 | src/collaboration_settings_dialogs/mod.rs:118 | src/collaboration_settings_dialogs/mod.rs:377	打开开发者诊断	Open developer diagnostics
+src/lib.rs:881 | src/collaboration_settings_dialogs/mod.rs:118 | src/collaboration_settings_dialogs/mod.rs:377	打开开发者诊断	Open developer diagnostics
 src/collaboration_settings_dialogs/mod.rs:143	打开诊断页	Open diagnostics
 src/collaboration_settings_dialogs/mod.rs:171 | src/collaboration_settings_dialogs/mod.rs:361	按 Enter 发送消息	Press Enter to send
 src/collaboration_settings_dialogs/mod.rs:170	暂未开放	Not available yet
-src/lib.rs:824 | src/collaboration_settings_dialogs/mod.rs:116 | src/collaboration_settings_dialogs/mod.rs:362	管理账号与工作区	Manage account and workspace
+src/lib.rs:831 | src/collaboration_settings_dialogs/mod.rs:116 | src/collaboration_settings_dialogs/mod.rs:362	管理账号与工作区	Manage account and workspace
 src/collaboration_settings_dialogs/mod.rs:170 | src/collaboration_settings_dialogs/mod.rs:360	紧凑会话列表	Compact chat list
-src/identity_ui/member_dialog_screen.rs:509 | src/identity_ui/member_dialog_screen.rs:511 | src/collaboration_member_dialogs/mod.rs:236 | src/collaboration_member_dialogs/mod.rs:237	个人设置	Personal settings
-src/identity_ui.rs:3765 | src/collaboration_member_dialogs/mod.rs:448 | src/collaboration_member_dialogs/mod.rs:449	使用会议中继	Use meeting relay
+src/identity_ui/member_dialog_screen.rs:510 | src/identity_ui/member_dialog_screen.rs:512 | src/collaboration_member_dialogs/mod.rs:236 | src/collaboration_member_dialogs/mod.rs:237	个人设置	Personal settings
+src/identity_ui.rs:3764 | src/collaboration_member_dialogs/mod.rs:448 | src/collaboration_member_dialogs/mod.rs:449	使用会议中继	Use meeting relay
 src/collaboration_member_dialogs/mod.rs:52	关闭成员弹层	Close member dialog
 src/collaboration_member_dialogs/mod.rs:302	关闭新建会话	Close new conversation
-src/identity_ui/directory_screen.rs:395 | src/identity_ui/member_dialog_screen.rs:517 | src/collaboration_member_dialogs/mod.rs:168	关闭资料卡	Close profile
-src/identity_ui/member_dialog_screen.rs:510 | src/identity_ui/member_dialog_screen.rs:515 | src/identity_ui/member_dialog_screen.rs:520 | src/collaboration_member_dialogs/mod.rs:256 | src/collaboration_member_dialogs/mod.rs:257	发消息	Message
+src/identity_ui/directory_screen.rs:395 | src/identity_ui/member_dialog_screen.rs:518 | src/collaboration_member_dialogs/mod.rs:168	关闭资料卡	Close profile
+src/identity_ui/member_dialog_screen.rs:511 | src/identity_ui/member_dialog_screen.rs:516 | src/identity_ui/member_dialog_screen.rs:521 | src/collaboration_member_dialogs/mod.rs:256 | src/collaboration_member_dialogs/mod.rs:257	发消息	Message
 src/collaboration_member_dialogs/mod.rs:264 | src/ui/meeting/formal.rs:430	发起会议	Start meeting
 src/collaboration_member_dialogs/mod.rs:414	待加入 · 不可邀请	Pending membership · Cannot invite
-src/collaboration_contacts/directory.rs:255 | src/collaboration_member_dialogs/mod.rs:201	待加入	Pending membership
-src/identity_ui.rs:143 | src/identity_ui.rs:2104 | src/identity_ui/directory_screen.rs:223 | src/identity_ui/directory_screen.rs:323 | src/collaboration_member_dialogs/mod.rs:205 | src/identity_ui/enterprise_chat/message_screen.rs:1121 | src/identity_ui/enterprise_chat/low_window_fixture.rs:181 | src/identity_ui/enterprise_chat/account_fixture.rs:22 | src/ui/meeting/model.rs:602 | src/ui/meeting/model.rs:608	成员	Members
+src/collaboration_contacts/directory.rs:265 | src/collaboration_member_dialogs/mod.rs:201	待加入	Pending membership
+src/identity_ui.rs:143 | src/identity_ui.rs:2102 | src/identity_ui/directory_screen.rs:223 | src/identity_ui/directory_screen.rs:323 | src/collaboration_member_dialogs/mod.rs:205 | src/identity_ui/enterprise_chat/message_screen.rs:1121 | src/identity_ui/enterprise_chat/low_window_fixture.rs:181 | src/identity_ui/enterprise_chat/account_fixture.rs:22 | src/ui/meeting/model.rs:602 | src/ui/meeting/model.rs:608	成员	Members
 src/collaboration_member_dialogs/mod.rs:167	成员资料	Member profile
-src/identity_ui.rs:141 | src/identity_ui.rs:2110 | src/lang.rs:478 | src/identity_ui/directory_screen.rs:221 | src/collaboration_member_dialogs/mod.rs:203	管理员	Administrator
+src/identity_ui.rs:141 | src/identity_ui.rs:2108 | src/lang.rs:478 | src/identity_ui/directory_screen.rs:221 | src/collaboration_member_dialogs/mod.rs:203	管理员	Administrator
 src/collaboration_member_dialogs/mod.rs:263	视频会议	Video meeting
-src/identity_ui.rs:3755 | src/collaboration_member_dialogs/mod.rs:441 | src/collaboration_member_dialogs/mod.rs:442 | src/identity_ui/enterprise_chat/message_screen.rs:2328 | src/identity_ui/enterprise_chat/message_screen.rs:2329	连接团队会话	Connect team conversation
+src/identity_ui.rs:3754 | src/collaboration_member_dialogs/mod.rs:441 | src/collaboration_member_dialogs/mod.rs:442 | src/identity_ui/enterprise_chat/message_screen.rs:2337 | src/identity_ui/enterprise_chat/message_screen.rs:2338	连接团队会话	Connect team conversation
 src/collaboration_member_dialogs/mod.rs:322	连接设置 / 收到的邀请	Connection settings / Received invitations
 src/collaboration_member_dialogs/mod.rs:188	邮箱未提供	Email not provided
 src/collaboration_member_dialogs/model.rs:67	暂无其他成员	No other members
@@ -181,13 +181,13 @@ src/collaboration_input_menus/mod.rs:193	Enter 发送	Enter to send
 src/collaboration_input_menus/mod.rs:201	Shift + Enter 换行	Shift + Enter for a new line
 src/collaboration_input_menus/mod.rs:207	当前固定方式，暂不可切换	Fixed setting yet
 src/collaboration_input_menus/mod.rs:173	当前私聊不支持成员引用或提醒。	Mentions and notifications are not supported in private chat.
-src/collaboration_input_menus/mod.rs:168 | src/identity_ui/enterprise_chat/message_screen.rs:2184	提及成员暂未开通	Mentions are unavailable
+src/collaboration_input_menus/mod.rs:168 | src/identity_ui/enterprise_chat/message_screen.rs:2191	提及成员暂未开通	Mentions are unavailable
 src/collaboration_assistant_dialog/mod.rs:131	不会读取或上传聊天记录、扣额度、修改或发送草稿。下方仅为功能设想，不可操作。	No chat records are read or uploaded, no credits are used, and no drafts are changed or sent. The ideas below are previews only.
-src/collaboration_assistant_dialog/mod.rs:79 | src/collaboration_assistant_dialog/mod.rs:80 | src/identity_ui/enterprise_chat/message_screen.rs:2144 | src/identity_ui/enterprise_chat/message_screen.rs:2213	关闭问问吉吉	Close Ask Jiji
+src/collaboration_assistant_dialog/mod.rs:79 | src/collaboration_assistant_dialog/mod.rs:80 | src/identity_ui/enterprise_chat/message_screen.rs:2150 | src/identity_ui/enterprise_chat/message_screen.rs:2220	关闭问问吉吉	Close Ask Jiji
 src/collaboration_assistant_dialog/mod.rs:45	关闭问问吉吉背景	Dismiss Ask Jiji
-src/collaboration_assistant_dialog/mod.rs:139 | src/identity_ui/enterprise_chat/message_screen.rs:2133	回顾最近的消息	Review recent messages
-src/collaboration_assistant_dialog/mod.rs:139 | src/identity_ui/enterprise_chat/message_screen.rs:2133	帮我起草回复	Draft a reply
-src/collaboration_assistant_dialog/mod.rs:139 | src/identity_ui/enterprise_chat/message_screen.rs:2133	提取评审待办	Extract review action items
+src/collaboration_assistant_dialog/mod.rs:139 | src/identity_ui/enterprise_chat/message_screen.rs:2139	回顾最近的消息	Review recent messages
+src/collaboration_assistant_dialog/mod.rs:139 | src/identity_ui/enterprise_chat/message_screen.rs:2139	帮我起草回复	Draft a reply
+src/collaboration_assistant_dialog/mod.rs:139 | src/identity_ui/enterprise_chat/message_screen.rs:2139	提取评审待办	Extract review action items
 src/collaboration_assistant_dialog/mod.rs:124	私聊 AI 暂未开通	Private chat AI is unavailable
 src/first_screen.rs:6	吉吉协同：团队消息、会议和屏幕共享	Jiji: team messages, meetings and screen sharing
 src/first_screen.rs:8	实验预览版 · 非正式发布，功能仍在验证，请勿用于正式工作	Experimental preview · Not a release. Features are still under evaluation; do not use for production work.
@@ -195,9 +195,9 @@ src/first_screen.rs:9	选择一个会话开始聊天	Choose a conversation to st
 src/first_screen.rs:11	聊天记录只保留到关闭应用为止。	Chat history is kept only until the app is closed.
 src/first_screen.rs:12	还没有消息，发一条打个招呼吧。	No messages yet. Say hello!
 src/first_screen.rs:13	输入消息，Enter 发送	Type a message, Enter to send
-src/update_gate.rs:193 | src/update_gate.rs:202 | src/first_screen.rs:15	搜索成员或消息	Search members or messages
+src/update_gate.rs:194 | src/update_gate.rs:203 | src/first_screen.rs:15	搜索成员或消息	Search members or messages
 src/first_screen.rs:17	仅供开发与排障：手动 P2P 连接码、STUN/TURN、连接指纹、媒体与文件调试。这不是默认产品路径；连接码含网络地址，仅交给可信对方。	For development and troubleshooting: manual P2P connection codes, STUN/TURN, connection fingerprints, media and file diagnostics. This is not the standard workflow; connection codes contain network addresses. Share only with trusted people.
-src/first_screen.rs:18 | src/ui/meeting/fixture.rs:514 | src/ui/meeting/fixture.rs:528 | src/ui/meeting/fixture.rs:535 | src/ui/meeting/fixture.rs:541 | src/ui/meeting/fixture.rs:569 | src/ui/meeting/fixture.rs:580 | src/ui/meeting/fixture.rs:613 | src/ui/meeting/fixture.rs:626 | src/ui/meeting/tests.rs:77 | src/ui/meeting/tests.rs:257 | src/ui/meeting/tests.rs:266 | src/ui/meeting/tests.rs:271 | src/ui/meeting/tests.rs:297 | src/ui/meeting/tests.rs:301 | src/ui/meeting/tests.rs:316	立即开会	Meet now
+src/first_screen.rs:18 | src/ui/meeting/fixture.rs:517 | src/ui/meeting/fixture.rs:531 | src/ui/meeting/fixture.rs:538 | src/ui/meeting/fixture.rs:544 | src/ui/meeting/fixture.rs:572 | src/ui/meeting/fixture.rs:583 | src/ui/meeting/fixture.rs:616 | src/ui/meeting/fixture.rs:629 | src/ui/meeting/tests.rs:77 | src/ui/meeting/tests.rs:259 | src/ui/meeting/tests.rs:268 | src/ui/meeting/tests.rs:273 | src/ui/meeting/tests.rs:299 | src/ui/meeting/tests.rs:303 | src/ui/meeting/tests.rs:318	立即开会	Meet now
 src/first_screen.rs:19	加入会议	Join meeting
 src/first_screen.rs:20	本机当前未加入会议；工作区进行中会议列表暂未开放。	This device has not joined a meeting. The workspace's live meeting list is unavailable.
 src/first_screen.rs:100 | src/first_screen.rs:513 | src/first_screen.rs:546	企业登录暂不可用	Enterprise sign-in unavailable
@@ -205,8 +205,8 @@ src/first_screen.rs:103	正在登录或切换工作区…	Signing in or switchin
 src/first_screen.rs:106 | src/first_screen.rs:516	未登录	Not signed in
 src/first_screen.rs:107 | src/first_screen.rs:522	已登录 · 尚未进入工作区	Signed in · No workspace selected
 src/first_screen.rs:142 | src/first_screen.rs:631	未连接	Not connected
-src/identity_ui.rs:2552 | src/first_screen.rs:143 | src/first_screen.rs:632	正在连接…	Connecting…
-src/first_screen.rs:144 | src/first_screen.rs:634 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1279 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:33	已连接	Connected
+src/identity_ui.rs:2551 | src/first_screen.rs:143 | src/first_screen.rs:632	正在连接…	Connecting…
+src/first_screen.rs:144 | src/first_screen.rs:634 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1283 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:33	已连接	Connected
 src/first_screen.rs:164 | src/first_screen.rs:190 | src/first_screen.rs:488 | src/first_screen.rs:622	直连会话	Direct chat
 src/first_screen.rs:214 | src/first_screen.rs:556	没有匹配的会话	No matching conversations
 src/first_screen.rs:214	换个关键词试试。	Try a different keyword.
@@ -234,167 +234,167 @@ src/first_screen.rs:317	企业会议暂不可用。	Enterprise meetings are unav
 src/first_screen.rs:319	登录企业账号后，可以从会话里发起会议。	Sign in with your organization account to start meetings from conversations.
 src/first_screen.rs:321	进入一个工作区后，可以从会话里发起会议。	Select a workspace to start meetings from conversations.
 src/first_screen.rs:323	当前工作区暂无法发起会议，请确认已完成工作区切换。	Meetings are unavailable in the current workspace. Make sure the switch has completed.
-src/lib.rs:214 | src/lib.rs:359	离线	Offline
-src/lib.rs:312	连接码已生成，请复制给对方。	Connection code created. Copy it to the other person.
-src/lib.rs:383	发送队列已满，请重试	The send queue is full. Try again.
-src/lib.rs:404 | src/ui/meeting/page.rs:105	停止全部媒体	Stop all media
-src/lib.rs:413	正在关闭连接和媒体，等待设备确认…	Closing connection and media, awaiting device confirmation…
-src/lib.rs:415	关闭请求尚未送达，请重试；设备状态未改变。	Close request not delivered. Try again; device state has not changed.
-src/lib.rs:482 | src/first_screen.rs:549 | src/first_screen.rs:588	登录企业账号	Sign in with your organization
-src/lib.rs:742	无法打开浏览器，请检查默认浏览器后重试。	Could not open the browser. Check your default browser and try again.
-src/lib.rs:746	网页版会议入口暂不可用，请确认登录和工作区。	Web meetings are unavailable. Check sign-in and workspace selection.
-src/lib.rs:753 | src/ui/meeting/fixture.rs:337 | src/ui/meeting/fixture.rs:397	网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。	Start or join meetings on the web, use your microphone, and see participants. Your browser may ask you to sign in again.
-src/lib.rs:761 | src/ui/meeting/fixture.rs:332 | src/ui/meeting/fixture.rs:627 | src/ui/meeting/formal.rs:520	在浏览器打开工作区会议	Open workspace meetings in your browser
-src/lib.rs:810	使用网页版会议	Use web meetings
+src/lib.rs:221 | src/lib.rs:366	离线	Offline
+src/lib.rs:319	连接码已生成，请复制给对方。	Connection code created. Copy it to the other person.
+src/lib.rs:390	发送队列已满，请重试	The send queue is full. Try again.
+src/lib.rs:411 | src/ui/meeting/page.rs:105	停止全部媒体	Stop all media
+src/lib.rs:420	正在关闭连接和媒体，等待设备确认…	Closing connection and media, awaiting device confirmation…
+src/lib.rs:422	关闭请求尚未送达，请重试；设备状态未改变。	Close request not delivered. Try again; device state has not changed.
+src/lib.rs:489 | src/first_screen.rs:549 | src/first_screen.rs:588	登录企业账号	Sign in with your organization
+src/lib.rs:749	无法打开浏览器，请检查默认浏览器后重试。	Could not open the browser. Check your default browser and try again.
+src/lib.rs:753	网页版会议入口暂不可用，请确认登录和工作区。	Web meetings are unavailable. Check sign-in and workspace selection.
+src/lib.rs:760 | src/ui/meeting/fixture.rs:337 | src/ui/meeting/fixture.rs:400	网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。	Start or join meetings on the web, use your microphone, and see participants. Your browser may ask you to sign in again.
+src/lib.rs:768 | src/ui/meeting/fixture.rs:332 | src/ui/meeting/fixture.rs:630 | src/ui/meeting/formal.rs:520	在浏览器打开工作区会议	Open workspace meetings in your browser
+src/lib.rs:817	使用网页版会议	Use web meetings
 src/window_title.rs:3	吉吉 · 团队协同	Jiji · Team collaboration
-src/lib.rs:866	高级	Advanced
-src/lib.rs:976	会议选路	Meeting connection routes
-src/lib.rs:981	托管 ICE 配置不可用；新连接仅尝试直连。	Managed ICE configuration is unavailable; new connections will try direct only.
-src/lib.rs:1007	开发者诊断 · 手动直连	Developer diagnostics · Manual direct connection
-src/lib.rs:1027	创建邀请	Create invitation
-src/lib.rs:1043	正在生成邀请…	Creating invitation…
-src/lib.rs:1046 | src/lib.rs:1096	操作繁忙	Another operation is in progress
-src/network_config.rs:213 | src/lib.rs:1047 | src/lib.rs:1109 | src/network_ui.rs:99	操作繁忙，请重试	Another operation is in progress. Try again.
-src/lib.rs:1052	复制连接码	Copy connection code
-src/lib.rs:1057	断开	Disconnect
-src/lib.rs:1069	粘贴对方的完整连接码	Paste the other person's full connection code
-src/lib.rs:1075	接受邀请并生成应答	Accept invitation and create answer
-src/lib.rs:1101	应用对方应答	Apply answer
-src/lib.rs:1153 | src/ui/meeting/formal.rs:330	账号	Account
-src/lib.rs:635 | src/lib.rs:1155 | src/ui/meeting/formal.rs:339 | src/ui/meeting/mock.rs:16	我	Me
-src/lib.rs:637	对方	Peer
-src/lib.rs:497 | src/lib.rs:539	直	D
-src/lib.rs:1211 | src/identity_ui.rs:1194	选择工作区	Select workspace
-src/lib.rs:1222	已离线	Offline
-src/lib.rs:1224 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:31	正在连接	Connecting
-src/lib.rs:1246 | src/call_ui.rs:139 | src/ui/meeting/model.rs:68	麦克风	Microphone
-src/lib.rs:1247 | src/call_ui.rs:140 | src/ui/meeting/model.rs:69	摄像头	Camera
-src/lib.rs:1248	共享屏幕	Screen sharing
-src/lib.rs:1252	媒体状态	Media status
-src/lib.rs:1285	以访客身份加入	Join as guest
-src/lib.rs:1305	快速跳转	Quick navigation
-src/lib.rs:1306	按姓名或邮箱查找成员	Find members by name or email
-src/lib.rs:1308	查看通讯录结果	View contact results
-src/lib.rs:1343	关闭快速跳转	Close quick navigation
-src/lib.rs:1398	返回设置	Back to settings
-src/lib.rs:1414	连接会话后可收发文件	Connect to a conversation to send or receive files
-src/lib.rs:1418	在消息中连接成员，在会话下方选择文件或确认接收。桌面单文件上限 1 GiB，Android 上限 256 MiB。	Connect to someone in Messages, then select a file or confirm receipt. Per-file limit: 1 GiB on desktop, 256 MiB on Android.
-src/lib.rs:1542 | src/identity_ui/enterprise_chat/account_fixture.rs:57 | src/identity_ui/enterprise_chat/account_fixture.rs:264	关闭账号面板	Close account panel
-src/lib.rs:1558	登录与选择工作区	Sign in and select workspace
-src/identity_ui/directory_screen.rs:102 | src/identity_ui/file_screen.rs:76 | src/identity_ui/file_screen.rs:78 | src/identity_ui/enterprise_chat/message_screen.rs:110 | src/identity_ui/enterprise_chat/message_screen/group_screen.rs:364 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:406 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:212	当前账号	Current account
-src/lib.rs:850 | src/collaboration_settings_dialogs/mod.rs:192	当前版本：	Current version:\u0020
+src/lib.rs:873	高级	Advanced
+src/lib.rs:983	会议选路	Meeting connection routes
+src/lib.rs:988	托管 ICE 配置不可用；新连接仅尝试直连。	Managed ICE configuration is unavailable; new connections will try direct only.
+src/lib.rs:1014	开发者诊断 · 手动直连	Developer diagnostics · Manual direct connection
+src/lib.rs:1032	创建邀请	Create invitation
+src/lib.rs:1048	正在生成邀请…	Creating invitation…
+src/lib.rs:1051 | src/lib.rs:1101	操作繁忙	Another operation is in progress
+src/network_config.rs:213 | src/lib.rs:1052 | src/lib.rs:1114 | src/network_ui.rs:104	操作繁忙，请重试	Another operation is in progress. Try again.
+src/lib.rs:1057	复制连接码	Copy connection code
+src/lib.rs:1062	断开	Disconnect
+src/lib.rs:1074	粘贴对方的完整连接码	Paste the other person's full connection code
+src/lib.rs:1080	接受邀请并生成应答	Accept invitation and create answer
+src/lib.rs:1106	应用对方应答	Apply answer
+src/lib.rs:1158 | src/ui/meeting/formal.rs:330	账号	Account
+src/lib.rs:642 | src/lib.rs:1160 | src/ui/meeting/formal.rs:339 | src/ui/meeting/mock.rs:16	我	Me
+src/lib.rs:644	对方	Peer
+src/lib.rs:504 | src/lib.rs:546	直	D
+src/lib.rs:1216 | src/identity_ui.rs:1192	选择工作区	Select workspace
+src/lib.rs:1227	已离线	Offline
+src/lib.rs:1229 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:31	正在连接	Connecting
+src/lib.rs:1251 | src/call_ui.rs:139 | src/ui/meeting/model.rs:68	麦克风	Microphone
+src/lib.rs:1252 | src/call_ui.rs:140 | src/ui/meeting/model.rs:69	摄像头	Camera
+src/lib.rs:1253	共享屏幕	Screen sharing
+src/lib.rs:1257	媒体状态	Media status
+src/lib.rs:1290	以访客身份加入	Join as guest
+src/lib.rs:1310	快速跳转	Quick navigation
+src/lib.rs:1311	按姓名或邮箱查找成员	Find members by name or email
+src/lib.rs:1313	查看通讯录结果	View contact results
+src/lib.rs:1348	关闭快速跳转	Close quick navigation
+src/lib.rs:1403	返回设置	Back to settings
+src/lib.rs:1419	连接会话后可收发文件	Connect to a conversation to send or receive files
+src/lib.rs:1423	在消息中连接成员，在会话下方选择文件或确认接收。桌面单文件上限 1 GiB，Android 上限 256 MiB。	Connect to someone in Messages, then select a file or confirm receipt. Per-file limit: 1 GiB on desktop, 256 MiB on Android.
+src/lib.rs:1547 | src/identity_ui/enterprise_chat/account_fixture.rs:57 | src/identity_ui/enterprise_chat/account_fixture.rs:264	关闭账号面板	Close account panel
+src/lib.rs:1563	登录与选择工作区	Sign in and select workspace
+src/identity_ui/directory_screen.rs:102 | src/identity_ui/file_screen.rs:76 | src/identity_ui/file_screen.rs:78 | src/identity_ui/enterprise_chat/message_screen.rs:110 | src/identity_ui/enterprise_chat/message_screen/group_screen.rs:364 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:406 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:216	当前账号	Current account
+src/lib.rs:857 | src/collaboration_settings_dialogs/mod.rs:192	当前版本：	Current version:\u0020
 src/identity_ui.rs:68	企业原生登录尚未配置：需要已注册回调和匹配的客户端。	Enterprise native sign-in is not configured. A registered callback and matching client are required.
 src/identity_ui.rs:91	企业登录模式配置无效，不会回退到其他登录通道。	Enterprise sign-in configuration is invalid. No fallback login method will be used.
 src/identity_ui.rs:226	尚未登录	Not signed in
 src/identity_ui.rs:228	此版本暂不支持企业登录。	This version does not support enterprise sign-in.
-src/identity_ui.rs:311	正在准备系统浏览器登录…	Preparing to sign in in your browser…
-src/identity_ui.rs:365 | src/identity_ui.rs:369	请在浏览器中完成登录。	Finish signing in in your browser.
-src/identity_ui.rs:418 | src/identity_ui.rs:430	登录界面已关闭	Sign-in window closed
-src/identity_ui.rs:445	身份已验证，尚无可访问工作区，请联系管理员。	Identity verified, but there are no accessible workspaces. Contact your administrator.
-src/identity_ui.rs:447	身份已验证，请选择工作区以加载成员。	Identity verified. Select a workspace to load its members.
-src/identity_ui.rs:507	（协作身份已过期，聊天未启用）	 (Collaboration identity expired; chat is not enabled)
-src/identity_ui.rs:527	目标工作区不再出现在可访问列表中	The selected workspace is no longer accessible
-src/identity_ui.rs:694 | src/identity_ui/enterprise_chat/message_screen/group_screen.rs:85 | src/identity_ui/enterprise_chat/message_screen/group_screen.rs:839 | src/identity_ui/enterprise_chat/message_screen/group_screen/isolated.rs:324	群聊后台未能恢复，请重新选择工作区或重新登录。	Group chat could not resume. Select the workspace again or sign in again.
-src/identity_ui.rs:708 | src/identity_ui/enterprise_chat/message_screen/group_screen.rs:88	群聊上一项操作尚未完成，请稍后再试。	A previous group action is still in progress. Try later.
-src/identity_ui.rs:717	群聊状态未确认。	Group status is unconfirmed.
-src/identity_ui.rs:724	群聊操作结果未确认。	Group action result is unconfirmed.
-src/identity_ui.rs:752	无法启动企业登录后台，请重试。	Could not start enterprise sign-in. Try again.
-src/identity_ui.rs:784	登录已过期，正在断开团队会话…	Sign-in expired. Disconnecting team conversations…
-src/identity_ui.rs:801 | src/identity_ui.rs:978 | src/identity_ui.rs:989	登录已过期，请重新登录。	Sign-in expired. Sign in again.
-src/identity_ui.rs:896	登录已失效，请重新登录后选择工作区。	Sign-in is no longer valid. Sign in again and select a workspace.
-src/identity_ui.rs:1196	使用企业账号登录	Sign in with your organization account
-src/identity_ui.rs:1207	在浏览器中登录	Sign in in browser
-src/identity_ui.rs:1222 | src/identity_ui.rs:1386	登录后台已关闭，请重新打开企业账号面板。	Sign-in service stopped. Reopen the account panel.
-src/identity_ui.rs:1233	退出登录	Sign out
-src/identity_ui.rs:1235	取消登录	Cancel sign-in
-src/identity_ui.rs:1264	已退出登录。	Signed out.
-src/identity_ui.rs:1267	登录已取消。	Sign-in cancelled.
-src/identity_ui.rs:1287	重新打开浏览器	Reopen browser
-src/identity_ui.rs:1309	暂无可访问的工作区。请联系团队管理员。	No accessible workspaces. Contact your team administrator.
-src/identity_ui.rs:1334	 · 待接受邀请	 · Invitation pending
-src/identity_ui.rs:1341	 · 当前	 · Current
-src/identity_ui.rs:1360	接受邀请并进入	Accept invitation and enter
-src/identity_ui.rs:1362	进入此工作区	Enter this workspace
-src/identity_ui.rs:1617	无法打开浏览器。请重新打开或取消后重试。	Could not open the browser. Reopen it or cancel and try again.
-src/identity_ui.rs:2563	正在断开聊天…	Disconnecting chat…
-src/identity_ui.rs:2674	成员有效性已失效，正在等待聊天关闭确认…	Membership is no longer valid. Waiting for chat closure to be confirmed…
-src/identity_ui.rs:2678	所选本机聊天记录已清除。	Selected local chat records cleared.
-src/identity_ui.rs:2683	选择一位成员，或接受收到的邀请。	Choose a member or accept a received invitation.
-src/identity_ui.rs:2713	网络中断，正在自动重连。未确认消息将在重连后重发，请勿关闭会话。	Network disconnected. Reconnecting automatically. Unconfirmed messages will be resent after reconnection; keep the conversation open.
-src/identity_ui.rs:2767	已拒绝邀请。	Invitation declined.
-src/identity_ui.rs:2812	聊天后台意外结束，关闭未确认	Chat stopped unexpectedly; closure unconfirmed
-src/identity_ui.rs:2868	登录已过期，未清除。	Sign-in expired; records were not cleared.
-src/identity_ui.rs:2876	聊天关闭未确认，未清除。	Chat closure unconfirmed; records were not cleared.
-src/identity_ui.rs:2887	本机记录清除未完成，请重试。	Local records were not fully cleared. Try again.
-src/identity_ui.rs:2904	团队会话已断开。	Team conversation disconnected.
-src/identity_ui.rs:2929	需要当前工作区的真人 participant 会话；管理员 system 身份不可代用。	A verified member session for this workspace is required; administrator system identity cannot substitute.
-src/identity_ui.rs:2978	并行会话已关闭	Multiple conversations closed
-src/identity_ui.rs:3016	聊天后台不可用，已完成停止；可明确重新启用。	Chat service unavailable and stopped. You can enable it again explicitly.
-src/identity_ui.rs:3018	聊天后台不可用且关闭未确认，请退出应用确认断开。	Chat service unavailable and closure unconfirmed. Exit the app to confirm disconnection.
-src/identity_ui.rs:3046	会议中继不可用，请检查网络后重试。	Meeting relay unavailable. Check your connection and try again.
-src/identity_ui.rs:3093	未建立续连密钥	Reconnect key unavailable
-src/identity_ui.rs:3096 | src/identity_ui.rs:3117	身份已变化	Identity has changed
-src/identity_ui.rs:3130	等待原会话	Waiting for original conversation
-src/identity_ui.rs:3200	未完成回执协商，请升级吉吉客户端后重新邀请。	Receipt negotiation is incomplete. Update Jiji and invite again.
-src/identity_ui.rs:3203 | src/identity_ui.rs:3479 | src/identity_ui.rs:3492 | src/identity_ui.rs:3498 | src/identity_ui.rs:3504 | src/identity_ui.rs:3511 | src/identity_ui.rs:3540 | src/identity_ui.rs:3554	聊天界面已关闭。	Chat interface closed.
-src/identity_ui.rs:3223	文件关闭未确认，已停止重连。	File closure unconfirmed. Reconnection stopped.
-src/identity_ui.rs:3225	文件关闭未确认	File closure unconfirmed
-src/identity_ui.rs:3229	本地连接关闭未确认，已停止重连。	Local connection closure unconfirmed. Reconnection stopped.
-src/identity_ui.rs:3252	文件索引未就绪	File index not ready
-src/identity_ui.rs:3255	文件索引会话不匹配	File index conversation mismatch
-src/identity_ui.rs:3261	文件界面未接收会话，正在停止。	File interface did not receive the conversation. Stopping.
-src/identity_ui.rs:3282	媒体界面未接收会话，已停止。	Media interface did not receive the conversation. Stopped.
-src/identity_ui.rs:3290	对方未响应新版消息回执，请升级吉吉客户端后重新邀请。	The other person did not respond to the new message receipt protocol. Update Jiji and invite again.
-src/identity_ui.rs:3294 | src/identity_ui.rs:3303 | src/identity_ui.rs:3374	成员会话已失效。	Member session expired.
-src/identity_ui.rs:3391	群聊数据不可用	Group chat data unavailable
-src/identity_ui.rs:3397	无法核对会话邀请	Could not verify conversation invitation
-src/identity_ui.rs:3398	无法核对会话成员	Could not verify conversation members
-src/identity_ui.rs:3399 | src/identity_ui/enterprise_chat/search.rs:69	本机聊天记录目录不可用	Local chat records directory unavailable
-src/identity_ui.rs:3332 | src/identity_ui.rs:3403 | src/identity_ui.rs:3429	聊天停止请求已处理。	Chat stop request processed.
-src/identity_ui.rs:3410	成员会话已失效	Member session expired
-src/identity_ui.rs:3411 | src/identity_ui.rs:3413 | src/identity_ui.rs:3419 | src/identity_ui.rs:3439 | src/identity_ui.rs:3523	聊天界面已关闭	Chat interface closed
-src/identity_ui.rs:3412	会话状态无法读取，原文件已保留	Could not read conversation status; original files retained
-src/identity_ui.rs:3423 | src/identity_ui.rs:3526	聊天记录尚未就绪	Chat records are not ready
-src/identity_ui.rs:3425	聊天记录保存失败，未发送回执	Could not save chat records; no receipt was sent
-src/identity_ui.rs:3427	聊天缓冲已满	Chat buffer is full
-src/identity_ui.rs:3435	消息回执与当前会话不符	Message receipt does not match this conversation
-src/identity_ui.rs:3436	发送内容与原操作不符	Send content does not match the original action
-src/identity_ui.rs:3440	对方已接收，本机记录保存失败	The other person received the message, but local saving failed
-src/identity_ui.rs:3445	对端已结束会话。	The other person ended the conversation.
-src/identity_ui.rs:3447	无法核实原会话，已停止。	Could not verify the original conversation; stopped.
-src/identity_ui.rs:3453	成员会话已失效，旧消息已丢弃。	Member session expired; old messages discarded.
-src/identity_ui.rs:3454	聊天界面消息缓冲已满。	Chat interface message buffer is full.
-src/identity_ui.rs:3458	文件通道未建立。	File channel is not connected.
-src/identity_ui.rs:3467	聊天面板已关闭。	Chat panel closed.
-src/identity_ui.rs:3335 | src/identity_ui.rs:3468	登录已过期。	Sign-in expired.
-src/identity_ui.rs:3471	接收者不在已验证的可用成员列表中。	The recipient is not in the verified eligible members list.
-src/identity_ui.rs:3479	邀请已提交，等待对方明确接受；尚未连通。	Invitation submitted. Waiting for the other person's explicit acceptance; not connected yet.
-src/identity_ui.rs:3484	该邀请不在最近真实列表中，请重新启用并检查。	This invitation is not in the latest verified list. Enable again and check.
-src/identity_ui.rs:3492 | src/identity_ui.rs:4134 | src/identity_ui.rs:4139	工作区或连接校验超时或网络不可用	Workspace or connection verification timed out, or network is unavailable
-src/identity_ui.rs:3498	聊天连接配置不可用	Chat connection configuration unavailable
-src/identity_ui.rs:3504	已接受并提交应答，等待真实聊天通道连通。	Accepted and answer submitted. Waiting for the actual chat channel to connect.
-src/identity_ui.rs:3509	该邀请不在最近真实列表中。	This invitation is not in the latest verified list.
-src/identity_ui.rs:3516	群聊通道已断开	Group chat channel disconnected
-src/identity_ui.rs:3522	会话状态保存失败，请重新连接	Could not save conversation state. Reconnect.
-src/identity_ui.rs:3527	发送操作与当前会话不符	Send action does not match the current conversation
-src/identity_ui.rs:3529	无法加入待发送队列	Could not queue message
-src/identity_ui.rs:3533	聊天操作已过期或与当前状态不符。	Chat action expired or does not match the current state.
-src/identity_ui.rs:3540	应答已验证，等待真实聊天通道连通。	Answer verified. Waiting for the actual chat channel to connect.
-src/identity_ui.rs:3580	本地通道或文件清理未确认关闭	Closure of local channel or file cleanup is unconfirmed
-src/identity_ui.rs:3594	请重新连接并邀请对方。	Reconnect and invite the other person again.
-src/identity_ui.rs:3596	若直连失败，请双方选择“使用会议中继”后重新邀请。	If direct connection fails, both people should select Use meeting relay and invite again.
-src/identity_ui.rs:3676	正在处理邀请…	Processing invitation…
-src/identity_ui.rs:3686	企业聊天后台不可用，关闭未确认。	Team chat service unavailable; closure unconfirmed.
-src/identity_ui.rs:3740	团队会话	Team conversations
-src/identity_ui.rs:3743 | src/identity_ui/enterprise_chat/message_screen.rs:224	当前工作区暂不可用。	Current workspace is unavailable.
-src/identity_ui.rs:3775 | src/identity_ui.rs:4002 | src/identity_ui.rs:4003	断开会话	Disconnect conversation
-src/identity_ui.rs:3796	发起会话	Start conversation
-src/identity_ui.rs:3831	邀请此成员	Invite this member
-src/identity_ui.rs:3862 | src/identity_ui/enterprise_chat/message_screen.rs:2331 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1309 | src/ui/meeting/page.rs:471	收到的邀请	Received invitations
-src/identity_ui.rs:3865	暂无会话邀请。	No conversation invitations.
-src/identity_ui.rs:3883 | src/identity_ui/enterprise_chat/message_screen.rs:2332 | src/identity_ui/enterprise_chat/message_screen.rs:2333	查看邀请详情	View invitation details
-src/identity_ui.rs:3928 | src/identity_ui/enterprise_chat/message_screen.rs:2334 | src/identity_ui/enterprise_chat/message_screen.rs:2335	接受已选邀请	Accept selected invitation
-src/identity_ui.rs:3945	拒绝已选邀请	Decline selected invitation
+src/identity_ui.rs:309	正在准备系统浏览器登录…	Preparing to sign in in your browser…
+src/identity_ui.rs:363 | src/identity_ui.rs:367	请在浏览器中完成登录。	Finish signing in in your browser.
+src/identity_ui.rs:416 | src/identity_ui.rs:428	登录界面已关闭	Sign-in window closed
+src/identity_ui.rs:443	身份已验证，尚无可访问工作区，请联系管理员。	Identity verified, but there are no accessible workspaces. Contact your administrator.
+src/identity_ui.rs:445	身份已验证，请选择工作区以加载成员。	Identity verified. Select a workspace to load its members.
+src/identity_ui.rs:505	（协作身份已过期，聊天未启用）	 (Collaboration identity expired; chat is not enabled)
+src/identity_ui.rs:525	目标工作区不再出现在可访问列表中	The selected workspace is no longer accessible
+src/identity_ui.rs:692 | src/identity_ui/enterprise_chat/message_screen/group_screen.rs:85 | src/identity_ui/enterprise_chat/message_screen/group_screen.rs:839 | src/identity_ui/enterprise_chat/message_screen/group_screen/isolated.rs:330	群聊后台未能恢复，请重新选择工作区或重新登录。	Group chat could not resume. Select the workspace again or sign in again.
+src/identity_ui.rs:706 | src/identity_ui/enterprise_chat/message_screen/group_screen.rs:88	群聊上一项操作尚未完成，请稍后再试。	A previous group action is still in progress. Try later.
+src/identity_ui.rs:715	群聊状态未确认。	Group status is unconfirmed.
+src/identity_ui.rs:722	群聊操作结果未确认。	Group action result is unconfirmed.
+src/identity_ui.rs:750	无法启动企业登录后台，请重试。	Could not start enterprise sign-in. Try again.
+src/identity_ui.rs:782	登录已过期，正在断开团队会话…	Sign-in expired. Disconnecting team conversations…
+src/identity_ui.rs:799 | src/identity_ui.rs:976 | src/identity_ui.rs:987	登录已过期，请重新登录。	Sign-in expired. Sign in again.
+src/identity_ui.rs:894	登录已失效，请重新登录后选择工作区。	Sign-in is no longer valid. Sign in again and select a workspace.
+src/identity_ui.rs:1194	使用企业账号登录	Sign in with your organization account
+src/identity_ui.rs:1205	在浏览器中登录	Sign in in browser
+src/identity_ui.rs:1220 | src/identity_ui.rs:1384	登录后台已关闭，请重新打开企业账号面板。	Sign-in service stopped. Reopen the account panel.
+src/identity_ui.rs:1231	退出登录	Sign out
+src/identity_ui.rs:1233	取消登录	Cancel sign-in
+src/identity_ui.rs:1262	已退出登录。	Signed out.
+src/identity_ui.rs:1265	登录已取消。	Sign-in cancelled.
+src/identity_ui.rs:1285	重新打开浏览器	Reopen browser
+src/identity_ui.rs:1307	暂无可访问的工作区。请联系团队管理员。	No accessible workspaces. Contact your team administrator.
+src/identity_ui.rs:1332	 · 待接受邀请	 · Invitation pending
+src/identity_ui.rs:1339	 · 当前	 · Current
+src/identity_ui.rs:1358	接受邀请并进入	Accept invitation and enter
+src/identity_ui.rs:1360	进入此工作区	Enter this workspace
+src/identity_ui.rs:1615	无法打开浏览器。请重新打开或取消后重试。	Could not open the browser. Reopen it or cancel and try again.
+src/identity_ui.rs:2562	正在断开聊天…	Disconnecting chat…
+src/identity_ui.rs:2673	成员有效性已失效，正在等待聊天关闭确认…	Membership is no longer valid. Waiting for chat closure to be confirmed…
+src/identity_ui.rs:2677	所选本机聊天记录已清除。	Selected local chat records cleared.
+src/identity_ui.rs:2682	选择一位成员，或接受收到的邀请。	Choose a member or accept a received invitation.
+src/identity_ui.rs:2712	网络中断，正在自动重连。未确认消息将在重连后重发，请勿关闭会话。	Network disconnected. Reconnecting automatically. Unconfirmed messages will be resent after reconnection; keep the conversation open.
+src/identity_ui.rs:2766	已拒绝邀请。	Invitation declined.
+src/identity_ui.rs:2811	聊天后台意外结束，关闭未确认	Chat stopped unexpectedly; closure unconfirmed
+src/identity_ui.rs:2867	登录已过期，未清除。	Sign-in expired; records were not cleared.
+src/identity_ui.rs:2875	聊天关闭未确认，未清除。	Chat closure unconfirmed; records were not cleared.
+src/identity_ui.rs:2886	本机记录清除未完成，请重试。	Local records were not fully cleared. Try again.
+src/identity_ui.rs:2903	团队会话已断开。	Team conversation disconnected.
+src/identity_ui.rs:2928	需要当前工作区的真人 participant 会话；管理员 system 身份不可代用。	A verified member session for this workspace is required; administrator system identity cannot substitute.
+src/identity_ui.rs:2977	并行会话已关闭	Multiple conversations closed
+src/identity_ui.rs:3015	聊天后台不可用，已完成停止；可明确重新启用。	Chat service unavailable and stopped. You can enable it again explicitly.
+src/identity_ui.rs:3017	聊天后台不可用且关闭未确认，请退出应用确认断开。	Chat service unavailable and closure unconfirmed. Exit the app to confirm disconnection.
+src/identity_ui.rs:3045	会议中继不可用，请检查网络后重试。	Meeting relay unavailable. Check your connection and try again.
+src/identity_ui.rs:3092	未建立续连密钥	Reconnect key unavailable
+src/identity_ui.rs:3095 | src/identity_ui.rs:3116	身份已变化	Identity has changed
+src/identity_ui.rs:3129	等待原会话	Waiting for original conversation
+src/identity_ui.rs:3199	未完成回执协商，请升级吉吉客户端后重新邀请。	Receipt negotiation is incomplete. Update Jiji and invite again.
+src/identity_ui.rs:3202 | src/identity_ui.rs:3478 | src/identity_ui.rs:3491 | src/identity_ui.rs:3497 | src/identity_ui.rs:3503 | src/identity_ui.rs:3510 | src/identity_ui.rs:3539 | src/identity_ui.rs:3553	聊天界面已关闭。	Chat interface closed.
+src/identity_ui.rs:3222	文件关闭未确认，已停止重连。	File closure unconfirmed. Reconnection stopped.
+src/identity_ui.rs:3224	文件关闭未确认	File closure unconfirmed
+src/identity_ui.rs:3228	本地连接关闭未确认，已停止重连。	Local connection closure unconfirmed. Reconnection stopped.
+src/identity_ui.rs:3251	文件索引未就绪	File index not ready
+src/identity_ui.rs:3254	文件索引会话不匹配	File index conversation mismatch
+src/identity_ui.rs:3260	文件界面未接收会话，正在停止。	File interface did not receive the conversation. Stopping.
+src/identity_ui.rs:3281	媒体界面未接收会话，已停止。	Media interface did not receive the conversation. Stopped.
+src/identity_ui.rs:3289	对方未响应新版消息回执，请升级吉吉客户端后重新邀请。	The other person did not respond to the new message receipt protocol. Update Jiji and invite again.
+src/identity_ui.rs:3293 | src/identity_ui.rs:3302 | src/identity_ui.rs:3373	成员会话已失效。	Member session expired.
+src/identity_ui.rs:3390	群聊数据不可用	Group chat data unavailable
+src/identity_ui.rs:3396	无法核对会话邀请	Could not verify conversation invitation
+src/identity_ui.rs:3397	无法核对会话成员	Could not verify conversation members
+src/identity_ui.rs:3398 | src/identity_ui/enterprise_chat/search.rs:69	本机聊天记录目录不可用	Local chat records directory unavailable
+src/identity_ui.rs:3331 | src/identity_ui.rs:3402 | src/identity_ui.rs:3428	聊天停止请求已处理。	Chat stop request processed.
+src/identity_ui.rs:3409	成员会话已失效	Member session expired
+src/identity_ui.rs:3410 | src/identity_ui.rs:3412 | src/identity_ui.rs:3418 | src/identity_ui.rs:3438 | src/identity_ui.rs:3522	聊天界面已关闭	Chat interface closed
+src/identity_ui.rs:3411	会话状态无法读取，原文件已保留	Could not read conversation status; original files retained
+src/identity_ui.rs:3422 | src/identity_ui.rs:3525	聊天记录尚未就绪	Chat records are not ready
+src/identity_ui.rs:3424	聊天记录保存失败，未发送回执	Could not save chat records; no receipt was sent
+src/identity_ui.rs:3426	聊天缓冲已满	Chat buffer is full
+src/identity_ui.rs:3434	消息回执与当前会话不符	Message receipt does not match this conversation
+src/identity_ui.rs:3435	发送内容与原操作不符	Send content does not match the original action
+src/identity_ui.rs:3439	对方已接收，本机记录保存失败	The other person received the message, but local saving failed
+src/identity_ui.rs:3444	对端已结束会话。	The other person ended the conversation.
+src/identity_ui.rs:3446	无法核实原会话，已停止。	Could not verify the original conversation; stopped.
+src/identity_ui.rs:3452	成员会话已失效，旧消息已丢弃。	Member session expired; old messages discarded.
+src/identity_ui.rs:3453	聊天界面消息缓冲已满。	Chat interface message buffer is full.
+src/identity_ui.rs:3457	文件通道未建立。	File channel is not connected.
+src/identity_ui.rs:3466	聊天面板已关闭。	Chat panel closed.
+src/identity_ui.rs:3334 | src/identity_ui.rs:3467	登录已过期。	Sign-in expired.
+src/identity_ui.rs:3470	接收者不在已验证的可用成员列表中。	The recipient is not in the verified eligible members list.
+src/identity_ui.rs:3478	邀请已提交，等待对方明确接受；尚未连通。	Invitation submitted. Waiting for the other person's explicit acceptance; not connected yet.
+src/identity_ui.rs:3483	该邀请不在最近真实列表中，请重新启用并检查。	This invitation is not in the latest verified list. Enable again and check.
+src/identity_ui.rs:3491 | src/identity_ui.rs:4135 | src/identity_ui.rs:4140	工作区或连接校验超时或网络不可用	Workspace or connection verification timed out, or network is unavailable
+src/identity_ui.rs:3497	聊天连接配置不可用	Chat connection configuration unavailable
+src/identity_ui.rs:3503	已接受并提交应答，等待真实聊天通道连通。	Accepted and answer submitted. Waiting for the actual chat channel to connect.
+src/identity_ui.rs:3508	该邀请不在最近真实列表中。	This invitation is not in the latest verified list.
+src/identity_ui.rs:3515	群聊通道已断开	Group chat channel disconnected
+src/identity_ui.rs:3521	会话状态保存失败，请重新连接	Could not save conversation state. Reconnect.
+src/identity_ui.rs:3526	发送操作与当前会话不符	Send action does not match the current conversation
+src/identity_ui.rs:3528	无法加入待发送队列	Could not queue message
+src/identity_ui.rs:3532	聊天操作已过期或与当前状态不符。	Chat action expired or does not match the current state.
+src/identity_ui.rs:3539	应答已验证，等待真实聊天通道连通。	Answer verified. Waiting for the actual chat channel to connect.
+src/identity_ui.rs:3579	本地通道或文件清理未确认关闭	Closure of local channel or file cleanup is unconfirmed
+src/identity_ui.rs:3593	请重新连接并邀请对方。	Reconnect and invite the other person again.
+src/identity_ui.rs:3595	若直连失败，请双方选择“使用会议中继”后重新邀请。	If direct connection fails, both people should select Use meeting relay and invite again.
+src/identity_ui.rs:3675	正在处理邀请…	Processing invitation…
+src/identity_ui.rs:3685	企业聊天后台不可用，关闭未确认。	Team chat service unavailable; closure unconfirmed.
+src/identity_ui.rs:3739	团队会话	Team conversations
+src/identity_ui.rs:3742 | src/identity_ui/enterprise_chat/message_screen.rs:224	当前工作区暂不可用。	Current workspace is unavailable.
+src/identity_ui.rs:3774 | src/identity_ui.rs:4003 | src/identity_ui.rs:4004	断开会话	Disconnect conversation
+src/identity_ui.rs:3795	发起会话	Start conversation
+src/identity_ui.rs:3830	邀请此成员	Invite this member
+src/identity_ui.rs:3861 | src/identity_ui/enterprise_chat/message_screen.rs:2340 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1313 | src/ui/meeting/page.rs:471	收到的邀请	Received invitations
+src/identity_ui.rs:3864	暂无会话邀请。	No conversation invitations.
+src/identity_ui.rs:3882 | src/identity_ui/enterprise_chat/message_screen.rs:2341 | src/identity_ui/enterprise_chat/message_screen.rs:2342	查看邀请详情	View invitation details
+src/identity_ui.rs:3927 | src/identity_ui/enterprise_chat/message_screen.rs:2343 | src/identity_ui/enterprise_chat/message_screen.rs:2344	接受已选邀请	Accept selected invitation
+src/identity_ui.rs:3944	拒绝已选邀请	Decline selected invitation
 src/roster_ui.rs:428 | src/roster_ui.rs:443 | src/local_time.rs:8	时间未确认	Time unconfirmed
 src/identity_ui/member_dialog_screen.rs:111	成员资料范围已失效。	Member profile is no longer available.
 src/identity_ui/member_dialog_screen.rs:129	待加入成员，不可发起私聊邀请或会议。	Pending members cannot be invited to private chats or meetings.
@@ -445,64 +445,64 @@ src/identity_ui/enterprise_chat/message_screen/side_panels.rs:443 | ../native-id
 ../native-identity/src/lib.rs:98	信令请求过于频繁，请等待后重试	Too many signaling requests. Wait and try again
 ../native-identity/src/lib.rs:100	本工作区数据库尚未启用信令结构（062 native_signal 迁移未应用）；信令未启用	This workspace database has not enabled the signaling structure (migration 062 native_signal is missing); signaling is disabled
 ../native-identity/src/lib.rs:102	数据库拒绝了信令会话（认证已失效或权限不足）；请重新连接	Database rejected the signaling session (authentication expired or insufficient access). Reconnect
-src/identity_ui.rs:3307 | src/identity_ui.rs:3377	无法创建安全会话	Could not create a secure conversation
-src/identity_ui.rs:3352	媒体界面缓冲已满，已请求停止。	Media interface buffer full. Stop requested.
-src/identity_ui.rs:3358	登录已过期，聊天已停止接收新操作。	Sign-in expired; chat no longer accepts new actions.
-src/identity_ui.rs:3388 | src/identity_ui/enterprise_chat/parallel.rs:14	会话已关闭	Conversation closed
-src/identity_ui/enterprise_chat/message_screen.rs:187 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:274	已与对方连接；这里只显示本机连接情况。	Connected to the other person. This shows only this device's connection.
-src/identity_ui/enterprise_chat/message_screen.rs:191 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:286	尚未连接对方；无法确认成员是否在线。	Not connected to the other person. Their online status is unknown.
+src/identity_ui.rs:3306 | src/identity_ui.rs:3376	无法创建安全会话	Could not create a secure conversation
+src/identity_ui.rs:3351	媒体界面缓冲已满，已请求停止。	Media interface buffer full. Stop requested.
+src/identity_ui.rs:3357	登录已过期，聊天已停止接收新操作。	Sign-in expired; chat no longer accepts new actions.
+src/identity_ui.rs:3387 | src/identity_ui/enterprise_chat/parallel.rs:14	会话已关闭	Conversation closed
+src/identity_ui/enterprise_chat/message_screen.rs:187 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:278	已与对方连接；这里只显示本机连接情况。	Connected to the other person. This shows only this device's connection.
+src/identity_ui/enterprise_chat/message_screen.rs:191 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:290	尚未连接对方；无法确认成员是否在线。	Not connected to the other person. Their online status is unknown.
 src/collaboration.rs:41 | src/identity_ui/confirmed_file_index.rs:259 | src/identity_ui/confirmed_file_index.rs:268 | src/identity_ui/enterprise_chat/message_screen.rs:552 | src/identity_ui/enterprise_chat/search.rs:29 | src/identity_ui/enterprise_chat/parallel.rs:13 | src/identity_ui/enterprise_chat/files.rs:15 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:450	暂未开通	Unavailable
 src/identity_ui/enterprise_chat/message_screen.rs:685	请先选择会话，再查找本机聊天记录。	Select a conversation before searching local chat history.
 src/identity_ui/enterprise_chat/message_screen.rs:698	请使用会话下方的文件收发入口。	Use the file transfer controls below the conversation.
 src/identity_ui/enterprise_chat/message_screen.rs:917	正在读取工作区会话…	Loading workspace conversations…
 src/identity_ui/enterprise_chat/message_screen.rs:1054	文件汇总仅列出启用后本机确认完成的收发记录；单个文件打开、下载与群文件尚未开通。	File summaries show only transfers confirmed complete on this device after enabling the feature. Opening/downloading individual files and group files are unavailable.
 src/identity_ui/enterprise_chat/message_screen.rs:1056	文件汇总已支持本机确认记录，当前客户端未启用。	File summaries support locally confirmed records; this client has not enabled them.
-src/identity_ui/enterprise_chat/message_screen.rs:1075 | src/identity_ui/enterprise_chat/message_screen.rs:3149 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:910 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:911	启用多会话与在线群聊（文字）	Enable multiple conversations and online group chats (text)
+src/identity_ui/enterprise_chat/message_screen.rs:1075 | src/identity_ui/enterprise_chat/message_screen.rs:3171 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1015 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1016	启用多会话与在线群聊（文字）	Enable multiple conversations and online group chats (text)
 src/identity_ui/enterprise_chat/message_screen.rs:1083	未读、置顶和免打扰适用于已确认会话。多会话模式仅文字；请先完成原单聊文件收发或通话并确认断开，再启用。	Unread counts, pinning and mute apply to confirmed conversations. Multiple conversations support only text; finish file transfers or calls in the previous private chat and confirm disconnection before enabling.
 src/identity_ui/enterprise_chat/message_screen.rs:1084	已连接的单聊可在会话中搜索本机历史；跨会话历史搜索尚未开通。	Search local history within connected private chats. Search across conversations is unavailable.
-src/identity_ui/enterprise_chat/message_screen.rs:1087 | src/identity_ui/enterprise_chat/message_screen.rs:2338 | src/identity_ui/enterprise_chat/message_screen.rs:2395 | src/identity_ui/enterprise_chat/message_screen.rs:3129 | src/identity_ui/enterprise_chat/message_screen.rs:3131 | src/identity_ui/enterprise_chat/message_screen.rs:3154 | src/identity_ui/enterprise_chat/message_screen.rs:3219 | src/identity_ui/enterprise_chat/message_screen.rs:3221 | src/identity_ui/enterprise_chat/message_screen.rs:3247 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1413 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:925	关闭连接设置	Close connection settings
+src/identity_ui/enterprise_chat/message_screen.rs:1087 | src/identity_ui/enterprise_chat/message_screen.rs:2347 | src/identity_ui/enterprise_chat/message_screen.rs:2406 | src/identity_ui/enterprise_chat/message_screen.rs:3151 | src/identity_ui/enterprise_chat/message_screen.rs:3153 | src/identity_ui/enterprise_chat/message_screen.rs:3176 | src/identity_ui/enterprise_chat/message_screen.rs:3243 | src/identity_ui/enterprise_chat/message_screen.rs:3245 | src/identity_ui/enterprise_chat/message_screen.rs:3271 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1417 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1030	关闭连接设置	Close connection settings
 src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:163	未确认成员	Unconfirmed member
 src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:171	你已连接所有成员，大家均已加入；其他成员之间能否互相连接尚未确认。	You are connected to every member and everyone has joined. Connections between other members are not confirmed.
 src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:175	群聊连接尚未就绪，暂时不能发送。	Group connections are not ready; sending is unavailable.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:271	无法更新连接状态；以下为上次确认的记录。	Could not update connection status. Showing last confirmed records.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:370	等待加入群聊	Waiting to join group chat
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:389	无法更新群聊状态；以下为上次确认的记录，暂时不能发送。	Could not update group status. Showing last confirmed records; sending is unavailable.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:557	并行会话成员身份无法确认，请停止并重新连接。	Cannot verify members in multiple conversations. Stop and reconnect.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:613	多会话状态已明确清空，等待连接停止确认。	Multiple-conversation state cleared; waiting for connection stop confirmation.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:635	无法更新多会话状态，请检查连接设置。	Could not update conversation status. Check connection settings.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1105	并行模式仅文字；原文件收发与通话请使用原单聊连接。	Multiple conversations support text only. Use the original private connection for file transfers and calls.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1108	并行会话历史搜索尚未接通，仅显示当前本机已授权记录。	History search is not available in multiple conversations. Only currently authorized local records are shown.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1112	该功能尚未在并行文字会话中开放。	This feature is not available in multiple text conversations.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1260	多会话 / 在线群聊 · 实验功能	Multiple conversations / Online groups · Experimental
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1261	所有成员要同时在线，离线期间收不到消息。每位成员都须与其他成员建立连接。多会话模式仅支持文字，暂不支持会话历史搜索、文件侧栏、群文件、附件或通话。原单聊仍支持本机历史搜索、文件收发及通话。	All members must be online together; offline members receive nothing. Each member must connect to every other member. Multiple conversations support text only: history search, the file sidebar, group files, attachments and calls are unavailable. Original private chats still support local history search, file transfers and calls.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1262	尚未确认当前成员身份，请先等待连接。	Your member identity is unconfirmed. Wait for connection.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1263	无法更新连接状态，只能查看上次确认的记录。请退出多会话模式，确认停止后再启用。	Could not update connection status. Only last confirmed records are visible. Exit multiple conversations, confirm they have stopped, and enable again.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1266 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:974 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1002	新增成员连接（直连）	New direct connection
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1267 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:975 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1003	新增成员连接（中继）	New relay connection
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1268	成员连接	Member connections
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1277	连接已关闭	Connection closed
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1278	待连接成员	Member not yet connected
-src/bridge.rs:473 | src/bridge.rs:534 | src/bridge.rs:538 | src/bridge.rs:546 | src/bridge.rs:551 | src/bridge.rs:640 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1279	尚未连接	Not connected yet
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1286	邀请一位工作区成员；两次发送邀请至少间隔10秒。	Invite a workspace member; wait at least 10 seconds between invitations.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1307	关闭此连接	Close this connection
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1324	接受邀请	Accept invitation
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1332	拒绝邀请	Decline invitation
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1341	创建在线群聊（固定3–8名成员，含自己）	Create an online group (fixed 3–8 members including you)
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1342	请选择已连接且支持群聊的成员；每人都须自行加入。	Select connected members who support group chat. Each person must join personally.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1361	创建或加入群聊	Create or join group chat
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1368	清空已选成员	Clear selected members
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1369	群聊邀请与已加入的群聊	Group invitations and joined groups
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1384	在线群聊已关闭	Online group chat closed
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1388	群聊已关闭。	Group chat closed.
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1395 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1005 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:409	重新加入	Rejoin
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1397 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:837 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:941 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1004 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:336	加入群聊	Join group chat
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1404	不加入或退出群聊（保留本机历史）	Decline or leave group chat (keep local history)
-src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1412 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:976 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:977 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1006 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1007	退出多会话模式（断开本机连接）	Exit multiple conversations (disconnect this device)
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:275	无法更新连接状态；以下为上次确认的记录。	Could not update connection status. Showing last confirmed records.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:374	等待加入群聊	Waiting to join group chat
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:393	无法更新群聊状态；以下为上次确认的记录，暂时不能发送。	Could not update group status. Showing last confirmed records; sending is unavailable.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:561	并行会话成员身份无法确认，请停止并重新连接。	Cannot verify members in multiple conversations. Stop and reconnect.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:617	多会话状态已明确清空，等待连接停止确认。	Multiple-conversation state cleared; waiting for connection stop confirmation.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:639	无法更新多会话状态，请检查连接设置。	Could not update conversation status. Check connection settings.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1109	并行模式仅文字；原文件收发与通话请使用原单聊连接。	Multiple conversations support text only. Use the original private connection for file transfers and calls.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1112	并行会话历史搜索尚未接通，仅显示当前本机已授权记录。	History search is not available in multiple conversations. Only currently authorized local records are shown.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1116	该功能尚未在并行文字会话中开放。	This feature is not available in multiple text conversations.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1264	多会话 / 在线群聊 · 实验功能	Multiple conversations / Online groups · Experimental
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1265	所有成员要同时在线，离线期间收不到消息。每位成员都须与其他成员建立连接。多会话模式仅支持文字，暂不支持会话历史搜索、文件侧栏、群文件、附件或通话。原单聊仍支持本机历史搜索、文件收发及通话。	All members must be online together; offline members receive nothing. Each member must connect to every other member. Multiple conversations support text only: history search, the file sidebar, group files, attachments and calls are unavailable. Original private chats still support local history search, file transfers and calls.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1266	尚未确认当前成员身份，请先等待连接。	Your member identity is unconfirmed. Wait for connection.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1267	无法更新连接状态，只能查看上次确认的记录。请退出多会话模式，确认停止后再启用。	Could not update connection status. Only last confirmed records are visible. Exit multiple conversations, confirm they have stopped, and enable again.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1270 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1079 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1107	新增成员连接（直连）	New direct connection
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1271 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1080 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1108	新增成员连接（中继）	New relay connection
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1272	成员连接	Member connections
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1281	连接已关闭	Connection closed
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1282	待连接成员	Member not yet connected
+src/bridge.rs:488 | src/bridge.rs:549 | src/bridge.rs:553 | src/bridge.rs:561 | src/bridge.rs:566 | src/bridge.rs:655 | src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1283	尚未连接	Not connected yet
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1290	邀请一位工作区成员；两次发送邀请至少间隔10秒。	Invite a workspace member; wait at least 10 seconds between invitations.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1311	关闭此连接	Close this connection
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1328	接受邀请	Accept invitation
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1336	拒绝邀请	Decline invitation
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1345	创建在线群聊（固定3–8名成员，含自己）	Create an online group (fixed 3–8 members including you)
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1346	请选择已连接且支持群聊的成员；每人都须自行加入。	Select connected members who support group chat. Each person must join personally.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1365	创建或加入群聊	Create or join group chat
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1372	清空已选成员	Clear selected members
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1373	群聊邀请与已加入的群聊	Group invitations and joined groups
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1388	在线群聊已关闭	Online group chat closed
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1392	群聊已关闭。	Group chat closed.
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1399 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1110 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:424	重新加入	Rejoin
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1401 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:941 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1046 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1109 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:351	加入群聊	Join group chat
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1408	不加入或退出群聊（保留本机历史）	Decline or leave group chat (keep local history)
+src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1416 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1081 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1082 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1111 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/isolated.rs:1112	退出多会话模式（断开本机连接）	Exit multiple conversations (disconnect this device)
 src/identity_ui/enterprise_chat/message_screen/side_panels.rs:245	关键词过长，请缩短后重试。	Keyword too long. Shorten it and try again.
-src/identity_ui/enterprise_chat/message_screen.rs:2549 | src/identity_ui/enterprise_chat/message_screen.rs:2568 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:287 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:454 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:584	读取未完成	Load incomplete
+src/identity_ui/enterprise_chat/message_screen.rs:2569 | src/identity_ui/enterprise_chat/message_screen.rs:2588 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:287 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:454 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:584	读取未完成	Load incomplete
 src/identity_ui/enterprise_chat/message_screen/side_panels.rs:352	该条记录不在当前显示范围内，暂不能定位。	This record is outside the current view; cannot jump to it now.
 src/identity_ui/enterprise_chat/search.rs:57 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:386 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:440	会话不可用	Conversation unavailable
-src/identity_ui/enterprise_chat/message_screen.rs:1433 | src/identity_ui/enterprise_chat/message_screen.rs:1458 | src/identity_ui/enterprise_chat/message_screen.rs:2542 | src/identity_ui/enterprise_chat/message_screen.rs:2868 | src/identity_ui/enterprise_chat/search.rs:52 | src/identity_ui/enterprise_chat/search.rs:54 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:388 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:416 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:440 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:581 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:62 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:75	成员不可用	Member unavailable
+src/identity_ui/enterprise_chat/message_screen.rs:1433 | src/identity_ui/enterprise_chat/message_screen.rs:1458 | src/identity_ui/enterprise_chat/message_screen.rs:2562 | src/identity_ui/enterprise_chat/message_screen.rs:2889 | src/identity_ui/enterprise_chat/search.rs:52 | src/identity_ui/enterprise_chat/search.rs:54 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:388 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:416 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:440 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:581 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:62 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:76	成员不可用	Member unavailable
 src/identity_ui/enterprise_chat/message_screen/side_panels.rs:396 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:420	会话结果未核实	Conversation result unverified
 src/lang.rs:532 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:440 | src/identity_ui/enterprise_chat/message_screen/side_panels.rs:582	当前成员或会话不可用，读取权限未确认。	Member or conversation unavailable; read access is unconfirmed.
 src/identity_ui/enterprise_chat/message_screen/side_panels.rs:444	当前工作区读取权限未确认，请重新选择工作区。	Read access to this workspace is unconfirmed. Select the workspace again.
@@ -531,17 +531,17 @@ src/identity_ui/enterprise_chat/parallel.rs:554	群聊帧无效	Invalid group ch
 src/identity_ui/enterprise_chat/parallel.rs:663	群聊状态保存失败	Could not save group chat state
 src/identity_ui/enterprise_chat/parallel.rs:722	成员身份已变化	Member identity changed
 src/identity_ui/enterprise_chat/search.rs:64	群成员不可用	Group member unavailable
-src/identity_ui/enterprise_chat/local_clear.rs:79 | src/identity_ui/enterprise_chat/account_fixture.rs:53 | src/identity_ui/enterprise_chat/account_fixture.rs:279	清除当前私聊记录	Clear this private chat's records
-src/identity_ui/enterprise_chat/local_clear.rs:86 | src/identity_ui/enterprise_chat/account_fixture.rs:54 | src/identity_ui/enterprise_chat/account_fixture.rs:277	清除当前账号全部本机记录	Clear all local records for this account
-src/identity_ui/enterprise_chat/local_clear.rs:106	当前账号在本机所有工作区	All workspaces for this account on this device
-src/identity_ui/enterprise_chat/local_clear.rs:106	当前私聊在本机	This private chat on this device
-src/roster_ui.rs:500 | src/roster_ui.rs:501 | src/roster_ui.rs:532 | src/roster_ui.rs:533 | src/identity_ui/enterprise_chat/local_clear.rs:110 | src/identity_ui/enterprise_chat/account_fixture.rs:55 | src/identity_ui/enterprise_chat/account_fixture.rs:283 | src/identity_ui/enterprise_chat/account_fixture.rs:302 | src/identity_ui/enterprise_chat/account_fixture.rs:303 | src/ui/meeting/fixture.rs:582 | src/ui/meeting/fixture.rs:599 | src/ui/meeting/page.rs:610 | src/ui/meeting/page.rs:611 | src/ui/meeting/tests.rs:337	取消	Cancel
-src/identity_ui/enterprise_chat/local_clear.rs:111 | src/identity_ui/enterprise_chat/account_fixture.rs:56 | src/identity_ui/enterprise_chat/account_fixture.rs:282 | src/identity_ui/enterprise_chat/account_fixture.rs:301 | src/identity_ui/enterprise_chat/account_fixture.rs:305 | src/identity_ui/enterprise_chat/account_fixture.rs:309 | src/identity_ui/enterprise_chat/account_fixture.rs:319 | src/identity_ui/enterprise_chat/account_fixture.rs:342 | src/identity_ui/enterprise_chat/account_fixture.rs:343	确认永久清除	Confirm permanent clearance
+src/identity_ui/enterprise_chat/local_clear.rs:81 | src/identity_ui/enterprise_chat/account_fixture.rs:53 | src/identity_ui/enterprise_chat/account_fixture.rs:279	清除当前私聊记录	Clear this private chat's records
+src/identity_ui/enterprise_chat/local_clear.rs:88 | src/identity_ui/enterprise_chat/account_fixture.rs:54 | src/identity_ui/enterprise_chat/account_fixture.rs:277	清除当前账号全部本机记录	Clear all local records for this account
+src/identity_ui/enterprise_chat/local_clear.rs:108	当前账号在本机所有工作区	All workspaces for this account on this device
+src/identity_ui/enterprise_chat/local_clear.rs:108	当前私聊在本机	This private chat on this device
+src/roster_ui.rs:500 | src/roster_ui.rs:501 | src/roster_ui.rs:532 | src/roster_ui.rs:533 | src/identity_ui/enterprise_chat/local_clear.rs:112 | src/identity_ui/enterprise_chat/account_fixture.rs:55 | src/identity_ui/enterprise_chat/account_fixture.rs:283 | src/identity_ui/enterprise_chat/account_fixture.rs:302 | src/identity_ui/enterprise_chat/account_fixture.rs:303 | src/ui/meeting/fixture.rs:585 | src/ui/meeting/fixture.rs:602 | src/ui/meeting/page.rs:610 | src/ui/meeting/page.rs:611 | src/ui/meeting/tests.rs:339	取消	Cancel
+src/identity_ui/enterprise_chat/local_clear.rs:113 | src/identity_ui/enterprise_chat/account_fixture.rs:56 | src/identity_ui/enterprise_chat/account_fixture.rs:282 | src/identity_ui/enterprise_chat/account_fixture.rs:301 | src/identity_ui/enterprise_chat/account_fixture.rs:305 | src/identity_ui/enterprise_chat/account_fixture.rs:309 | src/identity_ui/enterprise_chat/account_fixture.rs:319 | src/identity_ui/enterprise_chat/account_fixture.rs:342 | src/identity_ui/enterprise_chat/account_fixture.rs:343	确认永久清除	Confirm permanent clearance
 src/identity_ui/enterprise_chat/files.rs:25	请检查文件名和每页条数	Check the filename and page size
 src/identity_ui/confirmed_file_index.rs:269 | src/identity_ui/enterprise_chat/files.rs:31	无法核对当前工作区成员	Could not verify workspace member
 src/identity_ui/confirmed_file_index.rs:273 | src/identity_ui/enterprise_chat/files.rs:37	本机记录目录不可用	Local records directory unavailable
-src/identity_ui/confirmed_file_index.rs:270 | src/identity_ui/enterprise_chat/message_screen.rs:1637 | src/identity_ui/enterprise_chat/message_screen.rs:2876 | src/identity_ui/enterprise_chat/files.rs:48	文件索引不可访问，请检查会话权限或解锁系统密钥库	File index inaccessible. Check conversation access or unlock your system key store
-src/identity_ui/confirmed_file_index.rs:253 | src/identity_ui/confirmed_file_index.rs:271 | src/identity_ui/enterprise_chat/message_screen.rs:2888 | src/identity_ui/enterprise_chat/message_screen.rs:2908 | src/identity_ui/enterprise_chat/files.rs:49	无法读取文件索引，请重新查询。原文件已保留。	Could not read the file index. Search again. Original files are retained.
+src/identity_ui/confirmed_file_index.rs:270 | src/identity_ui/enterprise_chat/message_screen.rs:1637 | src/identity_ui/enterprise_chat/message_screen.rs:2897 | src/identity_ui/enterprise_chat/files.rs:48	文件索引不可访问，请检查会话权限或解锁系统密钥库	File index inaccessible. Check conversation access or unlock your system key store
+src/identity_ui/confirmed_file_index.rs:253 | src/identity_ui/confirmed_file_index.rs:271 | src/identity_ui/enterprise_chat/message_screen.rs:2909 | src/identity_ui/enterprise_chat/message_screen.rs:2929 | src/identity_ui/enterprise_chat/files.rs:49	无法读取文件索引，请重新查询。原文件已保留。	Could not read the file index. Search again. Original files are retained.
 src/identity_ui/confirmed_file_index.rs:85	无法核对当前工作区成员，文件索引未读取。请重新选择工作区。	Could not verify workspace member; file index was not read. Select the workspace again.
 src/identity_ui/confirmed_file_index.rs:90	当前工作区文件索引不可用，请核对账号与工作区。	File index unavailable in this workspace. Check account and workspace.
 src/identity_ui/confirmed_file_index.rs:186	搜索词过长，请缩短后重试。	Search term too long. Shorten it and try again.
@@ -556,8 +556,8 @@ src/file_ui.rs:270	等待对方接收	Waiting for the other person to accept
 src/file_ui.rs:294	对方请求发送文件。点击接收后才会保存到本应用私有文件区。	The other person wants to send a file. It will be saved in this app's private files only after you accept.
 src/file_ui.rs:296	对方请求发送文件。确认保存位置后才会接收内容。	The other person wants to send a file. Content will be received only after you confirm the save location.
 src/file_ui.rs:320	已校验并保存到应用私有区；尚未导出。	Verified and saved to the app's private files; not exported yet.
-src/file_ui.rs:322 | src/file_ui.rs:933	已校验并保存到应用文件区；可另行导出。	Verified and saved to the app's files; you can export separately.
-src/file_ui.rs:324 | src/file_ui.rs:935	已校验并保存文件，不会自动打开。	File verified and saved. It will not open automatically.
+src/file_ui.rs:322 | src/file_ui.rs:939	已校验并保存到应用文件区；可另行导出。	Verified and saved to the app's files; you can export separately.
+src/file_ui.rs:324 | src/file_ui.rs:941	已校验并保存文件，不会自动打开。	File verified and saved. It will not open automatically.
 src/file_ui.rs:327	对方已校验并保存文件。	The other person has verified and saved the file.
 src/file_ui.rs:339	本地文件传输已停止；已保存的文件不会撤回，对端最终结果以确认回执为准。	Local file transfer stopped. Saved files are not withdrawn; the other person's final result depends on confirmed receipts.
 src/file_ui.rs:396	文件传输	File transfer
@@ -566,16 +566,16 @@ src/file_ui.rs:420	Android接收会保存到应用私有文件区；导出是单
 src/file_ui.rs:423	Android 文件收发即将推出。	Android file transfers are coming soon.
 src/file_ui.rs:439 | src/lang.rs:476	选择文件	Choose file
 src/file_ui.rs:471	尚未发送。请核对文件后点击确认发送。	Not sent yet. Check the file and confirm sending.
-src/bridge.rs:676 | src/file_ui.rs:483 | src/lang.rs:479	确认发送	Confirm send
+src/bridge.rs:691 | src/file_ui.rs:483 | src/lang.rs:479	确认发送	Confirm send
 src/file_ui.rs:496	当前文件会话已停止或保留源文件达到上限，请结束会话后重试。	This file session stopped or reached its retained source file limit. End the conversation and try again.
 src/file_ui.rs:500 | src/file_ui.rs:634	操作队列已满，请重试。	Action queue full. Try again.
 src/file_ui.rs:503	正在计算校验值并请求对方确认…	Calculating checksum and requesting confirmation…
 src/file_ui.rs:509	取消选择	Clear selection
 src/file_ui.rs:518	已取消选择	File selection cleared
-src/file_ui.rs:564 | src/file_ui.rs:924	接收到应用文件区	Receive into app files
-src/file_ui.rs:566 | src/file_ui.rs:926	选择位置并接收	Choose location and receive
+src/file_ui.rs:564 | src/file_ui.rs:930	接收到应用文件区	Receive into app files
+src/file_ui.rs:566 | src/file_ui.rs:932	选择位置并接收	Choose location and receive
 src/file_ui.rs:631	正在准备接收文件…	Preparing to receive file…
-src/file_ui.rs:648 | src/file_ui.rs:931 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:337	拒绝	Decline
+src/file_ui.rs:648 | src/file_ui.rs:937 | src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:352	拒绝	Decline
 src/file_ui.rs:663	已拒绝文件	File declined
 src/file_ui.rs:674	导出已接收文件	Export received file
 src/file_ui.rs:693	已导出到你选择的位置，应用内副本仍保留。	Exported to your selected location. The app copy is retained.
@@ -583,8 +583,8 @@ src/file_ui.rs:696	导出已取消，已接收的应用内副本仍保留。	Exp
 src/file_ui.rs:713	取消传输	Cancel transfer
 src/file_ui.rs:726	取消队列已满，文件会话已请求停止；等待真实关闭回执。	Cancel queue full. File session stop requested; awaiting confirmed closure.
 src/file_ui.rs:730	取消队列已满，请重试。	Cancel queue full. Try again.
-src/file_ui.rs:943	连接已关闭；已确认完成的文件保留，停止不会撤回或删除它们。未完成文件不算成功。	Connection closed. Confirmed completed files are retained; stopping does not withdraw or delete them. Incomplete files are not counted as successful.
-src/file_ui.rs:945	连接已关闭，未完成文件不会标为成功。	Connection closed. Incomplete files will not be marked successful.
+src/file_ui.rs:949	连接已关闭；已确认完成的文件保留，停止不会撤回或删除它们。未完成文件不算成功。	Connection closed. Confirmed completed files are retained; stopping does not withdraw or delete them. Incomplete files are not counted as successful.
+src/file_ui.rs:951	连接已关闭，未完成文件不会标为成功。	Connection closed. Incomplete files will not be marked successful.
 src/file_dialogs.rs:8	文件接收即将推出。目前可以发送文件。	File reception is coming soon. You can send files now.
 src/file_dialogs.rs:13	此平台的文件收发即将推出。	File transfers on this platform are coming soon.
 src/file_dialogs.rs:27	文件超过本平台接收/导出大小上限；Android最多256 MiB，请拒绝此请求。	File exceeds this platform's receive/export size limit (256 MiB on Android). Decline this request.
@@ -663,5 +663,5 @@ src/collaboration/history/vault.rs:35	系统密钥环已锁定。请在密码和
 src/collaboration/history/vault.rs:36	无法访问聊天密钥。请检查 Secret Service、解锁密钥环或恢复原密钥，再重新连接。原记录已保留。	Cannot access the chat key. Check Secret Service, unlock the keyring or restore the original key, then reconnect. Original records are retained.
 src/collaboration/history/vault.rs:178	系统密钥库不可用、密钥丢失或记录验证失败。请解锁密钥库或恢复密钥，原文件已保留。无法恢复时可清除本机记录。	System key store unavailable, key missing, or record verification failed. Unlock the key store or restore the key. Original files are retained. If recovery is impossible, you can clear local records.
 src/collaboration/history/vault.rs:180	本机聊天记录无法读取，原文件已保留	Could not read local chat records; original files retained
-src/bridge.rs:644 | src/android_oauth.rs:88 | src/android_oauth.rs:115	此设备无法验证应用链接，请改用网页版 https://l.maplayer.top	This device cannot verify app links. Use the web version at https://l.maplayer.top instead.
-src/bridge.rs:647 | src/android_oauth.rs:136	无法确认 Android 应用链接或打开浏览器。请改用网页版 https://l.maplayer.top	Unable to verify the Android app link or open a browser. Use the web version at https://l.maplayer.top instead.
+src/bridge.rs:659 | src/android_oauth.rs:88 | src/android_oauth.rs:115	此设备无法验证应用链接，请改用网页版 https://l.maplayer.top	This device cannot verify app links. Use the web version at https://l.maplayer.top instead.
+src/bridge.rs:662 | src/android_oauth.rs:136	无法确认 Android 应用链接或打开浏览器。请改用网页版 https://l.maplayer.top	Unable to verify the Android app link or open a browser. Use the web version at https://l.maplayer.top instead.

@@ -1,5 +1,10 @@
 //! 服务均由用户明确填写。只有直连失败，才显示可用的手动中继重试操作。
-use crate::{bridge::{Command, DisplayStatus}, lang, network_config::ConnectionSettings, ui};
+use crate::{
+    bridge::{Command, DisplayStatus},
+    lang,
+    network_config::ConnectionSettings,
+    ui,
+};
 use async_channel::Sender;
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;

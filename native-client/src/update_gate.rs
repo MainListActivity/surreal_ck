@@ -174,7 +174,8 @@ mod tests {
 
     #[test]
     fn blocked_attempts_allow_real_retry_without_unlocking() -> Result<(), String> {
-        let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<RetryFixture>())).unwrap();
+        let mut app =
+            Headless::start(crate::lang::test_chinese_config(Root::of::<RetryFixture>())).unwrap();
         let retry = "role:button[重新检查更新]";
         app.wait_for(CHECKING.get(false))?;
         for (index, reason) in ["无法连接更新服务。", "更新策略签名验证失败。"]

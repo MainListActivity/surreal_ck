@@ -200,7 +200,11 @@ fn project(
     options: ProjectionOptions,
     error: Option<&str>,
 ) -> vm::ScreenData {
-    let ProjectionOptions { pending, authority_live, english } = options;
+    let ProjectionOptions {
+        pending,
+        authority_live,
+        english,
+    } = options;
     let account = if Key::current(state).as_ref() == Some(key) {
         person(state, &snapshot.local)
     } else {

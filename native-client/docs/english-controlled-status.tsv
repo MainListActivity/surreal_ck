@@ -1,7 +1,7 @@
 explicit generated diagnostic source	Chinese status or error	English presentation
-native-client/src/collaboration_message/mod.rs:434 | native-client/src/collaboration_message/mod.rs:640 | native-client/src/collaboration_message/mod.rs:800	当前会话范围已失效，请重新打开消息。	This conversation is no longer available. Reopen Messages.
-native-client/src/collaboration_contacts/mod.rs:219	当前通讯录范围已失效，请重新打开。	This directory is no longer available. Reopen Contacts.
-native-client/src/collaboration_files/mod.rs:218	当前文件列表范围已失效，请重新打开。	This file list is no longer available. Reopen Files.
+native-client/src/collaboration_message/mod.rs:440 | native-client/src/collaboration_message/mod.rs:646 | native-client/src/collaboration_message/mod.rs:806	当前会话范围已失效，请重新打开消息。	This conversation is no longer available. Reopen Messages.
+native-client/src/collaboration_contacts/mod.rs:221	当前通讯录范围已失效，请重新打开。	This directory is no longer available. Reopen Contacts.
+native-client/src/collaboration_files/mod.rs:220	当前文件列表范围已失效，请重新打开。	This file list is no longer available. Reopen Files.
 native-client/src/collaboration_panels/mod.rs:80	当前侧栏范围已失效，请重新打开。	This sidebar is no longer available. Open it again.
 native-client/src/collaboration_message/first_chat.rs:108	无法记住关闭状态，请检查本机存储权限后重试。	Could not remember dismissal. Check local storage permissions and try again.
 native-client/src/collaboration_message/message_bubble.rs:48	正在读取消息…	Loading messages…
@@ -9,8 +9,8 @@ native-client/src/collaboration_message/message_bubble.rs:51	读取消息失败�
 native-client/src/collaboration_message/model.rs:247 | native-client/src/collaboration_message/message_bubble.rs:54	连接已断开，等待恢复。	Disconnected. Waiting to reconnect.
 native-client/src/collaboration_message/message_bubble.rs:57	消息暂不可用。	Messages are unavailable.
 native-client/src/collaboration_message/message_bubble.rs:271	显示上次读取的消息 · 可能不是最新	Showing previously loaded messages · May be out of date
-native-client/src/collaboration_message/session_list.rs:153	跨会话历史搜索未开通	Cross-chat search unavailable
-native-client/src/collaboration_message/session_list.rs:206	显示上次读取的会话 · 可能不是最新	Showing previously loaded conversations · May be out of date
+native-client/src/collaboration_message/session_list.rs:162	跨会话历史搜索未开通	Cross-chat search unavailable
+native-client/src/collaboration_message/session_list.rs:216	显示上次读取的会话 · 可能不是最新	Showing previously loaded conversations · May be out of date
 native-client/src/collaboration_message/model.rs:65	仅本次会话	This session only
 native-client/src/first_screen.rs:353 | native-client/src/collaboration_message/model.rs:66	发送中…	Sending…
 native-client/src/first_screen.rs:354 | native-client/src/collaboration_message/model.rs:67	已送出	Sent to channel
@@ -30,24 +30,24 @@ native-client/src/collaboration_message/model.rs:262 | native-client/src/identit
 native-client/src/collaboration_message/model.rs:266 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:1729	没有未读会话	No unread conversations
 native-client/src/collaboration_message/model.rs:268 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:1736	当前没有已确认会话	No confirmed conversations
 native-client/src/collaboration_message/model.rs:269	没有更多会话	No more conversations
-native-client/src/collaboration_message/mod.rs:843	连接尚未确认。	Connection unconfirmed.
+native-client/src/collaboration_message/mod.rs:849	连接尚未确认。	Connection unconfirmed.
 native-client/src/collaboration_contacts/directory.rs:88	显示上次读取的通讯录 · 可能不是最新	Showing previously loaded contacts · May be out of date
 native-client/src/collaboration_contacts/model.rs:124	上次读取未找到成员 · 可能不是最新	No members found in the last read · May be out of date
 native-client/src/first_screen.rs:288 | native-client/src/first_screen.rs:532 | native-client/src/identity_ui/directory_screen.rs:445 | native-client/src/collaboration_contacts/model.rs:119	暂无成员	No members yet
-native-client/src/bridge.rs:683 | native-client/src/lang.rs:499 | native-client/src/lang.rs:528 | native-client/src/identity_ui/directory_screen.rs:451 | native-client/src/collaboration_contacts/model.rs:128	未能读取通讯录，请重试。	Could not load contacts. Try again.
+native-client/src/bridge.rs:714 | native-client/src/lang.rs:499 | native-client/src/lang.rs:528 | native-client/src/identity_ui/directory_screen.rs:451 | native-client/src/collaboration_contacts/model.rs:128	未能读取通讯录，请重试。	Could not load contacts. Try again.
 native-client/src/collaboration_contacts/model.rs:127	正在读取通讯录…	Loading contacts…
 native-client/src/identity_ui/member_dialog_screen.rs:412 | native-client/src/collaboration_contacts/model.rs:121 | native-client/src/collaboration_member_dialogs/model.rs:69	没有匹配的成员	No matching members
 native-client/src/collaboration_contacts/model.rs:129 | native-client/src/collaboration_files/model.rs:168	网络连接已断开，请在恢复后重试。	Network disconnected. Reconnect and try again.
 native-client/src/collaboration_contacts/model.rs:130	通讯录暂不可用。	Contacts are unavailable.
 native-client/src/collaboration_files/confirmed.rs:35	发送已确认	Send confirmed
-native-client/src/collaboration_files/confirmed.rs:278	已保留上次成功记录 · 可能不是最新	Showing last successfully loaded records · May be out of date
+native-client/src/collaboration_files/confirmed.rs:281	已保留上次成功记录 · 可能不是最新	Showing last successfully loaded records · May be out of date
 native-client/src/collaboration_files/confirmed.rs:140	当前文件索引不可查询	File index cannot be queried now
 native-client/src/collaboration_files/confirmed.rs:37	接收已保存	Received and saved
-native-client/src/collaboration_files/confirmed.rs:261	文件索引暂未开通。	File index is unavailable.
-native-client/src/collaboration_files/confirmed.rs:265	文件索引读取失败，请重新查询。	Could not read the file index. Search again.
-native-client/src/collaboration_files/confirmed.rs:295	暂无已确认完成的文件传输	No confirmed completed file transfers yet
-native-client/src/collaboration_files/confirmed.rs:263	正在读取文件索引…	Loading file index…
-native-client/src/collaboration_files/confirmed.rs:297	没有匹配的文件传输	No matching file transfers
+native-client/src/collaboration_files/confirmed.rs:264	文件索引暂未开通。	File index is unavailable.
+native-client/src/collaboration_files/confirmed.rs:268	文件索引读取失败，请重新查询。	Could not read the file index. Search again.
+native-client/src/collaboration_files/confirmed.rs:298	暂无已确认完成的文件传输	No confirmed completed file transfers yet
+native-client/src/collaboration_files/confirmed.rs:266	正在读取文件索引…	Loading file index…
+native-client/src/collaboration_files/confirmed.rs:300	没有匹配的文件传输	No matching file transfers
 native-client/src/collaboration_files/file_list.rs:89	当前文件通道状态未确认。	File channel status is unconfirmed.
 native-client/src/collaboration_files/file_list.rs:168	文件汇总搜索暂未开通	File summary search is unavailable
 native-client/src/collaboration_files/file_list.rs:184	显示上次读取的文件列表 · 可能不是最新	Showing previously loaded files · May be out of date
@@ -66,7 +66,7 @@ native-client/src/collaboration_panels/details.rs:131	成员 · 数量未确认	
 native-client/src/collaboration_panels/details.rs:133	成员 · 未确认	Members · Unconfirmed
 native-client/src/collaboration_panels/details.rs:99	本机会话偏好尚未确认。	Local conversation preferences are unconfirmed.
 native-client/src/collaboration_panels/file_panel.rs:32	请关闭侧栏，使用消息中的文件收发入口。	Close the sidebar and send or receive files in Messages.
-native-client/src/collaboration_panels/history_panel.rs:158	不在当前显示范围内，暂不能定位。	Outside the current view; cannot jump to it now.
+native-client/src/collaboration_panels/history_panel.rs:161	不在当前显示范围内，暂不能定位。	Outside the current view; cannot jump to it now.
 native-client/src/collaboration_panels/history_panel.rs:99 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:589	未找到匹配的本机聊天记录。	No matching local chat records.
 native-client/src/collaboration_panels/history_panel.rs:65	本机历史搜索暂未开通	Local history search is unavailable
 native-client/src/collaboration_panels/model.rs:129 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:489	会话文件汇总暂未开通。	Conversation file summary is unavailable.
@@ -77,14 +77,14 @@ native-client/src/collaboration_panels/model.rs:136	正在读取更多，已保�
 native-client/src/collaboration_panels/model.rs:48	此功能暂不可用。	This feature is unavailable.
 native-client/src/collaboration_panels/model.rs:47	连接已断开，请在恢复后重试。	Disconnected. Reconnect and try again.
 native-client/src/collaboration_member_dialogs/mod.rs:414	待加入 · 不可邀请	Pending membership · Cannot invite
-native-client/src/collaboration_contacts/directory.rs:255 | native-client/src/collaboration_member_dialogs/mod.rs:201	待加入	Pending membership
+native-client/src/collaboration_contacts/directory.rs:265 | native-client/src/collaboration_member_dialogs/mod.rs:201	待加入	Pending membership
 native-client/src/first_screen.rs:100 | native-client/src/first_screen.rs:513 | native-client/src/first_screen.rs:546	企业登录暂不可用	Enterprise sign-in unavailable
 native-client/src/first_screen.rs:103	正在登录或切换工作区…	Signing in or switching workspace…
 native-client/src/first_screen.rs:106 | native-client/src/first_screen.rs:516	未登录	Not signed in
 native-client/src/first_screen.rs:107 | native-client/src/first_screen.rs:522	已登录 · 尚未进入工作区	Signed in · No workspace selected
 native-client/src/first_screen.rs:142 | native-client/src/first_screen.rs:631	未连接	Not connected
-native-client/src/identity_ui.rs:2552 | native-client/src/first_screen.rs:143 | native-client/src/first_screen.rs:632	正在连接…	Connecting…
-native-client/src/first_screen.rs:144 | native-client/src/first_screen.rs:634 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1279 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:33	已连接	Connected
+native-client/src/identity_ui.rs:2551 | native-client/src/first_screen.rs:143 | native-client/src/first_screen.rs:632	正在连接…	Connecting…
+native-client/src/first_screen.rs:144 | native-client/src/first_screen.rs:634 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1283 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:33	已连接	Connected
 native-client/src/first_screen.rs:223	企业登录暂不可用。	Enterprise sign-in unavailable.
 native-client/src/first_screen.rs:225	正在加载会话…	Loading conversations…
 native-client/src/first_screen.rs:275 | native-client/src/first_screen.rs:530	通讯录暂不可用	Contacts unavailable
@@ -92,115 +92,115 @@ native-client/src/first_screen.rs:275	此版本未接入企业登录。	Enterpri
 native-client/src/first_screen.rs:277	正在加载成员…	Loading members…
 native-client/src/first_screen.rs:317	企业会议暂不可用。	Enterprise meetings are unavailable.
 native-client/src/first_screen.rs:323	当前工作区暂无法发起会议，请确认已完成工作区切换。	Meetings are unavailable in the current workspace. Make sure the switch has completed.
-native-client/src/lib.rs:214 | native-client/src/lib.rs:359	离线	Offline
-native-client/src/lib.rs:312	连接码已生成，请复制给对方。	Connection code created. Copy it to the other person.
-native-client/src/lib.rs:383	发送队列已满，请重试	The send queue is full. Try again.
-native-client/src/lib.rs:413	正在关闭连接和媒体，等待设备确认…	Closing connection and media, awaiting device confirmation…
-native-client/src/lib.rs:415	关闭请求尚未送达，请重试；设备状态未改变。	Close request not delivered. Try again; device state has not changed.
-native-client/src/lib.rs:742	无法打开浏览器，请检查默认浏览器后重试。	Could not open the browser. Check your default browser and try again.
-native-client/src/lib.rs:746	网页版会议入口暂不可用，请确认登录和工作区。	Web meetings are unavailable. Check sign-in and workspace selection.
-native-client/src/lib.rs:981	托管 ICE 配置不可用；新连接仅尝试直连。	Managed ICE configuration is unavailable; new connections will try direct only.
-native-client/src/lib.rs:1043	正在生成邀请…	Creating invitation…
-native-client/src/lib.rs:1046 | native-client/src/lib.rs:1096	操作繁忙	Another operation is in progress
-native-client/src/network_config.rs:213 | native-client/src/lib.rs:1047 | native-client/src/lib.rs:1109 | native-client/src/network_ui.rs:99	操作繁忙，请重试	Another operation is in progress. Try again.
-native-client/src/lib.rs:1222	已离线	Offline
-native-client/src/lib.rs:1224 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:31	正在连接	Connecting
+native-client/src/lib.rs:221 | native-client/src/lib.rs:366	离线	Offline
+native-client/src/lib.rs:319	连接码已生成，请复制给对方。	Connection code created. Copy it to the other person.
+native-client/src/lib.rs:390	发送队列已满，请重试	The send queue is full. Try again.
+native-client/src/lib.rs:420	正在关闭连接和媒体，等待设备确认…	Closing connection and media, awaiting device confirmation…
+native-client/src/lib.rs:422	关闭请求尚未送达，请重试；设备状态未改变。	Close request not delivered. Try again; device state has not changed.
+native-client/src/lib.rs:749	无法打开浏览器，请检查默认浏览器后重试。	Could not open the browser. Check your default browser and try again.
+native-client/src/lib.rs:753	网页版会议入口暂不可用，请确认登录和工作区。	Web meetings are unavailable. Check sign-in and workspace selection.
+native-client/src/lib.rs:988	托管 ICE 配置不可用；新连接仅尝试直连。	Managed ICE configuration is unavailable; new connections will try direct only.
+native-client/src/lib.rs:1048	正在生成邀请…	Creating invitation…
+native-client/src/lib.rs:1051 | native-client/src/lib.rs:1101	操作繁忙	Another operation is in progress
+native-client/src/network_config.rs:213 | native-client/src/lib.rs:1052 | native-client/src/lib.rs:1114 | native-client/src/network_ui.rs:104	操作繁忙，请重试	Another operation is in progress. Try again.
+native-client/src/lib.rs:1227	已离线	Offline
+native-client/src/lib.rs:1229 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:31	正在连接	Connecting
 native-client/src/identity_ui.rs:68	企业原生登录尚未配置：需要已注册回调和匹配的客户端。	Enterprise native sign-in is not configured. A registered callback and matching client are required.
 native-client/src/identity_ui.rs:91	企业登录模式配置无效，不会回退到其他登录通道。	Enterprise sign-in configuration is invalid. No fallback login method will be used.
 native-client/src/identity_ui.rs:226	尚未登录	Not signed in
 native-client/src/identity_ui.rs:228	此版本暂不支持企业登录。	This version does not support enterprise sign-in.
-native-client/src/identity_ui.rs:311	正在准备系统浏览器登录…	Preparing to sign in in your browser…
-native-client/src/identity_ui.rs:365 | native-client/src/identity_ui.rs:369	请在浏览器中完成登录。	Finish signing in in your browser.
-native-client/src/identity_ui.rs:418 | native-client/src/identity_ui.rs:430	登录界面已关闭	Sign-in window closed
-native-client/src/identity_ui.rs:445	身份已验证，尚无可访问工作区，请联系管理员。	Identity verified, but there are no accessible workspaces. Contact your administrator.
-native-client/src/identity_ui.rs:447	身份已验证，请选择工作区以加载成员。	Identity verified. Select a workspace to load its members.
-native-client/src/identity_ui.rs:507	（协作身份已过期，聊天未启用）	 (Collaboration identity expired; chat is not enabled)
-native-client/src/identity_ui.rs:527	目标工作区不再出现在可访问列表中	The selected workspace is no longer accessible
-native-client/src/identity_ui.rs:694 | native-client/src/identity_ui/enterprise_chat/message_screen/group_screen.rs:85 | native-client/src/identity_ui/enterprise_chat/message_screen/group_screen.rs:839 | native-client/src/identity_ui/enterprise_chat/message_screen/group_screen/isolated.rs:324	群聊后台未能恢复，请重新选择工作区或重新登录。	Group chat could not resume. Select the workspace again or sign in again.
-native-client/src/identity_ui.rs:708 | native-client/src/identity_ui/enterprise_chat/message_screen/group_screen.rs:88	群聊上一项操作尚未完成，请稍后再试。	A previous group action is still in progress. Try later.
-native-client/src/identity_ui.rs:717	群聊状态未确认。	Group status is unconfirmed.
-native-client/src/identity_ui.rs:724	群聊操作结果未确认。	Group action result is unconfirmed.
-native-client/src/identity_ui.rs:752	无法启动企业登录后台，请重试。	Could not start enterprise sign-in. Try again.
-native-client/src/identity_ui.rs:784	登录已过期，正在断开团队会话…	Sign-in expired. Disconnecting team conversations…
-native-client/src/identity_ui.rs:801 | native-client/src/identity_ui.rs:978 | native-client/src/identity_ui.rs:989	登录已过期，请重新登录。	Sign-in expired. Sign in again.
-native-client/src/identity_ui.rs:896	登录已失效，请重新登录后选择工作区。	Sign-in is no longer valid. Sign in again and select a workspace.
-native-client/src/identity_ui.rs:1222 | native-client/src/identity_ui.rs:1386	登录后台已关闭，请重新打开企业账号面板。	Sign-in service stopped. Reopen the account panel.
-native-client/src/identity_ui.rs:1264	已退出登录。	Signed out.
-native-client/src/identity_ui.rs:1267	登录已取消。	Sign-in cancelled.
-native-client/src/identity_ui.rs:1287	重新打开浏览器	Reopen browser
-native-client/src/identity_ui.rs:1309	暂无可访问的工作区。请联系团队管理员。	No accessible workspaces. Contact your team administrator.
-native-client/src/identity_ui.rs:1617	无法打开浏览器。请重新打开或取消后重试。	Could not open the browser. Reopen it or cancel and try again.
-native-client/src/identity_ui.rs:2563	正在断开聊天…	Disconnecting chat…
-native-client/src/identity_ui.rs:2674	成员有效性已失效，正在等待聊天关闭确认…	Membership is no longer valid. Waiting for chat closure to be confirmed…
-native-client/src/identity_ui.rs:2678	所选本机聊天记录已清除。	Selected local chat records cleared.
-native-client/src/identity_ui.rs:2683	选择一位成员，或接受收到的邀请。	Choose a member or accept a received invitation.
-native-client/src/identity_ui.rs:2713	网络中断，正在自动重连。未确认消息将在重连后重发，请勿关闭会话。	Network disconnected. Reconnecting automatically. Unconfirmed messages will be resent after reconnection; keep the conversation open.
-native-client/src/identity_ui.rs:2767	已拒绝邀请。	Invitation declined.
-native-client/src/identity_ui.rs:2812	聊天后台意外结束，关闭未确认	Chat stopped unexpectedly; closure unconfirmed
-native-client/src/identity_ui.rs:2868	登录已过期，未清除。	Sign-in expired; records were not cleared.
-native-client/src/identity_ui.rs:2876	聊天关闭未确认，未清除。	Chat closure unconfirmed; records were not cleared.
-native-client/src/identity_ui.rs:2887	本机记录清除未完成，请重试。	Local records were not fully cleared. Try again.
-native-client/src/identity_ui.rs:2904	团队会话已断开。	Team conversation disconnected.
-native-client/src/identity_ui.rs:2929	需要当前工作区的真人 participant 会话；管理员 system 身份不可代用。	A verified member session for this workspace is required; administrator system identity cannot substitute.
-native-client/src/identity_ui.rs:2978	并行会话已关闭	Multiple conversations closed
-native-client/src/identity_ui.rs:3016	聊天后台不可用，已完成停止；可明确重新启用。	Chat service unavailable and stopped. You can enable it again explicitly.
-native-client/src/identity_ui.rs:3018	聊天后台不可用且关闭未确认，请退出应用确认断开。	Chat service unavailable and closure unconfirmed. Exit the app to confirm disconnection.
-native-client/src/identity_ui.rs:3046	会议中继不可用，请检查网络后重试。	Meeting relay unavailable. Check your connection and try again.
-native-client/src/identity_ui.rs:3093	未建立续连密钥	Reconnect key unavailable
-native-client/src/identity_ui.rs:3096 | native-client/src/identity_ui.rs:3117	身份已变化	Identity has changed
-native-client/src/identity_ui.rs:3130	等待原会话	Waiting for original conversation
-native-client/src/identity_ui.rs:3200	未完成回执协商，请升级吉吉客户端后重新邀请。	Receipt negotiation is incomplete. Update Jiji and invite again.
-native-client/src/identity_ui.rs:3203 | native-client/src/identity_ui.rs:3479 | native-client/src/identity_ui.rs:3492 | native-client/src/identity_ui.rs:3498 | native-client/src/identity_ui.rs:3504 | native-client/src/identity_ui.rs:3511 | native-client/src/identity_ui.rs:3540 | native-client/src/identity_ui.rs:3554	聊天界面已关闭。	Chat interface closed.
-native-client/src/identity_ui.rs:3223	文件关闭未确认，已停止重连。	File closure unconfirmed. Reconnection stopped.
-native-client/src/identity_ui.rs:3225	文件关闭未确认	File closure unconfirmed
-native-client/src/identity_ui.rs:3229	本地连接关闭未确认，已停止重连。	Local connection closure unconfirmed. Reconnection stopped.
-native-client/src/identity_ui.rs:3252	文件索引未就绪	File index not ready
-native-client/src/identity_ui.rs:3255	文件索引会话不匹配	File index conversation mismatch
-native-client/src/identity_ui.rs:3261	文件界面未接收会话，正在停止。	File interface did not receive the conversation. Stopping.
-native-client/src/identity_ui.rs:3282	媒体界面未接收会话，已停止。	Media interface did not receive the conversation. Stopped.
-native-client/src/identity_ui.rs:3290	对方未响应新版消息回执，请升级吉吉客户端后重新邀请。	The other person did not respond to the new message receipt protocol. Update Jiji and invite again.
-native-client/src/identity_ui.rs:3294 | native-client/src/identity_ui.rs:3303 | native-client/src/identity_ui.rs:3374	成员会话已失效。	Member session expired.
-native-client/src/identity_ui.rs:3391	群聊数据不可用	Group chat data unavailable
-native-client/src/identity_ui.rs:3397	无法核对会话邀请	Could not verify conversation invitation
-native-client/src/identity_ui.rs:3398	无法核对会话成员	Could not verify conversation members
-native-client/src/identity_ui.rs:3399 | native-client/src/identity_ui/enterprise_chat/search.rs:69	本机聊天记录目录不可用	Local chat records directory unavailable
-native-client/src/identity_ui.rs:3332 | native-client/src/identity_ui.rs:3403 | native-client/src/identity_ui.rs:3429	聊天停止请求已处理。	Chat stop request processed.
-native-client/src/identity_ui.rs:3410	成员会话已失效	Member session expired
-native-client/src/identity_ui.rs:3411 | native-client/src/identity_ui.rs:3413 | native-client/src/identity_ui.rs:3419 | native-client/src/identity_ui.rs:3439 | native-client/src/identity_ui.rs:3523	聊天界面已关闭	Chat interface closed
-native-client/src/identity_ui.rs:3412	会话状态无法读取，原文件已保留	Could not read conversation status; original files retained
-native-client/src/identity_ui.rs:3423 | native-client/src/identity_ui.rs:3526	聊天记录尚未就绪	Chat records are not ready
-native-client/src/identity_ui.rs:3425	聊天记录保存失败，未发送回执	Could not save chat records; no receipt was sent
-native-client/src/identity_ui.rs:3427	聊天缓冲已满	Chat buffer is full
-native-client/src/identity_ui.rs:3435	消息回执与当前会话不符	Message receipt does not match this conversation
-native-client/src/identity_ui.rs:3436	发送内容与原操作不符	Send content does not match the original action
-native-client/src/identity_ui.rs:3440	对方已接收，本机记录保存失败	The other person received the message, but local saving failed
-native-client/src/identity_ui.rs:3445	对端已结束会话。	The other person ended the conversation.
-native-client/src/identity_ui.rs:3447	无法核实原会话，已停止。	Could not verify the original conversation; stopped.
-native-client/src/identity_ui.rs:3453	成员会话已失效，旧消息已丢弃。	Member session expired; old messages discarded.
-native-client/src/identity_ui.rs:3454	聊天界面消息缓冲已满。	Chat interface message buffer is full.
-native-client/src/identity_ui.rs:3458	文件通道未建立。	File channel is not connected.
-native-client/src/identity_ui.rs:3467	聊天面板已关闭。	Chat panel closed.
-native-client/src/identity_ui.rs:3335 | native-client/src/identity_ui.rs:3468	登录已过期。	Sign-in expired.
-native-client/src/identity_ui.rs:3471	接收者不在已验证的可用成员列表中。	The recipient is not in the verified eligible members list.
-native-client/src/identity_ui.rs:3479	邀请已提交，等待对方明确接受；尚未连通。	Invitation submitted. Waiting for the other person's explicit acceptance; not connected yet.
-native-client/src/identity_ui.rs:3484	该邀请不在最近真实列表中，请重新启用并检查。	This invitation is not in the latest verified list. Enable again and check.
-native-client/src/identity_ui.rs:3492 | native-client/src/identity_ui.rs:4134 | native-client/src/identity_ui.rs:4139	工作区或连接校验超时或网络不可用	Workspace or connection verification timed out, or network is unavailable
-native-client/src/identity_ui.rs:3498	聊天连接配置不可用	Chat connection configuration unavailable
-native-client/src/identity_ui.rs:3504	已接受并提交应答，等待真实聊天通道连通。	Accepted and answer submitted. Waiting for the actual chat channel to connect.
-native-client/src/identity_ui.rs:3509	该邀请不在最近真实列表中。	This invitation is not in the latest verified list.
-native-client/src/identity_ui.rs:3516	群聊通道已断开	Group chat channel disconnected
-native-client/src/identity_ui.rs:3522	会话状态保存失败，请重新连接	Could not save conversation state. Reconnect.
-native-client/src/identity_ui.rs:3527	发送操作与当前会话不符	Send action does not match the current conversation
-native-client/src/identity_ui.rs:3529	无法加入待发送队列	Could not queue message
-native-client/src/identity_ui.rs:3533	聊天操作已过期或与当前状态不符。	Chat action expired or does not match the current state.
-native-client/src/identity_ui.rs:3540	应答已验证，等待真实聊天通道连通。	Answer verified. Waiting for the actual chat channel to connect.
-native-client/src/identity_ui.rs:3580	本地通道或文件清理未确认关闭	Closure of local channel or file cleanup is unconfirmed
-native-client/src/identity_ui.rs:3594	请重新连接并邀请对方。	Reconnect and invite the other person again.
-native-client/src/identity_ui.rs:3596	若直连失败，请双方选择“使用会议中继”后重新邀请。	If direct connection fails, both people should select Use meeting relay and invite again.
-native-client/src/identity_ui.rs:3676	正在处理邀请…	Processing invitation…
-native-client/src/identity_ui.rs:3686	企业聊天后台不可用，关闭未确认。	Team chat service unavailable; closure unconfirmed.
-native-client/src/identity_ui.rs:3743 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:224	当前工作区暂不可用。	Current workspace is unavailable.
-native-client/src/identity_ui.rs:3865	暂无会话邀请。	No conversation invitations.
+native-client/src/identity_ui.rs:309	正在准备系统浏览器登录…	Preparing to sign in in your browser…
+native-client/src/identity_ui.rs:363 | native-client/src/identity_ui.rs:367	请在浏览器中完成登录。	Finish signing in in your browser.
+native-client/src/identity_ui.rs:416 | native-client/src/identity_ui.rs:428	登录界面已关闭	Sign-in window closed
+native-client/src/identity_ui.rs:443	身份已验证，尚无可访问工作区，请联系管理员。	Identity verified, but there are no accessible workspaces. Contact your administrator.
+native-client/src/identity_ui.rs:445	身份已验证，请选择工作区以加载成员。	Identity verified. Select a workspace to load its members.
+native-client/src/identity_ui.rs:505	（协作身份已过期，聊天未启用）	 (Collaboration identity expired; chat is not enabled)
+native-client/src/identity_ui.rs:525	目标工作区不再出现在可访问列表中	The selected workspace is no longer accessible
+native-client/src/identity_ui.rs:692 | native-client/src/identity_ui/enterprise_chat/message_screen/group_screen.rs:85 | native-client/src/identity_ui/enterprise_chat/message_screen/group_screen.rs:839 | native-client/src/identity_ui/enterprise_chat/message_screen/group_screen/isolated.rs:330	群聊后台未能恢复，请重新选择工作区或重新登录。	Group chat could not resume. Select the workspace again or sign in again.
+native-client/src/identity_ui.rs:706 | native-client/src/identity_ui/enterprise_chat/message_screen/group_screen.rs:88	群聊上一项操作尚未完成，请稍后再试。	A previous group action is still in progress. Try later.
+native-client/src/identity_ui.rs:715	群聊状态未确认。	Group status is unconfirmed.
+native-client/src/identity_ui.rs:722	群聊操作结果未确认。	Group action result is unconfirmed.
+native-client/src/identity_ui.rs:750	无法启动企业登录后台，请重试。	Could not start enterprise sign-in. Try again.
+native-client/src/identity_ui.rs:782	登录已过期，正在断开团队会话…	Sign-in expired. Disconnecting team conversations…
+native-client/src/identity_ui.rs:799 | native-client/src/identity_ui.rs:976 | native-client/src/identity_ui.rs:987	登录已过期，请重新登录。	Sign-in expired. Sign in again.
+native-client/src/identity_ui.rs:894	登录已失效，请重新登录后选择工作区。	Sign-in is no longer valid. Sign in again and select a workspace.
+native-client/src/identity_ui.rs:1220 | native-client/src/identity_ui.rs:1384	登录后台已关闭，请重新打开企业账号面板。	Sign-in service stopped. Reopen the account panel.
+native-client/src/identity_ui.rs:1262	已退出登录。	Signed out.
+native-client/src/identity_ui.rs:1265	登录已取消。	Sign-in cancelled.
+native-client/src/identity_ui.rs:1285	重新打开浏览器	Reopen browser
+native-client/src/identity_ui.rs:1307	暂无可访问的工作区。请联系团队管理员。	No accessible workspaces. Contact your team administrator.
+native-client/src/identity_ui.rs:1615	无法打开浏览器。请重新打开或取消后重试。	Could not open the browser. Reopen it or cancel and try again.
+native-client/src/identity_ui.rs:2562	正在断开聊天…	Disconnecting chat…
+native-client/src/identity_ui.rs:2673	成员有效性已失效，正在等待聊天关闭确认…	Membership is no longer valid. Waiting for chat closure to be confirmed…
+native-client/src/identity_ui.rs:2677	所选本机聊天记录已清除。	Selected local chat records cleared.
+native-client/src/identity_ui.rs:2682	选择一位成员，或接受收到的邀请。	Choose a member or accept a received invitation.
+native-client/src/identity_ui.rs:2712	网络中断，正在自动重连。未确认消息将在重连后重发，请勿关闭会话。	Network disconnected. Reconnecting automatically. Unconfirmed messages will be resent after reconnection; keep the conversation open.
+native-client/src/identity_ui.rs:2766	已拒绝邀请。	Invitation declined.
+native-client/src/identity_ui.rs:2811	聊天后台意外结束，关闭未确认	Chat stopped unexpectedly; closure unconfirmed
+native-client/src/identity_ui.rs:2867	登录已过期，未清除。	Sign-in expired; records were not cleared.
+native-client/src/identity_ui.rs:2875	聊天关闭未确认，未清除。	Chat closure unconfirmed; records were not cleared.
+native-client/src/identity_ui.rs:2886	本机记录清除未完成，请重试。	Local records were not fully cleared. Try again.
+native-client/src/identity_ui.rs:2903	团队会话已断开。	Team conversation disconnected.
+native-client/src/identity_ui.rs:2928	需要当前工作区的真人 participant 会话；管理员 system 身份不可代用。	A verified member session for this workspace is required; administrator system identity cannot substitute.
+native-client/src/identity_ui.rs:2977	并行会话已关闭	Multiple conversations closed
+native-client/src/identity_ui.rs:3015	聊天后台不可用，已完成停止；可明确重新启用。	Chat service unavailable and stopped. You can enable it again explicitly.
+native-client/src/identity_ui.rs:3017	聊天后台不可用且关闭未确认，请退出应用确认断开。	Chat service unavailable and closure unconfirmed. Exit the app to confirm disconnection.
+native-client/src/identity_ui.rs:3045	会议中继不可用，请检查网络后重试。	Meeting relay unavailable. Check your connection and try again.
+native-client/src/identity_ui.rs:3092	未建立续连密钥	Reconnect key unavailable
+native-client/src/identity_ui.rs:3095 | native-client/src/identity_ui.rs:3116	身份已变化	Identity has changed
+native-client/src/identity_ui.rs:3129	等待原会话	Waiting for original conversation
+native-client/src/identity_ui.rs:3199	未完成回执协商，请升级吉吉客户端后重新邀请。	Receipt negotiation is incomplete. Update Jiji and invite again.
+native-client/src/identity_ui.rs:3202 | native-client/src/identity_ui.rs:3478 | native-client/src/identity_ui.rs:3491 | native-client/src/identity_ui.rs:3497 | native-client/src/identity_ui.rs:3503 | native-client/src/identity_ui.rs:3510 | native-client/src/identity_ui.rs:3539 | native-client/src/identity_ui.rs:3553	聊天界面已关闭。	Chat interface closed.
+native-client/src/identity_ui.rs:3222	文件关闭未确认，已停止重连。	File closure unconfirmed. Reconnection stopped.
+native-client/src/identity_ui.rs:3224	文件关闭未确认	File closure unconfirmed
+native-client/src/identity_ui.rs:3228	本地连接关闭未确认，已停止重连。	Local connection closure unconfirmed. Reconnection stopped.
+native-client/src/identity_ui.rs:3251	文件索引未就绪	File index not ready
+native-client/src/identity_ui.rs:3254	文件索引会话不匹配	File index conversation mismatch
+native-client/src/identity_ui.rs:3260	文件界面未接收会话，正在停止。	File interface did not receive the conversation. Stopping.
+native-client/src/identity_ui.rs:3281	媒体界面未接收会话，已停止。	Media interface did not receive the conversation. Stopped.
+native-client/src/identity_ui.rs:3289	对方未响应新版消息回执，请升级吉吉客户端后重新邀请。	The other person did not respond to the new message receipt protocol. Update Jiji and invite again.
+native-client/src/identity_ui.rs:3293 | native-client/src/identity_ui.rs:3302 | native-client/src/identity_ui.rs:3373	成员会话已失效。	Member session expired.
+native-client/src/identity_ui.rs:3390	群聊数据不可用	Group chat data unavailable
+native-client/src/identity_ui.rs:3396	无法核对会话邀请	Could not verify conversation invitation
+native-client/src/identity_ui.rs:3397	无法核对会话成员	Could not verify conversation members
+native-client/src/identity_ui.rs:3398 | native-client/src/identity_ui/enterprise_chat/search.rs:69	本机聊天记录目录不可用	Local chat records directory unavailable
+native-client/src/identity_ui.rs:3331 | native-client/src/identity_ui.rs:3402 | native-client/src/identity_ui.rs:3428	聊天停止请求已处理。	Chat stop request processed.
+native-client/src/identity_ui.rs:3409	成员会话已失效	Member session expired
+native-client/src/identity_ui.rs:3410 | native-client/src/identity_ui.rs:3412 | native-client/src/identity_ui.rs:3418 | native-client/src/identity_ui.rs:3438 | native-client/src/identity_ui.rs:3522	聊天界面已关闭	Chat interface closed
+native-client/src/identity_ui.rs:3411	会话状态无法读取，原文件已保留	Could not read conversation status; original files retained
+native-client/src/identity_ui.rs:3422 | native-client/src/identity_ui.rs:3525	聊天记录尚未就绪	Chat records are not ready
+native-client/src/identity_ui.rs:3424	聊天记录保存失败，未发送回执	Could not save chat records; no receipt was sent
+native-client/src/identity_ui.rs:3426	聊天缓冲已满	Chat buffer is full
+native-client/src/identity_ui.rs:3434	消息回执与当前会话不符	Message receipt does not match this conversation
+native-client/src/identity_ui.rs:3435	发送内容与原操作不符	Send content does not match the original action
+native-client/src/identity_ui.rs:3439	对方已接收，本机记录保存失败	The other person received the message, but local saving failed
+native-client/src/identity_ui.rs:3444	对端已结束会话。	The other person ended the conversation.
+native-client/src/identity_ui.rs:3446	无法核实原会话，已停止。	Could not verify the original conversation; stopped.
+native-client/src/identity_ui.rs:3452	成员会话已失效，旧消息已丢弃。	Member session expired; old messages discarded.
+native-client/src/identity_ui.rs:3453	聊天界面消息缓冲已满。	Chat interface message buffer is full.
+native-client/src/identity_ui.rs:3457	文件通道未建立。	File channel is not connected.
+native-client/src/identity_ui.rs:3466	聊天面板已关闭。	Chat panel closed.
+native-client/src/identity_ui.rs:3334 | native-client/src/identity_ui.rs:3467	登录已过期。	Sign-in expired.
+native-client/src/identity_ui.rs:3470	接收者不在已验证的可用成员列表中。	The recipient is not in the verified eligible members list.
+native-client/src/identity_ui.rs:3478	邀请已提交，等待对方明确接受；尚未连通。	Invitation submitted. Waiting for the other person's explicit acceptance; not connected yet.
+native-client/src/identity_ui.rs:3483	该邀请不在最近真实列表中，请重新启用并检查。	This invitation is not in the latest verified list. Enable again and check.
+native-client/src/identity_ui.rs:3491 | native-client/src/identity_ui.rs:4135 | native-client/src/identity_ui.rs:4140	工作区或连接校验超时或网络不可用	Workspace or connection verification timed out, or network is unavailable
+native-client/src/identity_ui.rs:3497	聊天连接配置不可用	Chat connection configuration unavailable
+native-client/src/identity_ui.rs:3503	已接受并提交应答，等待真实聊天通道连通。	Accepted and answer submitted. Waiting for the actual chat channel to connect.
+native-client/src/identity_ui.rs:3508	该邀请不在最近真实列表中。	This invitation is not in the latest verified list.
+native-client/src/identity_ui.rs:3515	群聊通道已断开	Group chat channel disconnected
+native-client/src/identity_ui.rs:3521	会话状态保存失败，请重新连接	Could not save conversation state. Reconnect.
+native-client/src/identity_ui.rs:3526	发送操作与当前会话不符	Send action does not match the current conversation
+native-client/src/identity_ui.rs:3528	无法加入待发送队列	Could not queue message
+native-client/src/identity_ui.rs:3532	聊天操作已过期或与当前状态不符。	Chat action expired or does not match the current state.
+native-client/src/identity_ui.rs:3539	应答已验证，等待真实聊天通道连通。	Answer verified. Waiting for the actual chat channel to connect.
+native-client/src/identity_ui.rs:3579	本地通道或文件清理未确认关闭	Closure of local channel or file cleanup is unconfirmed
+native-client/src/identity_ui.rs:3593	请重新连接并邀请对方。	Reconnect and invite the other person again.
+native-client/src/identity_ui.rs:3595	若直连失败，请双方选择“使用会议中继”后重新邀请。	If direct connection fails, both people should select Use meeting relay and invite again.
+native-client/src/identity_ui.rs:3675	正在处理邀请…	Processing invitation…
+native-client/src/identity_ui.rs:3685	企业聊天后台不可用，关闭未确认。	Team chat service unavailable; closure unconfirmed.
+native-client/src/identity_ui.rs:3742 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:224	当前工作区暂不可用。	Current workspace is unavailable.
+native-client/src/identity_ui.rs:3864	暂无会话邀请。	No conversation invitations.
 native-client/src/roster_ui.rs:428 | native-client/src/roster_ui.rs:443 | native-client/src/local_time.rs:8	时间未确认	Time unconfirmed
 native-client/src/identity_ui/member_dialog_screen.rs:111	成员资料范围已失效。	Member profile is no longer available.
 native-client/src/identity_ui/member_dialog_screen.rs:129	待加入成员，不可发起私聊邀请或会议。	Pending members cannot be invited to private chats or meetings.
@@ -251,38 +251,38 @@ native-identity/src/lib.rs:96	信令请求结果不确定；请核对状态，�
 native-identity/src/lib.rs:98	信令请求过于频繁，请等待后重试	Too many signaling requests. Wait and try again
 native-identity/src/lib.rs:100	本工作区数据库尚未启用信令结构（062 native_signal 迁移未应用）；信令未启用	This workspace database has not enabled the signaling structure (migration 062 native_signal is missing); signaling is disabled
 native-identity/src/lib.rs:102	数据库拒绝了信令会话（认证已失效或权限不足）；请重新连接	Database rejected the signaling session (authentication expired or insufficient access). Reconnect
-native-client/src/identity_ui.rs:3307 | native-client/src/identity_ui.rs:3377	无法创建安全会话	Could not create a secure conversation
-native-client/src/identity_ui.rs:3352	媒体界面缓冲已满，已请求停止。	Media interface buffer full. Stop requested.
-native-client/src/identity_ui.rs:3358	登录已过期，聊天已停止接收新操作。	Sign-in expired; chat no longer accepts new actions.
-native-client/src/identity_ui.rs:3388 | native-client/src/identity_ui/enterprise_chat/parallel.rs:14	会话已关闭	Conversation closed
-native-client/src/identity_ui/enterprise_chat/message_screen.rs:187 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:274	已与对方连接；这里只显示本机连接情况。	Connected to the other person. This shows only this device's connection.
-native-client/src/identity_ui/enterprise_chat/message_screen.rs:191 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:286	尚未连接对方；无法确认成员是否在线。	Not connected to the other person. Their online status is unknown.
+native-client/src/identity_ui.rs:3306 | native-client/src/identity_ui.rs:3376	无法创建安全会话	Could not create a secure conversation
+native-client/src/identity_ui.rs:3351	媒体界面缓冲已满，已请求停止。	Media interface buffer full. Stop requested.
+native-client/src/identity_ui.rs:3357	登录已过期，聊天已停止接收新操作。	Sign-in expired; chat no longer accepts new actions.
+native-client/src/identity_ui.rs:3387 | native-client/src/identity_ui/enterprise_chat/parallel.rs:14	会话已关闭	Conversation closed
+native-client/src/identity_ui/enterprise_chat/message_screen.rs:187 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:278	已与对方连接；这里只显示本机连接情况。	Connected to the other person. This shows only this device's connection.
+native-client/src/identity_ui/enterprise_chat/message_screen.rs:191 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:290	尚未连接对方；无法确认成员是否在线。	Not connected to the other person. Their online status is unknown.
 native-client/src/collaboration.rs:41 | native-client/src/identity_ui/confirmed_file_index.rs:259 | native-client/src/identity_ui/confirmed_file_index.rs:268 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:552 | native-client/src/identity_ui/enterprise_chat/search.rs:29 | native-client/src/identity_ui/enterprise_chat/parallel.rs:13 | native-client/src/identity_ui/enterprise_chat/files.rs:15 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:450	暂未开通	Unavailable
 native-client/src/identity_ui/enterprise_chat/message_screen.rs:685	请先选择会话，再查找本机聊天记录。	Select a conversation before searching local chat history.
 native-client/src/identity_ui/enterprise_chat/message_screen.rs:698	请使用会话下方的文件收发入口。	Use the file transfer controls below the conversation.
 native-client/src/identity_ui/enterprise_chat/message_screen.rs:917	正在读取工作区会话…	Loading workspace conversations…
 native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:171	你已连接所有成员，大家均已加入；其他成员之间能否互相连接尚未确认。	You are connected to every member and everyone has joined. Connections between other members are not confirmed.
 native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:175	群聊连接尚未就绪，暂时不能发送。	Group connections are not ready; sending is unavailable.
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:271	无法更新连接状态；以下为上次确认的记录。	Could not update connection status. Showing last confirmed records.
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:370	等待加入群聊	Waiting to join group chat
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:389	无法更新群聊状态；以下为上次确认的记录，暂时不能发送。	Could not update group status. Showing last confirmed records; sending is unavailable.
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:557	并行会话成员身份无法确认，请停止并重新连接。	Cannot verify members in multiple conversations. Stop and reconnect.
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:613	多会话状态已明确清空，等待连接停止确认。	Multiple-conversation state cleared; waiting for connection stop confirmation.
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:635	无法更新多会话状态，请检查连接设置。	Could not update conversation status. Check connection settings.
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1105	并行模式仅文字；原文件收发与通话请使用原单聊连接。	Multiple conversations support text only. Use the original private connection for file transfers and calls.
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1108	并行会话历史搜索尚未接通，仅显示当前本机已授权记录。	History search is not available in multiple conversations. Only currently authorized local records are shown.
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1112	该功能尚未在并行文字会话中开放。	This feature is not available in multiple text conversations.
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1262	尚未确认当前成员身份，请先等待连接。	Your member identity is unconfirmed. Wait for connection.
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1263	无法更新连接状态，只能查看上次确认的记录。请退出多会话模式，确认停止后再启用。	Could not update connection status. Only last confirmed records are visible. Exit multiple conversations, confirm they have stopped, and enable again.
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1277	连接已关闭	Connection closed
-native-client/src/bridge.rs:473 | native-client/src/bridge.rs:534 | native-client/src/bridge.rs:538 | native-client/src/bridge.rs:546 | native-client/src/bridge.rs:551 | native-client/src/bridge.rs:640 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1279	尚未连接	Not connected yet
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1384	在线群聊已关闭	Online group chat closed
-native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1388	群聊已关闭。	Group chat closed.
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:275	无法更新连接状态；以下为上次确认的记录。	Could not update connection status. Showing last confirmed records.
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:374	等待加入群聊	Waiting to join group chat
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:393	无法更新群聊状态；以下为上次确认的记录，暂时不能发送。	Could not update group status. Showing last confirmed records; sending is unavailable.
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:561	并行会话成员身份无法确认，请停止并重新连接。	Cannot verify members in multiple conversations. Stop and reconnect.
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:617	多会话状态已明确清空，等待连接停止确认。	Multiple-conversation state cleared; waiting for connection stop confirmation.
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:639	无法更新多会话状态，请检查连接设置。	Could not update conversation status. Check connection settings.
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1109	并行模式仅文字；原文件收发与通话请使用原单聊连接。	Multiple conversations support text only. Use the original private connection for file transfers and calls.
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1112	并行会话历史搜索尚未接通，仅显示当前本机已授权记录。	History search is not available in multiple conversations. Only currently authorized local records are shown.
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1116	该功能尚未在并行文字会话中开放。	This feature is not available in multiple text conversations.
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1266	尚未确认当前成员身份，请先等待连接。	Your member identity is unconfirmed. Wait for connection.
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1267	无法更新连接状态，只能查看上次确认的记录。请退出多会话模式，确认停止后再启用。	Could not update connection status. Only last confirmed records are visible. Exit multiple conversations, confirm they have stopped, and enable again.
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1281	连接已关闭	Connection closed
+native-client/src/bridge.rs:488 | native-client/src/bridge.rs:549 | native-client/src/bridge.rs:553 | native-client/src/bridge.rs:561 | native-client/src/bridge.rs:566 | native-client/src/bridge.rs:655 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1283	尚未连接	Not connected yet
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1388	在线群聊已关闭	Online group chat closed
+native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen.rs:1392	群聊已关闭。	Group chat closed.
 native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:245	关键词过长，请缩短后重试。	Keyword too long. Shorten it and try again.
-native-client/src/identity_ui/enterprise_chat/message_screen.rs:2549 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:2568 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:287 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:454 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:584	读取未完成	Load incomplete
+native-client/src/identity_ui/enterprise_chat/message_screen.rs:2569 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:2588 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:287 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:454 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:584	读取未完成	Load incomplete
 native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:352	该条记录不在当前显示范围内，暂不能定位。	This record is outside the current view; cannot jump to it now.
 native-client/src/identity_ui/enterprise_chat/search.rs:57 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:386 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:440	会话不可用	Conversation unavailable
-native-client/src/identity_ui/enterprise_chat/message_screen.rs:1433 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:1458 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:2542 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:2868 | native-client/src/identity_ui/enterprise_chat/search.rs:52 | native-client/src/identity_ui/enterprise_chat/search.rs:54 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:388 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:416 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:440 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:581 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:62 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:75	成员不可用	Member unavailable
+native-client/src/identity_ui/enterprise_chat/message_screen.rs:1433 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:1458 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:2562 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:2889 | native-client/src/identity_ui/enterprise_chat/search.rs:52 | native-client/src/identity_ui/enterprise_chat/search.rs:54 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:388 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:416 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:440 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:581 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:62 | native-client/src/identity_ui/enterprise_chat/message_screen/parallel_screen/group_controls.rs:76	成员不可用	Member unavailable
 native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:396 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:420	会话结果未核实	Conversation result unverified
 native-client/src/lang.rs:532 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:440 | native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:582	当前成员或会话不可用，读取权限未确认。	Member or conversation unavailable; read access is unconfirmed.
 native-client/src/identity_ui/enterprise_chat/message_screen/side_panels.rs:444	当前工作区读取权限未确认，请重新选择工作区。	Read access to this workspace is unconfirmed. Select the workspace again.
@@ -314,8 +314,8 @@ native-client/src/identity_ui/enterprise_chat/search.rs:64	群成员不可用	Gr
 native-client/src/identity_ui/enterprise_chat/files.rs:25	请检查文件名和每页条数	Check the filename and page size
 native-client/src/identity_ui/confirmed_file_index.rs:269 | native-client/src/identity_ui/enterprise_chat/files.rs:31	无法核对当前工作区成员	Could not verify workspace member
 native-client/src/identity_ui/confirmed_file_index.rs:273 | native-client/src/identity_ui/enterprise_chat/files.rs:37	本机记录目录不可用	Local records directory unavailable
-native-client/src/identity_ui/confirmed_file_index.rs:270 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:1637 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:2876 | native-client/src/identity_ui/enterprise_chat/files.rs:48	文件索引不可访问，请检查会话权限或解锁系统密钥库	File index inaccessible. Check conversation access or unlock your system key store
-native-client/src/identity_ui/confirmed_file_index.rs:253 | native-client/src/identity_ui/confirmed_file_index.rs:271 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:2888 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:2908 | native-client/src/identity_ui/enterprise_chat/files.rs:49	无法读取文件索引，请重新查询。原文件已保留。	Could not read the file index. Search again. Original files are retained.
+native-client/src/identity_ui/confirmed_file_index.rs:270 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:1637 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:2897 | native-client/src/identity_ui/enterprise_chat/files.rs:48	文件索引不可访问，请检查会话权限或解锁系统密钥库	File index inaccessible. Check conversation access or unlock your system key store
+native-client/src/identity_ui/confirmed_file_index.rs:253 | native-client/src/identity_ui/confirmed_file_index.rs:271 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:2909 | native-client/src/identity_ui/enterprise_chat/message_screen.rs:2929 | native-client/src/identity_ui/enterprise_chat/files.rs:49	无法读取文件索引，请重新查询。原文件已保留。	Could not read the file index. Search again. Original files are retained.
 native-client/src/identity_ui/confirmed_file_index.rs:85	无法核对当前工作区成员，文件索引未读取。请重新选择工作区。	Could not verify workspace member; file index was not read. Select the workspace again.
 native-client/src/identity_ui/confirmed_file_index.rs:90	当前工作区文件索引不可用，请核对账号与工作区。	File index unavailable in this workspace. Check account and workspace.
 native-client/src/identity_ui/confirmed_file_index.rs:186	搜索词过长，请缩短后重试。	Search term too long. Shorten it and try again.
@@ -330,8 +330,8 @@ native-client/src/file_ui.rs:270	等待对方接收	Waiting for the other person
 native-client/src/file_ui.rs:294	对方请求发送文件。点击接收后才会保存到本应用私有文件区。	The other person wants to send a file. It will be saved in this app's private files only after you accept.
 native-client/src/file_ui.rs:296	对方请求发送文件。确认保存位置后才会接收内容。	The other person wants to send a file. Content will be received only after you confirm the save location.
 native-client/src/file_ui.rs:320	已校验并保存到应用私有区；尚未导出。	Verified and saved to the app's private files; not exported yet.
-native-client/src/file_ui.rs:322 | native-client/src/file_ui.rs:933	已校验并保存到应用文件区；可另行导出。	Verified and saved to the app's files; you can export separately.
-native-client/src/file_ui.rs:324 | native-client/src/file_ui.rs:935	已校验并保存文件，不会自动打开。	File verified and saved. It will not open automatically.
+native-client/src/file_ui.rs:322 | native-client/src/file_ui.rs:939	已校验并保存到应用文件区；可另行导出。	Verified and saved to the app's files; you can export separately.
+native-client/src/file_ui.rs:324 | native-client/src/file_ui.rs:941	已校验并保存文件，不会自动打开。	File verified and saved. It will not open automatically.
 native-client/src/file_ui.rs:327	对方已校验并保存文件。	The other person has verified and saved the file.
 native-client/src/file_ui.rs:339	本地文件传输已停止；已保存的文件不会撤回，对端最终结果以确认回执为准。	Local file transfer stopped. Saved files are not withdrawn; the other person's final result depends on confirmed receipts.
 native-client/src/file_ui.rs:423	Android 文件收发即将推出。	Android file transfers are coming soon.
@@ -346,8 +346,8 @@ native-client/src/file_ui.rs:693	已导出到你选择的位置，应用内副�
 native-client/src/file_ui.rs:696	导出已取消，已接收的应用内副本仍保留。	Export cancelled. The received app copy is retained.
 native-client/src/file_ui.rs:726	取消队列已满，文件会话已请求停止；等待真实关闭回执。	Cancel queue full. File session stop requested; awaiting confirmed closure.
 native-client/src/file_ui.rs:730	取消队列已满，请重试。	Cancel queue full. Try again.
-native-client/src/file_ui.rs:943	连接已关闭；已确认完成的文件保留，停止不会撤回或删除它们。未完成文件不算成功。	Connection closed. Confirmed completed files are retained; stopping does not withdraw or delete them. Incomplete files are not counted as successful.
-native-client/src/file_ui.rs:945	连接已关闭，未完成文件不会标为成功。	Connection closed. Incomplete files will not be marked successful.
+native-client/src/file_ui.rs:949	连接已关闭；已确认完成的文件保留，停止不会撤回或删除它们。未完成文件不算成功。	Connection closed. Confirmed completed files are retained; stopping does not withdraw or delete them. Incomplete files are not counted as successful.
+native-client/src/file_ui.rs:951	连接已关闭，未完成文件不会标为成功。	Connection closed. Incomplete files will not be marked successful.
 native-client/src/file_dialogs.rs:8	文件接收即将推出。目前可以发送文件。	File reception is coming soon. You can send files now.
 native-client/src/file_dialogs.rs:13	此平台的文件收发即将推出。	File transfers on this platform are coming soon.
 native-client/src/file_dialogs.rs:27	文件超过本平台接收/导出大小上限；Android最多256 MiB，请拒绝此请求。	File exceeds this platform's receive/export size limit (256 MiB on Android). Decline this request.
@@ -419,19 +419,19 @@ native-client/src/collaboration/history/vault.rs:35	系统密钥环已锁定。�
 native-client/src/collaboration/history/vault.rs:36	无法访问聊天密钥。请检查 Secret Service、解锁密钥环或恢复原密钥，再重新连接。原记录已保留。	Cannot access the chat key. Check Secret Service, unlock the keyring or restore the original key, then reconnect. Original records are retained.
 native-client/src/collaboration/history/vault.rs:178	系统密钥库不可用、密钥丢失或记录验证失败。请解锁密钥库或恢复密钥，原文件已保留。无法恢复时可清除本机记录。	System key store unavailable, key missing, or record verification failed. Unlock the key store or restore the key. Original files are retained. If recovery is impossible, you can clear local records.
 native-client/src/collaboration/history/vault.rs:180	本机聊天记录无法读取，原文件已保留	Could not read local chat records; original files retained
-native-client/src/bridge.rs:644 | native-client/src/android_oauth.rs:88 | native-client/src/android_oauth.rs:115	此设备无法验证应用链接，请改用网页版 https://l.maplayer.top	This device cannot verify app links. Use the web version at https://l.maplayer.top instead.
-native-client/src/bridge.rs:647 | native-client/src/android_oauth.rs:136	无法确认 Android 应用链接或打开浏览器。请改用网页版 https://l.maplayer.top	Unable to verify the Android app link or open a browser. Use the web version at https://l.maplayer.top instead.
-native-client/src/bridge.rs:158 | native-client/src/bridge.rs:605	文件操作队列已满或已关闭，请重试；未改变媒体状态	The file operation queue is full or closed. Retry; media state did not change.
-native-client/src/bridge.rs:236 | native-client/src/bridge.rs:608	已保存文件的最终回执未送达，结果需要核查	The final receipt for saved files was not delivered; check the result.
-native-client/src/bridge.rs:257 | native-client/src/bridge.rs:611	存在先于停止完成的文件；保存结果通知未送达，不能声称全部已取消	Some files finished before stopping; the save notification was not delivered, so not all files can be claimed as canceled.
-native-client/src/bridge.rs:321 | native-client/src/bridge.rs:459 | native-client/src/bridge.rs:614 | native-client/src/bridge.rs:681 | native-client/src/bridge.rs:683 | native-client/src/lang.rs:498	连接码过长	The connection code is too long.
-native-client/src/bridge.rs:331 | native-client/src/bridge.rs:615	请先尝试直连；仅直连失败后可明确选择 TURN 中继重试	Try a direct connection first. Only after it fails can you explicitly retry through TURN.
-native-client/src/bridge.rs:344 | native-client/src/bridge.rs:618	无法初始化连接，请检查网络服务配置	Unable to initialize the connection; check your network service configuration.
-native-client/src/bridge.rs:389 | native-client/src/bridge.rs:621	文件接收队列已满，已停止会话；未完成文件不算成功。	The file receive queue is full and the session stopped. Unfinished files are not successful.
-native-client/src/bridge.rs:405 | native-client/src/bridge.rs:624	连接已中断，已请求停止全部媒体和文件。	The connection was interrupted; stopping all media and files has been requested.
-native-client/src/bridge.rs:413 | native-client/src/bridge.rs:627	聊天通道已关闭，已请求停止全部媒体和文件。	The chat channel closed; stopping all media and files has been requested.
-native-client/src/bridge.rs:419 | native-client/src/bridge.rs:630	界面事件队列已满或关闭，已停止会话；未确认数据不算送达。	The UI event queue is full or closed and the session stopped. Unconfirmed data is not considered delivered.
-native-client/src/bridge.rs:451 | native-client/src/bridge.rs:633	生成连接码失败，请检查连接码格式、网络及所选 ICE 服务	Unable to generate a connection code. Check the format, network, and selected ICE service.
-native-client/src/bridge.rs:461 | native-client/src/bridge.rs:636 | native-client/src/bridge.rs:802	请先创建邀请	Create an invitation first.
-native-client/src/bridge.rs:467 | native-client/src/bridge.rs:637	应用应答失败，请检查完整连接码和当前邀请	Unable to apply the answer. Check the complete connection code and current invitation.
-native-client/src/bridge.rs:561 | native-client/src/bridge.rs:641	请先建立与对方的连接，再明确开启媒体	Connect to the other person first, then explicitly enable media.
+native-client/src/bridge.rs:659 | native-client/src/android_oauth.rs:88 | native-client/src/android_oauth.rs:115	此设备无法验证应用链接，请改用网页版 https://l.maplayer.top	This device cannot verify app links. Use the web version at https://l.maplayer.top instead.
+native-client/src/bridge.rs:662 | native-client/src/android_oauth.rs:136	无法确认 Android 应用链接或打开浏览器。请改用网页版 https://l.maplayer.top	Unable to verify the Android app link or open a browser. Use the web version at https://l.maplayer.top instead.
+native-client/src/bridge.rs:173 | native-client/src/bridge.rs:620	文件操作队列已满或已关闭，请重试；未改变媒体状态	The file operation queue is full or closed. Retry; media state did not change.
+native-client/src/bridge.rs:251 | native-client/src/bridge.rs:623	已保存文件的最终回执未送达，结果需要核查	The final receipt for saved files was not delivered; check the result.
+native-client/src/bridge.rs:272 | native-client/src/bridge.rs:626	存在先于停止完成的文件；保存结果通知未送达，不能声称全部已取消	Some files finished before stopping; the save notification was not delivered, so not all files can be claimed as canceled.
+native-client/src/bridge.rs:336 | native-client/src/bridge.rs:474 | native-client/src/bridge.rs:629 | native-client/src/bridge.rs:705 | native-client/src/bridge.rs:683@10320887db32 | native-client/src/lang.rs:498	连接码过长	The connection code is too long.
+native-client/src/bridge.rs:346 | native-client/src/bridge.rs:630	请先尝试直连；仅直连失败后可明确选择 TURN 中继重试	Try a direct connection first. Only after it fails can you explicitly retry through TURN.
+native-client/src/bridge.rs:359 | native-client/src/bridge.rs:633	无法初始化连接，请检查网络服务配置	Unable to initialize the connection; check your network service configuration.
+native-client/src/bridge.rs:404 | native-client/src/bridge.rs:636	文件接收队列已满，已停止会话；未完成文件不算成功。	The file receive queue is full and the session stopped. Unfinished files are not successful.
+native-client/src/bridge.rs:420 | native-client/src/bridge.rs:639	连接已中断，已请求停止全部媒体和文件。	The connection was interrupted; stopping all media and files has been requested.
+native-client/src/bridge.rs:428 | native-client/src/bridge.rs:642	聊天通道已关闭，已请求停止全部媒体和文件。	The chat channel closed; stopping all media and files has been requested.
+native-client/src/bridge.rs:434 | native-client/src/bridge.rs:645	界面事件队列已满或关闭，已停止会话；未确认数据不算送达。	The UI event queue is full or closed and the session stopped. Unconfirmed data is not considered delivered.
+native-client/src/bridge.rs:466 | native-client/src/bridge.rs:648	生成连接码失败，请检查连接码格式、网络及所选 ICE 服务	Unable to generate a connection code. Check the format, network, and selected ICE service.
+native-client/src/bridge.rs:476 | native-client/src/bridge.rs:651 | native-client/src/bridge.rs:843	请先创建邀请	Create an invitation first.
+native-client/src/bridge.rs:482 | native-client/src/bridge.rs:652	应用应答失败，请检查完整连接码和当前邀请	Unable to apply the answer. Check the complete connection code and current invitation.
+native-client/src/bridge.rs:576 | native-client/src/bridge.rs:656	请先建立与对方的连接，再明确开启媒体	Connect to the other person first, then explicitly enable media.

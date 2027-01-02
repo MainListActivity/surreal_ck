@@ -388,7 +388,13 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                     .child(
                                         text(move || {
                                             let row = entry.get().1;
-                                            crate::local_time::display_unconfirmed(crate::lang::english() && row.time_at.is_some(), crate::local_time::display(row.time_at, row.time_label))
+                                            crate::local_time::display_unconfirmed(
+                                                crate::lang::english() && row.time_at.is_some(),
+                                                crate::local_time::display(
+                                                    row.time_at,
+                                                    row.time_label,
+                                                ),
+                                            )
                                         })
                                         .text_size(px(12.))
                                         .line_height(px(18.))

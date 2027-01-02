@@ -66,8 +66,8 @@ fn StopPreview() -> impl IntoElement {
 
 #[test]
 fn local_leave_disables_display_before_dispatch_and_retains_privacy_ui() -> Result<(), String> {
-    let mut app =
-        Headless::start(crate::lang::test_chinese_config(Root::of::<StopPreview>())).map_err(|e| e.to_string())?;
+    let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<StopPreview>()))
+        .map_err(|e| e.to_string())?;
     app.set_viewport(Size::new(px(1400.0), px(1200.0)))?;
     app.press("离开会议")?;
     app.wait_for("已离开会议")?;
@@ -243,16 +243,18 @@ fn UnavailablePreview() -> impl IntoElement {
 }
 
 fn start_preview() -> Result<Headless, String> {
-    let mut app =
-        Headless::start(crate::lang::test_chinese_config(Root::of::<Preview>())).map_err(|e| e.to_string())?;
+    let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<Preview>()))
+        .map_err(|e| e.to_string())?;
     app.set_viewport(Size::new(px(1400.0), px(1200.0)))?;
     Ok(app)
 }
 
 #[test]
 fn unavailable_ui_explains_why() -> Result<(), String> {
-    let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<UnavailablePreview>()))
-        .map_err(|e| e.to_string())?;
+    let mut app = Headless::start(crate::lang::test_chinese_config(Root::of::<
+        UnavailablePreview,
+    >()))
+    .map_err(|e| e.to_string())?;
     app.wait_for(UnavailableReason::VersionDisabled.message())?;
     assert!(app.press("立即开会").is_err());
     assert!(app.press("加入").is_err());

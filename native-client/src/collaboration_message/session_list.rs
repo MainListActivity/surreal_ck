@@ -10,58 +10,65 @@ use super::{
 fn filter_button(ui: &Presentation, value: Filter, title: &'static str) -> impl IntoElement {
     let data = ui.data;
     let dispatch = ui.intent_dispatch();
-    crate::locale_control_probe!(if value == Filter::Group { "locale-legacy-group-filter" } else { "locale-other-filter" }, button())
-        .accessibility_label(move || {
-            Some(SharedString::from(
-                if value == Filter::Group && data.get().scope.provenance == Provenance::Live {
-                    crate::lang::known("在线群聊")
-                } else {
-                    crate::lang::known(title)
-                },
-            ))
-        })
-        .on_press(move || dispatch(Intent::SelectFilter(value)))
-        .rounded(px(9.))
-        .min_w(px(53.))
-        .px_3()
-        .h(px(30.))
-        .style_when(
-            move || data.get().scope.provenance == Provenance::Live && tiny_desktop(),
-            |style| style.min_w(px(0.)).px_1(),
-        )
-        .items_center()
-        .justify_center()
-        .bg(move || {
-            if data.get().filter == value {
-                rgb(0xffefaa)
+    crate::locale_control_probe!(
+        if value == Filter::Group {
+            "locale-legacy-group-filter"
+        } else {
+            "locale-other-filter"
+        },
+        button()
+    )
+    .accessibility_label(move || {
+        Some(SharedString::from(
+            if value == Filter::Group && data.get().scope.provenance == Provenance::Live {
+                crate::lang::known("在线群聊")
             } else {
-                rgb(0xffffff)
+                crate::lang::known(title)
+            },
+        ))
+    })
+    .on_press(move || dispatch(Intent::SelectFilter(value)))
+    .rounded(px(9.))
+    .min_w(px(53.))
+    .px_3()
+    .h(px(30.))
+    .style_when(
+        move || data.get().scope.provenance == Provenance::Live && tiny_desktop(),
+        |style| style.min_w(px(0.)).px_1(),
+    )
+    .items_center()
+    .justify_center()
+    .bg(move || {
+        if data.get().filter == value {
+            rgb(0xffefaa)
+        } else {
+            rgb(0xffffff)
+        }
+    })
+    .child(
+        text(move || {
+            let state = data.get();
+            if value == Filter::Group && state.scope.provenance == Provenance::Live {
+                crate::lang::known("在线群聊").to_owned()
+            } else if value == Filter::Unread && state.scope.provenance == Provenance::Live {
+                state.unread_total().map_or_else(
+                    || crate::lang::known(title).to_owned(),
+                    |count| format!("{} {count}", crate::lang::known(title)),
+                )
+            } else {
+                crate::lang::known(title).to_owned()
             }
         })
-        .child(
-            text(move || {
-                let state = data.get();
-                if value == Filter::Group && state.scope.provenance == Provenance::Live {
-                    crate::lang::known("在线群聊").to_owned()
-                } else if value == Filter::Unread && state.scope.provenance == Provenance::Live {
-                    state.unread_total().map_or_else(
-                        || crate::lang::known(title).to_owned(),
-                        |count| format!("{} {count}", crate::lang::known(title)),
-                    )
-                } else {
-                    crate::lang::known(title).to_owned()
-                }
-            })
-            .text_size(px(13.))
-            .text_color(rgb(0x686c75))
-            .style_when(
-                move || data.get().filter == value,
-                |s| {
-                    s.text_color(rgb(0x2e291f))
-                        .font_weight(FontWeight::SEMIBOLD)
-                },
-            ),
-        )
+        .text_size(px(13.))
+        .text_color(rgb(0x686c75))
+        .style_when(
+            move || data.get().filter == value,
+            |s| {
+                s.text_color(rgb(0x2e291f))
+                    .font_weight(FontWeight::SEMIBOLD)
+            },
+        ),
+    )
 }
 
 pub fn list(ui: Presentation) -> impl IntoElement {
@@ -109,7 +116,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     let label = entry.label.clone();
                     let action = entry.open.clone();
                     let enabled = entry.enabled.clone();
-                    crate::locale_control_probe!("locale-group-entry",button())
+                    crate::locale_control_probe!("locale-group-entry", button())
                         .disabled(move || !enabled())
                         .on_press(move || action())
                         .accessibility_label(move || Some(SharedString::from(label())))
@@ -150,12 +157,15 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     when(
                         move || data.get().scope.provenance == Provenance::Live,
                         || {
-                            crate::locale_control_probe!("locale-search-unavailable-label", text(crate::lang::known_label("跨会话历史搜索未开通")))
-                                .flex_1()
-                                .min_w(px(0.))
-                                .style_when(tiny_desktop, |style| style.truncate())
-                                .text_size(px(14.))
-                                .text_color(rgb(MUTED))
+                            crate::locale_control_probe!(
+                                "locale-search-unavailable-label",
+                                text(crate::lang::known_label("跨会话历史搜索未开通"))
+                            )
+                            .flex_1()
+                            .min_w(px(0.))
+                            .style_when(tiny_desktop, |style| style.truncate())
+                            .text_size(px(14.))
+                            .text_color(rgb(MUTED))
                         },
                     )
                     .otherwise(move || {
@@ -271,7 +281,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
             },
             move || {
                 let send = parallel_dispatch.clone();
-                crate::locale_control_probe!("locale-legacy-settings-entry",button())
+                crate::locale_control_probe!("locale-legacy-settings-entry", button())
                     .on_press(move || send(Intent::OpenTool(Tool::ParallelMode)))
                     .h(px(44.))
                     .mx(px(19.))
@@ -304,7 +314,10 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                         },
                         text(move || {
                             let row = entry.get();
-                            crate::local_time::display_unconfirmed(crate::lang::english() && row.time_at.is_some(), crate::local_time::display(row.time_at, row.time_label))
+                            crate::local_time::display_unconfirmed(
+                                crate::lang::english() && row.time_at.is_some(),
+                                crate::local_time::display(row.time_at, row.time_label),
+                            )
                         })
                     )
                 };

@@ -203,11 +203,21 @@ pub fn directory(ui: Presentation) -> impl IntoElement {
                             move |member, _| {
                                 let send = select.clone();
                                 let control = button();
-                                #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop", feature = "experimental-enterprise-files"))]
-                                let control = if std::env::args().any(|arg| arg == "--language-from-host")
-                                    && member.get_untracked().id == super::model::MemberId::Live("example-member-1".into()) {
+                                #[cfg(all(
+                                    debug_assertions,
+                                    target_os = "linux",
+                                    feature = "desktop",
+                                    feature = "experimental-enterprise-files"
+                                ))]
+                                let control = if std::env::args()
+                                    .any(|arg| arg == "--language-from-host")
+                                    && member.get_untracked().id
+                                        == super::model::MemberId::Live("example-member-1".into())
+                                {
                                     crate::low_window_probe!("locale-member-profile", control)
-                                } else { control };
+                                } else {
+                                    control
+                                };
                                 control
                                     .on_press(move || {
                                         send(Intent::OpenProfile(member.get_untracked().id))

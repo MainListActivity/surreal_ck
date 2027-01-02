@@ -129,7 +129,10 @@ pub fn history(ui: Presentation) -> impl IntoElement {
                             format!(
                                 "{} · {}",
                                 message.sender.name,
-                                crate::local_time::display_unconfirmed(crate::lang::english() && message.time_at.is_some(), crate::local_time::display(message.time_at, message.time_label))
+                                crate::local_time::display_unconfirmed(
+                                    crate::lang::english() && message.time_at.is_some(),
+                                    crate::local_time::display(message.time_at, message.time_label)
+                                )
                             )
                         })
                         .text_size(px(13.))

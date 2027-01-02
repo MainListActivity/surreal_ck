@@ -226,7 +226,10 @@ fn card(row: ReadSignal<Record>) -> impl IntoElement {
                         format!(
                             "{} · {}",
                             crate::lang::copy("确认时间", "Confirmed at"),
-                            crate::local_time::display_unconfirmed(crate::lang::english(), crate::local_time::confirmed_label(row.get().at))
+                            crate::local_time::display_unconfirmed(
+                                crate::lang::english(),
+                                crate::local_time::confirmed_label(row.get().at)
+                            )
                         )
                     })
                     .text_size(px(12.))

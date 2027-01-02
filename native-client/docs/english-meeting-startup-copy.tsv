@@ -1,26 +1,26 @@
 源文件	行号(0=组合格式简述)	原中文固定界面/已知状态	英文显示
-native-client/src/bridge.rs	605	文件操作队列已满或已关闭，请重试；未改变媒体状态	The file operation queue is full or closed. Retry; media state did not change.
-native-client/src/bridge.rs	608	已保存文件的最终回执未送达，结果需要核查	The final receipt for saved files was not delivered; check the result.
-native-client/src/bridge.rs	611	存在先于停止完成的文件；保存结果通知未送达，不能声称全部已取消	Some files finished before stopping; the save notification was not delivered, so not all files can be claimed as canceled.
-native-client/src/bridge.rs	614	连接码过长	The connection code is too long.
-native-client/src/bridge.rs	615	请先尝试直连；仅直连失败后可明确选择 TURN 中继重试	Try a direct connection first. Only after it fails can you explicitly retry through TURN.
-native-client/src/bridge.rs	618	无法初始化连接，请检查网络服务配置	Unable to initialize the connection; check your network service configuration.
-native-client/src/bridge.rs	621	文件接收队列已满，已停止会话；未完成文件不算成功。	The file receive queue is full and the session stopped. Unfinished files are not successful.
-native-client/src/bridge.rs	624	连接已中断，已请求停止全部媒体和文件。	The connection was interrupted; stopping all media and files has been requested.
-native-client/src/bridge.rs	627	聊天通道已关闭，已请求停止全部媒体和文件。	The chat channel closed; stopping all media and files has been requested.
-native-client/src/bridge.rs	630	界面事件队列已满或关闭，已停止会话；未确认数据不算送达。	The UI event queue is full or closed and the session stopped. Unconfirmed data is not considered delivered.
-native-client/src/bridge.rs	633	生成连接码失败，请检查连接码格式、网络及所选 ICE 服务	Unable to generate a connection code. Check the format, network, and selected ICE service.
-native-client/src/bridge.rs	636	请先创建邀请	Create an invitation first.
-native-client/src/bridge.rs	637	应用应答失败，请检查完整连接码和当前邀请	Unable to apply the answer. Check the complete connection code and current invitation.
-native-client/src/bridge.rs	551	尚未连接	Not connected.
-native-client/src/bridge.rs	561	请先建立与对方的连接，再明确开启媒体	Connect to the other person first, then explicitly enable media.
-native-client/src/bridge.rs	644	此设备无法验证应用链接，请改用网页版 https://l.maplayer.top	This device cannot verify app links. Use the web version at https://l.maplayer.top instead.
-native-client/src/bridge.rs	647	无法确认 Android 应用链接或打开浏览器。请改用网页版 https://l.maplayer.top	Unable to verify the Android app link or open a browser. Use the web version at https://l.maplayer.top instead.
-native-client/src/bridge.rs	656	网络关闭未确认：	Network closure not confirmed:\u0020
-native-client/src/bridge.rs	657	媒体关闭未确认：	Media closure not confirmed:\u0020
-native-client/src/bridge.rs	658	文件清理未确认：	File cleanup not confirmed:\u0020
-native-client/src/bridge.rs	659	对端已确认的文件\u0020	File confirmed by the peer:\u0020
-native-client/src/bridge.rs	661	会话已停止；以下文件先于停止完成，未撤回或删除：	The session stopped; these files finished before stopping and were not withdrawn or deleted:\u0020
+native-client/src/bridge.rs	620	文件操作队列已满或已关闭，请重试；未改变媒体状态	The file operation queue is full or closed. Retry; media state did not change.
+native-client/src/bridge.rs	623	已保存文件的最终回执未送达，结果需要核查	The final receipt for saved files was not delivered; check the result.
+native-client/src/bridge.rs	626	存在先于停止完成的文件；保存结果通知未送达，不能声称全部已取消	Some files finished before stopping; the save notification was not delivered, so not all files can be claimed as canceled.
+native-client/src/bridge.rs	629	连接码过长	The connection code is too long.
+native-client/src/bridge.rs	630	请先尝试直连；仅直连失败后可明确选择 TURN 中继重试	Try a direct connection first. Only after it fails can you explicitly retry through TURN.
+native-client/src/bridge.rs	633	无法初始化连接，请检查网络服务配置	Unable to initialize the connection; check your network service configuration.
+native-client/src/bridge.rs	636	文件接收队列已满，已停止会话；未完成文件不算成功。	The file receive queue is full and the session stopped. Unfinished files are not successful.
+native-client/src/bridge.rs	639	连接已中断，已请求停止全部媒体和文件。	The connection was interrupted; stopping all media and files has been requested.
+native-client/src/bridge.rs	642	聊天通道已关闭，已请求停止全部媒体和文件。	The chat channel closed; stopping all media and files has been requested.
+native-client/src/bridge.rs	645	界面事件队列已满或关闭，已停止会话；未确认数据不算送达。	The UI event queue is full or closed and the session stopped. Unconfirmed data is not considered delivered.
+native-client/src/bridge.rs	648	生成连接码失败，请检查连接码格式、网络及所选 ICE 服务	Unable to generate a connection code. Check the format, network, and selected ICE service.
+native-client/src/bridge.rs	651	请先创建邀请	Create an invitation first.
+native-client/src/bridge.rs	652	应用应答失败，请检查完整连接码和当前邀请	Unable to apply the answer. Check the complete connection code and current invitation.
+native-client/src/bridge.rs	566	尚未连接	Not connected.
+native-client/src/bridge.rs	576	请先建立与对方的连接，再明确开启媒体	Connect to the other person first, then explicitly enable media.
+native-client/src/bridge.rs	659	此设备无法验证应用链接，请改用网页版 https://l.maplayer.top	This device cannot verify app links. Use the web version at https://l.maplayer.top instead.
+native-client/src/bridge.rs	662	无法确认 Android 应用链接或打开浏览器。请改用网页版 https://l.maplayer.top	Unable to verify the Android app link or open a browser. Use the web version at https://l.maplayer.top instead.
+native-client/src/bridge.rs	671	网络关闭未确认：	Network closure not confirmed:\u0020
+native-client/src/bridge.rs	672	媒体关闭未确认：	Media closure not confirmed:\u0020
+native-client/src/bridge.rs	673	文件清理未确认：	File cleanup not confirmed:\u0020
+native-client/src/bridge.rs	674	对端已确认的文件\u0020	File confirmed by the peer:\u0020
+native-client/src/bridge.rs	676	会话已停止；以下文件先于停止完成，未撤回或删除：	The session stopped; these files finished before stopping and were not withdrawn or deleted:\u0020
 native-client/src/call_ui.rs	0	原生视频视图错误：{detail}	Native video view error: {detail}
 native-client/src/call_ui.rs	0	媒体关闭未获确认：{detail}。逐设备真实状态保留。	Media closure is not confirmed: {detail}. Actual per-device state is retained.
 native-client/src/call_ui.rs	0	媒体宿主报告错误：{detail}。逐设备真实状态保留。	Media host reported an error: {detail}. Actual per-device state is retained.
@@ -209,18 +209,18 @@ native-client/src/network_config.rs	211	TURN 地址格式无效：使用 turn:�
 native-client/src/network_config.rs	212	STUN 地址格式无效：使用 stun:主机:端口；禁止用户名、密码、路径和查询参数	Invalid STUN address: use stun:host:port. Usernames, passwords, paths and query parameters are not allowed.
 native-client/src/network_config.rs	213	操作繁忙，请重试	The operation is busy. Try again.
 native-client/src/network_config.rs	214	正在新建 TURN 中继会话，需重新交换连接码…	Creating a new TURN relay session. Exchange new connection codes…
-native-client/src/network_ui.rs	46	高级连接设置：P2P 优先，TURN 仅手动备选	Advanced connection settings: P2P first, TURN as a manual fallback
-native-client/src/network_ui.rs	47	默认不联系第三方，只使用本地网络候选。可选 STUN 仅帮助发现公网地址，不承载媒体或文件；留空可用于局域网。本版本不支持 stuns:，不会自动降级。	By default, no third party is contacted; only local network candidates are used. Optional STUN finds your public address and does not carry media or files. Leave it blank for LAN use. This version does not support stuns: and will not downgrade automatically.
-native-client/src/network_ui.rs	48	可选 stun:你选择的主机:3478（多个地址用空格分隔）	Optional stun:host-of-your-choice:3478 (separate addresses with spaces)
-native-client/src/network_ui.rs	49	明确接受可信对端的连接码时，可能联系对端配置的中继；无需双方都有 TURN 账户。对端提供中继候选不代表已经选择该路径，界面会标明路径待核验。	When you explicitly accept a trusted peer’s connection code, the app may contact their configured relay. Both sides do not need TURN accounts. A relay candidate does not prove that route was selected; the app marks it unverified.
-native-client/src/network_ui.rs	50	STUN / TURN 服务可见你的网络地址。TURN 将承载加密媒体和文件，可能计费；请选择可信且获准使用的服务。不会通过 surreal_ck 转发这些流量。凭据仅留在内存，不保存。	STUN/TURN providers can see your network address. TURN carries encrypted media and files and may charge fees. Choose a trusted, authorized service. This traffic is not relayed through surreal_ck. Credentials stay in memory and are not saved.
-native-client/src/network_ui.rs	51	备选 turn:你选择的主机:3478 或 turns:主机:5349	Fallback turn:host-of-your-choice:3478 or turns:host:5349
-native-client/src/network_ui.rs	52	TURN 用户名	TURN username
-native-client/src/network_ui.rs	56	TURN 密码（仅内存）	TURN password (memory only)
-native-client/src/network_ui.rs	61	直连已失败。双方需重新交换完整连接码：一方创建中继邀请，另一方接受新邀请并返回新应答；旧连接码不可复用。	The direct connection failed. Exchange complete new connection codes: one person creates a relay invitation, the other accepts it and returns a new answer. Old codes cannot be reused.
-native-client/src/network_ui.rs	62	先尝试直连。只有确认直连失败后，才能明确选择下面的中继重试。	Try a direct connection first. Only after it has failed can you explicitly choose a relay retry below.
-native-client/src/network_ui.rs	64	改用 TURN 中继创建新邀请	Create a new invitation using TURN
-native-client/src/network_ui.rs	67	改用 TURN 中继接受新邀请	Accept a new invitation using TURN
+native-client/src/network_ui.rs	51	高级连接设置：P2P 优先，TURN 仅手动备选	Advanced connection settings: P2P first, TURN as a manual fallback
+native-client/src/network_ui.rs	52	默认不联系第三方，只使用本地网络候选。可选 STUN 仅帮助发现公网地址，不承载媒体或文件；留空可用于局域网。本版本不支持 stuns:，不会自动降级。	By default, no third party is contacted; only local network candidates are used. Optional STUN finds your public address and does not carry media or files. Leave it blank for LAN use. This version does not support stuns: and will not downgrade automatically.
+native-client/src/network_ui.rs	53	可选 stun:你选择的主机:3478（多个地址用空格分隔）	Optional stun:host-of-your-choice:3478 (separate addresses with spaces)
+native-client/src/network_ui.rs	54	明确接受可信对端的连接码时，可能联系对端配置的中继；无需双方都有 TURN 账户。对端提供中继候选不代表已经选择该路径，界面会标明路径待核验。	When you explicitly accept a trusted peer’s connection code, the app may contact their configured relay. Both sides do not need TURN accounts. A relay candidate does not prove that route was selected; the app marks it unverified.
+native-client/src/network_ui.rs	55	STUN / TURN 服务可见你的网络地址。TURN 将承载加密媒体和文件，可能计费；请选择可信且获准使用的服务。不会通过 surreal_ck 转发这些流量。凭据仅留在内存，不保存。	STUN/TURN providers can see your network address. TURN carries encrypted media and files and may charge fees. Choose a trusted, authorized service. This traffic is not relayed through surreal_ck. Credentials stay in memory and are not saved.
+native-client/src/network_ui.rs	56	备选 turn:你选择的主机:3478 或 turns:主机:5349	Fallback turn:host-of-your-choice:3478 or turns:host:5349
+native-client/src/network_ui.rs	57	TURN 用户名	TURN username
+native-client/src/network_ui.rs	61	TURN 密码（仅内存）	TURN password (memory only)
+native-client/src/network_ui.rs	66	直连已失败。双方需重新交换完整连接码：一方创建中继邀请，另一方接受新邀请并返回新应答；旧连接码不可复用。	The direct connection failed. Exchange complete new connection codes: one person creates a relay invitation, the other accepts it and returns a new answer. Old codes cannot be reused.
+native-client/src/network_ui.rs	67	先尝试直连。只有确认直连失败后，才能明确选择下面的中继重试。	Try a direct connection first. Only after it has failed can you explicitly choose a relay retry below.
+native-client/src/network_ui.rs	69	改用 TURN 中继创建新邀请	Create a new invitation using TURN
+native-client/src/network_ui.rs	72	改用 TURN 中继接受新邀请	Accept a new invitation using TURN
 native-client/src/roster_ui.rs	41	名册核验大会	Roster-verified meeting
 native-client/src/roster_ui.rs	53	粘贴名册邀请链接	Paste the roster invitation link
 native-client/src/roster_ui.rs	55	访问码	Access code
@@ -327,7 +327,7 @@ native-client/src/ui/meeting/fixture.rs	0	网页入口 N	Web opens N
 native-client/src/ui/meeting/fixture.rs	0	请求 N	Requests N
 native-client/src/ui/meeting/fixture.rs	84	示例 · 未连接真实会议	Fixture · No live meeting
 native-client/src/ui/meeting/fixture.rs	337	网页版可发起或加入会议、使用麦克风和查看参会人。浏览器可能要求重新登录。	Use web meetings to start or join, use your microphone, and see participants. Your browser may ask you to sign in again.
-native-client/src/ui/meeting/fixture.rs	400	夹具工作区	Fixture workspace
+native-client/src/ui/meeting/fixture.rs	403	夹具工作区	Fixture workspace
 native-client/src/ui/meeting/formal.rs	79	发起新会议	Start a new meeting
 native-client/src/ui/meeting/formal.rs	89	与 {} 发起会议	Start a meeting with {}
 native-client/src/ui/meeting/formal.rs	95	与所选工作区成员发起会议	Start a meeting with the selected workspace member

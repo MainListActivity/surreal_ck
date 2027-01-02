@@ -324,8 +324,9 @@ mod tests {
                 |_| None,
             ))
         }
-        let mut app = nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<Fixture>()))
-            .map_err(|error| error.to_string())?;
+        let mut app =
+            nsh_testing::Headless::start(crate::lang::test_chinese_config(Root::of::<Fixture>()))
+                .map_err(|error| error.to_string())?;
         app.wait_for("text:会话文件")?;
         assert!(!app.shows("下载会话文件"));
         assert!(!app.shows("预览会话文件"));
