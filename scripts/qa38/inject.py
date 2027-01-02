@@ -24,3 +24,20 @@ patch('identity_ui.rs',[
 ])
 with (src/'identity_ui/enterprise_chat/message_screen/group_screen.rs').open('a') as f:
     f.write('\n'+Path(__file__).with_name('group.rs').read_text())
+
+if len(sys.argv)>2:
+    platform=sys.argv[2]
+    assert platform in ('macos','windows')
+    # The broker receives only the normal browser launch URL. All three clients
+    # retain the real callback, workspace and keychain paths under test.
+    patch('identity_ui.rs',[('let opened = open_url(url).await;', '''let opened = if let Some(path)=std::env::var_os("JIJI_BROWSER_REQUEST"){
+        let file=std::path::PathBuf::from(path);
+        let temp=file.with_extension("pending");
+        std::fs::write(&temp,url.as_bytes()).and_then(|_|std::fs::rename(&temp,&file)).is_ok()
+    }else{open_url(url).await};''')])
+    if platform=='macos':
+        original='std::env::var_os("HOME")\n            .map(|p| {\n                PathBuf::from(p).join("Library/Application Support/top.maplayer.collaboration")'
+    else:
+        original='std::env::var_os("LOCALAPPDATA")'
+        patch('main.rs',[('#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]','')])
+    patch('startup.rs',[(original,original.replace('"HOME"','"JIJI_DATA"').replace('"LOCALAPPDATA"','"JIJI_DATA"'))])

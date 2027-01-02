@@ -11,8 +11,24 @@ base=Path(os.environ['RUNNER_TEMP'])
 fixture=json.loads((base/'fixtures'/role).read_text())
 assert fixture['email']==f'qa-jiji-016-group38-{role}@qa.maplayer.top'
 account=dict(email=fixture['email'],password=fixture['pass'])
-chat=Path(os.environ['XDG_DATA_HOME'])/'top.maplayer.collaboration/chat'
-binary=Path.home()/'Jiji'
+cross=sys.platform in ('win32','darwin')
+appenv=dict(os.environ,JIJI_QA38='isolated')
+if cross:
+    home=base/('client-'+role)
+    home.mkdir(mode=0o700)
+    os.environ['JIJI_TEST_PROFILE']=str(home/'browser')
+    request=home/'request'
+    appenv.update(JIJI_BROWSER_REQUEST=str(request),JIJI_DATA=str(home))
+    if sys.platform=='darwin':
+        bundle=home/'吉吉.app'
+        subprocess.run(['ditto','probe.app',bundle],check=True)
+        subprocess.run(['codesign','--verify','--strict',bundle],check=True)
+        binary=bundle/'Contents/MacOS/surreal-collaboration'
+    else:
+        binary=home/'Jiji.exe'
+        shutil.copy2('probe.exe',binary)
+else:
+    binary=Path.home()/'Jiji'
 def require(ok,msg):
     if not ok: raise RuntimeError(msg)
 def out(*args):
@@ -48,32 +64,42 @@ def cmd(action):
     proc.stdin.write(action+'\n')
     proc.stdin.flush()
     return pos
-PLATFORM='linux'
+
 def authenticate(pw, profile, account):
     global stage
     stage = "browser-start"
-    if PLATFORM == "linux":
+    if cross or sys.platform=="linux":
         import select
         from urllib.parse import parse_qs
         require(phase in ("new","restart","old","old_restart","reboot","group","seed","direct","switch"),"isolated browser phase")
-        (Path.home()/"current-browser-profile").write_text(phase)
+        if not cross: (Path.home()/"current-browser-profile").write_text(phase)
         browser_profile=Path(os.environ["JIJI_TEST_PROFILE"]+"-"+phase)
         require(not browser_profile.exists(),"fresh phase browser profile required")
         stage = "open-system-browser"
-        fd = os.open(Path.home() / "launch.fifo", os.O_RDWR | os.O_NONBLOCK)
-        try:
-            cmd("login")
-            require(select.select([fd], [], [], 40)[0], "missing browser request")
-            url = os.read(fd, 16384).decode().strip()
-        finally:
-            os.close(fd)
+        if cross:
+            cmd('login')
+            until=time.monotonic()+60
+            while not request.exists():
+                check()
+                require(time.monotonic()<until,'browser request')
+                time.sleep(.15)
+            url=request.read_text()
+            request.unlink()
+        else:
+            fd = os.open(Path.home() / "launch.fifo", os.O_RDWR | os.O_NONBLOCK)
+            try:
+                cmd("login")
+                require(select.select([fd], [], [], 40)[0], "missing browser request")
+                url = os.read(fd, 16384).decode().strip()
+            finally:
+                os.close(fd)
         dest = urlsplit(url)
         require(dest.scheme == "https" and dest.netloc == "o.maplayer.top" and
                 parse_qs(dest.query).get("redirect_uri") == ["http://127.0.0.1:43123/auth/callback"], "issuer")
         stage = "issuer-request"
         # A persistent context opens a foreground tab. Capture the app request first.
         context = pw.chromium.launch_persistent_context(
-            str(browser_profile), channel="chrome",headless=False,locale="zh-CN",args=["--no-first-run"])
+            str(browser_profile), channel="chrome",headless=cross,locale="zh-CN",args=["--no-first-run"])
         browser = context
         page = context.new_page()
         response = page.goto(url, wait_until="domcontentloaded")
@@ -196,10 +222,10 @@ def exercise():
         observe('live',lambda s:exact(s) if role=='c' else s.mask==31 and s.count==5)
         barrier('history')
         out('PASS local history')
-shutil.copy2(base/'candidate-bin',binary)
+if not cross:shutil.copy2(base/'candidate-bin',binary)
 for phase in (['group','restart'] if mode=='group' else ['new']):
     events=[]
-    proc=subprocess.Popen([binary],env=dict(os.environ,JIJI_QA38='isolated'),stdin=subprocess.PIPE,
+    proc=subprocess.Popen([binary],env=appenv,stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,errors='replace')
     reader=threading.Thread(target=watch,args=(proc.stderr,),daemon=True)
     reader.start()

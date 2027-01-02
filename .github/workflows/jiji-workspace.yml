@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [group, echo]
+        options: [group, echo, cross]
         required: true
       candidate:
         description: 'Full SHA of the 0.1.6 candidate'
@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   linux-diagnostic:
-    if: github.ref == 'refs/heads/qa/jiji-016-group38'
+    if: inputs.mode != 'cross' && github.ref == 'refs/heads/qa/jiji-016-group38'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     environment: jiji-016-group38
@@ -91,3 +91,105 @@ jobs:
           status=0
           for pid in "${pids[@]}"; do wait "$pid" || status=1; done
           exit "$status"
+
+  cross:
+    if: inputs.mode == 'cross' && github.ref == 'refs/heads/qa/jiji-016-group38'
+    environment: jiji-016-group38
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - { platform: macos, os: macos-15 }
+          - { platform: windows, os: windows-2022 }
+          - { platform: legacy, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_MIN_STACK: '268435456'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Require verified build 9
+        env:
+          SHA: ${{ inputs.candidate }}
+        run: test "$SHA" = 2f5fc53686fa89de521bf0248f0abb6c57016749
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: matrix.platform != 'legacy'
+        with:
+          ref: ${{ inputs.candidate }}
+          path: candidate
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        if: matrix.platform != 'legacy'
+        with:
+          toolchain: '1.99.1'
+      - name: Configure desktop
+        if: matrix.platform != 'legacy'
+        run: |
+          git -C candidate rev-parse HEAD
+          python candidate/scripts/native-client/check-version.py
+          grep '^SURREAL_CK_' candidate/native-client/config/enterprise-public.env >> "$GITHUB_ENV"
+          python -m pip install playwright==1.56.0
+      - name: Instrument the same candidate with group status events
+        if: matrix.platform != 'legacy'
+        run: |
+          python scripts/qa38/inject.py candidate "$PLATFORM"
+          cd candidate
+          features=$(python scripts/native-client/package_features.py --platform "$PLATFORM" --candidate)
+          SURREAL_CK_CUSTOMER_PACKAGE=1 cargo build --release --locked --manifest-path native-client/Cargo.toml --bin surreal-collaboration --features "$features"
+          if [[ "$PLATFORM" == macos ]]; then
+            python scripts/native-client/bundle-workspace.py native-client/target/release/surreal-collaboration ../probe.app
+            codesign --force --sign - ../probe.app
+            codesign --verify --deep --strict ../probe.app
+            shasum -a 256 ../probe.app/Contents/MacOS/surreal-collaboration
+          else
+            cp native-client/target/release/surreal-collaboration.exe ../probe.exe
+            sha256sum ../probe.exe
+          fi
+      - name: Prepare official 0.1.5 clients
+        if: matrix.platform == 'legacy'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox fonts-noto-cjk dbus-x11 gnome-keyring libsecret-tools xdotool xclip scrot imagemagick python3-tk tesseract-ocr tesseract-ocr-chi-sim libgtk-4-1 libgstreamer-plugins-base1.0-0
+          python -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install playwright==1.56.0 pyautogui==0.9.54 Pillow==11.3.0
+          mkdir scripts/qa38/legacy/old
+          cd scripts/qa38/legacy/old
+          curl -fsSL --retry 3 https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.5/Jiji-linux-x64.tar.gz -o Jiji-linux-x64.tar.gz
+          echo '33b9e7bc1fe93b2c3a66599974b33afbb1c10b50139fe4249bcdd0a16a120a5e  Jiji-linux-x64.tar.gz' | sha256sum -c -
+      - name: Exercise three clients
+        env:
+          JIJI_MODE: group
+          QA_A: ${{ secrets.JIJI_GROUP_A }}
+          QA_B: ${{ secrets.JIJI_GROUP_B }}
+          QA_C: ${{ secrets.JIJI_GROUP_C }}
+        run: |
+          umask 077
+          if [[ "$PLATFORM" == legacy ]]; then
+            dir="$RUNNER_TEMP/fixtures"
+            mkdir "$dir"
+            trap 'rm -f "$dir/a" "$dir/b" "$dir/c"' EXIT
+            printf %s "$QA_A" > "$dir/a"
+            printf %s "$QA_B" > "$dir/b"
+            printf %s "$QA_C" > "$dir/c"
+            unset QA_A QA_B QA_C
+            bash scripts/qa38/legacy/run.sh
+          else
+            python scripts/qa38/cross.py
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && matrix.platform == 'legacy'
+        with:
+          name: legacy-client-views
+          path: scripts/qa38/legacy/evidence/
+          retention-days: 3
