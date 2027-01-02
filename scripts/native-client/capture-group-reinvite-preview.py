@@ -2,6 +2,7 @@
 """Record actual NSH controls in an isolated synthetic X11 window; never accesses a workspace."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -45,7 +46,16 @@ def xd(*args):
     return run("xdotool", *args)
 
 def lines():
-    return log.read_text(errors="replace").splitlines()
+    # The fixture app appends measurement and marker records asynchronously.
+    # Read one snapshot; only LF-terminated records advance the line watermark.
+    # A trailing fragment becomes observable on the next complete snapshot.
+    return [row.decode(errors="replace") for row in log.read_bytes().split(b"\n")[:-1]]
+
+def measurement(payload):
+    values = tuple(map(float, payload.split(",")))
+    need(len(values) == 4 and all(map(math.isfinite, values)),
+         "Invalid complete geometry record")
+    return values
 
 def contains(outer, inner):
     x, y, w, h = inner
@@ -111,7 +121,7 @@ with tempfile.TemporaryDirectory(prefix="reinvite-panel-") as home:
                 first = len(lines())
                 prefix = f"low-window:bounds:reinvite-{tag}:{width}x{height}:"
                 def sample():
-                    rows = [tuple(map(float, row[len(prefix):].split(","))) for row in lines()[first:]
+                    rows = [measurement(row[len(prefix):]) for row in lines()[first:]
                             if row.startswith(prefix)]
                     if len(rows) >= 3 and rows[-3:] == [rows[-1]]*3 and min(rows[-1][2:]) > 0:
                         return rows[-1]

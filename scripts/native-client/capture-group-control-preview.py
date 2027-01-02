@@ -3,6 +3,7 @@
 This fixture actor never authenticates, starts WebRTC, or contacts production."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -29,7 +30,17 @@ def run(*args):
     return subprocess.check_output([str(x) for x in args],text=True,stderr=subprocess.STDOUT).strip()
 
 def xdo(*args): return run("xdotool",*args)
-def lines(): return log.read_text(errors="replace").splitlines()
+def lines():
+    # The fixture app appends measurement and marker records asynchronously.
+    # Read one snapshot; only LF-terminated records advance the line watermark.
+    # A trailing fragment becomes observable on the next complete snapshot.
+    return [row.decode(errors="replace") for row in log.read_bytes().split(b"\n")[:-1]]
+
+def measurement(payload):
+    values = tuple(map(float, payload.split(",")))
+    need(len(values) == 4 and all(map(math.isfinite, values)),
+         "Invalid complete geometry record")
+    return values
 def poll(fun,reason,tries=100):
     for _ in range(tries):
         value=fun()
@@ -86,7 +97,7 @@ with tempfile.TemporaryDirectory(prefix="group-preview-") as profile:
                 need(geom()==(width,height),"Unexpected resize")
             def samples(name,start=0):
                 prefix=f"low-window:bounds:{name}:{width}x{height}:"
-                return [tuple(map(float,r[len(prefix):].split(",")))
+                return [measurement(r[len(prefix):])
                         for r in lines()[start:] if r.startswith(prefix)]
             def rect(name,start=0):
                 rows=samples(name,start)

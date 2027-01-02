@@ -232,6 +232,39 @@ fn rate_limit_and_definitive_failures_require_fresh_read_and_personal_click() {
     }
 }
 #[test]
+fn server_rejection_ack_requires_fresh_history_and_a_new_explicit_confirmation() {
+    let version = "prior";
+    let mut p = panel("owner", outgoing(State::Unavailable, version, None, false));
+    let first_button = p.choices(NOW)[0].clone();
+    let first = p.click(&first_button, NOW).unwrap();
+    assert!(!first.acknowledge_rejection);
+    assert!(p.finish(&first, ResultKind::RejectionAckRequired));
+    assert_eq!(p.notice(NOW), Notice::RejectionAckRequired);
+    assert!(p.actions(NOW).is_empty());
+    assert!(p.click(&first_button, NOW).is_none());
+    assert!(p.question().is_none());
+
+    // Only a new authoritative read can reveal rejection history. The
+    // previous request is never automatically repeated or upgraded to ack=true.
+    read(&mut p, outgoing(State::Declined, version, Some(200), true));
+    let button = p.choices(NOW)[0].clone();
+    assert!(p.click(&button, NOW).is_none());
+    assert_eq!(p.notice(NOW), Notice::AskAgain);
+    let prompt = p.question().unwrap();
+    assert!(p.answer(&prompt, false, NOW).is_none());
+    assert!(p.question().is_none());
+    assert!(p.click(&button, NOW).is_none());
+    let prompt = p.question().unwrap();
+    let agreed = p.answer(&prompt, true, NOW).unwrap();
+    assert_eq!(agreed.scope, first.scope);
+    assert_eq!(agreed.expected, first.expected);
+    assert_ne!(agreed.serial, first.serial);
+    assert!(agreed.acknowledge_rejection);
+    assert!(p.actions(NOW).is_empty());
+    assert!(!p.finish(&first, ResultKind::Recorded));
+}
+
+#[test]
 fn cross_account_workspace_and_session_completions_never_apply() {
     let mut p = panel("owner", outgoing(State::Expired, "old", Some(1), false));
     let t = p.begin_read();
