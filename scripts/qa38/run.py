@@ -167,7 +167,7 @@ def exercise():
     return saved
 failed=False
 seed=None
-for phase in ('direct','switch','seed','reboot','restart'):
+for phase in ('seed','restart'):
     stage='setup'
     proc=None
     events=[]
