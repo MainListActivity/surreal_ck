@@ -479,8 +479,14 @@ def private_case():
 
 with sync_playwright() as pw:
     browsers = []
+    restricted = []
+    # Restrict only the synthetic browser cgroups, leaving the SFU and TURN server untouched.
+    turn_only = ["-p", "udp", "-m", "multiport", "!", "--dports", "53,3478"]
     try:
         for k in "AB":
+            if expiry_mode == "relay":
+                rule(True, k, turn_only)
+                restricted.append(k)
             browsers.append(launch(pw, k))
         for i in range(0 if cross or expiry_mode else 6):
             label = ("relay" if i >= 3 else "direct") + str(i % 3 + 1)
@@ -502,5 +508,7 @@ with sync_playwright() as pw:
     finally:
         for browser in browsers:
             browser.close()
+        for k in restricted:
+            rule(False, k, turn_only)
 if any(x["name"] == "error" for x in events):
     sys.exit(1)

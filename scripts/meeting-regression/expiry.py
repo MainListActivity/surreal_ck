@@ -16,13 +16,20 @@ INSTALL = """relay => {
  const timeline=[];
  const log=(name,id=0)=>timeline.push([Date.now(),name,id]);
  for(const name of ['online','offline'])window.addEventListener(name,()=>log(name));
- const cfg=c=>relay?{...c,iceTransportPolicy:'relay'}:c;
+ const cfg=c=>{
+   if(!relay)return c;
+   const iceServers=(c?.iceServers||[]).map(s=>({...s,urls:[].concat(s.urls).filter(u=>
+     /^turn:.*:3478([?]transport=udp)?$/i.test(u))})).filter(s=>s.urls.length);
+   return {...c,iceServers,iceTransportPolicy:'relay'};
+ };
  const ttl=c=>Math.max(-9999,...(c?.iceServers||[]).map(s=>Number(s.username?.split(':')[0])||0).map(n=>Math.floor(n-Date.now()/1000)));
  window.RTCPeerConnection=class extends Native {
    constructor(c,...args){
      super(cfg(c),...args);
      const id=pcs.push(this);
      log('new',id);
+     this.addEventListener('icecandidateerror',e=>log('ice-error-'+e.errorCode,id));
+     this.addEventListener('icecandidate',e=>{if(e.candidate)log('gathered-'+e.candidate.type,id)});
      this.addEventListener('iceconnectionstatechange',()=>log(this.iceConnectionState,id));
      this.addEventListener('iceconnectionstatechange',()=>changes.push([id,this.iceConnectionState]));
    }
@@ -52,7 +59,7 @@ INSTALL = """relay => {
        const pair=stats.get(s.selectedCandidatePairId);
        const local=stats.get(pair?.localCandidateId);
        routes.push({id:i+1,gen:generations.get(fragment)||0,candidate:local?.candidateType,
-         policy:pc.getConfiguration().iceTransportPolicy,ttl:ttl(pc.getConfiguration()),state:pc.iceConnectionState});
+         relayProtocol:local?.relayProtocol,policy:pc.getConfiguration().iceTransportPolicy,ttl:ttl(pc.getConfiguration()),state:pc.iceConnectionState});
      }
    }
    const old=window.oldSignals||[];
@@ -109,6 +116,7 @@ def run(h, g, kind, api):
     def correct(rows):
         allowed = {'relay'} if kind=='relay' else {'host','srflx','prflx'}
         return all(len(v['routes'])>=2 and all(r.get('candidate') in allowed and r['gen'] and
+                   (kind!='relay' or (r.get('relayProtocol')=='udp' and r['policy']=='relay')) and
                    r['state'] in ('connected','completed') for r in v['routes']) for v in rows.values())
 
     wait(6000)
