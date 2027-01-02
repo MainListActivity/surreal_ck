@@ -110,6 +110,11 @@ pub(crate) fn current() -> Language {
 pub(crate) fn english() -> bool {
     current().get()
 }
+/// Keep the five existing navigation rails' Chinese geometry, but leave
+/// enough single-line width for the English labels inside the same rails.
+pub(crate) fn navigation_button_width() -> f32 {
+    if english() { 68. } else { 58. }
+}
 pub(crate) fn select(english: bool, zh: &'static str, en: &'static str) -> &'static str {
     if english { en } else { zh }
 }

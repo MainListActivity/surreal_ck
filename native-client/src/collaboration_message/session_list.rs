@@ -135,7 +135,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                 ),
         )
         .child(
-            view()
+            crate::locale_control_probe!("locale-search-unavailable-bar", view())
                 .flex_row()
                 .items_center()
                 .gap_2()
@@ -150,7 +150,7 @@ pub fn list(ui: Presentation) -> impl IntoElement {
                     when(
                         move || data.get().scope.provenance == Provenance::Live,
                         || {
-                            text(crate::lang::known_label("跨会话历史搜索未开通"))
+                            crate::locale_control_probe!("locale-search-unavailable-label", text(crate::lang::known_label("跨会话历史搜索未开通")))
                                 .flex_1()
                                 .min_w(px(0.))
                                 .style_when(tiny_desktop, |style| style.truncate())

@@ -65,7 +65,7 @@ pub(super) fn english_for(zh: &str) -> Option<&'static str> {
         "核对后重发" => "Check and resend",
         "在线群聊" => "Online group chat",
         "新建会话" => "New conversation",
-        "跨会话历史搜索未开通" => "Search across conversations is unavailable",
+        "跨会话历史搜索未开通" => "Cross-chat search unavailable",
         "搜索" => "Search",
         "全部" => "All",
         "未读" => "Unread",

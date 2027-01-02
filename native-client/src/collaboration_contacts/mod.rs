@@ -85,7 +85,7 @@ fn rail(ui: Presentation) -> impl IntoElement {
             crate::low_window_probe!(name, button())
                 .on_press(move || send(Intent::Navigate(page)))
                 .accessibility_label(crate::lang::known_a11y(name))
-                .w(px(58.))
+                .w(|| px(crate::lang::navigation_button_width()))
                 .h(px(61.))
                 .items_center()
                 .justify_center()

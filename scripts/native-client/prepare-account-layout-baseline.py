@@ -92,6 +92,16 @@ def main():
 ''' + exact_panel + '    account_panel\n}\n'
     start = lib_new.rindex('#[cfg(', 0, lib_new.index('pub fn CollaborationLocalTimeFixture'))
     wrapper = lib_new[start:lib_new.index('// Standalone Linux development fixture for the actual message adapter', start)]
+    # These two new fixture wrappers pin the candidate's language. The
+    # frozen renderer predates localization and already renders its original
+    # Chinese. Do not copy a new localization dependency into that baseline.
+    locale_initializer = '    lang::install_fixture();\n'
+    if wrapper.count(locale_initializer) != 2:
+        raise ValueError('expected exactly two candidate-only locale initializers')
+    wrapper = wrapper.replace(locale_initializer, '')
+    if 'lang::' in wrapper:
+        raise ValueError('new localization must not enter the old renderer')
+    print('baseline-omitted-candidate-only-locale-initializers', 2)
     probe = region(read(new, 'native-client/src/local_time.rs'), '// Time visual probe:', '// End time visual probe.')
     # Only the measurement helper exists in the old fixture module: the
     # repaired timestamp formatter and its dependencies do not enter build 5.
@@ -107,6 +117,18 @@ def main():
     start = ui_before.index('pub fn secondary(')
     stop = ui_before.index('/// 危险操作的次要按钮', start)
     secondary = ui_before[start:stop]
+    # Candidate secondary_control separates the translated display label from
+    # the stable measurement key. The original Build 5 secondary signature
+    # already supplies its stable Chinese label. Only adapt the two witness
+    # arguments back to that exact old parameter; preserve the old widgets.
+    if secondary.count("label: &'static str") != 1:
+        raise ValueError('original secondary witness parameter changed')
+    witness = replace_once(witness, 'account_layout_witness_enabled(_witness)',
+                           'account_layout_witness_enabled(label)')
+    witness = replace_once(witness, 'account_layout_measure(_witness, reference)',
+                           'account_layout_measure(label, reference)')
+    if '_witness)' in witness or '_witness,' in witness:
+        raise ValueError('candidate witness variable leaked into old renderer')
     secondary = replace_once(secondary, '    button()\n        .disabled(disabled)', witness + '    control\n        .disabled(disabled)')
     (old / ui).write_text(ui_before[:start] + secondary + ui_before[stop:], encoding='utf-8')
 

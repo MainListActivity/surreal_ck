@@ -24,7 +24,7 @@ pub(super) fn english_for(zh: &str) -> Option<&'static str> {
         "显示上次读取的消息 · 可能不是最新" => {
             "Showing previously loaded messages · May be out of date"
         }
-        "跨会话历史搜索未开通" => "Search across conversations is unavailable",
+        "跨会话历史搜索未开通" => "Cross-chat search unavailable",
         "显示上次读取的会话 · 可能不是最新" => {
             "Showing previously loaded conversations · May be out of date"
         }

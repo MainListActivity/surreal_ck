@@ -223,7 +223,15 @@ with tempfile.TemporaryDirectory(prefix="locale-preview-") as profile:
                     label=rect(label_probes[name]); bounds=geometry[name]
                     x,y,w,h=label; bx,by,bw,bh=bounds
                     need(x>=bx-.8 and y>=by-.8 and x+w<=bx+bw+.8 and y+h<=by+bh+.8,f"translated label outside its actual button: {name}: {label} / {bounds}")
+                    if language=="en":
+                        need(h<=18.8,f"English navigation label is not one line: {name}: {label}")
                     labels[label_probes[name]]=label
+                if surface=="messages" and language=="en":
+                    search=rect("locale-search-unavailable-bar"); notice=rect("locale-search-unavailable-label")
+                    x,y,w,h=notice; bx,by,bw,bh=search
+                    need(x>=bx-.8 and y>=by-.8 and x+w<=bx+bw+.8 and y+h<=by+bh+.8 and h<=32.8,f"English unavailable-search text clipped or over two lines: {notice} / {search}")
+                    labels["locale-search-unavailable-bar"]=search
+                    labels["locale-search-unavailable-label"]=notice
                 # Real measured controls must not overlap one another.
                 for i,a in enumerate(nav_names):
                     x,y,w,h=geometry[a]

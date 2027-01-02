@@ -164,7 +164,7 @@ fn rail(ui: Presentation, vertical: bool, include_profile: bool) -> impl IntoEle
                     }
                 })
                 .accessibility_label(crate::lang::known_a11y(name))
-                .w(move || px(if tiny() { 40. } else { 58. }))
+                .w(move || px(if tiny() { 40. } else { crate::lang::navigation_button_width() }))
                 .h(move || {
                     px(if tiny() {
                         32.

@@ -285,7 +285,7 @@ pub(crate) fn rail(
             crate::low_window_probe!(name, button())
                 .accessibility_label(accessible(label))
                 .on_press(move || go(name))
-                .w(px(58.))
+                .w(|| px(crate::lang::navigation_button_width()))
                 .h(px(61.))
                 .items_center()
                 .justify_center()

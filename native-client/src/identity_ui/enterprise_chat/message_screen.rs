@@ -2400,6 +2400,9 @@ mod tests {
     fn english_host_history_preserves_source_text_and_distinguishes_failed_read() -> Result<(), String> {
         use nsh_engine::Root;
         let mut app = nsh_testing::Headless::start(crate::lang::test_host_config(Root::of::<PanelsFixture>(), true)).map_err(|e|e.to_string())?;
+        app.set_viewport(Size::new(px(1180.),px(760.)))?;
+        app.wait_for("text:Cross-chat search unavailable")?;
+        assert!(app.press("text:Cross-chat search unavailable").is_err());
         // Like the pre-existing Chinese history test, wait for the actual
         // mounted header before attempting its physical Headless control.
         app.wait_for("Find chat history")?;
