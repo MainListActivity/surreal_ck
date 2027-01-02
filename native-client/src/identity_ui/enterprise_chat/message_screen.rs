@@ -2382,6 +2382,8 @@ mod tests {
             .map_err(|e| e.to_string())?;
         app.wait_for("查找聊天记录")?;
         app.press("查找聊天记录")?;
+        // The panel can mount in a later render batch than the header press.
+        app.wait_for("text:输入关键词")?;
         app.type_text("text:输入关键词", "needle")?;
         app.wait_for("text:查询命令:1:needle:true")?;
         app.wait_for("text:needle 窗口外合成记录")?;
@@ -2426,6 +2428,7 @@ mod tests {
             .map_err(|e| e.to_string())?;
         app.wait_for("查找聊天记录")?;
         app.press("查找聊天记录")?;
+        app.wait_for("text:输入关键词")?;
         app.type_text("text:输入关键词", "needle")?;
         app.wait_for("text:needle 窗口外合成记录")?;
         // This result is real from the simulated authority but not in the
@@ -2577,6 +2580,7 @@ mod tests {
                 .map_err(|e| e.to_string())?;
         app.wait_for("查找聊天记录")?;
         app.press("查找聊天记录")?;
+        app.wait_for("text:输入关键词")?;
         app.type_text("text:输入关键词", "pager")?;
         app.wait_for("text:分页验证:首页1:续页0:50:true")?;
         app.wait_for("text:pager-052")?;

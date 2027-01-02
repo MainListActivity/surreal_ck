@@ -2304,6 +2304,15 @@ jobs:
           expected_ref="$RUNNER_TEMP/first-chat-independent-time-reference"
           diagnostics="$PWD/views/diagnostics"
           diagnostic_runner="$PWD/scripts/native-client/diagnose-first-chat-reference.py"
+          reference_display() {
+            local stage="$1" mode="$2" rc=0 log_dir
+            log_dir="$(mktemp -d "$RUNNER_TEMP/first-chat-xvfb-${stage}.XXXXXX")"
+            # Keep the authenticated isolated server alive between the pinned
+            # QA's independent clients; retain only sanitized server errors.
+            xvfb-run -a -e "$log_dir/xvfb.log" -s '-screen 0 1800x1100x24 -dpi 96 -noreset' /usr/bin/python3 "$diagnostic_runner" --stage "$stage" --output "$diagnostics" "$qa_script" "$mode" || rc=$?
+            /usr/bin/python3 "$diagnostic_runner" --display-server-log "$log_dir/xvfb.log" "$diagnostics" "$stage" "$rc" || { if [[ "$rc" -eq 0 ]]; then rc=1; fi; }
+            return "$rc"
+          }
           for dir in baseline .; do
             args=(--locked --offline --manifest-path "$dir/native-client/Cargo.toml" --features desktop,experimental-enterprise-files)
             cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview --example collaboration_assistant_dialog_preview --example collaboration_file_index_preview
@@ -2311,20 +2320,20 @@ jobs:
               # First capture the untouched historical renderer. Then derive
               # an independently proved expectation from that same frozen
               # source, changing only the two authorized display expressions.
-              xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$diagnostic_runner" --stage historical-baseline --output "$diagnostics" "$qa_script" base
+              reference_display historical-baseline base
               python3 scripts/native-client/prepare-first-chat-time-reference.py baseline | tee views/independent-reference-source.txt
               cargo build "${args[@]}" --example collaboration_member_dialogs_formal_preview --example collaboration_assistant_dialog_preview --example collaboration_file_index_preview
               mkdir -p "$expected_ref"
-              (cd "$expected_ref"; xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$diagnostic_runner" --stage independent-time-reference --output "$diagnostics" "$qa_script" base)
+              (cd "$expected_ref"; reference_display independent-time-reference base)
             else
               cargo test "${args[@]}" --lib first_chat::tests
               # Obtain a fresh preclosed candidate, never dismiss then copy.
               current_ref="$RUNNER_TEMP/first-chat-current-reference"
               mkdir -p "$current_ref"
-              (cd "$current_ref"; xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$diagnostic_runner" --stage candidate-fresh-reference --output "$diagnostics" "$qa_script" base)
+              (cd "$current_ref"; reference_display candidate-fresh-reference base)
               /usr/bin/python3 scripts/native-client/compare-first-chat-time-reference.py "$current_ref/views" "$expected_ref/views"
               printf 'home_reference=fresh candidate preclosed base; historical 405e retained; exact witnessed 8704 intended pixels\ntime_reference=independent 405e renderer plus two display-only changes, entire candidate frame zero difference\n' >> views/provenance.txt
-              xvfb-run -a -s '-screen 0 1800x1100x24 -dpi 96' /usr/bin/python3 "$diagnostic_runner" --stage candidate-comparison --output "$diagnostics" "$qa_script" compare
+              reference_display candidate-comparison compare
             fi
           done
       - name: Retain all available original reference frames even on failure

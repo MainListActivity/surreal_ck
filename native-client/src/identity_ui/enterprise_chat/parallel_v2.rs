@@ -78,7 +78,7 @@ pub(crate) enum LocalHistory {
     Ready,
     Failed,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Issue {
     Connection,
     Denied,
@@ -89,7 +89,35 @@ pub(crate) enum Issue {
     RoomUnavailable,
     CreateUnrecoverable,
     History,
+    #[cfg(any(target_os = "macos", test))]
+    Keychain(crate::collaboration::history::KeychainFailure),
     IdentityChanged,
+}
+impl Issue {
+    fn history(error: std::io::Error) -> Self {
+        #[cfg(any(target_os = "macos", test))]
+        if let Some(reason) = crate::collaboration::history::KeychainFailure::classify(&error) {
+            return Self::Keychain(reason);
+        }
+        let _ = error;
+        Self::History
+    }
+    fn is_history(self) -> bool {
+        match self {
+            Self::History => true,
+            #[cfg(any(target_os = "macos", test))]
+            Self::Keychain(_) => true,
+            _ => false,
+        }
+    }
+    pub(crate) fn keychain_label(self, english: bool) -> Option<&'static str> {
+        #[cfg(any(target_os = "macos", test))]
+        if let Self::Keychain(reason) = self {
+            return Some(reason.label(english));
+        }
+        let _ = english;
+        None
+    }
 }
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct PendingCreateView {
@@ -929,12 +957,12 @@ impl LocalGrant {
         database: &str,
         actor: &str,
         store: Archive,
-    ) -> Result<Room, String> {
+    ) -> Result<Room, Issue> {
         self.expire(Instant::now());
         if self.proof.is_none() {
-            return Err("已确认的原席位已失效，不能自动恢复；请明确放弃或本人重新加入。".into());
+            return Err(Issue::History);
         }
-        let epoch = self.view.seat(actor).ok_or(UNAVAILABLE)?.epoch.clone();
+        let epoch = self.view.seat(actor).ok_or(Issue::History)?.epoch.clone();
         let meta = Meta {
             database: database.into(),
             group: self.view.group.clone(),
@@ -944,11 +972,14 @@ impl LocalGrant {
         if Direct::group_v2(database, &store.direct.local, &meta.group.id).as_ref()
             != Some(&store.direct)
         {
-            return Err(UNAVAILABLE.into());
+            return Err(Issue::History);
         }
-        let rows = store.group_restore(&meta).await.map_err(|_| HISTORY)?;
-        store.group_meta(meta.clone()).await.map_err(|_| HISTORY)?;
-        let activity = Some(store.activity().await.map_err(|_| HISTORY)?);
+        let rows = store.group_restore(&meta).await.map_err(Issue::history)?;
+        store
+            .group_meta(meta.clone())
+            .await
+            .map_err(Issue::history)?;
+        let activity = Some(store.activity().await.map_err(Issue::history)?);
         let messages = rows
             .into_iter()
             .map(|(row, b)| MessageView {
@@ -960,10 +991,7 @@ impl LocalGrant {
             .collect();
         // A slow/blocked key vault must not revive an expired authorization.
         self.expire(Instant::now());
-        let proof = self
-            .proof
-            .take()
-            .ok_or("原席位在读取本机记录期间已失效，不能自动恢复。")?;
+        let proof = self.proof.take().ok_or(Issue::History)?;
         Ok(Room {
             meta,
             store,
@@ -1184,7 +1212,7 @@ impl Hub {
             return;
         }
         let result = async {
-            let root = crate::startup::private_data_dir().ok_or(HISTORY)?;
+            let root = crate::startup::private_data_dir().ok_or(Issue::History)?;
             let metas = group_v2::catalog(
                 &root,
                 self.session.subject(),
@@ -1192,10 +1220,10 @@ impl Hub {
                 &self.state.local,
             )
             .await
-            .map_err(|_| HISTORY)?;
+            .map_err(Issue::history)?;
             for meta in metas {
                 let direct = Direct::group_v2(&self.database, &self.state.local, &meta.group.id)
-                    .ok_or(HISTORY)?;
+                    .ok_or(Issue::History)?;
                 let cid = direct.conversation.clone();
                 if self.rooms.contains_key(&cid) {
                     continue;
@@ -1204,7 +1232,7 @@ impl Hub {
                 let messages = store
                     .group_restore(&meta)
                     .await
-                    .map_err(|_| HISTORY)?
+                    .map_err(Issue::history)?
                     .into_iter()
                     .map(|(row, b)| MessageView {
                         sender: b.sender,
@@ -1213,7 +1241,7 @@ impl Hub {
                         confirmed: b.confirmed,
                     })
                     .collect();
-                let activity = Some(store.activity().await.map_err(|_| HISTORY)?);
+                let activity = Some(store.activity().await.map_err(Issue::history)?);
                 self.rooms.insert(
                     cid,
                     Room {
@@ -1231,17 +1259,17 @@ impl Hub {
                     },
                 );
             }
-            Ok::<(), &str>(())
+            Ok::<(), Issue>(())
         }
         .await;
-        if result.is_ok() {
-            self.history_loaded = true;
-            self.state.history = LocalHistory::Ready;
-        } else {
+        if let Err(issue) = result {
             self.history_failed = true;
             self.state.history = LocalHistory::Failed;
             self.state.error = Some(HISTORY.into());
-            self.state.issue = Some(Issue::History);
+            self.state.issue = Some(issue);
+        } else {
+            self.history_loaded = true;
+            self.state.history = LocalHistory::Ready;
         }
     }
     async fn record_grant(
@@ -1269,15 +1297,15 @@ impl Hub {
         // try the same local archive, never a create/join RPC.
         let prepared = async {
             let direct =
-                Direct::group_v2(&self.database, &self.state.local, id).ok_or(UNAVAILABLE)?;
-            let root = crate::startup::private_data_dir().ok_or(HISTORY)?;
+                Direct::group_v2(&self.database, &self.state.local, id).ok_or(Issue::History)?;
+            let root = crate::startup::private_data_dir().ok_or(Issue::History)?;
             let store = Archive::new(&root, self.session.subject(), direct);
             grant.materialize(&self.database, &self.actor, store).await
         }
         .await;
         let room = match prepared {
             Ok(room) => room,
-            Err(_) => {
+            Err(issue) => {
                 grant.expire(Instant::now());
                 let expired = grant.proof.is_none();
                 self.state.error = Some(if expired {
@@ -1285,7 +1313,7 @@ impl Hub {
                 } else {
                     "群聊操作已获服务器确认，但本机加密记录未能打开或保存。请重试本机记录；不会再次发送创建或加入请求。"
                 }.into());
-                self.state.issue = Some(Issue::History);
+                self.state.issue = Some(if expired { Issue::History } else { issue });
                 return Err(self.state.error.clone().ok_or(UNAVAILABLE)?);
             }
         };
@@ -1298,7 +1326,11 @@ impl Hub {
         // Only the next real sync can authorize transport; the local success
         // alone has no clock and cannot send.
         self.next_sync = Instant::now();
-        if matches!(self.state.issue, Some(Issue::History | Issue::Uncertain)) {
+        if self
+            .state
+            .issue
+            .is_some_and(|issue| issue.is_history() || issue == Issue::Uncertain)
+        {
             self.state.issue = None;
             self.state.error = None;
         }
@@ -2251,7 +2283,7 @@ impl Hub {
                 // server invite or accepted seat was withdrawn. Its short
                 // lease expires without renewal and no new group is created.
                 self.local_grants.remove(&id).ok_or(UNAVAILABLE)?;
-                if self.local_grants.is_empty() && self.state.issue == Some(Issue::History) {
+                if self.local_grants.is_empty() && self.state.issue.is_some_and(Issue::is_history) {
                     self.state.issue = None;
                     self.state.error = None;
                 }
@@ -2771,6 +2803,33 @@ mod tests {
         assert!(expired.materialize("ws_test", "a", store).await.is_err());
         assert!(expired.proof.is_none() && !expired.projection(Instant::now()).recoverable);
         assert!(!never_opened.exists());
+    }
+    #[test]
+    fn group_history_keychain_diagnosis_is_typed_and_bilingual() {
+        use crate::collaboration::history::KeychainFailure;
+        use std::io;
+        for (reason, zh, en) in [
+            (KeychainFailure::Authorization, "授权", "denied"),
+            (KeychainFailure::Missing, "未找到", "missing"),
+            (KeychainFailure::Timeout, "超时", "timed out"),
+            (KeychainFailure::Unavailable, "无法访问", "unavailable"),
+        ] {
+            let issue = Issue::history(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+            assert_eq!(issue, Issue::Keychain(reason));
+            assert!(issue.is_history());
+            let zh_text = issue.keychain_label(false).unwrap();
+            let en_text = issue.keychain_label(true).unwrap();
+            assert!(zh_text.contains(zh) && zh_text.contains("原记录已保留"));
+            assert!(en_text.contains(en) && en_text.contains("Your history is intact"));
+        }
+        let ordinary = Issue::history(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Keychain access was denied",
+        ));
+        assert_eq!(ordinary, Issue::History);
+        assert!(
+            ordinary.keychain_label(false).is_none() && ordinary.keychain_label(true).is_none()
+        );
     }
     #[test]
     fn lost_connection_never_keeps_supported_authority_and_presence_expires() {
