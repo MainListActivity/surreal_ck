@@ -79,6 +79,11 @@ class Checks(unittest.TestCase):
         self.assertIn("未覆盖", check.release(rows, baseline[0]))
         rows[-2]["live"] = final
         rows.insert(-2, dict(name="release-change", live=final, time=20000))
+        rows.insert(-2, dict(name="release-final", live=final, time=80000))
+        for r in rows:
+            if "time" in r:
+                r.update(mono=r["time"], samples=dict.fromkeys("AB", r["time"] * 48))
+        rows.extend(dict(name="release-state", side=k, off=0, warning=0) for k in "AB")
         samples = {"release" + k: np.tile(signal(other, "46532567")[1], 14)
                    for k, other in [("A", "b"), ("B", "a")]}
         # Straddle the streaming analysis boundary.
@@ -89,6 +94,24 @@ class Checks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "手动干预"):
                 check.release(rows, baseline[0])
             rows.pop()
+            rows[-1]["warning"] = 1
+            with self.assertRaisesRegex(ValueError, "授权告警"):
+                check.release(rows, baseline[0])
+            rows[-1]["warning"] = 0
             samples["releaseB"][61 * rate : 61 * rate + 480] = 0
             with self.assertRaisesRegex(ValueError, "2.01"):
                 check.release(rows, baseline[0])
+
+    def test_calibration(self):
+        rows = []
+        for i in range(301):
+            name = {0: "release-ready", 150: "release-change", 300: "release-final"}.get(i, "release-progress")
+            # 100 ppm of drift exceeds the old whole-file limit after 25 minutes.
+            rows.append(dict(name=name, mono=i * 10000, samples={"A": (i + 1) * (10 * rate + 48)}))
+        length = rows[-1]["samples"]["A"]
+        self.assertEqual(check.verify_offsets(rows, "A", length), rows[150]["samples"]["A"])
+        with self.assertRaises(ValueError):
+            check.verify_offsets(rows, "A", length - rate)
+        rows[20]["samples"]["A"] -= 2 * rate
+        with self.assertRaisesRegex(ValueError, "分段不连续"):
+            check.verify_offsets(rows, "A", length)
