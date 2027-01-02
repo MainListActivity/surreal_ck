@@ -3,6 +3,7 @@
 use super::super::parallel;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+pub(super) mod group_controls;
 
 #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
 mod isolated;
@@ -772,6 +773,7 @@ impl Controller {
         }
     }
 
+    #[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
     pub(super) fn screen(
         self,
         visible: impl Fn() -> bool + Copy + 'static,
@@ -779,6 +781,24 @@ impl Controller {
         navigate: impl Fn(Page) + Copy + 'static,
         account_open: Signal<bool>,
         stop_tools: impl Fn() + Copy + 'static,
+    ) -> impl IntoElement {
+        self.screen_with_groups(
+            visible,
+            allow_submit,
+            navigate,
+            account_open,
+            stop_tools,
+            None,
+        )
+    }
+    pub(super) fn screen_with_groups(
+        self,
+        visible: impl Fn() -> bool + Copy + 'static,
+        allow_submit: impl Fn() -> bool + Copy + 'static,
+        navigate: impl Fn(Page) + Copy + 'static,
+        account_open: Signal<bool>,
+        stop_tools: impl Fn() + Copy + 'static,
+        group_entry: Option<screen::GroupEntry>,
     ) -> impl IntoElement {
         view()
             .flex_1()
@@ -798,7 +818,14 @@ impl Controller {
                 |item| item.clone(),
                 move |item, _| {
                     let (key, _) = item.get_untracked();
-                    self.message_mount(key, visible, allow_submit, navigate, account_open)
+                    self.message_mount(
+                        key,
+                        visible,
+                        allow_submit,
+                        navigate,
+                        account_open,
+                        group_entry.clone(),
+                    )
                 },
             ))
             .child(each(
@@ -821,6 +848,7 @@ impl Controller {
         allow_submit: impl Fn() -> bool + Copy + 'static,
         navigate: impl Fn(Page) + Copy + 'static,
         account_open: Signal<bool>,
+        group_entry: Option<screen::GroupEntry>,
     ) -> impl IntoElement {
         let data = signal(project(
             &self.state.get_untracked(),
@@ -1079,6 +1107,7 @@ impl Controller {
         let panel_key = key.clone();
         screen::screen_with_live_panel_slot(
             screen::Presentation::new(data, dispatch, no_asset)
+                .with_group_entry(group_entry)
                 .with_read_visibility(move || {
                     visible()
                         && allow_submit()

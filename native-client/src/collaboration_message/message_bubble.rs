@@ -398,12 +398,36 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                                     .style_when(mine, |s| s.rounded_tr(px(4.)))
                                     .style_when(move || !mine(), |s| s.rounded_tl(px(4.)))
                                     .bg(move || if mine() { rgb(0xffee9c) } else { rgb(0xf4f5f7) })
-                                    .child(
-                                        text(move || entry.get().1.body)
+                                    .child({
+                                        let body = text(move || entry.get().1.body)
                                             .text_size(|| px(if narrow() { 14. } else { 15. }))
                                             .line_height(|| px(if narrow() { 22.4 } else { 24. }))
-                                            .text_color(rgb(INK)),
-                                    )
+                                            .text_color(rgb(INK));
+                                        #[cfg(all(
+                                            debug_assertions,
+                                            target_os = "linux",
+                                            feature = "desktop",
+                                            feature = "experimental-enterprise-files"
+                                        ))]
+                                        let body = if std::env::args()
+                                            .any(|arg| arg == "--group-control-fixture")
+                                            && matches!(
+                                                entry.get_untracked().1.delivery,
+                                                Delivery::GroupRecipients {
+                                                    confirmed: 1,
+                                                    targets: 1,
+                                                    ..
+                                                }
+                                            ) {
+                                            crate::low_window_probe!(
+                                                "group-fixture-message-body",
+                                                body
+                                            )
+                                        } else {
+                                            body
+                                        };
+                                        body
+                                    })
                             },
                         ))
                         .child(when(
@@ -566,9 +590,38 @@ fn render_row(ui: Presentation, entry: ReadSignal<Row>) -> impl IntoElement {
                         .child(when(
                             move || entry.get().1.delivery.label().is_some(),
                             move || {
-                                text(move || entry.get().1.delivery.label().unwrap_or_default())
-                                    .text_size(px(11.))
-                                    .text_color(rgb(MUTED))
+                                let label = text(move || {
+                                    entry.get().1.delivery.label().unwrap_or_default()
+                                })
+                                .text_size(px(11.))
+                                .text_color(rgb(MUTED));
+                                // Only the real renderer's confirmed synthetic group row
+                                // receives this debug rectangle witness. The displayed label,
+                                // real receipt count, and existing visible-read path are untouched.
+                                #[cfg(all(
+                                    debug_assertions,
+                                    target_os = "linux",
+                                    feature = "desktop",
+                                    feature = "experimental-enterprise-files"
+                                ))]
+                                let label = if std::env::args()
+                                    .any(|arg| arg == "--group-control-fixture")
+                                    && matches!(
+                                        entry.get_untracked().1.delivery,
+                                        Delivery::GroupRecipients {
+                                            confirmed: 1,
+                                            targets: 1,
+                                            ..
+                                        }
+                                    ) {
+                                    crate::low_window_probe!(
+                                        "group-fixture-confirmed-receipt",
+                                        label
+                                    )
+                                } else {
+                                    label
+                                };
+                                label
                             },
                         )),
                 )

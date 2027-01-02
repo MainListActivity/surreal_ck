@@ -8,6 +8,7 @@ use crate::collaboration_message::{
 };
 use crate::collaboration_panels::{self as panels_ui, model as pane};
 use crate::identity_ui::member_dialog_screen;
+pub(in crate::identity_ui) mod group_screen;
 #[cfg(all(
     feature = "experimental-enterprise-files",
     any(test, all(debug_assertions, target_os = "linux", feature = "desktop"))
@@ -279,11 +280,7 @@ fn formal_panel(
     )
 }
 
-#[cfg(any(
-    not(feature = "experimental-enterprise-files"),
-    test,
-    all(debug_assertions, target_os = "linux", feature = "desktop")
-))]
+#[cfg(any(test, all(debug_assertions, target_os = "linux", feature = "desktop")))]
 pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
     state: Signal<IdentityViewState>,
     commands: async_channel::Sender<Command>,
@@ -300,11 +297,14 @@ pub(in crate::identity_ui) fn formal_panel_with_submit_guard(
         visible,
         navigate,
         stop_tools,
-        (allow_submit, false, false, false, false),
+        PanelOptions::legacy(allow_submit, false, false, false, false),
     )
 }
 
-#[cfg(feature = "experimental-enterprise-files")]
+#[cfg(all(
+    feature = "experimental-enterprise-files",
+    any(test, all(debug_assertions, target_os = "linux", feature = "desktop"))
+))]
 pub(in crate::identity_ui) fn formal_panel_with_index(
     state: Signal<IdentityViewState>,
     commands: async_channel::Sender<Command>,
@@ -321,8 +321,65 @@ pub(in crate::identity_ui) fn formal_panel_with_index(
         visible,
         navigate,
         stop_tools,
-        (allow_submit, true, false, false, false),
+        PanelOptions::legacy(allow_submit, true, false, false, false),
     )
+}
+
+pub(in crate::identity_ui) fn formal_panel_with_groups(
+    state: Signal<IdentityViewState>,
+    commands: async_channel::Sender<Command>,
+    account_open: Signal<bool>,
+    visible: impl Fn() -> bool + Copy + 'static,
+    navigate: impl Fn(Page) + Copy + 'static,
+    stop_tools: impl Fn() + Copy + 'static,
+    group: (impl Fn() -> bool + Copy + 'static, group_screen::Controller),
+) -> impl IntoElement {
+    let (allow_submit, group) = group;
+    formal_panel_impl(
+        state,
+        commands,
+        account_open,
+        visible,
+        navigate,
+        stop_tools,
+        PanelOptions {
+            groups: Some(group),
+            ..PanelOptions::legacy(
+                allow_submit,
+                cfg!(feature = "experimental-enterprise-files"),
+                false,
+                false,
+                false,
+            )
+        },
+    )
+}
+
+struct PanelOptions<F> {
+    allow_submit: F,
+    file_index_enabled: bool,
+    member_marker: bool,
+    assistant_marker: bool,
+    activity_fixture_trace: bool,
+    groups: Option<group_screen::Controller>,
+}
+impl<F> PanelOptions<F> {
+    fn legacy(
+        allow_submit: F,
+        file_index_enabled: bool,
+        member_marker: bool,
+        assistant_marker: bool,
+        activity_fixture_trace: bool,
+    ) -> Self {
+        Self {
+            allow_submit,
+            file_index_enabled,
+            member_marker,
+            assistant_marker,
+            activity_fixture_trace,
+            groups: None,
+        }
+    }
 }
 
 fn formal_panel_impl(
@@ -332,15 +389,16 @@ fn formal_panel_impl(
     visible: impl Fn() -> bool + Copy + 'static,
     navigate: impl Fn(Page) + Copy + 'static,
     stop_tools: impl Fn() + Copy + 'static,
-    options: (impl Fn() -> bool + Copy + 'static, bool, bool, bool, bool),
+    options: PanelOptions<impl Fn() -> bool + Copy + 'static>,
 ) -> impl IntoElement {
-    let (
+    let PanelOptions {
         allow_submit,
         file_index_enabled,
         member_marker,
         assistant_marker,
-        _activity_fixture_trace,
-    ) = options;
+        activity_fixture_trace: _activity_fixture_trace,
+        groups,
+    } = options;
     let parallel = parallel_screen::Controller::new(state, commands.clone());
     let host_visible = visible;
     let visible = move || host_visible() && !parallel.active();
@@ -769,6 +827,7 @@ fn formal_panel_impl(
                 };
                 screen::screen_with_live_panel_slot(
                     screen::Presentation::new(data, send, no_asset)
+                        .with_group_entry(groups.map(|group|group.entry()))
                         .with_history_cap(compact_history_cap)
                         .with_history_ref(panels.history_ref())
                         .with_read_visibility(move || visible() && allow_submit() && !account_open.get()
@@ -1018,12 +1077,13 @@ fn formal_panel_impl(
     view().flex_1().min_h(px(0.)).child(legacy).child(when(
         move || parallel.active(),
         move || {
-            parallel.screen(
+            parallel.screen_with_groups(
                 host_visible,
                 allow_submit,
                 navigate,
                 account_open,
                 stop_tools,
+                groups.map(|group| group.entry()),
             )
         },
     ))
@@ -1113,7 +1173,7 @@ pub(in crate::identity_ui) fn member_new_formal_fixture() -> impl IntoElement {
             || true,
             |_| {},
             || {},
-            (|| true, false, true, false, false),
+            PanelOptions::legacy(|| true, false, true, false, false),
         ))
 }
 
@@ -1297,7 +1357,7 @@ pub(in crate::identity_ui) fn assistant_dialog_formal_fixture() -> impl IntoElem
             || true,
             |_| {},
             || {},
-            (|| true, false, false, true, false),
+            PanelOptions::legacy(|| true, false, false, true, false),
         ))
 }
 
