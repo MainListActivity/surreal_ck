@@ -1,3 +1,4 @@
+import { issueMeetingIce, type IceConfig } from "./meeting-ice";
 import type { AssertWorkspaceWritable } from "../workspaces/workspace-write-access";
 import type { TranscriptStreamErrorCode } from "@surreal-ck/shared/meeting-presentation";
 import { TRANSCRIPT_ADMISSION_CLOSE, transcriptAdmissionCloseReason,
@@ -68,7 +69,7 @@ function allowsRosterSignal(data: string | ArrayBufferLike, screenOnly = false):
     return false;
   }
 }
-type Config = Pick<ServerEnv, "MEETING_SFU_PRIVATE_URL" | "MEETING_SFU_SIGNAL_URL" | "MEETING_SFU_KEY"
+type Config = Partial<IceConfig> & Pick<ServerEnv, "MEETING_SFU_PRIVATE_URL" | "MEETING_SFU_SIGNAL_URL" | "MEETING_SFU_KEY"
   | "MEETING_SFU_SECRET" | "MEETING_SFU_APP_ORIGIN" | "MEETING_SFU_MAX_SEATS" | "NODE_ENV"
   | "MEETING_SFU_STATE_DIR" | "MEETING_EVIDENCE_DIR">;
 type Options = {
@@ -287,7 +288,7 @@ export function createMeetingSfuRoutes({
       ? queryTokens[0]
       : /^Bearer ([A-Za-z0-9._-]{1,8192})$/iu.exec(authorization)?.[1];
     if (!token) return c.text("Forbidden", 403);
-    const lease = await sfu.authorizeSignal(token);
+    const lease = await sfu.authorizeSignal(token, c.req.raw.signal);
     if (!lease) return c.text("Forbidden", 403);
     if (lease === "unavailable") return c.text("Not available", 503);
     const target = new URL(c.req.path.endsWith("/validate") ? "/rtc/validate" : "/rtc", resolved.privateUrl);
@@ -554,8 +555,10 @@ export function createMeetingSfuRoutes({
       const actor = actors.get(c.req.raw)!;
       const consent = z.object({ consent: z.literal(true) }).safeParse(await c.req.json().catch(() => null)).success;
       const room = requireRoomId(c.req.param("roomId"));
-      return c.json(await requireSfu().credentials(actor, room, consent,
-        retainedRosterCredentials.has(c.req.raw) ? () => existingRosterCredential!(actor, room) : undefined));
+      const grant = await requireSfu().credentials(actor, room, consent,
+        retainedRosterCredentials.has(c.req.raw) ? () => existingRosterCredential!(actor, room) : undefined);
+      const ice = issueMeetingIce(config, actor.subject, actor.workspace, actor.expiresAt / 1000);
+      return c.json(ice ? { ...grant, ice } : grant);
     })
     .post(`${apiPath}/rooms/:roomId/participants/:identity/stop-publishing`, requireUser(), bodyLimit({ maxSize: 128 }), authenticate, async (c) => {
       const raw = await c.req.text();

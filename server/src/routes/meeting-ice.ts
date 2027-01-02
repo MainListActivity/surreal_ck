@@ -8,7 +8,7 @@ import { requireOidc } from "../middleware/oidc";
 import { introspectOidcAccessToken, type OidcTokenActivityChecker } from "../oidc/introspection";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
 
-type IceConfig = Pick<ServerEnv, "TURN_SHARED_SECRET" | "TURN_URLS" | "STUN_URLS" | "TURN_CREDENTIAL_TTL_SECONDS">;
+export type IceConfig = Pick<ServerEnv, "TURN_SHARED_SECRET" | "TURN_URLS" | "STUN_URLS" | "TURN_CREDENTIAL_TTL_SECONDS">;
 
 export function createMeetingIceRoutes({
   workspaceScope,
@@ -39,7 +39,7 @@ export function createMeetingIceRoutes({
       throw new HttpError(403, "workspace-forbidden", "Workspace is not accessible");
     }
 
-    const { TURN_SHARED_SECRET: secret, TURN_URLS: turn, STUN_URLS: stun, TURN_CREDENTIAL_TTL_SECONDS: ttl } = config;
+    const { TURN_SHARED_SECRET: secret, TURN_URLS: turn } = config;
     if (!secret || turn.length === 0) {
       throw new HttpError(503, "meeting-turn-unavailable", "Meeting TURN is not configured");
     }
@@ -47,24 +47,31 @@ export function createMeetingIceRoutes({
       throw new HttpError(401, "oidc-revoked", "Bearer token has been revoked");
     }
 
-    const now = Date.now();
-    const nowUnix = Math.floor(now / 1000);
-    const expiryUnix = Math.min(Math.floor(exp), nowUnix + ttl);
-    if (expiryUnix * 1000 <= now) {
-      throw new HttpError(401, "oidc-claim-invalid", "Bearer token claims are invalid");
-    }
-    const opaqueId = createHmac("sha256", secret)
-      .update(JSON.stringify(["meeting-turn", user.subject, db]))
-      .digest("hex");
-    const username = `${expiryUnix}:${opaqueId}`;
-    const credential = createHmac("sha1", secret).update(username).digest("base64");
-    const response: MeetingIceServersResponse = {
-      iceServers: [...(stun.length > 0 ? [{ urls: stun }] : []), { urls: turn, username, credential }],
-      ttlSeconds: expiryUnix - nowUnix,
-      expiresAt: new Date(expiryUnix * 1000).toISOString(),
-    };
-
+    const response = issueMeetingIce(config, user.subject, db, exp);
+    if (!response) throw new HttpError(401, "oidc-claim-invalid", "Bearer token claims are invalid");
     c.header("Cache-Control", "no-store");
     return c.json(response);
   });
+}
+
+/** 仅限已经校验工作区成员和实时令牌状态的路由。 */
+export function issueMeetingIce(config: Partial<IceConfig>, subject: string, db: string, exp: number): MeetingIceServersResponse | undefined {
+  const { TURN_SHARED_SECRET: secret, TURN_URLS: turn, STUN_URLS: stun = [], TURN_CREDENTIAL_TTL_SECONDS: ttl } = config;
+  if (!secret || !turn?.length || !ttl || !Number.isFinite(exp)) return;
+  const now = Date.now();
+  const nowUnix = Math.floor(now / 1000);
+  const expiryUnix = Math.min(Math.floor(exp), nowUnix + ttl);
+  if (expiryUnix * 1000 <= now) {
+    return undefined;
+  }
+  const opaqueId = createHmac("sha256", secret)
+    .update(JSON.stringify(["meeting-turn", subject, db]))
+    .digest("hex");
+  const username = `${expiryUnix}:${opaqueId}`;
+  const credential = createHmac("sha1", secret).update(username).digest("base64");
+  return {
+    iceServers: [...(stun.length > 0 ? [{ urls: stun }] : []), { urls: turn, username, credential }],
+    ttlSeconds: expiryUnix - nowUnix,
+    expiresAt: new Date(expiryUnix * 1000).toISOString(),
+  };
 }

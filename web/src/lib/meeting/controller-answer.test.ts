@@ -96,3 +96,17 @@ test("补查在途时常规应答先到，同一条应答只能应用一次", as
     expect(h.edges.at(-1)!.acceptedAnswers).toBe(1);
   } finally { await h.controller.leave(); }
 });
+
+test("同一中继第二轮仍刚错过应答时用剩余补查预算，不增加续租", async () => {
+  const h = await recover();
+  try {
+    await sleep(440);
+    await h.tick(h.clock.now + 1400);
+    const polls = h.polls(), renewals = h.renewals();
+    for (const row of h.posted.slice(-2)) h.answers.push(await answerFor(row.input));
+    await sleep(480);
+    expect(h.polls()).toBe(polls + 1);
+    expect(h.renewals()).toBe(renewals);
+    expect(h.edges.slice(-2).map(e => e.acceptedAnswers)).toEqual([1, 1]);
+  } finally { await h.controller.leave(); }
+});

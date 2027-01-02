@@ -287,6 +287,24 @@ def observe_release(host, guest):
     if button(guest, "开启声音").is_visible():
         button(guest, "开启声音").click()
     wait(3000)
+    for panel in (host, guest):
+        panel.evaluate("""root => {
+          const state = {off: 0, warning: 0};
+          window.__releaseState = state;
+          let on = true, warned = false;
+          function read() {
+            const active = [...root.querySelectorAll("button")].some(b =>
+              (b.getAttribute("aria-label") || b.textContent).trim() === "关闭麦克风");
+            const warning = [...root.querySelectorAll('[role="status"]')].some(p =>
+              /发言授权已撤回|发言授权已到期|暂时无法确认发言授权/.test(p.textContent));
+            if (on && !active) state.off++;
+            if (!warned && warning) state.warning++;
+            on = active;
+            warned = warning;
+          }
+          new MutationObserver(read).observe(root, {subtree:true, childList:true, characterData:true, attributes:true});
+          read();
+        }""")
     caps = {key: capture(key, "release") for key in "AB"}
     try:
         wait(9000)
@@ -298,18 +316,35 @@ def observe_release(host, guest):
             assert proc.poll() is None and score(data, key.lower(), nonce)[other][1] >= 0.75
         baseline = live()
         assert baseline[0] == os.environ["EXPECTED_SHA"] and baseline[1]
-        mark("release-ready", live=baseline)
+        # Sample offsets on both sound cards at each version boundary. No
+        # assumption that either oscillator agrees with UTC over a long run.
+        def anchor(name):
+            samples = {}
+            for key, (proc, path) in caps.items():
+                assert proc.poll() is None
+                samples[key] = path.stat().st_size // 2
+            mark(name, live=current, samples=samples, mono=time.monotonic_ns() // 1_000_000)
+
+        current = baseline
+        anchor("release-ready")
         deadline = time.monotonic() + 105 * 60
-        while True:
+        changed = False
+        while time.monotonic() < deadline:
             wait(10000)
             current = live()
-            if current != baseline:
-                mark("release-change", live=current)
-                wait(60000)
-                break
-            if time.monotonic() >= deadline:
-                break
-        mark("release-end", live=live(), publishing=all(button(r, "关闭麦克风").is_visible() for r in (host, guest)))
+            if not changed and current != baseline:
+                changed = True
+                deadline = time.monotonic() + 61
+                anchor("release-change")
+            else:
+                anchor("release-progress")
+        current = live()
+        anchor("release-final")
+        for key, panel in zip("AB", (host, guest)):
+            off, warning = panel.evaluate("() => [window.__releaseState.off, window.__releaseState.warning]")
+            print("release-state", key, "mic-off", int(off), "notice", int(warning), flush=True)
+            mark("release-state", side=key, off=int(off), warning=int(warning))
+        mark("release-end", live=current, publishing=all(button(r, "关闭麦克风").is_visible() for r in (host, guest)))
     finally:
         finish(caps)
 
