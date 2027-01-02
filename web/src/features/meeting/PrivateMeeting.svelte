@@ -2,6 +2,7 @@
   import RecordingDisclosure from "./RecordingDisclosure.svelte";
   import RecordingIndicator from "./RecordingIndicator.svelte";
   import { PublicationDeadline, silenceLocalAudio, type MuteReason } from "../../lib/meeting/publication-guard";
+  import { retireLostMedia, sfuReconnectPolicy } from "../../lib/meeting/sfu-reconnect";
   import { leaseDelay } from "../../lib/meeting/lease-delay";
   import { recordingNotice } from "../../lib/meeting/recording-notice";
   import { meetingCatalog } from "../../lib/i18n/meeting";
@@ -109,6 +110,22 @@
   $effect(() => { leaveGuard.set(notesUnwritten); });
 
   let room: Room | undefined;
+  let offlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let rebuilding: Room | undefined;
+  function offline() {
+    const current = room;
+    if (!current || offlineTimer || rebuilding) return;
+    offlineTimer = setTimeout(() => {
+      offlineTimer = undefined;
+      if (room === current && !destroyed && navigator.onLine === false && deadline.check()
+        && retireLostMedia(current)) rebuilding = current;
+    }, 18_000);
+  }
+  function online() {
+    clearTimeout(offlineTimer);
+    offlineTimer = undefined;
+    void refreshLease();
+  }
   let rtcConfig: RTCConfiguration = {};
   let destroyed = false;
   let leaseUntil = 0;
@@ -477,7 +494,10 @@
     });
     if (!grant) return;
     if (destroyed || attempt !== connectionAttempt) return;
-    const current = new Room({ adaptiveStream: true, dynacast: true });
+    const current: Room = new Room({
+      adaptiveStream: true, dynacast: true,
+      reconnectPolicy: sfuReconnectPolicy(() => rebuilding === current),
+    });
     room = current;
     roomId = id;
     // A server stop can close the old signal before the permission event
@@ -530,6 +550,7 @@
       .on(RoomEvent.AudioPlaybackStatusChanged, () => { needsAudio = !current.canPlaybackAudio; })
       .on(RoomEvent.LocalTrackPublished, () => {
         if (room !== current || !canSpeak || !deadline.check()) silenceLocalAudio(current);
+        else syncDevices(current);
       })
       .on(RoomEvent.LocalTrackUnpublished, () => { if (room === current) syncDevices(current); })
       .on(RoomEvent.ParticipantPermissionsChanged, (_previous, participant) => {
@@ -558,6 +579,8 @@
       .on(RoomEvent.Reconnected, () => {
         if (room !== current) return;
         status = "connected";
+        rebuilding = undefined;
+        syncDevices(current);
         if (leaseNudge) { clearInterval(leaseNudge); leaseNudge = undefined; }
         reconcile(current);
         if (!recordingStopped) recordingPoller?.nudge();
@@ -667,6 +690,9 @@
   }
 
   function disconnect() {
+    clearTimeout(offlineTimer);
+    offlineTimer = undefined;
+    rebuilding = undefined;
     attempt++;
     deadline.clear();
     renewing = undefined;
@@ -831,7 +857,7 @@
 </script>
 
 <svelte:document onvisibilitychange={() => deadline.check()} />
-<svelte:window ononline={() => void refreshLease()} onpagehide={disconnect} />
+<svelte:window onoffline={offline} ononline={online} onpagehide={disconnect} />
 
 <div class="ui-native private-meeting" data-testid="private-meeting" data-refresh-busy={refreshBusyAttribute(refreshBusy)}>
   <header>
