@@ -376,6 +376,28 @@ pub fn meeting_page_in_shell(
             move || ui::note(move || state.get().notice.unwrap_or_default()),
         ))
         .child(when(
+            move || state.get().speech_notice.is_some(),
+            move || {
+                view()
+                    .w_full()
+                    .gap(px(4.0))
+                    .child(ui::note(move || {
+                        state
+                            .get()
+                            .speech_notice
+                            .map(|n| n.messages().0.to_owned())
+                            .unwrap_or_default()
+                    }))
+                    .child(ui::note(move || {
+                        state
+                            .get()
+                            .speech_notice
+                            .map(|n| n.messages().1.to_owned())
+                            .unwrap_or_default()
+                    }))
+            },
+        ))
+        .child(when(
             move || state.get().error.is_some(),
             move || {
                 let error_send = error_send.clone();

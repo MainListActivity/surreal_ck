@@ -1181,6 +1181,89 @@ async fn meeting_ice_fetch_uses_current_bearer_and_maps_http_errors() {
     server.join().unwrap();
 }
 
+#[tokio::test]
+async fn meeting_ice_short_lifetime_never_reuses_an_expired_http_grant() {
+    use std::{
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+        time::{Duration, SystemTime},
+    };
+    let now = unix_now().unwrap();
+    let (pair, jwks) = signer();
+    let token = signed(&pair, access_claims(now));
+    let expected = token.clone();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
+    let (origin, server) = crate::test_http::serve(3, move |index, request| {
+        assert!(request.starts_with("POST /api/meeting/ice-servers "));
+        assert!(request.lines().any(|line| line
+            .split_once(": ")
+            .is_some_and(|(name, value)| name.eq_ignore_ascii_case("authorization")
+                && value.strip_prefix("Bearer ") == Some(expected.as_str()))));
+        counted.fetch_add(1, Ordering::SeqCst);
+        let ttl = if index == 2 { 1 } else { 2 };
+        let at = time::OffsetDateTime::from(SystemTime::now() + Duration::from_secs(ttl));
+        let expires = format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}Z",
+            at.year(),
+            u8::from(at.month()),
+            at.day(),
+            at.hour(),
+            at.minute(),
+            at.second(),
+            at.nanosecond()
+        );
+        let body = crate::test_http::json(json!({
+            "iceServers": [{"urls": ["turn:127.0.0.1:3478"],
+                "username": format!("fixture-{index}"), "credential": format!("test-only-{index}")}],
+            "expiresAt": expires, "ttlSeconds": ttl,
+        }));
+        // The server minted this response before a genuine slow socket reply.
+        if index == 2 {
+            std::thread::sleep(Duration::from_millis(1150));
+        }
+        body
+    });
+    let mut client = IdentityClient::new(config());
+    client.transport = HttpsTransport::local_fixture(origin);
+    let session = client
+        .establish(
+            Zeroizing::new(token),
+            &signed(&pair, id_claims(now)),
+            Some(120),
+            "expected-nonce",
+            &jwks,
+            now,
+        )
+        .unwrap();
+    let first = client.meeting_ice_servers(&session).await.unwrap();
+    assert!(first.is_fresh_for(Duration::ZERO));
+    assert!(!first.is_fresh_for(Duration::from_secs(60)));
+    // Existing established transport need not obtain a new credential merely
+    // because its clock ages; this check performs no HTTP requests.
+    for _ in 0..4 {
+        assert!(first.is_fresh_for(Duration::ZERO));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    tokio::time::sleep(Duration::from_millis(1850)).await;
+    assert!(!first.is_fresh_for(Duration::ZERO));
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    // An explicit new connection fetches rather than reusing the old grant.
+    let next = client.meeting_ice_servers(&session).await.unwrap();
+    assert!(next.is_fresh_for(Duration::ZERO));
+    assert_ne!(first.ice_servers[0].username, next.ice_servers[0].username);
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        client.meeting_ice_servers(&session).await.unwrap_err(),
+        IdentityError::Response
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 3);
+    server.join().unwrap();
+}
+
 #[test]
 fn collaboration_endpoint_rejection_leaves_admin_session_valid() {
     use crate::test_http;

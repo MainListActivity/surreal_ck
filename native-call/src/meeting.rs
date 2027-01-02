@@ -23,6 +23,9 @@ use surreal_ck_peer_transport::{
 };
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 
+mod speech;
+pub use speech::{SpeechAuthority, SpeechDeadline, SpeechLoss, SpeechPermit};
+
 pub const MAX_EDGES: usize = 3;
 pub type MediaFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
 
@@ -53,6 +56,7 @@ pub type MeetingVideoSink =
 pub enum MeetingEvent {
     CaptureStarted(Source),
     CaptureStopped(Source),
+    SpeechBlocked(SpeechLoss),
     EdgeAttached(MemberSlot),
     EdgeDetached(MemberSlot),
     EdgeFailed {
@@ -126,6 +130,7 @@ struct Frame {
     data: Bytes,
     duration: Duration,
     keyframe: bool,
+    speech: Option<SpeechPermit>,
 }
 struct Backlog {
     frames: mpsc::Receiver<Frame>,
@@ -262,6 +267,45 @@ struct ClosedEdge {
     playback: watch::Receiver<CaptureState>,
     error: Option<Error>,
 }
+/// Reliable publication feedback, separate from the bounded media-event queue.
+/// The immutable permit scope prevents an old microphone worker from attributing
+/// its stop to another meeting or seat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MicrophoneLoss {
+    pub generation: u64,
+    pub room: String,
+    pub join: String,
+    pub reason: SpeechLoss,
+}
+
+fn record_microphone_loss(
+    feedback: &watch::Sender<Option<MicrophoneLoss>>,
+    generation: u64,
+    permit: &SpeechPermit,
+    reason: SpeechLoss,
+) {
+    let (room, join) = permit.scope();
+    feedback.send_if_modified(|current| {
+        if current
+            .as_ref()
+            .is_some_and(|old| old.generation > generation)
+        {
+            return false;
+        }
+        let next = MicrophoneLoss {
+            generation,
+            room: room.to_owned(),
+            join: join.to_owned(),
+            reason,
+        };
+        if current.as_ref() == Some(&next) {
+            return false;
+        }
+        *current = Some(next);
+        true
+    });
+}
+
 pub struct MeetingMedia {
     outputs: Outputs,
     edges: Vec<Edge>,
@@ -275,9 +319,29 @@ pub struct MeetingMedia {
     stopped: bool,
     shutdown_error: Option<Error>,
     retired: Vec<ClosedEdge>,
+    speech_authority: Option<SpeechAuthority>,
+    microphone_permit: Option<SpeechPermit>,
+    microphone_generation: u64,
+    microphone_loss: watch::Sender<Option<MicrophoneLoss>>,
 }
 impl MeetingMedia {
     pub fn new(sink: MeetingVideoSink) -> (Self, mpsc::Receiver<MeetingEvent>) {
+        Self::build(sink, None)
+    }
+
+    /// The authenticated native meeting actor must use this constructor. The
+    /// existing standalone media tests retain their unguarded transport API.
+    pub fn new_guarded(
+        sink: MeetingVideoSink,
+        authority: SpeechAuthority,
+    ) -> (Self, mpsc::Receiver<MeetingEvent>) {
+        Self::build(sink, Some(authority))
+    }
+
+    fn build(
+        sink: MeetingVideoSink,
+        speech_authority: Option<SpeechAuthority>,
+    ) -> (Self, mpsc::Receiver<MeetingEvent>) {
         let (events, received) = mpsc::channel(64);
         (
             Self {
@@ -293,6 +357,10 @@ impl MeetingMedia {
                 stopped: false,
                 shutdown_error: None,
                 retired: Vec::new(),
+                speech_authority,
+                microphone_permit: None,
+                microphone_generation: 0,
+                microphone_loss: watch::channel(None).0,
             },
             received,
         )
@@ -319,15 +387,47 @@ impl MeetingMedia {
                     .map(|old| old.playback.clone())
             })
     }
+    pub fn microphone_loss(&self) -> watch::Receiver<Option<MicrophoneLoss>> {
+        self.microphone_loss.subscribe()
+    }
+
+    pub fn microphone_publication_live(&self) -> bool {
+        self.states.borrow().status(Source::Microphone) == CaptureStatus::Running
+            && self.speech_valid(Source::Microphone, self.microphone_permit.as_ref())
+    }
+
+    fn speech_valid(&self, source: Source, permit: Option<&SpeechPermit>) -> bool {
+        source != Source::Microphone
+            || match &self.speech_authority {
+                Some(authority) => permit.is_some_and(|p| authority.accepts(p)),
+                None => permit.is_none_or(|p| p.loss().is_none()),
+            }
+    }
+
     /// 仅在用户明确选择设备并完成系统授权后调用，不自动恢复旧设备。
     pub async fn start_capture(
         &mut self,
         source: Source,
         input: CaptureInput,
     ) -> Result<(), Error> {
+        self.start_capture_authorized(source, input, None).await
+    }
+
+    pub async fn start_capture_authorized(
+        &mut self,
+        source: Source,
+        input: CaptureInput,
+        permit: Option<SpeechPermit>,
+    ) -> Result<(), Error> {
         self.active()?;
+        if !self.speech_valid(source, permit.as_ref()) {
+            return Err(Error::Stopped);
+        }
         validate_input(source, &input)?;
         self.stop_capture(source).await?;
+        if !self.speech_valid(source, permit.as_ref()) {
+            return Err(Error::Stopped);
+        }
         let capture = Capture::start(input).map_err(|error| {
             capture_state_changed(
                 &self.states,
@@ -337,38 +437,108 @@ impl MeetingMedia {
             );
             Error::Backend(error.to_string())
         })?;
-        self.start_capture_with(source, Box::new(capture)).await
+        self.start_capture_with_authorized(source, Box::new(capture), permit)
+            .await
     }
     /// 用于注入或合成编码源；真实设备入口应调用 start_capture。
     pub async fn start_capture_with(
         &mut self,
         source: Source,
-        mut capture: Box<dyn EncodedCapture>,
+        capture: Box<dyn EncodedCapture>,
     ) -> Result<(), Error> {
+        self.start_capture_with_authorized(source, capture, None)
+            .await
+    }
+
+    /// Identical capture and encoder fanout path, with an opaque per-grant
+    /// permit. Also used by the isolated encoded-source regression.
+    pub async fn start_capture_with_authorized(
+        &mut self,
+        source: Source,
+        mut capture: Box<dyn EncodedCapture>,
+        permit: Option<SpeechPermit>,
+    ) -> Result<(), Error> {
+        let permit = if source == Source::Microphone {
+            permit
+        } else {
+            None
+        };
+        if !self.speech_valid(source, permit.as_ref()) {
+            if let Err(error) = bounded(capture.stop(), IO_TIMEOUT).await {
+                capture_state_changed(
+                    &self.states,
+                    source,
+                    CaptureStatus::Unconfirmed,
+                    Some(error.to_string()),
+                );
+                emit(
+                    &self.events,
+                    MeetingEvent::Failed {
+                        source: Some(source),
+                        message: error.to_string(),
+                    },
+                );
+                return Err(error);
+            }
+            return Err(Error::Stopped);
+        }
         let mut operation =
             CaptureOperation::new(&self.states, source, "采集启动被取消，关闭未获确认");
         self.active()?;
         self.stop_capture(source).await?;
-        let first = bounded(capture.next(), START_TIMEOUT)
-            .await
-            .and_then(|frame| {
-                validate_encoded(source, &frame)?;
-                if let Encoded::Video { data, .. } = &frame {
-                    if video_dimensions(data)?.is_none() {
-                        return Err(Error::Invalid);
-                    }
+        if source == Source::Microphone {
+            // stop_capture above has joined the prior worker; a later capture
+            // has its own generation and an old receipt cannot clear its state.
+            self.microphone_generation = self
+                .microphone_generation
+                .checked_add(1)
+                .ok_or(Error::Invalid)?;
+        }
+        let generation = self.microphone_generation;
+        let mut blocked = None;
+        let first = tokio::select! {
+            biased;
+            reason = speech_lost(permit.as_ref()) => {
+                blocked = Some(reason);
+                Err(Error::Stopped)
+            }
+            result = bounded(capture.next(), START_TIMEOUT) => result,
+        }
+        .and_then(|frame| {
+            validate_encoded(source, &frame)?;
+            if let Encoded::Video { data, .. } = &frame {
+                if video_dimensions(data)?.is_none() {
+                    return Err(Error::Invalid);
                 }
-                Ok(frame)
-            });
+            }
+            Ok(frame)
+        });
+        let first = if let Some(reason) = permit.as_ref().and_then(SpeechPermit::loss) {
+            blocked = Some(reason);
+            Err(Error::Stopped)
+        } else {
+            first
+        };
         let first = match first {
             Ok(frame) => frame,
             Err(error) => {
+                if let Some(reason) = blocked {
+                    if let Some(permit) = permit.as_ref() {
+                        record_microphone_loss(&self.microphone_loss, generation, permit, reason);
+                    }
+                    emit(&self.events, MeetingEvent::SpeechBlocked(reason));
+                }
                 let stopped = stop_process(&mut *capture, source, &self.states, &self.events).await;
                 operation.complete();
                 stopped?;
                 return Err(error);
             }
         };
+        if source == Source::Microphone {
+            self.microphone_permit = permit.clone();
+            // Only a confirmed explicitly started microphone resets feedback.
+            self.microphone_loss.send_replace(None);
+        }
         capture_state_changed(&self.states, source, CaptureStatus::Running, None);
         for edge in self.outputs.lock().unwrap().iter() {
             if edge.alive.load(Ordering::SeqCst) {
@@ -386,6 +556,9 @@ impl MeetingMedia {
                 requests: self.keyframes[index(source)].subscribe(),
                 request_counter: self.keyframes[index(source)].clone(),
                 cancel: cancel_rx,
+                speech: permit,
+                microphone_feedback: (source == Source::Microphone)
+                    .then(|| (generation, self.microphone_loss.clone())),
                 states: self.states.clone(),
                 events: self.events.clone(),
                 operation: CaptureOperation::new(
@@ -400,6 +573,9 @@ impl MeetingMedia {
         Ok(())
     }
     pub async fn stop_capture(&mut self, source: Source) -> Result<(), Error> {
+        if source == Source::Microphone {
+            self.microphone_permit = None;
+        }
         disable_source(&self.outputs, source);
         if let Some(worker) = self.captures[index(source)].take() {
             let mut operation =
@@ -457,7 +633,11 @@ impl MeetingMedia {
         for source in ALL_SOURCES {
             send.set_enabled(
                 source,
-                self.states.borrow().status(source) == CaptureStatus::Running,
+                if source == Source::Microphone {
+                    self.microphone_publication_live()
+                } else {
+                    self.states.borrow().status(source) == CaptureStatus::Running
+                },
             );
         }
         let mut senders = Vec::new();
@@ -629,6 +809,13 @@ impl Drop for MeetingMedia {
     }
 }
 
+async fn speech_lost(permit: Option<&SpeechPermit>) -> SpeechLoss {
+    match permit {
+        Some(permit) => permit.lost().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn send_loop(
     edge: Arc<EdgeSend>,
     source: Source,
@@ -641,10 +828,18 @@ async fn send_loop(
         if !edge.alive.load(Ordering::SeqCst) {
             return Ok(());
         }
-        if !*enabled.borrow_and_update() {
+        if !*enabled.borrow_and_update()
+            || frame.speech.as_ref().is_some_and(|p| p.loss().is_some())
+        {
             continue;
         }
-        let result = tokio::select! { biased; _ = cancelled(&mut cancel) => return Ok(()), _ = enabled.changed() => continue, result = bounded(edge.media.send(source, frame.data, frame.duration), IO_TIMEOUT) => result };
+        let result = tokio::select! {
+            biased;
+            _ = cancelled(&mut cancel) => return Ok(()),
+            _ = enabled.changed() => continue,
+            _ = speech_lost(frame.speech.as_ref()) => continue,
+            result = bounded(edge.media.send(source, frame.data, frame.duration), IO_TIMEOUT) => result
+        };
         if let Err(error) = result {
             if edge.alive.swap(false, Ordering::SeqCst) {
                 edge.disable();
@@ -694,6 +889,8 @@ struct CaptureContext {
     requests: watch::Receiver<u64>,
     request_counter: watch::Sender<u64>,
     cancel: watch::Receiver<bool>,
+    speech: Option<SpeechPermit>,
+    microphone_feedback: Option<(u64, watch::Sender<Option<MicrophoneLoss>>)>,
     states: watch::Sender<CaptureState>,
     events: mpsc::Sender<MeetingEvent>,
     operation: CaptureOperation,
@@ -706,6 +903,9 @@ impl CaptureContext {
         last_request: &mut Option<tokio::time::Instant>,
         now: tokio::time::Instant,
     ) {
+        if frame.speech.as_ref().is_some_and(|p| p.loss().is_some()) {
+            return;
+        }
         let mut overflow = false;
         for edge in self.outputs.lock().unwrap().iter() {
             if edge.alive.load(Ordering::SeqCst) {
@@ -731,8 +931,13 @@ async fn run_capture(
     let mut next = Some(first);
     let mut deadline = None;
     let mut last_overflow_request = None;
+    let mut blocked = None;
     let result: Result<(), Error> = async {
         loop {
+            if let Some(reason) = ctx.speech.as_ref().and_then(SpeechPermit::loss) {
+                blocked = Some(reason);
+                return Ok(());
+            }
             let frame = if let Some(frame) = next.take() { frame } else {
                 let pending = bounded(capture.next(), START_TIMEOUT);
                 tokio::pin!(pending);
@@ -741,6 +946,10 @@ async fn run_capture(
                     tokio::select! {
                         biased;
                         _ = cancelled(&mut ctx.cancel) => return Ok(()),
+                        reason = speech_lost(ctx.speech.as_ref()) => {
+                            blocked = Some(reason);
+                            return Ok(());
+                        }
                         changed = ctx.requests.changed(), if source != Source::Microphone => {
                             changed.map_err(|_| Error::Stopped)?;
                             ctx.requests.borrow_and_update();
@@ -759,11 +968,19 @@ async fn run_capture(
                 if tokio::time::Instant::now() > until { return Err(Error::Timeout); }
                 if keyframe { deadline = None; }
             }
-            let frame = Frame { data, duration, keyframe };
+            let frame = Frame { data, duration, keyframe, speech: ctx.speech.clone() };
             ctx.fanout(source, frame, &mut last_overflow_request, tokio::time::Instant::now());
         }
     }.await;
     disable_source(&ctx.outputs, source);
+    if let Some(reason) = blocked {
+        if let (Some(permit), Some((generation, feedback))) =
+            (ctx.speech.as_ref(), ctx.microphone_feedback.as_ref())
+        {
+            record_microphone_loss(feedback, *generation, permit, reason);
+        }
+        emit(&ctx.events, MeetingEvent::SpeechBlocked(reason));
+    }
     if let Err(error) = &result {
         let status = ctx.states.borrow().status(source);
         capture_state_changed(&ctx.states, source, status, Some(error.to_string()));
@@ -844,6 +1061,7 @@ mod tests {
             data: Bytes::from_static(b"frame"),
             duration: Duration::from_millis(20),
             keyframe,
+            speech: None,
         }
     }
     #[tokio::test]
@@ -899,6 +1117,8 @@ mod tests {
             requests: counter.subscribe(),
             request_counter: counter.clone(),
             cancel: watch::channel(false).1,
+            speech: None,
+            microphone_feedback: None,
             states: meeting.states.clone(),
             events: meeting.events.clone(),
             operation: CaptureOperation::new(&meeting.states, Source::Camera, "测试采集关闭未确认"),
@@ -1015,6 +1235,7 @@ mod tests {
         reads: Arc<AtomicUsize>,
         stops: Arc<AtomicUsize>,
         first: Option<Encoded>,
+        fail_stop: bool,
     }
     impl EncodedCapture for PendingCapture {
         fn next(&mut self) -> MediaFuture<'_, Encoded> {
@@ -1029,9 +1250,202 @@ mod tests {
         }
         fn stop(&mut self) -> MediaFuture<'_, ()> {
             self.stops.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(()) })
+            let fail_stop = self.fail_stop;
+            Box::pin(async move {
+                if fail_stop {
+                    Err(Error::Backend("synthetic close not confirmed".into()))
+                } else {
+                    Ok(())
+                }
+            })
         }
     }
+    #[tokio::test]
+    async fn full_media_mailbox_cannot_erase_scoped_speech_loss_or_capture_receipt() {
+        let authority = SpeechAuthority::default();
+        let (mut meeting, mut events) =
+            MeetingMedia::new_guarded(Arc::new(|_, _, _, _| Ok(())), authority.clone());
+        let mut feedback = meeting.microphone_loss();
+        let mut capture_state = meeting.capture_state();
+        let grant = |seconds| {
+            SpeechDeadline::from_request(
+                std::time::Instant::now(),
+                std::time::SystemTime::now(),
+                Duration::from_secs(seconds),
+            )
+            .unwrap()
+        };
+        assert!(authority.confirm_for("room-a", "join-a", grant(2)));
+        let permit = authority.permit_for("room-a", "join-a").unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let stops = Arc::new(AtomicUsize::new(0));
+        let source = || {
+            Box::new(PendingCapture {
+                reads: reads.clone(),
+                stops: stops.clone(),
+                fail_stop: false,
+                first: Some(Encoded::Audio {
+                    data: Bytes::from_static(include_bytes!(
+                        "../../native-transport/tests/fixtures/test.opus.packet"
+                    )),
+                    duration: Duration::from_millis(20),
+                }),
+            })
+        };
+        meeting
+            .start_capture_with_authorized(Source::Microphone, source(), Some(permit.clone()))
+            .await
+            .unwrap();
+        assert!(meeting.microphone_publication_live());
+        // Real bounded mailbox filled with synthetic remote-video events. No
+        // actor consumes either lossy events or the reliable watch during expiry.
+        while meeting.events.capacity() > 0 {
+            meeting
+                .events
+                .try_send(MeetingEvent::VideoPresented(RenderSlot {
+                    member_id: "peer".into(),
+                    join_id: JoinId::new("peer").unwrap(),
+                    source: Source::Camera,
+                }))
+                .unwrap();
+        }
+        assert_eq!(meeting.events.capacity(), 0);
+        tokio::time::sleep(Duration::from_millis(1250)).await;
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+        assert!(authority.confirm_for("room-a", "join-a", grant(6)));
+        assert!(!authority.accepts(&permit));
+        assert!(!meeting.microphone_publication_live());
+        assert!(feedback.has_changed().unwrap());
+        assert!(capture_state.has_changed().unwrap());
+        let recorded = feedback
+            .borrow_and_update()
+            .clone()
+            .expect("retained scoped loss despite saturated mailbox");
+        assert_eq!(
+            (
+                recorded.generation,
+                recorded.room.as_str(),
+                recorded.join.as_str(),
+                recorded.reason
+            ),
+            (1, "room-a", "join-a", SpeechLoss::Expired)
+        );
+        assert_eq!(
+            capture_state.borrow_and_update().status(Source::Microphone),
+            CaptureStatus::Stopped
+        );
+        let mut drained = 0;
+        while let Ok(event) = events.try_recv() {
+            drained += 1;
+            assert!(!matches!(event, MeetingEvent::SpeechBlocked(_)));
+        }
+        assert_eq!(drained, 64);
+        // A new authorization is not a capture action. An explicit current
+        // permit starts a distinct capture and clears the old feedback only now.
+        assert!(feedback.borrow().is_some());
+        meeting
+            .start_capture_with_authorized(
+                Source::Microphone,
+                source(),
+                authority.permit_for("room-a", "join-a"),
+            )
+            .await
+            .unwrap();
+        assert!(meeting.microphone_publication_live());
+        assert!(feedback.borrow().is_none());
+        authority.revoke(SpeechLoss::Revoked);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if stops.load(Ordering::SeqCst) == 2 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let second = feedback
+            .borrow()
+            .clone()
+            .expect("second capture has its own receipt");
+        assert_eq!((second.generation, second.reason), (2, SpeechLoss::Revoked));
+        meeting.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn saturated_mailbox_preserves_revoked_but_unconfirmed_device_close() {
+        let authority = SpeechAuthority::default();
+        let (mut meeting, _events) =
+            MeetingMedia::new_guarded(Arc::new(|_, _, _, _| Ok(())), authority.clone());
+        let feedback = meeting.microphone_loss();
+        let state = meeting.capture_state();
+        let grant = || {
+            SpeechDeadline::from_request(
+                std::time::Instant::now(),
+                std::time::SystemTime::now(),
+                Duration::from_secs(10),
+            )
+            .unwrap()
+        };
+        assert!(authority.confirm_for("room-a", "join-a", grant()));
+        let stops = Arc::new(AtomicUsize::new(0));
+        meeting
+            .start_capture_with_authorized(
+                Source::Microphone,
+                Box::new(PendingCapture {
+                    reads: Arc::new(AtomicUsize::new(0)),
+                    stops: stops.clone(),
+                    fail_stop: true,
+                    first: Some(Encoded::Audio {
+                        data: Bytes::from_static(include_bytes!(
+                            "../../native-transport/tests/fixtures/test.opus.packet"
+                        )),
+                        duration: Duration::from_millis(20),
+                    }),
+                }),
+                authority.permit_for("room-a", "join-a"),
+            )
+            .await
+            .unwrap();
+        while meeting.events.capacity() > 0 {
+            meeting
+                .events
+                .try_send(MeetingEvent::VideoPresented(RenderSlot {
+                    member_id: "peer".into(),
+                    join_id: JoinId::new("peer").unwrap(),
+                    source: Source::Camera,
+                }))
+                .unwrap();
+        }
+        authority.revoke(SpeechLoss::Revoked);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if state.borrow().status(Source::Microphone) == CaptureStatus::Unconfirmed {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            feedback.borrow().as_ref().unwrap().reason,
+            SpeechLoss::Revoked
+        );
+        assert!(!meeting.microphone_publication_live());
+        assert!(authority.confirm_for("room-a", "join-a", grant()));
+        assert_eq!(
+            state.borrow().status(Source::Microphone),
+            CaptureStatus::Unconfirmed
+        );
+        assert!(!meeting.microphone_publication_live());
+        assert!(
+            meeting.shutdown().await.is_err(),
+            "an unconfirmed physical close cannot become a successful receipt"
+        );
+    }
+
     #[tokio::test]
     async fn keyframe_requests_merge_without_cancelling_frame_read_or_extending_deadline() {
         let (mut meeting, mut events) = MeetingMedia::new(Arc::new(|_, _, _, _| Ok(())));
@@ -1053,6 +1467,7 @@ mod tests {
                     reads: reads.clone(),
                     stops: stops.clone(),
                     first: Some(first),
+                    fail_stop: false,
                 }),
             )
             .await

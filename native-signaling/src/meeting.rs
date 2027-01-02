@@ -436,6 +436,11 @@ impl<R: MeetingRpc> Meeting<R> {
     pub fn current_snapshot(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()
     }
+    /// The current, authenticated protocol principal. V2 joins use their
+    /// validated member: identity rather than the initial V1 user: identity.
+    pub fn authenticated_member(&self) -> &str {
+        self.rpc.member_id()
+    }
     pub fn local_join(&self) -> Option<&str> {
         self.local.as_deref()
     }

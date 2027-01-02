@@ -17,7 +17,7 @@ pub use auth::{
     IdentityClient, IdentityConfig, LoginAttempt, Session, Workspace, WorkspaceList, WorkspaceRole,
 };
 pub use discovery::OidcTokenMode;
-pub use ice::{IceServer, IceServers};
+pub use ice::{IceExpiry, IceServer, IceServers};
 pub use loopback::LoopbackReceiver;
 pub use members::{load_members, Member, SurrealConfig};
 pub use signaling::{SignalBinding, SignalConnection, SignalRow, SignalStatus, SignalSummary};

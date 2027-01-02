@@ -499,3 +499,282 @@ async fn fake_records_control_commands_and_emits_events() {
     ));
     peer.close().await.unwrap();
 }
+
+async fn receive_guarded_audio(received: &mut mpsc::Receiver<Event>) {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            match received.recv().await {
+                Some(Event::Frame {
+                    source: Source::Microphone,
+                    data,
+                    ..
+                }) => {
+                    assert_eq!(data, audio());
+                    return;
+                }
+                Some(_) => {}
+                None => panic!("actual peer media ended before audio"),
+            }
+        }
+    })
+    .await
+    .expect("expected actual audio at the other WebRTC peer");
+}
+
+async fn no_guarded_audio(received: &mut mpsc::Receiver<Event>) {
+    let found = timeout(Duration::from_millis(350), async {
+        loop {
+            match received.recv().await {
+                Some(Event::Frame {
+                    source: Source::Microphone,
+                    ..
+                }) => return,
+                Some(_) => {}
+                None => panic!("peer closed; did not verify silence on a live connection"),
+            }
+        }
+    })
+    .await;
+    assert!(
+        found.is_err(),
+        "audio arrived after authorization was invalidated"
+    );
+}
+
+fn short_speech_gate(gate: &SpeechAuthority, seconds: u64) -> SpeechPermit {
+    use std::time::{Instant, SystemTime};
+    let deadline = SpeechDeadline::from_request(
+        Instant::now(),
+        SystemTime::now(),
+        Duration::from_secs(seconds),
+    )
+    .unwrap();
+    assert!(gate.confirm_for("room", "a", deadline));
+    gate.permit_for("room", "a").unwrap()
+}
+
+#[tokio::test]
+async fn authenticated_speech_expiry_and_revocation_stop_actual_frames_until_a_new_personal_start()
+{
+    timeout(Duration::from_secs(30), async {
+        let router = Arc::new(Mutex::new(
+            Router::new(RouterConfig {
+                cidr: "10.16.0.0/24".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+        let mut pairs = Vec::new();
+        for (i, remote) in ["b", "c"].into_iter().enumerate() {
+            let a = JoinId::new("a").unwrap();
+            let b = JoinId::new(remote).unwrap();
+            let attempt = Attempt {
+                edge: EdgeKey::new(RoomId::new("room").unwrap(), a.clone(), b.clone()).unwrap(),
+                attempt_no: 1,
+                nonce: [i as u8; 16],
+                route: RouteKind::Direct,
+                expires_at: std::time::Instant::now() + Duration::from_secs(35),
+            };
+            let mut ends = Vec::new();
+            for (offset, join) in [a, b].into_iter().enumerate() {
+                let net = Arc::new(Net::new(Some(NetConfig {
+                    static_ips: vec![format!("10.16.0.{}", i * 2 + offset + 1)],
+                    ..Default::default()
+                })));
+                let nic = net.get_nic().unwrap();
+                router.lock().await.add_net(nic.clone()).await.unwrap();
+                nic.lock().await.set_router(router.clone()).await.unwrap();
+                let mut settings = SettingEngine::default();
+                settings.set_vnet(Some(net));
+                ends.push(
+                    MeetingEdge::new(attempt.clone(), join, Route::Direct, vec![], settings)
+                        .await
+                        .unwrap(),
+                );
+            }
+            pairs.push(ends);
+        }
+        router.lock().await.start().await.unwrap();
+        let authority = SpeechAuthority::default();
+        let (mut meeting, mut meeting_events) =
+            MeetingMedia::new_guarded(Arc::new(|_, _, _, _| Ok(())), authority.clone());
+        let mut receives = Vec::new();
+        for ends in &mut pairs {
+            let offer = ends[0].offer().await.unwrap();
+            let hash = offer_hash(&offer);
+            let answer = ends[1].answer(offer).await.unwrap();
+            ends[0].accept_answer(answer, hash).await.unwrap();
+            for end in ends.iter() {
+                while end.connection_state() != RTCPeerConnectionState::Connected {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            }
+            receives.push(ends[1].take_events().unwrap());
+        }
+        let events = pairs[0][0].take_events().unwrap();
+        meeting
+            .attach_edge(slot("b", "b"), pairs[0][0].media(), events)
+            .await
+            .unwrap();
+
+        // A real guarded media instance does not allow an unconfirmed source.
+        let (blocked_tx, blocked_capture, _, blocked_stops) = capture(false);
+        blocked_tx.send(encoded(Source::Microphone)).await.unwrap();
+        assert!(meeting
+            .start_capture_with(Source::Microphone, blocked_capture)
+            .await
+            .is_err());
+        assert_eq!(blocked_stops.load(Ordering::SeqCst), 1);
+        assert!(!meeting.microphone_publication_live());
+        no_guarded_audio(&mut receives[0]).await;
+
+        // Real shortened server remainder: 3s, with the one-second conservative
+        // margin; the transport and independent encoded capture are real.
+        let first = short_speech_gate(&authority, 3);
+        let (first_tx, first_capture, _, first_stops) = capture(false);
+        first_tx.send(encoded(Source::Microphone)).await.unwrap();
+        meeting
+            .start_capture_with_authorized(Source::Microphone, first_capture, Some(first.clone()))
+            .await
+            .unwrap();
+        receive_guarded_audio(&mut receives[0]).await;
+        // Simulate one failed confirmation by not touching the still-live
+        // grant. A brief interruption is not a revocation.
+        sleep(Duration::from_millis(150)).await;
+        assert!(authority.accepts(&first));
+        first_tx.send(encoded(Source::Microphone)).await.unwrap();
+        receive_guarded_audio(&mut receives[0]).await;
+
+        // No actor tick or renewal callback drives this expiry.
+        timeout(Duration::from_secs(4), async {
+            loop {
+                if matches!(
+                    meeting_events.recv().await,
+                    Some(MeetingEvent::SpeechBlocked(SpeechLoss::Expired))
+                ) {
+                    break;
+                }
+            }
+            while first_stops.load(Ordering::SeqCst) != 1 {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("no independent expiry and actual capture closure");
+        assert!(!meeting.microphone_publication_live());
+        assert!(first_tx.send(encoded(Source::Microphone)).await.is_err());
+        no_guarded_audio(&mut receives[0]).await;
+
+        // A positive fresh confirmation cannot resurrect that track, queued
+        // frame or stale explicit-start permit. Even a newly attached edge
+        // must remain silent until a new user operation.
+        let current = short_speech_gate(&authority, 8);
+        assert!(!authority.accepts(&first));
+        let events = pairs[1][0].take_events().unwrap();
+        meeting
+            .attach_edge(slot("c", "c"), pairs[1][0].media(), events)
+            .await
+            .unwrap();
+        let (stale_tx, stale_capture, _, stale_stops) = capture(false);
+        stale_tx.send(encoded(Source::Microphone)).await.unwrap();
+        assert!(meeting
+            .start_capture_with_authorized(Source::Microphone, stale_capture, Some(first))
+            .await
+            .is_err());
+        assert_eq!(stale_stops.load(Ordering::SeqCst), 1);
+        assert!(!meeting.microphone_publication_live());
+        no_guarded_audio(&mut receives[0]).await;
+        no_guarded_audio(&mut receives[1]).await;
+
+        // A freshly, personally initiated new microphone is the only way
+        // encoded frames resume. Both independent peers actually receive.
+        let (fresh_tx, fresh_capture, _, fresh_stops) = capture(false);
+        fresh_tx.send(encoded(Source::Microphone)).await.unwrap();
+        meeting
+            .start_capture_with_authorized(Source::Microphone, fresh_capture, Some(current.clone()))
+            .await
+            .unwrap();
+        receive_guarded_audio(&mut receives[0]).await;
+        receive_guarded_audio(&mut receives[1]).await;
+        authority.revoke(SpeechLoss::Revoked);
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if matches!(
+                    meeting_events.recv().await,
+                    Some(MeetingEvent::SpeechBlocked(SpeechLoss::Revoked))
+                ) {
+                    break;
+                }
+            }
+            while fresh_stops.load(Ordering::SeqCst) != 1 {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("explicit revocation did not stop capture independently");
+        assert!(!authority.accepts(&current));
+        assert!(!meeting.microphone_publication_live());
+        assert!(fresh_tx.send(encoded(Source::Microphone)).await.is_err());
+        no_guarded_audio(&mut receives[0]).await;
+        no_guarded_audio(&mut receives[1]).await;
+
+        meeting.shutdown().await.unwrap();
+        for ends in pairs {
+            for end in ends {
+                end.close().await.unwrap();
+            }
+        }
+        router.lock().await.stop().await.unwrap();
+    })
+    .await
+    .expect("bounded isolated speech/actual media regression");
+}
+
+#[tokio::test]
+async fn in_flight_personal_start_cannot_survive_revocation_even_without_an_actor_tick() {
+    let authority = SpeechAuthority::default();
+    let (mut meeting, mut events) =
+        MeetingMedia::new_guarded(Arc::new(|_, _, _, _| Ok(())), authority.clone());
+    let permit = short_speech_gate(&authority, 6);
+    let (frames, source, reads, stops) = capture(false);
+    let revoke = authority.clone();
+    let started = reads.clone();
+    let revoke_task = tokio::spawn(async move {
+        timeout(Duration::from_secs(1), async {
+            while started.load(Ordering::SeqCst) == 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("capture never reached actual pending first-frame read");
+        revoke.revoke(SpeechLoss::Revoked);
+    });
+    // First frame never arrives: actual capture startup awaits a blocked read.
+    assert!(timeout(
+        Duration::from_secs(2),
+        meeting.start_capture_with_authorized(Source::Microphone, source, Some(permit.clone()))
+    )
+    .await
+    .unwrap()
+    .is_err());
+    revoke_task.await.unwrap();
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert!(frames.send(encoded(Source::Microphone)).await.is_err());
+    assert!(!meeting.microphone_publication_live());
+    assert!(matches!(
+        events.recv().await,
+        Some(MeetingEvent::CaptureStopped(Source::Microphone))
+    ));
+    assert!(matches!(
+        events.recv().await,
+        Some(MeetingEvent::SpeechBlocked(SpeechLoss::Revoked))
+    ));
+    assert!(matches!(
+        events.recv().await,
+        Some(MeetingEvent::CaptureStopped(Source::Microphone))
+    ));
+    let _ = short_speech_gate(&authority, 6);
+    assert!(!authority.accepts(&permit));
+    assert!(!meeting.microphone_publication_live());
+    meeting.shutdown().await.unwrap();
+}

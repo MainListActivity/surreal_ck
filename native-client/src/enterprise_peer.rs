@@ -6,10 +6,7 @@ use std::sync::{
 };
 use surreal_ck_native_identity::SignalConnection;
 use surreal_ck_native_signaling::Signaling;
-use surreal_ck_peer_transport::{
-    Route,
-    chat::{Chat, Event},
-};
+use surreal_ck_peer_transport::chat::{Chat, Event};
 use tokio::{
     sync::{Mutex, Notify, mpsc::Receiver},
     task::JoinHandle,
@@ -23,6 +20,11 @@ use crate::call_bridge::{Control, EnterpriseCall, Notice};
 use crate::enterprise_files::{FileClosure, FileHandle, FileNotice, FileOwner};
 #[cfg(feature = "experimental-enterprise-files")]
 use std::sync::Mutex as StdMutex;
+
+mod route;
+use route::AcceptRouteError;
+pub use route::ManagedChatRoute;
+pub(crate) use route::{GROUP_ICE_CONNECT_MARGIN, refresh_group_ice};
 
 struct LocalClose {
     result: Result<(), String>,
@@ -155,26 +157,24 @@ impl EnterprisePeer {
         recipient: &str,
         stun: Vec<String>,
     ) -> Result<(Self, Receiver<Event>), String> {
-        Self::invite_via(connection, recipient, (Route::Direct, stun)).await
+        Self::invite_via(connection, recipient, ManagedChatRoute::direct(stun)).await
     }
 
     pub async fn invite_via(
         connection: SignalConnection,
         recipient: &str,
-        (route, stun): (Route, Vec<String>),
+        route: ManagedChatRoute,
     ) -> Result<(Self, Receiver<Event>), String> {
-        Self::invite_bound(connection, recipient, (route, stun), None).await
+        Self::invite_bound(connection, recipient, route, None).await
     }
     pub async fn invite_bound(
         connection: SignalConnection,
         recipient: &str,
-        (route, stun): (Route, Vec<String>),
+        route: ManagedChatRoute,
         resume: Option<&surreal_ck_native_signaling::ResumeKey>,
     ) -> Result<(Self, Receiver<Event>), String> {
         let mut signaling = Signaling::new(connection);
-        let (chat, events) = Chat::new(true, route, stun)
-            .await
-            .map_err(|e| e.to_string())?;
+        let (chat, events) = route.connect(true).await?;
         let chat = Arc::new(chat);
         let lease = LeaseObserver(Arc::new(AtomicBool::new(true)));
         #[cfg(feature = "experimental-enterprise-media")]
@@ -258,32 +258,39 @@ impl EnterprisePeer {
         invitation_id: &str,
         stun: Vec<String>,
     ) -> Result<(Self, Receiver<Event>), String> {
-        Self::accept_via(connection, invitation_id, (Route::Direct, stun)).await
+        Self::accept_via(connection, invitation_id, ManagedChatRoute::direct(stun)).await
     }
 
     pub async fn accept_via(
         connection: SignalConnection,
         invitation_id: &str,
-        (route, stun): (Route, Vec<String>),
+        route: ManagedChatRoute,
     ) -> Result<(Self, Receiver<Event>), String> {
-        Self::accept_bound(connection, invitation_id, (route, stun), None).await
+        Self::accept_bound(connection, invitation_id, route, None).await
     }
     pub async fn accept_bound(
         connection: SignalConnection,
         invitation_id: &str,
-        (route, stun): (Route, Vec<String>),
+        route: ManagedChatRoute,
         resume: Option<(&str, &surreal_ck_native_signaling::ResumeKey)>,
     ) -> Result<(Self, Receiver<Event>), String> {
         let mut signaling = Signaling::new(connection);
-        let offer = signaling
-            .accept_bound(invitation_id, resume)
+        let (offer, (chat, events)) = match route
+            .accept_then_connect(async {
+                signaling
+                    .accept_bound(invitation_id, resume)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
             .await
-            .map_err(|e| e.to_string())?;
-        let (chat, events) = match Chat::new(false, route, stun).await {
+        {
             Ok(value) => value,
-            Err(error) => {
+            Err(AcceptRouteError::Accept(error)) => return Err(error),
+            Err(AcceptRouteError::AfterAccept(error)) => {
+                // The acceptance may have committed. End its original
+                // negotiation as before; never invoke accept a second time.
                 let _ = signaling.end().await;
-                return Err(error.to_string());
+                return Err(error);
             }
         };
         let chat = Arc::new(chat);
@@ -644,6 +651,11 @@ impl Drop for EnterprisePeer {
 #[cfg(test)]
 mod lease_tests {
     use super::*;
+    #[cfg(any(
+        feature = "experimental-enterprise-media",
+        feature = "experimental-enterprise-files"
+    ))]
+    use surreal_ck_peer_transport::Route;
     #[cfg(feature = "experimental-enterprise-media")]
     #[tokio::test]
     async fn local_close_revokes_lease_and_waits_for_media_without_a_consumer() {

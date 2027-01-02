@@ -189,6 +189,33 @@ pub enum MeetingCommand {
     DismissError,
 }
 
+/// Separate from transient network errors or the system device-close receipt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SpeechNotice {
+    Revoked,
+    Expired,
+    Unconfirmed,
+}
+
+impl SpeechNotice {
+    pub fn messages(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Revoked => (
+                "发言授权已撤回或席位失效，已禁止本机继续发送声音。恢复授权后请手动开麦。",
+                "Speaking permission was withdrawn or your seat is no longer valid. Local audio sending is blocked. Turn on your microphone yourself after permission returns.",
+            ),
+            Self::Expired => (
+                "发言授权已到期，已禁止本机继续发送声音。重新确认席位后请手动开麦。",
+                "Speaking permission expired. Local audio sending is blocked. Turn on your microphone yourself after your seat is confirmed.",
+            ),
+            Self::Unconfirmed => (
+                "无法继续确认发言授权，已禁止本机发送声音。恢复后请手动开麦。",
+                "Speaking permission can no longer be confirmed. Local audio sending is blocked. Turn on your microphone yourself after recovery.",
+            ),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum MeetingUpdate {
     Capability(Capability),
@@ -197,10 +224,19 @@ pub enum MeetingUpdate {
     LocalMember(String),
     Snapshot(RoomSnapshot),
     ManagedIceUnavailable(bool),
-    Device { source: Source, state: DeviceState },
+    SpeechBlocked {
+        reason: SpeechNotice,
+        room_id: String,
+    },
+    Device {
+        source: Source,
+        state: DeviceState,
+    },
     Error(MeetingError),
     Left,
-    Ended { by_host: bool },
+    Ended {
+        by_host: bool,
+    },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -215,6 +251,8 @@ pub struct MeetingView {
     pub devices: BTreeMap<Source, DeviceState>,
     pub error: Option<MeetingError>,
     pub notice: Option<String>,
+    pub speech_notice: Option<SpeechNotice>,
+    speech_notice_room: Option<String>,
     pub stopping: bool,
     versions: BTreeMap<String, u64>,
     retired_joins: BTreeSet<(String, String)>,
@@ -238,6 +276,8 @@ impl Default for MeetingView {
                 .collect(),
             error: None,
             notice: None,
+            speech_notice: None,
+            speech_notice_room: None,
             stopping: false,
             versions: BTreeMap::new(),
             retired_joins: BTreeSet::new(),
@@ -303,11 +343,17 @@ impl MeetingView {
             }
         }
     }
+    fn clear_speech_notice(&mut self) {
+        self.speech_notice = None;
+        self.speech_notice_room = None;
+    }
+
     pub fn apply(&mut self, update: MeetingUpdate) {
         match update {
             MeetingUpdate::Capability(c) => {
                 if c != Capability::Available {
                     self.local_member = None;
+                    self.clear_speech_notice();
                     self.recently_ended.clear();
                     self.stop();
                     self.room = None;
@@ -319,7 +365,12 @@ impl MeetingView {
             }
             MeetingUpdate::Invitations(i) => self.invitations = i,
             MeetingUpdate::Contacts(c) => self.contacts = c,
-            MeetingUpdate::LocalMember(id) => self.local_member = Some(id),
+            MeetingUpdate::LocalMember(id) => {
+                // Each new authenticated actor emits this once; even the same
+                // account can enter a different workspace or session.
+                self.clear_speech_notice();
+                self.local_member = Some(id);
+            }
             MeetingUpdate::ManagedIceUnavailable(unavailable) => {
                 self.managed_ice_unavailable = unavailable;
             }
@@ -358,9 +409,36 @@ impl MeetingView {
                     self.room = None;
                     self.stopping = false;
                 } else if !self.stopping {
+                    if self
+                        .speech_notice_room
+                        .as_ref()
+                        .is_some_and(|old| old != &r.room_id)
+                    {
+                        self.clear_speech_notice();
+                    }
                     self.room = Some(r);
                     self.notice = None;
                     self.error = None;
+                }
+            }
+            MeetingUpdate::SpeechBlocked { reason, room_id } => {
+                if self.capability != Capability::Available {
+                    return;
+                }
+                if self
+                    .room
+                    .as_ref()
+                    .is_some_and(|room| room.room_id != room_id)
+                {
+                    return;
+                }
+                self.speech_notice_room = Some(room_id);
+                self.speech_notice = Some(reason);
+                if matches!(
+                    self.device(Source::Mic),
+                    DeviceState::On | DeviceState::Starting
+                ) {
+                    self.devices.insert(Source::Mic, DeviceState::Stopping);
                 }
             }
             MeetingUpdate::Device { source, state } => {
@@ -373,10 +451,16 @@ impl MeetingView {
                 {
                     return;
                 }
+                if source == Source::Mic && state == DeviceState::On {
+                    // Only a new explicit, confirmed activation can remove
+                    // the explanation; ordinary snapshots cannot erase it.
+                    self.clear_speech_notice();
+                }
                 self.devices.insert(source, state);
             }
             MeetingUpdate::Error(e) => {
                 if let MeetingError::Unavailable(reason) = &e {
+                    self.clear_speech_notice();
                     self.capability = Capability::Unavailable {
                         reason: reason.clone(),
                     };
