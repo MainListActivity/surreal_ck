@@ -1,8 +1,8 @@
 {
   "name": "Surreal Collaboration",
   "id": "top.maplayer.collaboration",
-  "version": "0.1.4",
-  "build": 3,
+  "version": "0.1.6",
+  "build": 10,
   "rust": ".",
   "root": "App",
   "appearance": "system",
