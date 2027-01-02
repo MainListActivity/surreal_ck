@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [group, echo, cross, legacy, final10]
+        options: [group, echo, cross, legacy, final10, upgrades]
         required: true
       candidate:
         description: 'Full SHA of the 0.1.6 candidate'
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   linux-diagnostic:
     needs: cross
-    if: always() && !cancelled() && inputs.mode != 'legacy' && inputs.mode != 'final10' && github.ref == 'refs/heads/qa/jiji-016-group38'
+    if: always() && !cancelled() && inputs.mode != 'legacy' && inputs.mode != 'final10' && inputs.mode != 'upgrades' && github.ref == 'refs/heads/qa/jiji-016-group38'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     environment: jiji-016-group38
@@ -196,7 +196,7 @@ jobs:
 
   upgrade-win:
     needs: cross
-    if: always() && !cancelled() && inputs.mode == 'final10' && github.ref == 'refs/heads/qa/jiji-016-group38'
+    if: always() && !cancelled() && (inputs.mode == 'final10' || inputs.mode == 'upgrades') && github.ref == 'refs/heads/qa/jiji-016-group38'
     permissions:
       actions: read
       contents: read
@@ -320,7 +320,7 @@ jobs:
 
   upgrade-mac:
     needs: upgrade-win
-    if: always() && !cancelled() && inputs.mode == 'final10' && github.ref == 'refs/heads/qa/jiji-016-group38'
+    if: always() && !cancelled() && (inputs.mode == 'final10' || inputs.mode == 'upgrades') && github.ref == 'refs/heads/qa/jiji-016-group38'
     permissions:
       actions: read
       contents: read

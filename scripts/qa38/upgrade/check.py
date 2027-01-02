@@ -594,6 +594,36 @@ def invite_target(s):
 def group_peer_guard():pass
 def snapshot():
     return {x.relative_to(chat):hashlib.sha256(x.read_bytes()).digest() for x in chat.rglob("*") if x.is_file() and (x.suffix in (".file",".json") or x.name==".vault")}
+def gold_controls(image,scale):
+    from PIL import ImageChops
+    r,g,b=image.convert("RGB").split()
+    mask=ImageChops.multiply(r.point(lambda v:255 if v>228 else 0),b.point(lambda v:255 if v<124 else 0))
+    mask=ImageChops.multiply(mask,g.point(lambda v:255 if 175<v<240 else 0))
+    def spans(values):
+        start=None
+        for i,value in enumerate([*values,0]):
+            if value and start is None:start=i
+            if not value and start is not None:
+                yield start,i
+                start=None
+    for top,bottom in spans(mask.getprojection()[1]):
+        if not 27<=(bottom-top)*scale<=46:continue
+        for left,right in spans(mask.crop((0,top,mask.width,bottom)).getprojection()[0]):
+            if 99<=(right-left)*scale<=125:
+                yield (round((left+right)*scale/2),round((top+bottom)*scale/2))
+def confirm_pair(image,scale):
+    controls=list(gold_controls(image,scale))
+    choices=[(x,y) for x,y in controls if any(118<=xx-x<=132 and y==yy for xx,yy in controls)]
+    return choices[0] if len(choices)==1 else None
+def connect(s):
+    hits=list(s.matches("连接团队会话"))
+    if len(hits)==1:
+        gui.click(*hits[0])
+        return
+    controls=[(x,y) for x,y in gold_controls(s.image,s.scale*2)
+              if any(abs(x-u)<55 and abs(y-v)<17 for u,v in hits)]
+    require(len(controls)==1,"unique active connection button")
+    gui.click(*controls[0])
 def scenario(exe):
     global stage,current_pid
     proc=subprocess.Popen([str(exe)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -657,7 +687,7 @@ def scenario(exe):
         print("SIGNED IN",phase,role,flush=True)
 
         stage="invite"
-        s.click("连接团队会话")
+        connect(s)
         if role=="a":
             time.sleep(52)
             for _ in range(10):
@@ -675,45 +705,20 @@ def scenario(exe):
             s=wait("查看邀请详情",220,True)
             s.save("invitation")
             s.click("查看邀请详情")
-            if PLATFORM=="macos":
-                time.sleep(3)
+            time.sleep(2)
+            for attempt in range(8):
                 s=Screen()
-                s.save("confirm")
-                require(any(s.find(n) for n in ("group38a","验收a","吉吉验收a")),"sender")
-                # Confirm buttons have the same 112x32 shape and an 8px gap.
-                im=s.image.convert("RGB")
-                step=s.scale*2
-                def gold(x,y):
-                    r,g,b=im.getpixel((round(x/step),round(y/step)))
-                    return r>228 and 175<g<240 and b<124
-                choices=[]
-                for y in range(200,gui.size().height-10,3):
-                    for x in range(66,gui.size().width-198,3):
-                        if gold(x-43,y) and gold(x+43,y) and not gold(x+60,y) and gold(x+77,y) and gold(x+163,y) and not gold(x-61,y):
-                            choices.append((x,y))
-                require(choices and choices[-1][1]-choices[0][1]<40,"two invite controls")
-                gui.click(*choices[len(choices)//2])
-            elif PLATFORM=="windows" and phase!="old":
-                time.sleep(4)
-                s=Screen()
-                require(any(s.find(n) for n in ("group38a","验收a","吉吉验收a")),"sender")
-                require(s.image.size[0]==1024,"layout")
-                def yellow(xx,yy):
-                    r,g,b=s.image.getpixel((xx,yy))[:3]
-                    return r>235 and 185<g<238 and b<120
-                # Invitation IDs can wrap to two lines. Require two distinct
-                # adjacent gold controls below the selected synthetic peer.
-                rows=[yy for yy in range(470,660) if all(yellow(xx,yy) for xx in (26,123,151,248)) and not yellow(138,yy)]
-                require(22<=len(rows)<=42 and rows[-1]-rows[0]<42,"paired confirm controls")
-                x,y=76,(rows[0]+rows[-1])//2
-                s.save("confirm")
-                gui.click(x,y)
-            else:
-                s=wait("接受已选邀请",40,True)
-                s.save("confirm")
-                sender=partner if role=="a" else "a"
-                require(any(s.find(n+sender) for n in ("cand测试","cand1230","测试","1230")),"sender")
-                s.click("接受已选邀请")
+                s.save("confirm-"+str(attempt))
+                hit=confirm_pair(s.image,s.scale*2)
+                if hit:
+                    require(any(s.find(n) for n in ("group38a","验收a","吉吉验收a")),"sender")
+                    gui.click(*hit)
+                    break
+                # Scroll the settings page outside the nested invitation list.
+                x,y,w,h=client_bounds()
+                gui.scroll(-3,x=x+int(w*.72),y=y+int(h*.13))
+                time.sleep(.75)
+            else:raise RuntimeError("confirmation controls not visible")
         stage="exchange"
 
         if PLATFORM=="macos" and phase=="restart":
