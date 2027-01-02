@@ -10,8 +10,8 @@
 use crate::identity_ui::Event;
 use crate::ui::meeting::{
     self, Capability, Contact, DeviceState, EdgeStatus, Invitation, MeetingCommand, MeetingError,
-    MeetingUpdate, MemberView, RoomSnapshot, RoomState, Source, UnavailableReason, VideoSlot,
-    placeholder_video,
+    MeetingUpdate, MemberView, RoomSnapshot, RoomState, Source, SpeechNotice, UnavailableReason,
+    VideoSlot, placeholder_video,
 };
 use async_channel::{Receiver, Sender};
 use bytes::Bytes;
@@ -25,16 +25,16 @@ use std::{
 use surreal_ck_native_call::{
     CaptureInput, CaptureStatus, Source as CallSource, VideoConfig,
     meeting::{
-        DeviceGate, GateOwner, MeetingEvent, MeetingMedia, MeetingVideoSink, MemberSlot, RenderSlot,
+        DeviceGate, GateOwner, MeetingEvent, MeetingMedia, MeetingVideoSink, MemberSlot,
+        RenderSlot, SpeechAuthority, SpeechLoss, SpeechPermit,
     },
 };
 use surreal_ck_native_identity::{
     IceServer, IceServers, IdentityClient, Session, SurrealConfig,
     meeting::{MeetingConnection, RoomStatus, Route, valid_v2_code},
 };
-use surreal_ck_native_signaling::{
-    Error as SignalingError,
-    meeting::{AuthenticatedMeetingAnswer, AuthenticatedMeetingOffer, Meeting},
+use surreal_ck_native_signaling::meeting::{
+    AuthenticatedMeetingAnswer, AuthenticatedMeetingOffer, Meeting,
 };
 use surreal_ck_native_video_view::{COMPONENT_NAME, FramePublisher, RgbaFrame, open_stream};
 use surreal_ck_peer_transport::{
@@ -144,17 +144,76 @@ impl VideoHub {
 #[derive(Clone)]
 pub struct Bridge {
     state: meeting::MeetingState,
-    commands: Sender<MeetingCommand>,
+    commands: Sender<QueuedCommand>,
     shared: Arc<Shared>,
     hub: VideoHub,
 }
 pub struct Shared {
-    commands: Receiver<MeetingCommand>,
+    commands: Receiver<QueuedCommand>,
+    speech: Mutex<SpeechAuthority>,
     hub: VideoHub,
     running: std::sync::atomic::AtomicBool,
     generation: Mutex<u64>,
     stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
+struct QueuedCommand {
+    command: MeetingCommand,
+    // Captured at the actual user's click, not at some later actor iteration.
+    speech: Option<SpeechPermit>,
+    entry_failure: Option<SpeechLoss>,
+}
+
+impl QueuedCommand {
+    fn new(command: MeetingCommand, speech: &SpeechAuthority, seat: Option<(&str, &str)>) -> Self {
+        let (permit, entry_failure) = if command == MeetingCommand::StartEntryMicrophone {
+            match seat
+                .ok_or(SpeechLoss::Unconfirmed)
+                .and_then(|(room, join)| speech.take_entry_microphone(room, join))
+            {
+                Ok(permit) => (Some(permit), None),
+                Err(reason) => (None, Some(reason)),
+            }
+        } else {
+            let permit = matches!(
+                &command,
+                MeetingCommand::SetDevice {
+                    source: Source::Mic,
+                    on: true
+                }
+            )
+            .then(|| seat.and_then(|(room, join)| speech.permit_for(room, join)))
+            .flatten();
+            (permit, None)
+        };
+        Self {
+            command,
+            speech: permit,
+            entry_failure,
+        }
+    }
+
+    fn privacy(command: MeetingCommand) -> Self {
+        Self {
+            command,
+            speech: None,
+            entry_failure: None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for QueuedCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.command, f)
+    }
+}
+#[cfg(test)]
+impl PartialEq<MeetingCommand> for QueuedCommand {
+    fn eq(&self, other: &MeetingCommand) -> bool {
+        &self.command == other
+    }
+}
+
 impl Default for Bridge {
     fn default() -> Self {
         Self::new()
@@ -169,6 +228,7 @@ impl Bridge {
             commands,
             shared: Arc::new(Shared {
                 commands: receiver,
+                speech: Mutex::new(SpeechAuthority::default()),
                 hub: hub.clone(),
                 running: false.into(),
                 generation: Mutex::new(0),
@@ -189,7 +249,7 @@ impl Bridge {
         let shared = self.shared.clone();
         move |command| {
             if shared.running.load(std::sync::atomic::Ordering::SeqCst) {
-                let _ = commands.send_blocking(command);
+                let _ = commands.send_blocking(QueuedCommand::privacy(command));
             }
         }
     }
@@ -216,7 +276,9 @@ impl Bridge {
                 let dismiss = matches!(&command, MeetingCommand::DismissError);
                 state.prepare(&command);
                 let sent = shared.running.load(std::sync::atomic::Ordering::SeqCst)
-                    && commands.send_blocking(command).is_ok();
+                    && commands
+                        .send_blocking(QueuedCommand::privacy(command))
+                        .is_ok();
                 return dismiss || sent;
             }
             let expected = scope.get_untracked().map(|scope| scope.actor_generation);
@@ -232,8 +294,23 @@ impl Bridge {
             {
                 return false;
             }
-            state.prepare(&command);
-            let accepted = commands.send_blocking(command).is_ok();
+            let authority = shared.speech.lock().unwrap_or_else(|p| p.into_inner());
+            if matches!(&command, MeetingCommand::Leave | MeetingCommand::End) {
+                authority.revoke(SpeechLoss::Closed);
+            }
+            let visible_room = state.get().room;
+            let visible_seat = visible_room.as_ref().and_then(|room| {
+                room.local_join_id
+                    .as_deref()
+                    .map(|join| (room.room_id.as_str(), join))
+            });
+            let queued = QueuedCommand::new(command, &authority, visible_seat);
+            // An already blocked prejoin choice must not claim the microphone
+            // is starting. The actor reports the original loss (or uncertainty).
+            if queued.entry_failure.is_none() {
+                state.prepare(&queued.command);
+            }
+            let accepted = commands.send_blocking(queued).is_ok();
             drop(generation);
             accepted
         }
@@ -286,8 +363,15 @@ pub fn start(
     contacts: Vec<Contact>,
     out: Sender<(u64, Event)>,
 ) {
-    *shared.generation.lock().unwrap_or_else(|p| p.into_inner()) = generation;
-    while shared.commands.try_recv().is_ok() {}
+    let speech = SpeechAuthority::default();
+    {
+        let mut current = shared.generation.lock().unwrap_or_else(|p| p.into_inner());
+        let mut prior = shared.speech.lock().unwrap_or_else(|p| p.into_inner());
+        prior.close();
+        *prior = speech.clone();
+        *current = generation;
+        while shared.commands.try_recv().is_ok() {}
+    }
     shared
         .running
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -307,11 +391,15 @@ pub fn start(
             stop_rx,
             out,
             shared.hub.clone(),
+            speech,
         )
         .await;
-        shared
-            .running
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let current = shared.generation.lock().unwrap_or_else(|p| p.into_inner());
+        if *current == generation {
+            shared
+                .running
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
     });
 }
 /// identity 清空/登出/切工作区时调用；actor 自行做媒体与边清理，这里补发能力降级。
@@ -324,6 +412,11 @@ pub fn stop(
     shared
         .running
         .store(false, std::sync::atomic::Ordering::SeqCst);
+    shared
+        .speech
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .close();
     if let Some(stop) = shared.stop.lock().unwrap_or_else(|p| p.into_inner()).take() {
         let _ = stop.send(());
     }
@@ -364,11 +457,14 @@ fn needs_ice_refresh(expires_at: Option<SystemTime>, now: SystemTime) -> bool {
 
 impl ManagedIce {
     async fn refresh(&mut self, client: &IdentityClient, session: &Session) -> Option<bool> {
-        if !needs_ice_refresh(
+        let usable = !needs_ice_refresh(
             self.config.as_ref().map(|ice| ice.expires_at),
             SystemTime::now(),
-        ) || self.retry_after.is_some_and(|retry| retry > Instant::now())
-        {
+        ) && self
+            .config
+            .as_ref()
+            .is_some_and(|ice| ice.is_fresh_for(ICE_REFRESH_MARGIN));
+        if usable || self.retry_after.is_some_and(|retry| retry > Instant::now()) {
             return None;
         }
         self.config = client.meeting_ice_servers(session).await.ok();
@@ -388,7 +484,7 @@ impl ManagedIce {
 
     fn relay_server(&self) -> Option<&IceServer> {
         let ice = self.config.as_ref()?;
-        if needs_ice_refresh(Some(ice.expires_at), SystemTime::now()) {
+        if !ice.is_fresh_for(ICE_REFRESH_MARGIN) {
             return None;
         }
         ice.ice_servers
@@ -477,6 +573,27 @@ fn map_error(error: impl std::fmt::Display) -> MeetingError {
     }
 }
 
+mod speech_authority;
+use speech_authority::{
+    RequestStart, SeatConfirmation, SeatIdentity, confirm_speech_seat, seat_failure,
+};
+
+fn speech_notice(reason: SpeechLoss) -> Option<SpeechNotice> {
+    match reason {
+        SpeechLoss::Revoked => Some(SpeechNotice::Revoked),
+        SpeechLoss::Expired => Some(SpeechNotice::Expired),
+        SpeechLoss::Unconfirmed => Some(SpeechNotice::Unconfirmed),
+        SpeechLoss::Closed => None,
+    }
+}
+
+struct CloseSpeech(SpeechAuthority);
+impl Drop for CloseSpeech {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run(
     epoch: u64,
@@ -486,11 +603,16 @@ async fn run(
     config: SurrealConfig,
     slug: String,
     contacts: Vec<Contact>,
-    commands: Receiver<MeetingCommand>,
+    commands: Receiver<QueuedCommand>,
     mut stop: tokio::sync::oneshot::Receiver<()>,
     out: Sender<(u64, Event)>,
     hub: VideoHub,
+    speech: SpeechAuthority,
 ) {
+    let _speech_cleanup = CloseSpeech(speech.clone());
+    let mut speech_seat = None;
+    let mut speech_room: Option<String> = None;
+    let mut microphone_feedback_pending = false;
     macro_rules! emit {
         ($update:expr) => {
             if out
@@ -541,7 +663,11 @@ async fn run(
             return;
         }
     };
-    let (mut media, mut media_events) = MeetingMedia::new(hub.sink());
+    let (mut media, mut media_events) = MeetingMedia::new_guarded(hub.sink(), speech.clone());
+    let mut mic_loss = media.microphone_loss();
+    let mut mic_capture = media.capture_state();
+    let mut last_mic_loss = None;
+    let mut last_mic_state = None;
     // 远端音画回放默认是关的（与 1:1 通话一致，需显式打开）。
     // 会议即进入收听/观看态：建边前打开，后挂的边按此旗标配置。
     if let Err(error) = media.set_remote_audio_enabled(true).await {
@@ -561,6 +687,59 @@ async fn run(
                 emit!(MeetingUpdate::ManagedIceUnavailable(unavailable));
             }
         };
+    }
+    macro_rules! stop_speech {
+        ($reason:expr) => {{
+            let reason = $reason;
+            speech.revoke(reason);
+            speech_seat = None;
+            microphone_feedback_pending = true;
+            if let (Some(notice), Some(room_id)) = (speech_notice(reason), speech_room.clone()) {
+                emit!(MeetingUpdate::SpeechBlocked {
+                    reason: notice,
+                    room_id
+                });
+            }
+        }};
+    }
+    macro_rules! confirm_seat {
+        ($requested:expr, $establishing:expr) => {{
+            let identity = SeatIdentity {
+                workspace: session.database().unwrap_or_default(),
+                member: meeting.authenticated_member(),
+                expires_unix: session.expires_at(),
+            };
+            let confirmed = confirm_speech_seat(
+                &speech,
+                &mut speech_seat,
+                &identity,
+                meeting.current_snapshot(),
+                $requested,
+                $establishing,
+            );
+            if confirmed.is_ok() {
+                let scope = meeting
+                    .current_snapshot()
+                    .map(|snapshot| snapshot.room.id.clone());
+                if speech_room != scope {
+                    microphone_feedback_pending = false;
+                    last_mic_loss = None;
+                    last_mic_state = None;
+                }
+                speech_room = scope;
+            }
+            if let Ok(SeatConfirmation::Blocked(reason)) = confirmed {
+                microphone_feedback_pending = true;
+                if let (Some(notice), Some(room_id)) = (speech_notice(reason), speech_room.clone())
+                {
+                    emit!(MeetingUpdate::SpeechBlocked {
+                        reason: notice,
+                        room_id
+                    });
+                }
+            }
+            confirmed
+        }};
     }
     // 建边失败后的重试冷却，避免每个 tick 重复创建 PC/套接字。
     let mut retry_after: BTreeMap<String, Instant> = BTreeMap::new();
@@ -582,10 +761,48 @@ async fn run(
     }
 
     loop {
+        // The original video/media mailbox is intentionally lossy; publication
+        // loss and the actual capture-close state must survive backpressure and
+        // a blocked RPC. Never infer a closed device from a blocked sender.
+        let feedback = mic_loss.borrow_and_update().clone();
+        drop(mic_capture.borrow_and_update());
+        if media.microphone_publication_live() {
+            microphone_feedback_pending = false;
+            last_mic_loss = None;
+            last_mic_state = None;
+        } else {
+            if let Some(loss) = feedback
+                && speech_room.as_deref() == Some(loss.room.as_str())
+                && last_mic_loss.as_ref() != Some(&loss)
+            {
+                microphone_feedback_pending = true;
+                if let Some(reason) = speech_notice(loss.reason) {
+                    emit!(MeetingUpdate::SpeechBlocked {
+                        reason,
+                        room_id: loss.room.clone()
+                    });
+                }
+                last_mic_loss = Some(loss);
+                last_mic_state = None;
+            }
+            if microphone_feedback_pending {
+                let state = microphone_device(&media);
+                if last_mic_state != Some(state) {
+                    emit!(MeetingUpdate::Device {
+                        source: Source::Mic,
+                        state
+                    });
+                    last_mic_state = Some(state);
+                }
+            }
+        }
         tokio::select! {
             _ = &mut stop => break,
+            _ = mic_loss.changed() => {},
+            _ = mic_capture.changed() => {},
             command = commands.recv() => {
-                let Ok(command) = command else { break };
+                let Ok(QueuedCommand { command, speech: click_permit, entry_failure }) = command else { break };
+                let requested = RequestStart::now();
                 match command {
                     MeetingCommand::CreateFor { member_id }
                         if member_id == local_member
@@ -595,6 +812,13 @@ async fn run(
                     }
                     command @ (MeetingCommand::Create | MeetingCommand::CreateFor { .. }) => match meeting.create().await {
                         Ok(()) => {
+                            if let Err(reason) = confirm_seat!(requested, true) {
+                                stop_speech!(reason);
+                                teardown(&mut media, &mut edges).await;
+                                meeting.clear();
+                                emit!(MeetingUpdate::Ended { by_host: false });
+                                continue;
+                            }
                             tick = tokio::time::interval(TICK);
                             eprintln!("[meeting] create ok");
                             emit_snapshot(&meeting, &edges, &contacts, &out, epoch, generation, &media).await;
@@ -620,6 +844,13 @@ async fn run(
                     }
                     MeetingCommand::Join { room_code } => match meeting.join(&room_code).await {
                         Ok(()) => {
+                            if let Err(reason) = confirm_seat!(requested, true) {
+                                stop_speech!(reason);
+                                teardown(&mut media, &mut edges).await;
+                                meeting.clear();
+                                emit!(MeetingUpdate::Ended { by_host: false });
+                                continue;
+                            }
                             tick = tokio::time::interval(if valid_v2_code(&room_code) { Duration::from_secs(1) } else { TICK });
                             eprintln!("[meeting] join ok");
                             emit_snapshot(&meeting, &edges, &contacts, &out, epoch, generation, &media).await;
@@ -632,14 +863,29 @@ async fn run(
                             emit!(MeetingUpdate::Error(map_error(error)));
                         }
                     },
-                    MeetingCommand::SetDevice { source, on } => {
-                        set_device(&mut media, &gate, &mut lease, source, on, &out, epoch, generation).await;
+                    command @ (MeetingCommand::SetDevice { .. } | MeetingCommand::StartEntryMicrophone) => {
+                        let (source, on) = match command {
+                            MeetingCommand::SetDevice { source, on } => (source, on),
+                            _ => (Source::Mic, true),
+                        };
+                        if source == Source::Mic && on && !click_permit.as_ref().is_some_and(|p| speech.accepts(p)) {
+                            if !media.microphone_publication_live() {
+                                let notice = click_permit.as_ref().and_then(SpeechPermit::loss).or(entry_failure).and_then(speech_notice)
+                                    .unwrap_or(SpeechNotice::Unconfirmed);
+                                if let Some(room_id) = speech_room.clone() {
+                                    emit!(MeetingUpdate::SpeechBlocked { reason: notice, room_id });
+                                }
+                                emit!(MeetingUpdate::Device { source: Source::Mic, state: microphone_device(&media) });
+                            }
+                            continue;
+                        }
+                        set_device(&mut media, &gate, &mut lease, source, on, click_permit, &out, epoch, generation).await;
                     }
                     MeetingCommand::StartShare => {
-                        set_device(&mut media, &gate, &mut lease, Source::Screen, true, &out, epoch, generation).await;
+                        set_device(&mut media, &gate, &mut lease, Source::Screen, true, None, &out, epoch, generation).await;
                     }
                     MeetingCommand::StopShare => {
-                        set_device(&mut media, &gate, &mut lease, Source::Screen, false, &out, epoch, generation).await;
+                        set_device(&mut media, &gate, &mut lease, Source::Screen, false, None, &out, epoch, generation).await;
                     }
                     MeetingCommand::RetryEdge { join_id, .. } => {
                         let previous = edges.get(&join_id).map(|work| (work.route, work.ice_failed));
@@ -656,6 +902,7 @@ async fn run(
                         }
                     }
                     MeetingCommand::Leave => {
+                        stop_speech!(SpeechLoss::Closed);
                         teardown(&mut media, &mut edges).await;
                         match meeting.leave().await {
                             Ok(()) => eprintln!("[meeting] leave ok"),
@@ -664,6 +911,7 @@ async fn run(
                         emit!(MeetingUpdate::Left);
                     }
                     MeetingCommand::End => {
+                        stop_speech!(SpeechLoss::Closed);
                         teardown(&mut media, &mut edges).await;
                         match meeting.end().await {
                             Ok(()) => eprintln!("[meeting] end ok"),
@@ -688,16 +936,23 @@ async fn run(
                     }
                     MeetingEvent::Failed { source, message } => {
                         if let Some(source) = source {
-                            emit!(MeetingUpdate::Device { source: ui_source(source), state: DeviceState::Off });
+                            let state = if source == CallSource::Microphone { microphone_device(&media) } else { DeviceState::Off };
+                            emit!(MeetingUpdate::Device { source: ui_source(source), state });
                         }
                         fail!(message);
                     }
                     MeetingEvent::CaptureStarted(source) => {
-                        emit!(MeetingUpdate::Device { source: ui_source(source), state: DeviceState::On });
+                        if source != CallSource::Microphone || media.microphone_publication_live() {
+                            emit!(MeetingUpdate::Device { source: ui_source(source), state: DeviceState::On });
+                        }
                     }
                     MeetingEvent::CaptureStopped(source) => {
-                        emit!(MeetingUpdate::Device { source: ui_source(source), state: DeviceState::Off });
+                        if source != CallSource::Microphone || !media.microphone_publication_live() {
+                            let state = if source == CallSource::Microphone { microphone_device(&media) } else { DeviceState::Off };
+                            emit!(MeetingUpdate::Device { source: ui_source(source), state });
+                        }
                     }
+                    MeetingEvent::SpeechBlocked(_) => { /* reliable scoped watch above */ }
                     _ => {}
                 }
             }
@@ -721,12 +976,23 @@ async fn run(
                     continue;
                 }
                 if last_renew.elapsed() >= RENEW_AFTER {
-                    last_renew = Instant::now();
+                    let requested = RequestStart::now();
+                    last_renew = requested.monotonic;
                     match meeting.renew().await {
-                        Ok(removed) => drop_edges(&mut media, &mut edges, removed, meeting.local_join().unwrap_or_default()).await,
+                        Ok(removed) => {
+                            if let Err(reason) = confirm_seat!(requested, false) {
+                                stop_speech!(reason);
+                                teardown(&mut media, &mut edges).await;
+                                meeting.clear();
+                                emit!(MeetingUpdate::Ended { by_host: false });
+                                continue;
+                            }
+                            drop_edges(&mut media, &mut edges, removed, meeting.local_join().unwrap_or_default()).await;
+                        }
                         Err(error) => {
-                            // 房间消失/绑定失效都不可自愈：按会议已结束收尾。
-                            if matches!(error, SignalingError::Expired | SignalingError::NotFound | SignalingError::Binding) {
+                            // 明确席位/身份失效优先切断本机发送；短网络错误不延长或撤掉原租约。
+                            if let Some(reason) = seat_failure(&error) {
+                                stop_speech!(reason);
                                 teardown(&mut media, &mut edges).await;
                                 meeting.clear();
                                 emit!(MeetingUpdate::Ended { by_host: false });
@@ -736,10 +1002,21 @@ async fn run(
                         }
                     }
                 }
+                let requested = RequestStart::now();
                 match meeting.snapshot().await {
-                    Ok(removed) => drop_edges(&mut media, &mut edges, removed, meeting.local_join().unwrap_or_default()).await,
+                    Ok(removed) => {
+                        if let Err(reason) = confirm_seat!(requested, false) {
+                            stop_speech!(reason);
+                            teardown(&mut media, &mut edges).await;
+                            meeting.clear();
+                            emit!(MeetingUpdate::Ended { by_host: false });
+                            continue;
+                        }
+                        drop_edges(&mut media, &mut edges, removed, meeting.local_join().unwrap_or_default()).await;
+                    }
                     Err(error) => {
-                        if matches!(error, SignalingError::Expired | SignalingError::NotFound | SignalingError::Binding) {
+                        if let Some(reason) = seat_failure(&error) {
+                            stop_speech!(reason);
                             teardown(&mut media, &mut edges).await;
                             meeting.clear();
                             emit!(MeetingUpdate::Ended { by_host: false });
@@ -749,6 +1026,7 @@ async fn run(
                     }
                 }
                 if matches!(meeting.current_snapshot().map(|s| s.room.status), Some(RoomStatus::Ended)) {
+                    stop_speech!(SpeechLoss::Revoked);
                     teardown(&mut media, &mut edges).await;
                     meeting.clear();
                     emit!(MeetingUpdate::Ended { by_host: false });
@@ -817,6 +1095,7 @@ async fn run(
         }
     }
     // 通道关闭或 stop：尽力清理本机资源；会话已结束时不发 RPC。
+    speech.close();
     let _ = media.shutdown().await;
     for (_, work) in edges {
         let _ = work.edge.close().await;
@@ -831,6 +1110,7 @@ async fn set_device(
     lease: &mut Option<surreal_ck_native_call::meeting::DeviceLease>,
     source: Source,
     on: bool,
+    permit: Option<SpeechPermit>,
     out: &Sender<(u64, Event)>,
     epoch: u64,
     generation: u64,
@@ -857,16 +1137,27 @@ async fn set_device(
             }
         }
         match default_input(call_source(source)) {
-            Some(input) => match media.start_capture(call_source(source), input).await {
+            Some(input) => match media
+                .start_capture_authorized(call_source(source), input, permit)
+                .await
+            {
                 Ok(()) => emit!(MeetingUpdate::Device {
                     source,
-                    state: DeviceState::On
+                    state: if source == Source::Mic {
+                        microphone_device(media)
+                    } else {
+                        DeviceState::On
+                    }
                 }),
                 Err(error) => {
                     eprintln!("[meeting] device {source:?} start failed: {error}");
                     emit!(MeetingUpdate::Device {
                         source,
-                        state: DeviceState::Off
+                        state: if source == Source::Mic {
+                            microphone_device(media)
+                        } else {
+                            DeviceState::Off
+                        }
                     });
                     emit!(MeetingUpdate::Error(map_error(error)));
                 }
@@ -951,7 +1242,7 @@ async fn emit_snapshot(
                 let is_local = local == Some(member.join_id.as_str());
                 let (mic, camera, sharing) = if is_local {
                     (
-                        device_from_capture(capture.status(CallSource::Microphone)),
+                        microphone_device(media),
                         device_from_capture(capture.status(CallSource::Camera)),
                         matches!(capture.status(CallSource::Screen), CaptureStatus::Running),
                     )
@@ -1021,6 +1312,17 @@ async fn emit_snapshot(
         ))
         .await;
 }
+fn microphone_device(media: &MeetingMedia) -> DeviceState {
+    let status = media
+        .capture_state()
+        .borrow()
+        .status(CallSource::Microphone);
+    match status {
+        CaptureStatus::Running if !media.microphone_publication_live() => DeviceState::Stopping,
+        status => device_from_capture(status),
+    }
+}
+
 fn device_from_capture(status: CaptureStatus) -> DeviceState {
     match status {
         CaptureStatus::Running => DeviceState::On,
@@ -1569,6 +1871,51 @@ mod tests {
                 .map_err(|error| error.to_string())?;
         app.wait_for("meeting-scoped-dispatch-ok")?;
         Ok(())
+    }
+
+    #[test]
+    fn a_queued_microphone_click_only_uses_its_original_live_publication_permit() {
+        use surreal_ck_native_call::meeting::SpeechDeadline;
+        let gate = SpeechAuthority::default();
+        let confirm = |auth: &SpeechAuthority, room: &str, join: &str| {
+            auth.confirm_for(
+                room,
+                join,
+                SpeechDeadline::from_request(
+                    Instant::now(),
+                    SystemTime::now(),
+                    Duration::from_secs(10),
+                )
+                .unwrap(),
+            )
+        };
+        let seat = Some(("room-a", "join-a"));
+        let click = || MeetingCommand::SetDevice {
+            source: Source::Mic,
+            on: true,
+        };
+        assert!(QueuedCommand::new(click(), &gate, seat).speech.is_none());
+        assert!(confirm(&gate, "room-a", "join-a"));
+        let old = QueuedCommand::new(click(), &gate, seat);
+        assert!(gate.accepts(old.speech.as_ref().unwrap()));
+        gate.revoke(SpeechLoss::Revoked);
+        assert!(confirm(&gate, "room-a", "join-a"));
+        assert!(!gate.accepts(old.speech.as_ref().unwrap()));
+        let new_click = QueuedCommand::new(click(), &gate, seat);
+        assert!(gate.accepts(new_click.speech.as_ref().unwrap()));
+        gate.close();
+        assert!(!confirm(&gate, "room-a", "join-a"));
+        assert!(!gate.accepts(new_click.speech.as_ref().unwrap()));
+        let different_session = SpeechAuthority::default();
+        assert!(confirm(&different_session, "room-b", "join-b"));
+        assert!(!different_session.accepts(new_click.speech.as_ref().unwrap()));
+        assert!(
+            QueuedCommand::new(click(), &different_session, seat)
+                .speech
+                .is_none()
+        );
+        let new_room = QueuedCommand::new(click(), &different_session, Some(("room-b", "join-b")));
+        assert!(different_session.accepts(new_room.speech.as_ref().unwrap()));
     }
 
     #[test]

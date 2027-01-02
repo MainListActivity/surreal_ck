@@ -2969,12 +2969,9 @@ mod enterprise_chat {
                 .await;
         }
     }
-    use surreal_ck_peer_transport::Route as ChatRoute;
+    use crate::enterprise_peer::ManagedChatRoute;
 
-    async fn chat_route(
-        session: &Session,
-        relay: bool,
-    ) -> Result<(ChatRoute, Vec<String>), String> {
+    async fn chat_route(session: &Session, relay: bool) -> Result<ManagedChatRoute, String> {
         let (client, _) = configured()?;
         let ice = client.meeting_ice_servers(session).await;
         if !relay {
@@ -2985,22 +2982,10 @@ mod enterprise_chat {
                 .filter(|server| server.username.is_none())
                 .flat_map(|server| server.urls)
                 .collect();
-            return Ok((ChatRoute::Direct, stun));
+            return Ok(ManagedChatRoute::direct(stun));
         }
-        let unavailable = "会议中继不可用，请检查网络后重试。";
-        for server in ice.map_err(|_| unavailable)?.ice_servers {
-            if let (Some(user), Some(password)) = (server.username, server.credential) {
-                return Ok((
-                    ChatRoute::RelayFallback {
-                        urls: server.urls,
-                        username: user.as_str().to_owned(),
-                        credential: password.as_str().to_owned(),
-                    },
-                    Vec::new(),
-                ));
-            }
-        }
-        Err(unavailable.into())
+        let ice = ice.map_err(|_| "会议中继不可用，请检查网络后重试。")?;
+        ManagedChatRoute::relay(ice)
     }
 
     // Only before accept_via. Never replay an ambiguous write.

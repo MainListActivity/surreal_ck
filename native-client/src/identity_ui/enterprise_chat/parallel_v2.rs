@@ -3,6 +3,7 @@
 use super::*;
 use crate::collaboration::MessageId;
 use crate::collaboration::history::group_v2::{self, Body, Meta};
+use crate::enterprise_peer::{GROUP_ICE_CONNECT_MARGIN, ManagedChatRoute, refresh_group_ice};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -10,7 +11,9 @@ use std::{
     time::{Instant, SystemTime},
 };
 use surreal_ck_native_identity::{IceServers, group_control as gc};
-use surreal_ck_peer_transport::{Route as TransportRoute, chat::Chat};
+#[cfg(test)]
+use surreal_ck_peer_transport::Route as TransportRoute;
+use surreal_ck_peer_transport::chat::Chat;
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
@@ -889,16 +892,9 @@ struct Finished {
     ticket: Ticket,
     result: Result<Prepared, ()>,
 }
-async fn gather(
-    ticket: Ticket,
-    route: TransportRoute,
-    stun: Vec<String>,
-    offer: Option<String>,
-) -> Finished {
+async fn gather(ticket: Ticket, route: ManagedChatRoute, offer: Option<String>) -> Finished {
     let result = async {
-        let (chat, events) = Chat::new(!ticket.incoming, route, stun)
-            .await
-            .map_err(|_| ())?;
+        let (chat, events) = route.connect(!ticket.incoming).await.map_err(|_| ())?;
         let chat = Arc::new(chat);
         let raw = match offer {
             Some(offer) => chat.answer_json(&offer).await,
@@ -1525,36 +1521,31 @@ impl Hub {
         }
     }
     async fn refresh_ice(&mut self) {
-        if self.ice.as_ref().is_some_and(|v| {
-            v.expires_at
-                .duration_since(SystemTime::now())
-                .is_ok_and(|d| d > Duration::from_secs(30))
-        }) {
-            return;
-        }
-        if self
-            .ice_requested
-            .is_some_and(|v| v.elapsed() < Duration::from_secs(30))
-        {
-            return;
-        }
-        self.ice_requested = Some(Instant::now());
-        if let Ok((client, _)) = configured() {
-            self.ice = tokio::time::timeout(
-                Duration::from_secs(5),
-                client.meeting_ice_servers(&self.session),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok);
-        }
+        let session = &self.session;
+        refresh_group_ice(
+            &mut self.ice,
+            &mut self.ice_requested,
+            IceServers::expiry,
+            async {
+                let (client, _) = configured().ok()?;
+                Some(
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        client.meeting_ice_servers(session),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok),
+                )
+            },
+        )
+        .await;
     }
-    fn transport_route(&self, route: gc::Route) -> Option<(TransportRoute, Vec<String>)> {
-        let valid = self.ice.as_ref().filter(|v| {
-            v.expires_at
-                .duration_since(SystemTime::now())
-                .is_ok_and(|d| d > Duration::from_secs(15))
-        });
+    fn transport_route(&self, route: gc::Route) -> Option<ManagedChatRoute> {
+        let valid = self
+            .ice
+            .as_ref()
+            .filter(|v| v.is_fresh_for(GROUP_ICE_CONNECT_MARGIN));
         if route == gc::Route::Direct {
             let stun = valid
                 .into_iter()
@@ -1562,22 +1553,11 @@ impl Hub {
                 .filter(|s| s.username.is_none())
                 .flat_map(|s| s.urls.iter().cloned())
                 .collect();
-            return Some((TransportRoute::Direct, stun));
+            return Some(ManagedChatRoute::direct(stun));
         }
-        for server in &valid?.ice_servers {
-            if let (Some(u), Some(p)) = (&server.username, &server.credential) {
-                return Some((
-                    TransportRoute::RelayFallback {
-                        urls: server.urls.clone(),
-                        username: u.as_str().into(),
-                        credential: p.as_str().into(),
-                    },
-                    Vec::new(),
-                ));
-            }
-        }
-        None
+        ManagedChatRoute::relay_with_margin(valid?, GROUP_ICE_CONNECT_MARGIN).ok()
     }
+
     async fn expire_edges(&mut self) {
         let now = Instant::now();
         self.join_flights
@@ -1710,7 +1690,7 @@ impl Hub {
         let Some(edge) = room.edges.get_mut(&peer) else {
             return;
         };
-        let Some((transport, stun)) = transport else {
+        let Some(transport) = transport else {
             edge.phase = Phase::Failed;
             return;
         };
@@ -1737,7 +1717,7 @@ impl Hub {
             route,
             incoming: false,
         };
-        self.tasks.spawn(gather(ticket, transport, stun, None));
+        self.tasks.spawn(gather(ticket, transport, None));
     }
     async fn complete(&mut self, finished: Finished) {
         let Finished { ticket: t, result } = finished;
@@ -2029,7 +2009,7 @@ impl Hub {
         e.nonce = s.nonce.clone();
         e.route = s.route;
         e.offer_hash = Some(s.offer_hash);
-        let Some((route, stun)) = transport else {
+        let Some(route) = transport else {
             e.phase = Phase::Failed;
             return;
         };
@@ -2046,7 +2026,7 @@ impl Hub {
             route: s.route,
             incoming: true,
         };
-        self.tasks.spawn(gather(ticket, route, stun, Some(offer)));
+        self.tasks.spawn(gather(ticket, route, Some(offer)));
     }
     async fn receive_events(&mut self) {
         let mut frames = Vec::new();
@@ -3167,6 +3147,89 @@ mod tests {
         b.disconnect().await;
         router.lock().await.stop().await.unwrap();
     }
+    #[tokio::test]
+    async fn late_member_discovery_and_conflict_keep_live_pair_and_ice_on_demand() {
+        use surreal_ck_native_identity::IceExpiry;
+        let root = tempfile::tempdir().unwrap();
+        let group: gc::Group = serde_json::from_value(serde_json::json!({
+            "id":"d".repeat(64),"name":"Ice continuity","creator":"a","roster":["a","b","c"]
+        }))
+        .unwrap();
+        let mut a = synthetic_room(root.path(), &group, "a", &["a", "b"]).await;
+        let mut b = synthetic_room(root.path(), &group, "b", &["a", "b"]).await;
+        let (ab, ba, router) = vnet_pair("a", "b", 31).await;
+        let original = ab.target_binding().unwrap();
+        a.edges.insert("b".into(), ab);
+        b.edges.insert("a".into(), ba);
+
+        let now = Instant::now();
+        a.discover_until = now + Duration::from_secs(120);
+        assert_eq!(
+            a.refresh_at(now, a.clock.unwrap(), a.view.as_ref().unwrap(), "a"),
+            now + Duration::from_secs(6)
+        );
+        let wall = SystemTime::now();
+        let fresh =
+            IceExpiry::from_response(now, wall, wall + Duration::from_secs(90), 90).unwrap();
+        let mut ice = Some(fresh);
+        let mut requested = None;
+        let mut fetches = 0;
+        // Even if an on-demand edge check accompanies several early discovery
+        // reads, the shared healthy-lease guard must not poll the fetch.
+        for _ in 0..4 {
+            refresh_group_ice(&mut ice, &mut requested, |v| *v, async {
+                fetches += 1;
+                Some(Some(fresh))
+            })
+            .await;
+        }
+        assert_eq!(fetches, 0);
+        assert!(requested.is_none());
+
+        // A late member in a poll is not a new authorized seat. Conflict
+        // must retain the old live pair without extending its control clock.
+        let full = synthetic_view(&group, "a", &["a", "b", "c"]);
+        assert!(a.apply_poll_view("a", full).await);
+        assert!(a.view.as_ref().unwrap().seat("c").is_none());
+        a.poll_failed(gc::Error::Conflict).await;
+        assert!(a.edges["b"].target_binding().unwrap() == original);
+        assert!(!a.live("a", now + Duration::from_secs(61)));
+        a.send_text("a", "original live pair".into()).await.unwrap();
+        route_message(&mut a, "a", &mut b, "b").await;
+        assert!(a.pending.is_empty());
+
+        // A later genuinely stale ICE grant with the original cooldown elapsed
+        // requests exactly one new grant, independently of the live pair.
+        let stale = IceExpiry::from_response(
+            now - Duration::from_secs(21),
+            wall - Duration::from_secs(21),
+            wall + Duration::from_secs(90),
+            20,
+        )
+        .unwrap();
+        assert!(!stale.is_fresh_for(GROUP_ICE_CONNECT_MARGIN));
+        ice = Some(stale);
+        requested = Some(now - Duration::from_secs(31));
+        for _ in 0..4 {
+            refresh_group_ice(&mut ice, &mut requested, |v| *v, async {
+                fetches += 1;
+                Some(Some(fresh))
+            })
+            .await;
+        }
+        assert_eq!(fetches, 1);
+        assert!(ice.unwrap().is_fresh_for(GROUP_ICE_CONNECT_MARGIN));
+        assert!(a.edges["b"].target_binding().unwrap() == original);
+        a.send_text("a", "same pair after credential refresh".into())
+            .await
+            .unwrap();
+        route_message(&mut a, "a", &mut b, "b").await;
+        assert!(a.pending.is_empty());
+        a.disconnect().await;
+        b.disconnect().await;
+        router.lock().await.stop().await.unwrap();
+    }
+
     async fn route_message(
         sender: &mut Room,
         sender_key: &str,

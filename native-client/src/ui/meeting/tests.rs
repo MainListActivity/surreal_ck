@@ -338,3 +338,156 @@ fn joining_again_after_retryable_error_requires_confirmation() -> Result<(), Str
     app.wait_for("操作失败：请检查网络")?;
     Ok(())
 }
+
+#[test]
+fn speech_notice_survives_normal_snapshot_and_preserves_actual_device_stop_status() {
+    let mut view = MeetingView::default();
+    view.apply(MeetingUpdate::Capability(Capability::Available));
+    view.apply(MeetingUpdate::Snapshot(room()));
+    view.apply(MeetingUpdate::Device {
+        source: Source::Mic,
+        state: DeviceState::On,
+    });
+    for reason in [
+        SpeechNotice::Revoked,
+        SpeechNotice::Expired,
+        SpeechNotice::Unconfirmed,
+    ] {
+        view.apply(MeetingUpdate::SpeechBlocked {
+            reason,
+            room_id: room().room_id,
+        });
+        assert_eq!(view.speech_notice, Some(reason));
+        assert_eq!(view.device(Source::Mic), DeviceState::Stopping);
+        view.apply(MeetingUpdate::Snapshot(room()));
+        assert_eq!(view.speech_notice, Some(reason));
+        assert_eq!(view.device(Source::Mic), DeviceState::Stopping);
+        view.apply(MeetingUpdate::Device {
+            source: Source::Mic,
+            state: DeviceState::Off,
+        });
+        assert_eq!(view.speech_notice, Some(reason));
+        assert_eq!(view.device(Source::Mic), DeviceState::Off);
+        // Only a newly confirmed, explicit mic action clears this explanation.
+        view.apply(MeetingUpdate::Device {
+            source: Source::Mic,
+            state: DeviceState::On,
+        });
+        assert_eq!(view.speech_notice, None);
+    }
+    view.apply(MeetingUpdate::SpeechBlocked {
+        reason: SpeechNotice::Revoked,
+        room_id: room().room_id,
+    });
+    view.apply(MeetingUpdate::Device {
+        source: Source::Mic,
+        state: DeviceState::StopUnconfirmed,
+    });
+    view.apply(MeetingUpdate::Snapshot(room()));
+    assert_eq!(view.device(Source::Mic), DeviceState::StopUnconfirmed);
+    assert_eq!(view.speech_notice, Some(SpeechNotice::Revoked));
+}
+
+#[test]
+fn speech_notice_belongs_to_current_actor_room_and_survives_same_room_recovery() {
+    let mut view = MeetingView::default();
+    view.apply(MeetingUpdate::LocalMember("verified-a".into()));
+    view.apply(MeetingUpdate::Capability(Capability::Available));
+    let old = room();
+    view.apply(MeetingUpdate::Snapshot(old.clone()));
+    let notice = MeetingUpdate::SpeechBlocked {
+        reason: SpeechNotice::Expired,
+        room_id: old.room_id.clone(),
+    };
+    view.apply(notice.clone());
+    let mut recovered = old.clone();
+    recovered.version += 1;
+    recovered.local_join_id = Some("fresh-join".into());
+    recovered.members[0].join_id = "fresh-join".into();
+    view.apply(MeetingUpdate::Snapshot(recovered));
+    assert_eq!(view.speech_notice, Some(SpeechNotice::Expired));
+    view.apply(MeetingUpdate::Ended { by_host: false });
+    assert_eq!(view.speech_notice, Some(SpeechNotice::Expired));
+    let mut next = room();
+    next.room_id = "another-room".into();
+    view.apply(MeetingUpdate::Snapshot(next.clone()));
+    assert_eq!(view.speech_notice, None);
+    view.apply(notice);
+    assert_eq!(view.speech_notice, None);
+    view.apply(MeetingUpdate::SpeechBlocked {
+        reason: SpeechNotice::Unconfirmed,
+        room_id: next.room_id.clone(),
+    });
+    assert_eq!(view.speech_notice, Some(SpeechNotice::Unconfirmed));
+    // The same member ID on a new authenticated actor is a different session.
+    view.apply(MeetingUpdate::LocalMember("verified-a".into()));
+    assert_eq!(view.speech_notice, None);
+    let old_notice = MeetingUpdate::SpeechBlocked {
+        reason: SpeechNotice::Revoked,
+        room_id: next.room_id,
+    };
+    view.apply(old_notice.clone());
+    view.apply(MeetingUpdate::Capability(Capability::Unavailable {
+        reason: UnavailableReason::SignedOut,
+    }));
+    assert_eq!(view.speech_notice, None);
+    view.apply(old_notice);
+    assert_eq!(view.speech_notice, None);
+}
+
+#[component]
+fn SpeechNoticePreview() -> impl IntoElement {
+    let state = MeetingState::new();
+    state.apply(MeetingUpdate::Capability(Capability::Available));
+    state.apply(MeetingUpdate::Snapshot(room()));
+    // The existing isolated wrapper emits the new actor LocalMember here.
+    // Publish a notice from that actor only after its scope has been installed.
+    let page = meeting_page(state, |_| {}, Rc::new(placeholder_video));
+    state.apply(MeetingUpdate::SpeechBlocked {
+        reason: SpeechNotice::Revoked,
+        room_id: room().room_id,
+    });
+    view()
+        .w_full()
+        .child(crate::ui::action(
+            "test-speech-expired",
+            || false,
+            move || {
+                state.apply(MeetingUpdate::SpeechBlocked {
+                    reason: SpeechNotice::Expired,
+                    room_id: room().room_id,
+                })
+            },
+        ))
+        .child(crate::ui::action(
+            "test-speech-unconfirmed",
+            || false,
+            move || {
+                state.apply(MeetingUpdate::SpeechBlocked {
+                    reason: SpeechNotice::Unconfirmed,
+                    room_id: room().room_id,
+                })
+            },
+        ))
+        .child(page)
+}
+
+#[test]
+fn actual_meeting_page_renders_all_three_bilingual_speech_explanations() -> Result<(), String> {
+    let mut app = Headless::start(EngineConfig::new(Root::of::<SpeechNoticePreview>()))
+        .map_err(|e| e.to_string())?;
+    app.set_viewport(Size::new(px(1400.0), px(1200.0)))?;
+    let (zh, en) = SpeechNotice::Revoked.messages();
+    app.wait_for(zh)?;
+    app.wait_for(en)?;
+    for (action, reason) in [
+        ("test-speech-expired", SpeechNotice::Expired),
+        ("test-speech-unconfirmed", SpeechNotice::Unconfirmed),
+    ] {
+        app.press(action)?;
+        let (zh, en) = reason.messages();
+        app.wait_for(zh)?;
+        app.wait_for(en)?;
+    }
+    Ok(())
+}

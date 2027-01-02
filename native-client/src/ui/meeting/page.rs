@@ -215,6 +215,7 @@ pub fn meeting_page_in_shell(
             MeetingCommand::Invite { .. }
                 | MeetingCommand::RetryEdge { .. }
                 | MeetingCommand::StartShare
+                | MeetingCommand::StartEntryMicrophone
                 | MeetingCommand::SetDevice { on: true, .. }
                 | MeetingCommand::Leave
                 | MeetingCommand::End
@@ -302,7 +303,9 @@ pub fn meeting_page_in_shell(
             let accepted = send(cmd.clone());
             dispatch_notice.set(!accepted && !dismiss);
             if accepted && !dismiss {
-                retry.set(Some(cmd));
+                // The prejoin choice is one-use; generic retry cannot turn it
+                // into a new microphone click after authority is lost.
+                retry.set((cmd != MeetingCommand::StartEntryMicrophone).then_some(cmd));
             } else if !accepted {
                 retry.set(None);
             }
@@ -335,10 +338,7 @@ pub fn meeting_page_in_shell(
                     _ => false,
                 };
                 if pending.microphone && same_room {
-                    request(MeetingCommand::SetDevice {
-                        source: Source::Mic,
-                        on: true,
-                    });
+                    request(MeetingCommand::StartEntryMicrophone);
                 }
             }
         }
@@ -374,6 +374,28 @@ pub fn meeting_page_in_shell(
         .child(when(
             move || state.get().notice.is_some(),
             move || ui::note(move || state.get().notice.unwrap_or_default()),
+        ))
+        .child(when(
+            move || state.get().speech_notice.is_some(),
+            move || {
+                view()
+                    .w_full()
+                    .gap(px(4.0))
+                    .child(ui::note(move || {
+                        state
+                            .get()
+                            .speech_notice
+                            .map(|n| n.messages().0.to_owned())
+                            .unwrap_or_default()
+                    }))
+                    .child(ui::note(move || {
+                        state
+                            .get()
+                            .speech_notice
+                            .map(|n| n.messages().1.to_owned())
+                            .unwrap_or_default()
+                    }))
+            },
         ))
         .child(when(
             move || state.get().error.is_some(),

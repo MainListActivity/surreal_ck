@@ -2193,6 +2193,9 @@ jobs:
           cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib ui::meeting::
           cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib formal_meeting_current_generation_rejects_three_stale_receipts
           cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib formal_meeting_sender_rejects_old_ui_generation_before_new_event
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib meeting_actor::speech_authority::
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib a_queued_microphone_click_only_uses_its_original_live_publication_permit
+          cargo test --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --lib enterprise_peer::route::tests
           cargo build --locked --offline --manifest-path native-client/Cargo.toml --target x86_64-unknown-linux-gnu --features desktop,experimental-enterprise-meeting --example collaboration_meeting_formal_preview
           binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/examples/collaboration_meeting_formal_preview"
           cp "$binary" "$RUNNER_TEMP/native-meeting-feature-on"
