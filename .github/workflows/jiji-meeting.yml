@@ -1,4 +1,4 @@
-name: 会议跨发布验证
+name: 会议长时重连与中继验收
 on:
   push:
     branches: [qa/jiji-gui-1227]
@@ -11,7 +11,7 @@ jobs:
     environment: jiji-gui-1227
     if: github.repository == 'MainListActivity/surreal_ck' && github.ref == 'refs/heads/qa/jiji-gui-1227'
     runs-on: ubuntu-24.04
-    timeout-minutes: 135
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -22,41 +22,33 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/qa"
           "$RUNNER_TEMP/qa/bin/pip" install -q playwright==1.56.0 numpy==2.2.6
           sudo apt-get -o Acquire::Retries=1 -o Acquire::ForceIPv4=true update -q
-          sudo apt-get -o Acquire::ForceIPv4=true install -y pulseaudio pulseaudio-utils espeak-ng flac
-          sudo mkdir /sys/fs/cgroup/meeting-{A,B,SA,SB}
+          sudo apt-get -o Acquire::ForceIPv4=true install -y pulseaudio pulseaudio-utils espeak-ng iptables
+          sudo mkdir /sys/fs/cgroup/meeting-A /sys/fs/cgroup/meeting-B
           pulseaudio --start --exit-idle-time=-1
           pactl unload-module module-suspend-on-idle || true
-          for k in A B SA SB; do pactl load-module module-null-sink sink_name=speaker$k rate=48000 channels=1; done
+          for k in A B; do pactl load-module module-null-sink sink_name=speaker$k rate=48000 channels=1; done
           google-chrome --version
           command -v xvfb-run
-      - name: 确认大会双向录音
+          (cd scripts/meeting-regression && "$RUNNER_TEMP/qa/bin/python" -m unittest test_check)
+      - name: 真实浏览器、断网与音频
         env:
           MEETING_PASSWORD_A: ${{ secrets.MEETING_PASSWORD_A }}
           MEETING_PASSWORD_B: ${{ secrets.MEETING_PASSWORD_B }}
-          MEETING_PAIR: jan01live
+          EXPECTED_SHA: c494dbd2cedaa26518bc30e5ab760118ef9e3df6
+          MEETING_PAIR: turn1499
         run: |
           umask 077
-          (
-            rc=0
-            xvfb-run -a -s '-screen 0 1440x1000x24' "$RUNNER_TEMP/qa/bin/python" scripts/release-audio/live.py || rc=$?
-            echo "$rc" > "$RUNNER_TEMP/status.tmp"
-            mv "$RUNNER_TEMP/status.tmp" "$RUNNER_TEMP/finished"
-          ) </dev/null >"$RUNNER_TEMP/progress" 2>&1 &
-          until test -f "$RUNNER_TEMP/audio-ready"; do
-            if test -f "$RUNNER_TEMP/finished"; then exit 1; fi
-            sleep 2
+          cd "$RUNNER_TEMP"
+          result=0
+          for mode in direct relay mesh; do
+            echo "Start $mode"
+            mkdir "$mode"
+            (
+              cd "$mode"
+              export MODE="$mode" RUNNER_TEMP="$PWD"
+              timeout 1100 xvfb-run -a -s '-screen 0 1440x1000x24' "../qa/bin/python" "$GITHUB_WORKSPACE/scripts/meeting-regression/combined_probe.py"
+            ) || result=1
           done
-      - name: 持续录音等待自然发布
-        run: |
-          until test -f "$RUNNER_TEMP/finished"; do sleep 5; done
-          rc=$(cat "$RUNNER_TEMP/finished")
-          for file in release*.wav; do if test -f "$file"; then flac -s -1 "$file"; fi; done
-          exit "$rc"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: meeting-close
-          retention-days: 1
-          path: |
-            close-events.json
-            release*.flac
+          mv mesh/close-events.json mesh/combined_probe.json
+          (cd mesh && ../qa/bin/python "$GITHUB_WORKSPACE/scripts/meeting-regression/check.py") || result=1
+          exit "$result"
