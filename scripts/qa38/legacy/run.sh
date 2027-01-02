@@ -18,8 +18,8 @@ for MODE in legacy legacygroup; do
     pids+=($!)
     n=$((n+1))
   done
-  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
-  if [[ ${failed:-0} == 1 ]]; then exit 1; fi
+  for pid in "${pids[@]}"; do wait "$pid" || phase_failed=1; done
+  if [[ ${phase_failed:-0} == 1 ]]; then failed=1; phase_failed=0; continue; fi
   echo "PASS official client $MODE"
 done
 exit "${failed:-0}"

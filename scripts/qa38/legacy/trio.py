@@ -226,6 +226,46 @@ def settings_from_home():
         gui.click(*hits[0])
     time.sleep(1)
     screen("连接团队会话",avoid=["新建会话"],key="settings")
+def invite_b():
+    # Pair only a highlighted invitation with the verified B label in that row.
+    from PIL import ImageChops
+    import io
+    for _ in range(8):
+        s=d.Screen()
+        r,g,b=s.image.convert("RGB").split()
+        mask=ImageChops.multiply(r.point(lambda v:255 if v>236 else 0),b.point(lambda v:255 if v<110 else 0))
+        mask=ImageChops.multiply(mask,g.point(lambda v:255 if 180<v<240 else 0))
+        w,h=mask.size
+        x0=int(.6*w)
+        rows=mask.crop((x0,0,w,h)).getprojection()[1]
+        start=None
+        candidates=[]
+        for y,v in enumerate(rows+[0]):
+            if v and start is None:start=y
+            if not v and start is not None:
+                end=y
+                top=start
+                start=None
+                if not 22<=end-top<=44:continue
+                left,_,right,_=mask.crop((x0,top,w,end)).getbbox()
+                if not 75<=right-left<=135:continue
+                mid=(top+end)//2
+                row=s.image.crop((0,top,x0,end)).convert('L').point(lambda v:255 if v>180 else 0)
+                import PIL.ImageOps
+                box=PIL.ImageOps.invert(row).getbbox()
+                if not box:continue
+                crop=PIL.ImageOps.expand(row.crop(box),border=8,fill=255)
+                buf=io.BytesIO()
+                crop.resize((crop.width*4,crop.height*4)).save(buf,format='PNG')
+                label=d.compact(''.join(word['text'] for line in d.Screen.recognize(buf,'7').values() for word in line))
+                if label.endswith('b') or 'group38b' in label or any(abs(pt[1]-mid)<14 for pt in s.matches("验收b")):
+                    candidates.append((x0+(left+right)//2,mid))
+        if len(candidates)==1:
+            shot(s,'offer-b')
+            gui.click(*candidates[0])
+            return
+        time.sleep(1)
+    raise RuntimeError('no unique B invite')
 def control():
     start("new")
     barrier("ready")
@@ -233,14 +273,15 @@ def control():
     click("连接团队会话")
     if role=="a":
         time.sleep(32)
-        s=screen("邀请此成员","验收b",scroll=True)
-        s.click("邀请此成员","验收b")
+        invite_b()
     else:
         click("查看邀请详情",scroll=True,timeout=165)
-        s=screen("接受已选邀请","验收a",scroll=True,key="old-confirm")
+        s=screen("接受已选邀请",scroll=True,key="old-confirm")
+        d.require(s.find("验收a") or s.find("group38a") or s.find("吉吉验收A"),"verified A")
         s.click("接受已选邀请")
     time.sleep(7)
     if d.Screen().find("关闭连接设置"):click("关闭连接设置")
+    d.stage="exchange"
     screen(d.COMPOSE,timeout=125)
     send("763421" if role=="a" else "825631")
     screen("763421","825631",key="old-both",timeout=90)

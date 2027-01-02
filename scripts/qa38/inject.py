@@ -56,7 +56,19 @@ patch('identity_ui/enterprise_chat/parallel_v2.rs', [
 ])
 identity=src.parent.parent/'native-identity/src/group_control.rs'
 source=identity.read_text(encoding='utf-8')
-anchor='validate_sync(&value, self.database(), self.actor(), members, rooms)?;'
+anchor='validate_sync(&mut value, self.database(), self.actor(), members, rooms)?;'
 assert source.count(anchor)==1
 identity.write_text(source.replace(anchor,'''if value.groups.iter().any(|g| matches!(g,GroupStatus::View(v) if v.joined.iter().any(|s|s.lease_expires_unix==value.server_unix))) || value.invites.iter().any(|i|i.expires_unix==value.server_unix){eprintln!("QA38 same_second");}
         '''+anchor),encoding='utf-8')
+
+patch('identity_ui/enterprise_chat/parallel_v2.rs', [
+('room.clock = Some(clock);','eprintln!("QA38 seats {}",view.joined.len()); room.clock = Some(clock);'),
+('self.record_grant(v, proof, deadline, false).await?,','{eprintln!("QA38 joined"); self.record_grant(v, proof, deadline, false).await?},'),
+('self.tasks.spawn(gather(ticket, transport, stun, None));','eprintln!("QA38 offering"); self.tasks.spawn(gather(ticket, transport, stun, None));'),
+('self.tasks.spawn(gather(ticket, route, stun, Some(offer)));','eprintln!("QA38 answering"); self.tasks.spawn(gather(ticket, route, stun, Some(offer)));'),
+('let result = connection.post(&room.meta.group.id, proof, post).await;', 'let result = connection.post(&room.meta.group.id, proof, post).await; if result.is_ok(){eprintln!("QA38 posted");}'),
+('edge.phase = Phase::Connected;', 'edge.phase = Phase::Connected; eprintln!("QA38 connected");'),
+('let done = p', 'eprintln!("QA38 receipt"); let done = p'),
+('room.poll_failed(error).await;', 'eprintln!("QA38 poll_error {error:?}"); room.poll_failed(error).await;'),
+('Err(gc::Error::Conflict) => {','Err(gc::Error::Conflict) => {eprintln!("QA38 sync_conflict");'),
+])

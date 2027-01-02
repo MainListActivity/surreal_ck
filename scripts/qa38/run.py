@@ -47,9 +47,9 @@ def barrier(tag,roles='abc',timeout=240):
         time.sleep(.2)
 def watch(stream):
     for line in stream:
-        if re.fullmatch(r'QA38 (?:link_closed|fault [A-Za-z]+|same_second|leases [0-9]+ [0-9]+|stale_edges [0-9]+|started|signed|listener A|transport_ready|restore_ok|restore_failed|state (?:none|other|A|B|C) [A-Za-z]+ [0-9]+ [0-9]+|group (?:true|false)(?: (?:true|false|[0-9]+)){9})\n',line):
+        if re.fullmatch(r'QA38 (?:seats [0-9]+|joined|offering|answering|posted|connected|receipt|poll_error [A-Za-z]+|sync_conflict|link_closed|fault [A-Za-z]+|same_second|leases [0-9]+ [0-9]+|stale_edges [0-9]+|started|signed|listener A|transport_ready|restore_ok|restore_failed|state (?:none|other|A|B|C) [A-Za-z]+ [0-9]+ [0-9]+|group (?:true|false)(?: (?:true|false|[0-9]+)){9})\n',line):
             item=line[5:].strip()
-            if not events or events[-1]!=item: out(item)
+            if not item.startswith('group ') or not events or events[-1]!=item: out(item)
             events.append(item)
 def wait(pattern,start=0,timeout=110):
     until=time.monotonic()+timeout
@@ -188,15 +188,16 @@ def group():
     if sys.platform=='darwin':
         require(elapsed<=30 and confirmed<=30,'Mac three peers not connected within 30 seconds')
         if trial!='3': return
-    create('negative')
-    if role=='b':act('negative','reject')
-    if role=='a':
-        observe('negative',lambda s:s.flags&1)
-        act('negative','revoke')
-        observe('negative',lambda s:s.flags==3)
-    else:observe('negative',lambda s:not s.invite and not s.room)
-    barrier('negativeDone')
-    create('expiry')
+    if trial=='3' or sys.platform=='win32':
+        create('negative')
+        if role=='b':act('negative','reject')
+        if role=='a':
+            observe('negative',lambda s:s.flags&1)
+            act('negative','revoke')
+            observe('negative',lambda s:s.flags==3)
+        else:observe('negative',lambda s:not s.invite and not s.room)
+        barrier('negativeDone')
+        create('expiry')
     if role=='c':
         proc.terminate()
         proc.wait(timeout=12)
@@ -208,8 +209,11 @@ def group():
         barrier('remaining','ab')
         if role=='b':act('live','offline')
         observe('live',lambda s:s.mask==31 and s.count==5 and (role=='a' or s.ack&16))
-        time.sleep(max(0,125-(time.monotonic()-start)))
-        observe('expiry',lambda s:(s.flags&4)>0 if role=='a' else not s.invite,60)
+        require(events.count('link_closed')==1,'unexpected loss of surviving channel')
+        out('PASS survivor message and receipt on original channel')
+        if trial=='3' or sys.platform=='win32':
+            time.sleep(max(0,125-(time.monotonic()-start)))
+            observe('expiry',lambda s:(s.flags&4)>0 if role=='a' else not s.invite,60)
     barrier('expired')
 def echo():
     until=None

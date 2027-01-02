@@ -32,7 +32,7 @@ jobs:
       - name: Check requested commit
         env:
           SHA: ${{ inputs.candidate }}
-        run: test "$SHA" = 0a3461312f3ffdea4bfb5fce123a34be22bfa0e0
+        run: test "$SHA" = 55ec8661106d2d761f6e6c0257ddeb310d30f26d
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.candidate }}
@@ -118,10 +118,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Pin build 9 plus isolated lease fix
+      - name: Pin build 9 plus continuity fixes
         env:
           SHA: ${{ inputs.candidate }}
-        run: test "$SHA" = 0a3461312f3ffdea4bfb5fce123a34be22bfa0e0
+        run: test "$SHA" = 55ec8661106d2d761f6e6c0257ddeb310d30f26d
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
