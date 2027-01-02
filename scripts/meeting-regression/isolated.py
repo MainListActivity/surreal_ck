@@ -19,11 +19,11 @@ def prepare(page, side):
         method = route.request.method
         if path.endswith('/credentials'):
             now = int(time.time())
-            user = str(now+55)+':fixture'+side
+            user = str(now+600)+':fixture'+side
             password = base64.b64encode(hmac.digest(os.environ['LOCAL_TURN'].encode(), user.encode(), hashlib.sha1)).decode()
-            token = jwt.encode(dict(iss='localfixture',sub=side,exp=now+900,video=dict(room=room,roomJoin=True,canPublish=True,canSubscribe=True)),os.environ['LOCAL_KEY'],algorithm='HS256')
-            value = dict(role='host' if side=='A' else 'speaker',token=token,url='ws://127.0.0.1:7880',
-                         leaseExpiresAt=(now+100)*1000,ice=dict(ttlSeconds=55,expiresAt=datetime.fromtimestamp(now+55,timezone.utc).isoformat(),
+            token = jwt.encode(dict(iss='localfixture',sub=side,exp=now+2400,video=dict(room=room,roomJoin=True,canPublish=True,canSubscribe=True)),os.environ['LOCAL_KEY'],algorithm='HS256')
+            value = dict(role='host' if side=='A' else 'speaker',token=token,url='ws://127.0.0.1:18780',
+                         leaseExpiresAt=(now+100)*1000,ice=dict(ttlSeconds=600,expiresAt=datetime.fromtimestamp(now+600,timezone.utc).isoformat(),
                          iceServers=[dict(urls=['turn:'+os.environ['LOCAL_IP']+':3478?transport=udp'],username=user,credential=password)]))
         elif path.endswith('/rooms'):
             value = dict(id=room,seats=2,topology='sfu',expiresAt=int(time.time()+1200)*1000)

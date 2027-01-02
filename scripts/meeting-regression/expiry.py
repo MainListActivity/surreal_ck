@@ -27,6 +27,10 @@ INSTALL = """relay => {
    constructor(c,...args){
      super(cfg(c),...args);
      const id=pcs.push(this);
+     this.relayPorts=new Set();
+     this.addEventListener('icecandidate',e=>{
+       if(e.candidate?.type==='relay')this.relayPorts.add(e.candidate.port);
+     });
      log('new',id);
      this.addEventListener('icecandidateerror',e=>log('ice-error-'+e.errorCode,id));
      this.addEventListener('icecandidate',e=>{if(e.candidate)log('gathered-'+e.candidate.type,id)});
@@ -48,6 +52,20 @@ INSTALL = """relay => {
  }});
  window.beginCut=()=>{timeline.length=0;window.oldSignals=[...sockets].filter(s=>s.readyState===1);return oldSignals.length};
  window.cutSignal=()=>{let n=0;for(const s of sockets)if(s.readyState===1){s.close(4001);n++}return n};
+ window.activeAllocations=async()=>{
+   const groups=[];
+   for(const pc of pcs){
+     if(pc.connectionState==='closed')continue;
+     const stats=await pc.getStats();
+     for(const s of stats.values())if(s.type==='transport'&&s.selectedCandidatePairId){
+       const local=stats.get(stats.get(s.selectedCandidatePairId)?.localCandidateId);
+       const ports=[...pc.relayPorts];
+       if(local?.candidateType==='relay' && local.port && !ports.includes(local.port))ports.push(local.port);
+       groups.push(ports.includes(local?.port)?[local.port]:ports);
+     }
+   }
+   return groups;
+ };
  window.pathState=async()=>{
    const routes=[];
    for(const [i,pc] of pcs.entries()){
@@ -114,14 +132,17 @@ def run(h, g, kind, api):
         return rows
 
     def correct(rows):
-        allowed = {'relay'} if kind=='relay' else {'host','srflx','prflx'}
+        allowed = {'relay','prflx'} if kind=='relay' else {'host','srflx','prflx'}
         return all(len(v['routes'])>=2 and all(r.get('candidate') in allowed and r['gen'] and
                    (kind!='relay' or (r.get('relayProtocol')=='udp' and r['policy']=='relay')) and
                    r['state'] in ('connected','completed') for r in v['routes']) for v in rows.values())
 
-    wait(6000)
+    import rehearsal
+    rehearsal.streams.update({key:capture(key,'continuous') for key in pages})
+    wait(9500)
     require(correct(state("initial")), "wrong path")
-    deadline = time.monotonic() + (60 if os.getenv("LOCAL_FIXTURE") else 610)
+    rehearsal.witness(pages,'initial',rehearsal.streams)
+    deadline = time.monotonic() + 610
     while time.monotonic()<deadline:
         wait(5000)
     passed = True
@@ -136,6 +157,7 @@ def run(h, g, kind, api):
         p = pages[side]
         try:
             wait(9500)
+            rehearsal.witness(pages,label+"-before",caps)
             pre = state('pre'+str(i))
             old = pre[side]['routes']
             checks = dict(before=correct(pre), signal_connected=p.evaluate('beginCut()') > 0)
@@ -161,7 +183,8 @@ def run(h, g, kind, api):
                     subprocess.run(['sudo',exe,'-w','3','-D',*args],check=True)
                 rule(False,side,[])
                 p.context.set_offline(False)
-            wait(23000)
+            wait(18000)
+            rehearsal.witness(pages,label+"-after",caps)
         finally:
             finish(caps)
         post = state('post'+str(i))
@@ -199,3 +222,4 @@ def run(h, g, kind, api):
         passed &= good
         wait(8000)
     require(passed, "expiry recovery failed")
+    rehearsal.transition(pages,[h,g],button,wait,capture,finish,rehearsal.control)

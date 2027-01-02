@@ -488,6 +488,8 @@ with sync_playwright() as pw:
                 rule(True, k, turn_only)
                 restricted.append(k)
             browsers.append(launch(pw, k))
+        import rehearsal
+        rehearsal.start_control(pw,root,capture)
         for i in range(0 if cross or expiry_mode else 6):
             label = ("relay" if i >= 3 else "direct") + str(i % 3 + 1)
             mark("begin", label=label)
@@ -506,6 +508,8 @@ with sync_playwright() as pw:
     except Exception as e:
         err("run", e)
     finally:
+        import rehearsal
+        rehearsal.cleanup()
         for browser in browsers:
             browser.close()
         for k in restricted:
