@@ -1684,3 +1684,26 @@ pub fn CollaborationGroupControlFixture() -> impl IntoElement {
     apply_theme();
     identity_ui::group_control_preview_fixture()
 }
+
+// Stage one of same-group reinvites: the authenticated v1 screens remain unchanged.
+#[cfg(any(
+    test,
+    all(
+        debug_assertions,
+        target_os = "linux",
+        feature = "desktop",
+        feature = "experimental-enterprise-files"
+    )
+))]
+mod group_reinvite;
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-files"
+))]
+#[component]
+pub fn CollaborationGroupReinviteFixture() -> impl IntoElement {
+    apply_theme();
+    group_reinvite::preview()
+}
