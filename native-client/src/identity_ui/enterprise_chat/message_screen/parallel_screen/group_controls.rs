@@ -215,6 +215,10 @@ pub(crate) fn card(
         .child(action("group-refresh",move||tr(english,"刷新群聊状态","Refresh group status"),blocked,move||refresh(v2::Request::Refresh)))
         .child(when(move||snapshot.get().error.is_some(),move||ui::note(move||{
             let s=snapshot.get();
+            if let Some(label)=s.issue.and_then(|issue|issue.keychain_label(english.get())) {
+                // Retain the confirmed-server/retry-local-only context below.
+                return label.into();
+            }
             if english.get(){
                 match s.issue {
                     Some(v2::Issue::Denied)=>"This group operation was not allowed. Check your workspace and membership.",

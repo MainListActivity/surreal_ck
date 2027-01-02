@@ -480,10 +480,13 @@ impl Controller {
                 }
             },
             parallel_mode: true,
-            list_status: snapshot
-                .error
-                .as_ref()
-                .map(|error| reply_label(error, english)),
+            list_status: snapshot.error.as_ref().map(|error| {
+                snapshot
+                    .issue
+                    .and_then(|issue| issue.keychain_label(english))
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| reply_label(error, english))
+            }),
             query: String::new(),
             filter: previous.map_or(vm::Filter::All, |p| p.filter),
             expanded_composer: previous.is_some_and(|p| p.expanded_composer),

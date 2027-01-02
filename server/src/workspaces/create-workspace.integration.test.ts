@@ -595,23 +595,33 @@ describe("workspace provisioning against local SurrealDB", () => {
   localTest("发布保留封存的 126 库，升级中仍可认领，失败隔离后同一请求续跑", async () => {
     const system = await getDbSession("_system", namespace);
     const scripts = (await loadTemplateScripts()).filter(s => s.version <= 126);
+    // 仅重试准备旧库时明确回滚的单条写入或整笔事务。索引等待和被测流程均只执行一次。
+    const seedWrite = async (stage: string, write: () => Promise<unknown>) => {
+      try {
+        await retryAtomicConflict(write, undefined, 6);
+      } catch (cause) {
+        throw new Error("备用库测试准备失败：" + stage, { cause });
+      }
+    };
     const seed = async () => {
       const name = "ws_" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
       const marker = "reserve-" + crypto.randomUUID();
-      await system.query(`DEFINE DATABASE ${name} COMMENT $marker;`, { marker });
+      await seedWrite("建库", async () => await system.query(`DEFINE DATABASE ${name} COMMENT $marker;`, { marker }));
       const db = await getDbSession(name, namespace);
       await installReserveTemplate(db, scripts, async (body, n) => {
-        await db.query(`BEGIN;
+        await seedWrite(`迁移至 ${n}`, async () => await db.query(`BEGIN;
           UPSERT schema_version:current CONTENT { version: $n, applied_at: time::now() };
           ${body}
-          COMMIT;`, { n });
+          COMMIT;`, { n }));
         await waitForDefinedIndexes(db, body);
       }, async () => {}, { targetVersion: 126 });
-      await db.query('CREATE type::record("schema_version", $marker) SET version = 126, applied_at = time::now();', { marker });
-      await system.query(`
+      await seedWrite("封存", async () => await db.query('CREATE type::record("schema_version", $marker) SET version = 126, applied_at = time::now();', { marker }));
+      await seedWrite("登记", async () => await system.query(`
+        BEGIN;
         LET $physical = (INFO FOR NS STRUCTURE).databases[WHERE name = $name][0];
         CREATE workspace_reserve SET db_name = $name, physical_id = $physical.id, marker = $marker,
-          version = 126, ready = true;`, { name, marker });
+          version = 126, ready = true;
+        COMMIT;`, { name, marker }));
       return name;
     };
     const names = [await seed(), await seed(), await seed(), await seed()];

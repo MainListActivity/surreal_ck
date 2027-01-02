@@ -1510,6 +1510,12 @@ pub fn App() -> impl IntoElement {
 }
 
 fn apply_theme() {
+    #[cfg(all(
+        target_os = "macos",
+        feature = "experimental-enterprise-signaling",
+        not(test)
+    ))]
+    collaboration::history::set_keychain_locale(nsh_core::prelude::locale().as_str());
     local_time::install_refresh();
     if let Ok(tokens) = nsh_base::tokens_of(Some(include_str!("../theme.json"))) {
         nsh_core::element::set_tokens(tokens);
