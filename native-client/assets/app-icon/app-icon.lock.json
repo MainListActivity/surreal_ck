@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "icon_version": 2,
+  "icon_version": 3,
   "source": "web/src/collaboration/Cat.svelte",
   "logo_paths_sha256": "08d4c19fd38f740e1c2d61a9d58720d8ef9f2d3000a02a751eb9cf10b79ffe00",
   "brand_svg_sha256": "1456229bde6ce31bbad7330828708a616317fdc2d8793173a20a2e73cc0c4434",
@@ -12,19 +12,23 @@
   "accent": "#ffda39",
   "rasterizer": "rsvg-convert version 2.60.0",
   "icns": "native-client/assets/app-icon/AppIcon.icns",
-  "icns_sha256": "9aadf722bfd6f71c92c511822a562c8fe33101d608180336329d7a4c7c19a14a",
+  "icns_sha256": "2ba99c1a6daa7d1185fdd68facd690a53f373233d1dfdb6b02ed4e70edeb1c74",
+  "desktop_sha256": {
+    "AppIcon.ico": "ee99e89cef68b947506cdc25c4877ad9e93a82e87398772c4261388b058ea161",
+    "AppIcon.png": "1bf3904871afa7299b6467e32e5b3c05482881a68c7f1943d9dd324802b0ab2e"
+  },
   "icns_entries": {
-    "icp4": {
+    "ic04": {
       "size": 16,
-      "sha256": "7a80c70658ab3bcb866a5104025ee6b9eabae98ed034aa42a501c342b0d41053"
+      "sha256": "2dd7d5eee0c21b2a2ac4b12c3f0434ac3293748fc70dece176755a39c96d4e3f"
     },
     "ic11": {
       "size": 32,
       "sha256": "fd79c9e5f6a80276ecd92a339501e84e1446752b462715e0e48215eea22684b7"
     },
-    "icp5": {
+    "ic05": {
       "size": 32,
-      "sha256": "fd79c9e5f6a80276ecd92a339501e84e1446752b462715e0e48215eea22684b7"
+      "sha256": "b9364521c53c092967c1b57cda1302bf497a590ee2ad83d993a36e72a376c101"
     },
     "ic12": {
       "size": 64,
