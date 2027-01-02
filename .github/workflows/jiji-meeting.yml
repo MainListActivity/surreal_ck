@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 3fba6c5b8ef66e79799bc50f55d3c21a252c5101
+          ref: 04d3d628afe6081d25acbc3d94d75e0b8839fe82
           persist-credentials: false
       - name: Prepare
         run: |
@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-          ref: 3fba6c5b8ef66e79799bc50f55d3c21a252c5101
+          ref: 04d3d628afe6081d25acbc3d94d75e0b8839fe82
           path: isolated-app
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
         with:
