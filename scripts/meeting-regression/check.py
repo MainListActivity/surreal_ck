@@ -205,7 +205,18 @@ def main():
             print("- 跨发布未通过，" + (str(e) if type(e) is ValueError else "证据不足"))
             return 1
     print("- 跨发布未覆盖，当前为稳定版本回归")
-    for label in ["relay"+str(i) for i in range(1,7)]:
+    for label in [
+        "last1",
+        "last2",
+        "click-refresh",
+        "direct1",
+        "direct2",
+        "direct3",
+        "relay1",
+        "relay2",
+        "relay3",
+        "cycle",
+    ]:
         probe = "close_probe" if label.startswith(("last", "click")) else "combined_probe"
         try:
             log = json.loads(Path(probe + ".json").read_text())

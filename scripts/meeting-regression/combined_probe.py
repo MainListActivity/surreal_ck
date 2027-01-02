@@ -10,8 +10,6 @@ from pathlib import Path
 
 import numpy as np
 import recovery_trace
-import expiry
-mode=os.environ["MODE"]
 from playwright.sync_api import sync_playwright
 
 from close_probe import enter, events, guest_name, live, lobby, mark, stable
@@ -20,6 +18,7 @@ from meeting_audio import rate, save, score, signal
 root = Path(os.environ["RUNNER_TEMP"])
 pages = {}
 nonce = "46532567"
+expiry_mode = os.getenv("EXPIRY_MODE")
 cross = os.getenv("CROSS_RELEASE") == "1"
 
 
@@ -32,7 +31,7 @@ def tick():
 
 
 def err(stage, e):
-    print("failure",stage,type(e).__name__,[x.lineno for x in traceback.extract_tb(e.__traceback__)],flush=True)
+    print("failure", stage, type(e).__name__, [x.lineno for x in traceback.extract_tb(e.__traceback__)], flush=True)
     mark(
         "error",
         stage=stage,
@@ -40,7 +39,7 @@ def err(stage, e):
         lines=[
             x.lineno
             for x in traceback.extract_tb(e.__traceback__)
-            if x.filename.endswith(("combined_probe.py", "close_probe.py"))
+            if x.filename.endswith(("combined_probe.py", "close_probe.py", "expiry.py", "isolated.py"))
         ],
     )
 
@@ -275,14 +274,16 @@ def button(el, name):
 
 
 def private(p, k):
-    if os.getenv("LOCAL_FIXTURE"):
+    if expiry_mode and os.getenv("LOCAL_FIXTURE"):
         import isolated
-        isolated.prepare(p,k)
+        isolated.prepare(p, k)
     else:
         lobby(p, k)
         p.locator(".private-entry summary").click()
         p.locator(".private-entry button").click(timeout=30000)
-    p.evaluate(expiry.INSTALL,mode=="relay")
+    if expiry_mode:
+        import expiry
+        p.evaluate(expiry.INSTALL, expiry_mode == "relay")
     r = p.get_by_test_id("private-meeting")
     r.wait_for()
     return r
@@ -359,7 +360,7 @@ def observe_release(host, guest):
 
 def stop_test():
     a, b = pages.values()
-    guest_panel = private(b, "B")
+    guest_panel = private(b, "B") if expiry_mode else None
     host = private(a, "A")
     host.locator("input[type=number]").fill("2")
     button(host, "创建私有大会").click()
@@ -372,20 +373,13 @@ def stop_test():
 
     def invite():
         sel = host.locator("form select")
-        options = sel.first.locator('option[value]:not([value=""])')
-        options.first.wait_for(state="attached", timeout=35000)
-        rows = options.evaluate_all("xs=>xs.map(o=>[o.value,o.textContent.trim()])")
-        ids = [v for v,t in rows if hashlib.sha256(v.encode()).hexdigest()=="1df84d70ee4227dc9d9021b7d18aa1a7c708d7516e34ec6a4b131406d3796977"]
-        print("invitation",len(rows),len(ids),sum(bool(guest_name.fullmatch(t)) for _,t in rows),flush=True)
-        if not ids:
-            ids=[v for v,t in rows if guest_name.fullmatch(t)]
-        assert len(ids)==1
-        sel.first.select_option(value=ids[0])
+        member = sel.first.locator("option").filter(has_text=guest_name)
+        sel.first.select_option(value=member.get_attribute("value"))
         sel.nth(1).select_option("speaker")
         button(host, "添加邀请").click()
 
     def guest():
-        r = guest_panel
+        r = guest_panel or private(b, "B")
         r.locator("input[autocomplete=off]").fill(room)
         button(r, "加入大会").click()
         r.locator(state).filter(has_text="已连接 · 私有媒体").wait_for(timeout=35000)
@@ -395,7 +389,8 @@ def stop_test():
         if not button(r, "关闭麦克风").is_visible():
             button(r, "开启麦克风").click()
         button(r, "关闭麦克风").wait_for()
-
+        if not expiry_mode and button(r, "开启摄像头").is_visible():
+            button(r, "开启摄像头").click()
         host.locator(".media audio").first.wait_for(state="attached", timeout=30000)
         if button(host, "开启声音").is_visible():
             button(host, "开启声音").click()
@@ -413,7 +408,52 @@ def stop_test():
     stop.wait_for()
     r = guest()
     publish(r)
-    expiry.run(host,r,mode,(pages,button,wait,capture,finish,rule,events))
+    if expiry_mode:
+        import expiry
+        return expiry.run(host, r, expiry_mode, (pages, button, wait, capture, finish, rule, events))
+    cap = {} if cross else {"A": capture("A", "cycle")}
+    try:
+
+        def silence(stage):
+            check(r)
+            mark("stop-click", stage=stage)
+            stop.click()
+            host.get_by_text("已停止对方发言。", exact=True).first.wait_for(timeout=16000)
+            mark("stop-confirmed", stage=stage)
+            wait(9500)
+            check(r)
+
+        wait(10000)
+        silence(1)
+        allow = button(host, "允许发言")
+        allow.wait_for()
+        mark("allow-click")
+        allow.click()
+        button(r, "开启麦克风").wait_for(timeout=30000)
+        wait(1300)
+        mark(
+            "allowed",
+            host=host.get_by_text("已允许对方发言。", exact=True).first.is_visible(),
+            guest=r.get_by_text("主持人已允许你发言，请自己打开麦克风。", exact=True).first.is_visible(),
+        )
+        check(r)
+        wait(9500)
+        mark("before-mic", off=button(r, "开启麦克风").is_visible(), audio=host.locator(".media audio").count())
+        mark("mic-click")
+        button(r, "开启麦克风").click()
+        button(r, "关闭麦克风").wait_for(timeout=30000)
+        host.locator(".media audio").first.wait_for(state="attached", timeout=20000)
+        if button(host, "开启声音").is_visible():
+            button(host, "开启声音").click()
+        mark("republished")
+        wait(10500)
+        if cross:
+            observe_release(host, r)
+        else:
+            silence(2)
+    finally:
+        if cap:
+            finish(cap)
 
 
 def mesh_case(label, relay):
@@ -442,16 +482,21 @@ with sync_playwright() as pw:
     try:
         for k in "AB":
             browsers.append(launch(pw, k))
-        if mode=="mesh":
-            for i in range(1,7):
-                label="relay"+str(i)
-                try:
-                    stable(label,lambda:mesh_case(label,True))
-                except Exception as e:
-                    err(label,e)
-        else:
-            if os.getenv("LOCAL_FIXTURE"): private_case()
-            else: stable(mode,private_case)
+        for i in range(0 if cross or expiry_mode else 6):
+            label = ("relay" if i >= 3 else "direct") + str(i % 3 + 1)
+            mark("begin", label=label)
+            try:
+                stable(label, lambda: mesh_case(label, i >= 3))
+            except Exception as e:
+                err(label, e)
+        mark("private-start")
+        try:
+            if cross or (expiry_mode and os.getenv("LOCAL_FIXTURE")):
+                private_case()
+            else:
+                stable("cycle", private_case)
+        except Exception as e:
+            err("private", e)
     except Exception as e:
         err("run", e)
     finally:
