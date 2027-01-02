@@ -26,9 +26,32 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 88ad3f478c6209bb71a19e48c0fe7420e38167f6
+          ref: 70f8d1ae4d06fccc282f23a85caa99eb3f430aa1
           path: candidate
           persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: de9769e3714a0200bec462ca9d61a9d23319fdb4
+          path: icon
+          persist-credentials: false
+      - name: Check shipping icon and stage candidate icon
+        run: |
+          mkdir -p evidence mounted
+          curl --retry 3 -fsSL https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.5/Jiji-macos-universal.dmg -o old.dmg
+          echo '034b8643c66bf4a0a44ba0c9d89bbec6761677743370b12eaa35c348ca114c0f  old.dmg' | shasum -a 256 -c -
+          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mounted" old.dmg
+          cp mounted/吉吉.app/Contents/Resources/AppIcon.icns official.icns
+          hdiutil detach "$PWD/mounted"
+          shasum -a 256 official.icns control/native-client/assets/app-icon/AppIcon.icns
+          cmp official.icns control/native-client/assets/app-icon/AppIcon.icns
+          cp icon/native-client/assets/app-icon/{AppIcon.icns,app-icon.lock.json} candidate/native-client/assets/app-icon/
+          cp icon/native-client/scripts/brand_icon.py candidate/native-client/scripts/
+          for src in control candidate; do
+            iconutil -c iconset "$src/native-client/assets/app-icon/AppIcon.icns" -o "$src.iconset"
+            for size in 16 32; do
+              cp "$src.iconset/icon_${size}x${size}.png" "evidence/$src-$size.png"
+            done
+          done
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: '1.99.1'
@@ -75,14 +98,7 @@ jobs:
           printf %s "$QA_A" > "$RUNNER_TEMP/fixtures/a"
           printf %s "$QA_C" > "$RUNNER_TEMP/fixtures/c"
           unset QA_A QA_C
-          "$RUNNER_TEMP/qa/bin/python" -u scripts/qa38/run.py a &
-          a=$!
-          "$RUNNER_TEMP/qa/bin/python" -u scripts/qa38/run.py c &
-          c=$!
-          status=0
-          wait "$a" || status=1
-          wait "$c" || status=1
-          exit "$status"
+          "$RUNNER_TEMP/qa/bin/python" -u scripts/qa38/authorize.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

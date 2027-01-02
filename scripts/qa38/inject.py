@@ -40,3 +40,6 @@ if len(sys.argv)>2 and sys.argv[2]=='macos':
     # Isolate the two archives without hiding the runner's login keychain.
     original = 'std::env::var_os("HOME")\n            .map(|p| {\n                PathBuf::from(p).join("Library/Application Support/top.maplayer.collaboration")'
     patch('startup.rs', [(original, original.replace('"HOME"', '"JIJI_QA_DATA_HOME"'))])
+
+    if Path(sys.argv[1]).name == 'candidate':
+        patch('identity_ui.rs',[('eprintln!("QA38 started");','crate::collaboration::history::set_keychain_locale("zh-CN"); eprintln!("QA38 started");')])

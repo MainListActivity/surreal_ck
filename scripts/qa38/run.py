@@ -52,6 +52,17 @@ def wait(pattern,start=0,timeout=110):
         if mac and stage in ('connect','history') and 'key_begin' in events and time.monotonic()>next_check:
             next_check=time.monotonic()+0.75
             grab('authorization')
+            if role=='c' and phase!='seed':
+                prompts=list(Path('evidence').glob(phase+'-authorization-*.png'))
+                if prompts:
+                    if phase=='again': raise RuntimeError('repeat prompt')
+                    if len(prompts)>len(handled):
+                        time.sleep(1)
+                        grab('pending')
+                        from authorize import respond
+                        require(respond('Allow' if phase=='restart' else 'Always Allow'),'system UI')
+                        handled.update(prompts)
+                        time.sleep(1)
         for item in events[start:]:
             if re.fullmatch(pattern,item): return item
         if proc.poll() is not None or mark('abort',peer).exists(): break
@@ -71,7 +82,7 @@ def authenticate(pw, profile, account):
     if os.name == "posix":
         import select
         from urllib.parse import parse_qs
-        require(phase in ("new","restart","old","old_restart","reboot","group","seed","direct","switch"),"isolated browser phase")
+        require(phase in ("new","restart","old","old_restart","reboot","group","seed","always","again","direct","switch"),"isolated browser phase")
         (home/"current-browser-profile").write_text(phase)
         browser_profile=Path(os.environ["JIJI_TEST_PROFILE"]+"-"+phase)
         require(not browser_profile.exists(),"fresh phase browser profile required")
@@ -152,27 +163,29 @@ def exercise():
     wait('state A Connected [0-9]+ [0-9]+',pos,150)
     sync('connected')
     stage='history'
-    if phase not in ('reboot','restart'): cmd('send-'+role)
+    if phase not in ('restart','always','again'): cmd('send-'+role)
     wait('pair',pos)
     sync('pair')
     grab('pair')
     if role=='c':
         for action,expect in [('search','hit'),('miss','miss'),('search','hit')]:
             wait(expect,cmd(action))
+    if role=='c' and phase in ('restart','always'): require(handled,'missing dialog')
     sync('searched')
     stage='audit'
     saved=snapshot()
     require(len(saved)==2 and (chat/'.vault').is_file(),'archive')
-    if phase in ('reboot','restart'): require(saved==seed,'unchanged')
+    if phase in ('restart','always','again'): require(saved==seed,'unchanged')
     return saved
 failed=False
 seed=None
-for phase in ('seed','restart'):
+for phase in ('seed','restart','always','again'):
+    handled=set()
     stage='setup'
     proc=None
     events=[]
     try:
-        if phase in ('reboot','restart'):
+        if phase in ('restart','always','again'):
             require(seed and snapshot()==seed,'seed')
         elif chat.exists(): chat.rename(chat.with_name('before-'+phase))
         src='control' if role=='c' and phase in ('seed','reboot') else 'candidate'
@@ -180,8 +193,9 @@ for phase in ('seed','restart'):
         appenv=dict(os.environ,JIJI_QA38='isolated')
         if mac:
             appenv.update(JIJI_QA_DATA_HOME=str(home),JIJI_QA_PIPE=str(home/'launch.fifo'))
-            if bundle.exists(): bundle.rename(home/('previous-'+phase+'.app'))
-            subprocess.run(['ditto',base/(src+'.app'),bundle],check=True)
+            if phase in ('seed','restart'):
+                if bundle.exists(): bundle.rename(home/('previous-'+phase+'.app'))
+                subprocess.run(['ditto',base/(src+'.app'),bundle],check=True)
             subprocess.run(['codesign','--verify','--strict',bundle],check=True)
         else: shutil.copy2(base/src,binary)
         proc=subprocess.Popen([binary],env=appenv,
@@ -192,6 +206,7 @@ for phase in ('seed','restart'):
         result=exercise()
         sync('verified')
         if phase=='seed': seed=result
+        out('authorized dialogs',len(handled))
         out('PASS')
     except Exception as exc:
         failed=True
@@ -212,4 +227,5 @@ for phase in ('seed','restart'):
             if mark('closed',peer).exists(): break
             time.sleep(.2)
         else: sys.exit(1)
+    if failed or mark('abort',peer).exists(): sys.exit(1)
 sys.exit(int(failed))
