@@ -155,13 +155,55 @@ pub(crate) fn fixture_subject(name: &str) -> String {
 }
 impl ForkFixture {
     pub(crate) async fn start(binary: &str) -> Self {
-        use std::process::{Command, Stdio};
+        use std::process::Command;
         let version = Command::new(binary).arg("version").output().unwrap();
         assert!(
             String::from_utf8_lossy(&version.stdout)
                 .contains("4.0.1-native-quota.1+sha.eab8473e4d4e9f0bfecde6013862ff18a7a676a9"),
             "夹具必须使用质量门禁认证的公司 fork 制品"
         );
+        Self::start_after_version(binary).await
+    }
+    async fn start_current_group(binary: &str) -> Self {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let pin: Value =
+            serde_json::from_str(include_str!("../../scripts/ci/production-fork.json")).unwrap();
+        let memory = &pin["memory_compat"];
+        let expected = memory["version"]
+            .as_str()
+            .expect("official memory fixture version");
+        let expected_hash = memory["amd64_binary_sha256"]
+            .as_str()
+            .expect("official memory fixture binary SHA-256");
+        let mut file = std::fs::File::open(binary).expect("pinned company fork executable");
+        let mut hash = Sha256::new();
+        let mut block = [0u8; 65536];
+        loop {
+            let read = file.read(&mut block).expect("read fixture binary");
+            if read == 0 {
+                break;
+            }
+            hash.update(&block[..read]);
+        }
+        assert_eq!(
+            format!("{:x}", hash.finalize()),
+            expected_hash,
+            "must use exact compatibility fork from current repository pin"
+        );
+        let version = std::process::Command::new(binary)
+            .arg("version")
+            .output()
+            .unwrap();
+        assert!(version.status.success());
+        assert!(
+            String::from_utf8_lossy(&version.stdout).contains(expected),
+            "current compatibility fixture version mismatch"
+        );
+        Self::start_after_version(binary).await
+    }
+    async fn start_after_version(binary: &str) -> Self {
+        use std::process::{Command, Stdio};
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -627,4 +669,270 @@ async fn real_fork_listening_cadence_and_unmigrated_workspace() {
                 .unwrap();
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "requires SURREAL_TEST_BINARY pointing to the verified local fork; no production connections"]
+async fn real_group_control_client_contract() {
+    use crate::group_control as gc;
+    let binary = std::env::var("SURREAL_TEST_BINARY").expect("fixed fork binary required");
+    let mut fixture = ForkFixture::start_current_group(&binary).await;
+    // First prove the actual older workspace response, not an assumed 404.
+    let mut legacy = gc::Connection::connect(
+        &fixture.client,
+        fixture.session("a", "ws_other").await,
+        &fixture.config,
+        "ws_other",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        legacy.capability().await.unwrap(),
+        gc::Capability::Unsupported
+    );
+    fixture.root_id += 1;
+    rpc(
+        &mut fixture.root,
+        fixture.root_id,
+        "use",
+        json!(["local", "ws_signal"]),
+    )
+    .await
+    .unwrap();
+    // Use the repository's actual prerequisite definitions and exact 127.
+    // 092 also defines an unrelated roster API; use only the original
+    // preceding write-state definitions in this minimal native fixture.
+    let state_sql =
+        include_str!("../../shared/sql/workspace-template/092-hosted-workspace-read-only.surql")
+            .split_once("DEFINE API OVERWRITE '/internal/roster-meeting/archive'")
+            .expect("known migration 092 boundary")
+            .0;
+    for sql in [
+        state_sql,
+        include_str!(
+            "../../shared/sql/workspace-template/102-workspace-write-state-required.surql"
+        ),
+        include_str!("../../shared/sql/workspace-template/117-workspace-upgrade-hold.surql"),
+        include_str!("../../shared/sql/workspace-template/069-native-meeting.surql"),
+        include_str!("../../shared/sql/workspace-template/125-meeting-response.surql"),
+        include_str!("../../shared/sql/workspace-template/126-meeting-page-exit.surql"),
+        include_str!("../../shared/sql/workspace-template/127-native-group-control.surql"),
+    ] {
+        fixture.root_id += 1;
+        let result = rpc(
+            &mut fixture.root,
+            fixture.root_id,
+            "query",
+            json!([sql, {}]),
+        )
+        .await
+        .unwrap();
+        assert_ok_statements(&result);
+    }
+    let mut a = gc::Connection::connect(
+        &fixture.client,
+        fixture.session("a", "ws_signal").await,
+        &fixture.config,
+        "ws_signal",
+    )
+    .await
+    .unwrap();
+    let mut b = gc::Connection::connect(
+        &fixture.client,
+        fixture.session("b", "ws_signal").await,
+        &fixture.config,
+        "ws_signal",
+    )
+    .await
+    .unwrap();
+    let mut c = gc::Connection::connect(
+        &fixture.client,
+        fixture.session("c", "ws_signal").await,
+        &fixture.config,
+        "ws_signal",
+    )
+    .await
+    .unwrap();
+    for connection in [&mut a, &mut b, &mut c] {
+        assert_eq!(
+            connection.capability().await.unwrap(),
+            gc::Capability::Supported
+        );
+    }
+    let members = vec!["a".into(), "b".into(), "c".into()];
+    let (before, _) = a.sync(&members, &[]).await.unwrap();
+    assert!(before.presence.iter().any(|p| p.member == "a" && p.online));
+    assert!(before.presence.iter().any(|p| p.member == "b" && !p.online));
+    b.sync(&members, &[]).await.unwrap();
+    c.sync(&members, &[]).await.unwrap();
+    let (all, _) = a.sync(&members, &[]).await.unwrap();
+    assert_eq!(all.presence.iter().filter(|p| p.online).count(), 3);
+    let pa = gc::Proof::new().unwrap();
+    let pb = gc::Proof::new().unwrap();
+    let pc = gc::Proof::new().unwrap();
+    let creation_nonce = gc::random_id().unwrap();
+    let room = a
+        .create(
+            "Local group contract",
+            &["b".into(), "c".into()],
+            &creation_nonce,
+            &pa,
+        )
+        .await
+        .unwrap();
+    let id = room.group.id.clone();
+    assert_eq!(room.joined.len(), 1);
+    assert_eq!(room.outgoing.as_ref().unwrap().len(), 2);
+    assert_eq!(
+        a.create(
+            "Local group contract",
+            &["b".into(), "c".into()],
+            &creation_nonce,
+            &pa
+        )
+        .await
+        .unwrap()
+        .group
+        .id,
+        id
+    );
+    let (bs, _) = b.sync(&members, &[]).await.unwrap();
+    assert_eq!(bs.invites.iter().filter(|v| v.group.id == id).count(), 1);
+    let invite = bs.invites.iter().find(|v| v.group.id == id).unwrap();
+    assert_eq!(invite.group.roster.len(), 3);
+    let joined = b.join(&invite.group, &pb, "").await.unwrap();
+    assert_eq!(joined.joined.len(), 2);
+    assert!(joined.outgoing.is_none());
+    let (cs, _) = c.sync(&members, &[]).await.unwrap();
+    assert_eq!(cs.invites.iter().filter(|v| v.group.id == id).count(), 1);
+    c.reject(&id, &pc).await.unwrap();
+    let (asnap, clock) = a.sync(&members, &[(&id, &pa)]).await.unwrap();
+    let av = match &asnap.groups[0] {
+        gc::GroupStatus::View(v) => v,
+        _ => panic!("creator should stay joined"),
+    };
+    assert_eq!(av.joined.len(), 2);
+    assert!(av
+        .outgoing
+        .as_ref()
+        .unwrap()
+        .iter()
+        .any(|m| m.member == "c" && m.state == gc::State::Rejected));
+    assert!(
+        clock
+            .deadline(av.seat("a").unwrap().lease_expires_unix)
+            .unwrap()
+            > Instant::now()
+    );
+    let (bsnap, _) = b.sync(&members, &[(&id, &pb)]).await.unwrap();
+    let bv = match &bsnap.groups[0] {
+        gc::GroupStatus::View(v) => v,
+        _ => panic!("member should stay joined"),
+    };
+    assert!(bv.outgoing.is_none());
+    assert_eq!(bv.joined.len(), 2);
+    let nonce = gc::random_id().unwrap();
+    let raw = offer("offer");
+    let hash = gc::data_sdp_hash(&raw, "offer").unwrap();
+    a.post(
+        &id,
+        &pa,
+        gc::Post {
+            peer_epoch: &av.seat("b").unwrap().epoch,
+            attempt: 1,
+            nonce: &nonce,
+            route: Some(gc::Route::Direct),
+            sdp: &raw,
+            offer_hash: None,
+        },
+    )
+    .await
+    .unwrap();
+    let poll = b.poll(&id, &pb).await.unwrap();
+    let inbound = &poll.signals[0];
+    assert_eq!(inbound.offer.as_deref(), Some(raw.as_str()));
+    assert_eq!(inbound.offer_hash, hash);
+    let answer = offer("answer");
+    b.post(
+        &id,
+        &pb,
+        gc::Post {
+            peer_epoch: &bv.seat("a").unwrap().epoch,
+            attempt: 1,
+            nonce: &nonce,
+            route: None,
+            sdp: &answer,
+            offer_hash: Some(&hash),
+        },
+    )
+    .await
+    .unwrap();
+    let poll = a.poll(&id, &pa).await.unwrap();
+    assert_eq!(poll.signals[0].answer.as_deref(), Some(answer.as_str()));
+    // The 5-minute nonce retention is not a 5-minute valid seat. Expire only
+    // the actual creator seat in this isolated root fixture; B remains alive.
+    fixture.root_id += 1;
+    let changed=rpc(&mut fixture.root,fixture.root_id,"query",json!([
+        "UPDATE type::record('native_group_room', $room) SET members = array::map(members, |$m| IF $m.member = user:a { { member: $m.member, state: $m.state, epoch: $m.epoch, proof_hash: $m.proof_hash, lease: time::now() - 1s }; } ELSE { $m; });",
+        {"room":id}
+    ])).await.unwrap();
+    assert_ok_statements(&changed);
+    let (remaining, _) = b.sync(&members, &[(&id, &pb)]).await.unwrap();
+    match &remaining.groups[0] {
+        gc::GroupStatus::View(v) => {
+            assert_eq!(v.joined.len(), 1);
+            assert_eq!(v.joined[0].member, "b");
+        }
+        _ => panic!("the healthy other member keeps the group live"),
+    }
+    let counts="SELECT id FROM native_group_room ORDER BY id; SELECT id, entries FROM native_group_inbox ORDER BY id;";
+    fixture.root_id += 1;
+    let before = rpc(
+        &mut fixture.root,
+        fixture.root_id,
+        "query",
+        json!([counts, {}]),
+    )
+    .await
+    .unwrap();
+    assert_ok_statements(&before);
+    assert!(matches!(
+        a.create(
+            "Local group contract",
+            &["b".into(), "c".into()],
+            &creation_nonce,
+            &pa
+        )
+        .await,
+        Err(gc::Error::Conflict)
+    ));
+    fixture.root_id += 1;
+    let after = rpc(
+        &mut fixture.root,
+        fixture.root_id,
+        "query",
+        json!([counts, {}]),
+    )
+    .await
+    .unwrap();
+    assert_ok_statements(&after);
+    // Compare actual room IDs and all inbox entries, not merely a success flag
+    // or the logical number of invites visible after the expiry.
+    assert_eq!(before[0]["result"], after[0]["result"]);
+    assert_eq!(before[1]["result"], after[1]["result"]);
+    // Real workspace read-only state is not the same as an absent migration.
+    fixture.root_id += 1;
+    let result = rpc(
+        &mut fixture.root,
+        fixture.root_id,
+        "query",
+        json!([
+            "UPDATE workspace_write_state:current SET hosted=true, writable_until=time::now()-1s;",
+            {}
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_ok_statements(&result);
+    assert_eq!(a.capability().await, Err(gc::Error::ReadOnly));
 }

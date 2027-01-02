@@ -22,6 +22,8 @@ enum Command {
     Logout(u64, &'static str),
     #[cfg(feature = "experimental-enterprise-signaling")]
     Chat(u64, u64, enterprise_chat::Action),
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    Group(u64, u64, enterprise_chat::parallel_v2::Request),
 }
 pub(crate) enum Event {
     /// 会议 actor 的代际化更新；u64 为会议代际，epoch 由外层元组携带。
@@ -51,6 +53,14 @@ pub(crate) enum Event {
     Cleared(String),
     #[cfg(feature = "experimental-enterprise-signaling")]
     Chat(u64, enterprise_chat::Update),
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    GroupScope(u64, bool),
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    GroupSnapshot(u64, enterprise_chat::parallel_v2::Snapshot),
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    GroupClosed(u64),
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    GroupReply(u64, Result<enterprise_chat::parallel_v2::Response, String>),
 }
 
 pub(crate) fn configured() -> Result<(IdentityClient, SurrealConfig), String> {
@@ -490,6 +500,181 @@ fn abort(pending: &mut Option<tokio::task::JoinHandle<()>>) {
         job.abort();
     }
 }
+// One group coordinator is owned by the verified workspace, not by an
+// individual conversation, UI mount or legacy parallel lane.
+#[cfg(feature = "experimental-enterprise-signaling")]
+#[derive(Default)]
+struct GroupWorker {
+    generation: u64,
+    actor: Option<enterprise_chat::parallel_v2::Handle>,
+    watch: Option<tokio::task::JoinHandle<()>>,
+    reply: Option<tokio::task::JoinHandle<()>>,
+}
+#[cfg(feature = "experimental-enterprise-signaling")]
+impl GroupWorker {
+    async fn stop(
+        &mut self,
+        epoch: u64,
+        out: &async_channel::Sender<(u64, Event)>,
+    ) -> Result<(), String> {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(actor) = self.actor.as_mut() {
+            actor.request_stop();
+        }
+        abort(&mut self.watch);
+        abort(&mut self.reply);
+        let _ = out
+            .send((epoch, Event::GroupScope(self.generation, false)))
+            .await;
+        if let Some(actor) = self.actor.as_mut() {
+            actor.stop().await?;
+        }
+        self.actor = None;
+        Ok(())
+    }
+    async fn start(
+        &mut self,
+        epoch: u64,
+        directory: Option<&Directory>,
+        out: &async_channel::Sender<(u64, Event)>,
+    ) {
+        if self.actor.is_some() {
+            return;
+        }
+        let Some(d) = directory.filter(|d| d.view.can_chat && d.session.ensure_current().is_ok())
+        else {
+            return;
+        };
+        let Some(session) = d
+            .collaboration
+            .clone()
+            .filter(|s| s.ensure_current().is_ok())
+        else {
+            return;
+        };
+        let Some(slug) = d.view.selected_slug.clone() else {
+            return;
+        };
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let actor = enterprise_chat::parallel_v2::start(session, slug, d.view.chat_members.clone());
+        let updates = actor.updates.clone();
+        self.actor = Some(actor);
+        if out
+            .send((epoch, Event::GroupScope(generation, true)))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let out = out.clone();
+        self.watch = Some(tokio::spawn(Self::forward_updates(
+            epoch, generation, updates, out,
+        )));
+    }
+    async fn forward_updates(
+        epoch: u64,
+        generation: u64,
+        mut updates: tokio::sync::watch::Receiver<enterprise_chat::parallel_v2::Snapshot>,
+        out: async_channel::Sender<(u64, Event)>,
+    ) {
+        loop {
+            let snapshot = updates.borrow_and_update().clone();
+            if out
+                .send((epoch, Event::GroupSnapshot(generation, snapshot)))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            if updates.changed().await.is_err() {
+                // Distinguish a true terminal watch from an initial empty
+                // Checking snapshot. Even a panic before identity discovery
+                // is reported explicitly, only in this exact generation.
+                let _ = out.send((epoch, Event::GroupClosed(generation))).await;
+                break;
+            }
+        }
+    }
+    async fn request(
+        &mut self,
+        epoch: u64,
+        generation: u64,
+        request: enterprise_chat::parallel_v2::Request,
+        directory: Option<&Directory>,
+        out: &async_channel::Sender<(u64, Event)>,
+    ) {
+        if generation != self.generation {
+            return;
+        }
+        // An explicit refresh may restart a terminal actor only after its
+        // actual close result and the same verified workspace. No replay/proof.
+        if matches!(&request, enterprise_chat::parallel_v2::Request::Refresh)
+            && self.actor.as_ref().is_some_and(|actor| actor.finished())
+        {
+            let eligible = directory.is_some_and(|d| {
+                d.view.can_chat
+                    && d.session.ensure_current().is_ok()
+                    && d.collaboration
+                        .as_ref()
+                        .is_some_and(|s| s.ensure_current().is_ok())
+                    && d.view.selected_slug.is_some()
+            });
+            if eligible
+                && let Some(actor) = self.actor.as_mut()
+                && actor.stop().await.is_ok()
+            {
+                self.actor = None;
+                abort(&mut self.watch);
+                abort(&mut self.reply);
+                self.start(epoch, directory, out).await;
+                return;
+            }
+            let _ = out
+                .send((
+                    epoch,
+                    Event::GroupReply(
+                        generation,
+                        Err("群聊后台未能恢复，请重新选择工作区或重新登录。".into()),
+                    ),
+                ))
+                .await;
+            return;
+        }
+        // A UI reply waiter is separate from the actor; the identity thread
+        // remains able to process logout/clear while a network or vault waits.
+        if self.reply.as_ref().is_some_and(|job| !job.is_finished()) {
+            let _ = out
+                .send((
+                    epoch,
+                    Event::GroupReply(
+                        generation,
+                        Err("群聊上一项操作尚未完成，请稍后再试。".into()),
+                    ),
+                ))
+                .await;
+            return;
+        }
+        let result = self
+            .actor
+            .as_ref()
+            .ok_or_else(|| "群聊状态未确认。".to_owned())
+            .and_then(|actor| actor.enqueue(request));
+        let out = out.clone();
+        self.reply = Some(tokio::spawn(async move {
+            let result = match result {
+                Ok(rx) => rx
+                    .await
+                    .unwrap_or_else(|_| Err("群聊操作结果未确认。".into())),
+                Err(e) => Err(e),
+            };
+            let _ = out
+                .send((epoch, Event::GroupReply(generation, result)))
+                .await;
+        }));
+    }
+}
+
 fn start(
     #[cfg(feature = "experimental-enterprise-meeting")] meeting: Option<
         Arc<crate::meeting_actor::Shared>,
@@ -528,6 +713,8 @@ fn start(
             };
             #[cfg(feature = "experimental-enterprise-signaling")]
             let mut chat_worker = enterprise_chat::Slot::default();
+            #[cfg(feature = "experimental-enterprise-signaling")]
+            let mut group_worker = GroupWorker::default();
             let mut expiry = tokio::time::interval(std::time::Duration::from_secs(1));
             loop {
                 tokio::select! {
@@ -541,7 +728,11 @@ fn start(
                                 let _ = out.send((gate.epoch, Event::Cleared("登录已过期，正在断开团队会话…".into()))).await;
                             }
                             #[cfg(feature = "experimental-enterprise-signaling")]
-                            let close = enterprise_chat::shutdown(&mut chat_worker).await;
+                            let close = {
+                                let group=group_worker.stop(gate.epoch,&out).await;
+                                let chat=enterprise_chat::shutdown(&mut chat_worker).await;
+                                group.and(chat)
+                            };
                             #[cfg(feature = "experimental-enterprise-meeting")]
                             stop_meeting(
                                 &out,
@@ -565,7 +756,19 @@ fn start(
                         let command = match command {
                             Command::Chat(id, generation, action) => {
                                 if id == gate.epoch && !gate.accepting {
+                                    let clear=matches!(&action,enterprise_chat::Action::ClearLocal(_));
+                                    if clear && let Err(error)=group_worker.stop(id,&out).await {
+                                        let _=out.send((id,Event::Chat(generation,enterprise_chat::Update::Stopped(format!("群聊关闭未确认，未清除：{error}"),false)))).await;
+                                        continue;
+                                    }
                                     enterprise_chat::dispatch(id, generation, action, directory.as_ref(), &mut chat_worker, &out).await;
+                                    if clear {group_worker.start(id,directory.as_ref(),&out).await;}
+                                }
+                                continue;
+                            }
+                            Command::Group(id,generation,action) => {
+                                if id==gate.epoch && !gate.accepting && directory.as_ref().is_some_and(|d|d.session.ensure_current().is_ok()) {
+                                    group_worker.request(id,generation,action,directory.as_ref(),&out).await;
                                 }
                                 continue;
                             }
@@ -575,12 +778,16 @@ fn start(
                         roster.send_replace(None);
                         abort(&mut pending);
                         #[cfg(feature = "experimental-enterprise-signaling")]
-                        let close = enterprise_chat::shutdown(&mut chat_worker).await;
+                        let close = {
+                            let group=group_worker.stop(gate.epoch,&out).await;
+                            let chat=enterprise_chat::shutdown(&mut chat_worker).await;
+                            group.and(chat)
+                        };
                         #[cfg(feature = "experimental-enterprise-signaling")]
                         let close_warning = close.as_ref().ok().cloned().flatten();
                         match command {
                             #[cfg(feature = "experimental-enterprise-signaling")]
-                            Command::Chat(_, _, _) => unreachable!(),
+                            Command::Chat(_, _, _) | Command::Group(_, _, _) => unreachable!(),
                             Command::Logout(id, reason) => {
                                 #[cfg(feature = "experimental-enterprise-meeting")]
                                 stop_meeting(
@@ -701,6 +908,8 @@ fn start(
                                 }
                                 directory = Some(next);
                                 let _ = out.send((id, event)).await;
+                                #[cfg(feature = "experimental-enterprise-signaling")]
+                                group_worker.start(id,directory.as_ref(),&out).await;
                             }
                             Ok(_) => {
                                 #[cfg(feature = "experimental-enterprise-meeting")]
@@ -729,6 +938,8 @@ fn start(
                                         format!("切换未完成：{error}。已保留原会话与成员；服务端最近选择可能已更新。")
                                     } else { format!("登录未完成：{error}") };
                                     let _ = out.send((id, Event::Failed(message))).await;
+                                    #[cfg(feature = "experimental-enterprise-signaling")]
+                                    group_worker.start(id,directory.as_ref(),&out).await;
                                 }
                             }
                         }
@@ -737,7 +948,10 @@ fn start(
             }
             abort(&mut pending);
             #[cfg(feature = "experimental-enterprise-signaling")]
-            let _ = enterprise_chat::shutdown(&mut chat_worker).await;
+            {
+                let _ = group_worker.stop(gate.epoch,&out).await;
+                let _ = enterprise_chat::shutdown(&mut chat_worker).await;
+            }
             #[cfg(feature = "experimental-enterprise-meeting")]
             stop_meeting(
                 &out,
@@ -1191,6 +1405,8 @@ pub(crate) fn enterprise_identity(
         ))]
         roster,
     );
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    let group_ui = enterprise_chat::GroupController::new(state, commands.clone());
     let cleanup_commands = commands.clone();
     cleanup(move || {
         cleanup_commands.close();
@@ -1199,6 +1415,26 @@ pub(crate) fn enterprise_identity(
     let meeting_bridge = meeting.clone();
     spawn(async move {
         while let Ok((id, event)) = events.recv().await {
+            #[cfg(feature = "experimental-enterprise-signaling")]
+            let event = match event {
+                Event::GroupScope(generation, ready) => {
+                    group_ui.scope(id, generation, ready);
+                    continue;
+                }
+                Event::GroupSnapshot(generation, snapshot) => {
+                    group_ui.update(id, generation, snapshot);
+                    continue;
+                }
+                Event::GroupClosed(generation) => {
+                    group_ui.closed(id, generation);
+                    continue;
+                }
+                Event::GroupReply(generation, result) => {
+                    group_ui.reply(id, generation, result);
+                    continue;
+                }
+                event => event,
+            };
             #[cfg(feature = "experimental-enterprise-meeting")]
             if let Event::Meeting(generation, update) = event {
                 if state.get_untracked().epoch == id {
@@ -1382,16 +1618,12 @@ pub(crate) fn enterprise_identity(
     let _ = (account_open, message_visible, allow_submit, navigate);
     #[cfg(feature = "experimental-enterprise-files")]
     let file_commands = commands.clone();
-    #[cfg(all(
-        feature = "experimental-enterprise-signaling",
-        not(feature = "experimental-enterprise-files")
-    ))]
-    let chat_panel = enterprise_chat::formal_panel_with_submit_guard(
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    let chat_panel = enterprise_chat::formal_panel_with_groups(
         state,
         commands,
         account_open,
-        message_visible,
-        move || allow_submit() && member_dialog.get_untracked().is_none(),
+        move || message_visible() && !group_ui.active(),
         navigate,
         move || {
             #[cfg(feature = "experimental-enterprise-files")]
@@ -1399,20 +1631,10 @@ pub(crate) fn enterprise_identity(
             #[cfg(feature = "experimental-enterprise-media")]
             media.invalidate();
         },
-    );
-    #[cfg(feature = "experimental-enterprise-files")]
-    let chat_panel = enterprise_chat::formal_panel_with_index(
-        state,
-        commands,
-        account_open,
-        message_visible,
-        move || allow_submit() && member_dialog.get_untracked().is_none(),
-        navigate,
-        move || {
-            files.invalidate();
-            #[cfg(feature = "experimental-enterprise-media")]
-            media.invalidate();
-        },
+        (
+            move || allow_submit() && member_dialog.get_untracked().is_none(),
+            group_ui,
+        ),
     );
     #[cfg(not(feature = "experimental-enterprise-signaling"))]
     let chat_panel = view();
@@ -1566,6 +1788,32 @@ pub(crate) fn enterprise_identity(
     // Keep the existing file surface mounted. Hiding it while the keyboard is
     // shown does not dispose the active file binding or change file actions.
     let chat_panel = message_with_file_transfer(chat_panel, files.view());
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    let chat_panel = view()
+        .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        // Keep the old message/file renderer and its actual binding mounted.
+        // Opening group/2 neither stops a private transfer nor displays its
+        // private file controls inside the new group.
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .style_when(move || group_ui.active(), |s| s.hidden())
+                .child(chat_panel),
+        )
+        .child(when(
+            move || group_ui.active(),
+            move || {
+                group_ui.screen(
+                    message_visible,
+                    move || allow_submit() && member_dialog.get_untracked().is_none(),
+                    navigate,
+                    account_open,
+                )
+            },
+        ));
     IdentityPanels {
         account: account.into_element(),
         account_confirmation,
@@ -1767,6 +2015,25 @@ pub(crate) fn member_dialogs_formal_fixture() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "experimental-enterprise-signaling")]
+    #[tokio::test]
+    async fn group_watch_reports_terminal_even_without_initial_identity_and_keeps_generation() {
+        use enterprise_chat::parallel_v2::{Availability, Snapshot};
+        let (tx, rx) = tokio::sync::watch::channel(Snapshot::default());
+        let (out, events) = async_channel::unbounded();
+        let owner = tokio::spawn(GroupWorker::forward_updates(42, 7, rx, out));
+        assert!(
+            matches!(events.recv().await.unwrap(),(42,Event::GroupSnapshot(7,s)) if s.local.is_empty()&&s.availability==Availability::Checking)
+        );
+        // An unexpected sender drop, without sending a default at all.
+        drop(tx);
+        assert!(matches!(
+            events.recv().await.unwrap(),
+            (42, Event::GroupClosed(7))
+        ));
+        owner.await.unwrap();
+        assert!(events.recv().await.is_err());
+    }
     fn verified_view(slug: &str) -> DirectoryView {
         DirectoryView {
             workspaces: vec![
@@ -2058,6 +2325,7 @@ mod tests {
 mod enterprise_chat {
     #[allow(dead_code)] // Commands are exposed to the collaboration UI in a separate PR.
     pub(super) mod parallel;
+    pub(super) mod parallel_v2;
     #[allow(dead_code)] // Separate UI integration.
     pub(super) mod search;
     use super::*;
@@ -2101,10 +2369,10 @@ mod enterprise_chat {
     pub(super) use message_screen::file_index_preview_fixture;
     #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
     pub(super) use message_screen::formal_fixture;
-    #[cfg(feature = "experimental-enterprise-files")]
-    pub(super) use message_screen::formal_panel_with_index;
-    #[cfg(not(feature = "experimental-enterprise-files"))]
-    pub(super) use message_screen::formal_panel_with_submit_guard;
+    pub(super) use message_screen::formal_panel_with_groups;
+    pub(super) use message_screen::group_screen::Controller as GroupController;
+    #[cfg(all(debug_assertions, target_os = "linux", feature = "desktop"))]
+    pub(super) use message_screen::group_screen::fixture as group_preview_fixture;
     #[cfg(all(
         debug_assertions,
         target_os = "linux",
@@ -4017,4 +4285,14 @@ mod enterprise_chat {
             );
         }
     }
+}
+
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+pub(crate) fn group_control_preview_fixture() -> impl IntoElement {
+    enterprise_chat::group_preview_fixture()
 }

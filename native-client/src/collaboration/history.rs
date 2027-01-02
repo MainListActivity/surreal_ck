@@ -11,9 +11,12 @@ use std::{
 };
 use tempfile::NamedTempFile;
 mod activity;
+pub(crate) mod group_v2;
 #[allow(dead_code)] // Consumed by the separate history panel.
 pub(crate) mod search;
 mod vault;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use vault::KeychainFailure;
 use vault::Vault;
 #[cfg(target_os = "macos")]
 pub(crate) use vault::keychain_notice;

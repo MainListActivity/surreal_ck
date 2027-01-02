@@ -1677,3 +1677,16 @@ pub fn CollaborationMeetingFixture() -> impl IntoElement {
     apply_theme();
     ui::meeting::formal_fixture()
 }
+
+// Standalone group/2 fixture; never a production route.
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    feature = "desktop",
+    feature = "experimental-enterprise-signaling"
+))]
+#[component]
+pub fn CollaborationGroupControlFixture() -> impl IntoElement {
+    apply_theme();
+    identity_ui::group_control_preview_fixture()
+}

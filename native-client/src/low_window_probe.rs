@@ -6,6 +6,10 @@ pub fn enabled() -> bool {
 }
 
 pub fn measure(label: &'static str, reference: ElementRef) {
+    // This one explicitly synthetic group fixture needs fresh observations
+    // even when a control retains exactly the same rectangle across a reply.
+    // Every sample is a new real measure; other fixture logs remain unchanged.
+    let group_fixture = std::env::args().any(|arg| arg == "--group-control-fixture");
     spawn(async move {
         let mut last = None;
         loop {
@@ -20,7 +24,7 @@ pub fn measure(label: &'static str, reference: ElementRef) {
                     found.frame.size.width.0,
                     found.frame.size.height.0,
                 );
-                if last != Some(bounds) {
+                if group_fixture || last != Some(bounds) {
                     eprintln!(
                         "low-window:bounds:{label}:{:.0}x{:.0}:{:.2},{:.2},{:.2},{:.2}",
                         bounds.0, bounds.1, bounds.2, bounds.3, bounds.4, bounds.5

@@ -53,8 +53,8 @@ fn platform_error(error: io::Error) -> io::Error {
 }
 
 #[cfg(any(target_os = "macos", test))]
-#[derive(Debug)]
-enum KeychainFailure {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeychainFailure {
     Authorization,
     Missing,
     Timeout,
@@ -73,6 +73,9 @@ impl KeychainFailure {
     }
     fn error(self) -> io::Error {
         io::Error::new(io::ErrorKind::PermissionDenied, self)
+    }
+    pub(crate) fn classify(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
     }
 }
 // Restore errors can be formatted on worker threads outside the UI runtime.
@@ -121,22 +124,44 @@ pub(crate) fn keychain_notice() -> &'static str {
 }
 
 #[cfg(any(target_os = "macos", test))]
+impl KeychainFailure {
+    pub(crate) fn label(self, english: bool) -> &'static str {
+        if english {
+            return match self {
+                Self::Authorization => {
+                    "Keychain access was denied. Your history is intact. Unlock your login keychain, reconnect and verify the app before allowing access."
+                }
+                Self::Missing => {
+                    "The original chat key is missing. Your history is intact. Restore your original login keychain and reconnect."
+                }
+                Self::Timeout => {
+                    "Keychain access timed out. Your history is intact. Check for a macOS prompt, respond and reconnect."
+                }
+                Self::Unavailable => {
+                    "The keychain is unavailable. Your history is intact. Open Keychain Access, unlock or restore your login keychain, then reconnect."
+                }
+            };
+        }
+        match self {
+            Self::Authorization => {
+                "未获得 macOS 钥匙串访问权限。请解锁登录钥匙串，重新连接并在系统弹窗中核对应用后授权。原记录已保留。"
+            }
+            Self::Missing => {
+                "在 macOS 钥匙串中未找到原聊天密钥。请恢复原登录钥匙串后重新连接。原记录已保留。"
+            }
+            Self::Timeout => {
+                "等待 macOS 钥匙串超时。请检查系统授权弹窗，处理后重新连接。原记录已保留。"
+            }
+            Self::Unavailable => {
+                "无法访问 macOS 钥匙串。请打开「钥匙串访问」，解锁或恢复登录钥匙串后重新连接。原记录已保留。"
+            }
+        }
+    }
+}
+#[cfg(any(target_os = "macos", test))]
 impl std::fmt::Display for KeychainFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if ENGLISH.load(std::sync::atomic::Ordering::Relaxed) {
-            return f.write_str(match self {
-                Self::Authorization => "Keychain access was denied. Your history is intact. Unlock your login keychain, reconnect and verify the app before allowing access.",
-                Self::Missing => "The original chat key is missing. Your history is intact. Restore your original login keychain and reconnect.",
-                Self::Timeout => "Keychain access timed out. Your history is intact. Check for a macOS prompt, respond and reconnect.",
-                Self::Unavailable => "The keychain is unavailable. Your history is intact. Open Keychain Access, unlock or restore your login keychain, then reconnect.",
-            });
-        }
-        f.write_str(match self {
-            Self::Authorization=>"未获得 macOS 钥匙串访问权限。请解锁登录钥匙串，重新连接并在系统弹窗中核对应用后授权。原记录已保留。",
-            Self::Missing=>"在 macOS 钥匙串中未找到原聊天密钥。请恢复原登录钥匙串后重新连接。原记录已保留。",
-            Self::Timeout=>"等待 macOS 钥匙串超时。请检查系统授权弹窗，处理后重新连接。原记录已保留。",
-            Self::Unavailable=>"无法访问 macOS 钥匙串。请打开「钥匙串访问」，解锁或恢复登录钥匙串后重新连接。原记录已保留。",
-        })
+        f.write_str(self.label(ENGLISH.load(std::sync::atomic::Ordering::Relaxed)))
     }
 }
 #[cfg(any(target_os = "macos", test))]
@@ -197,6 +222,12 @@ impl Vault {
     pub(super) fn fixture() -> Self {
         Self(aead::LessSafeKey::new(
             aead::UnboundKey::new(&aead::AES_256_GCM, &random().unwrap()).unwrap(),
+        ))
+    }
+    #[cfg(test)]
+    pub(super) fn group_fixture_key(seed: [u8; 32]) -> Self {
+        Self(aead::LessSafeKey::new(
+            aead::UnboundKey::new(&aead::AES_256_GCM, &seed).unwrap(),
         ))
     }
     pub(super) fn load(root: &Path) -> io::Result<Self> {

@@ -34,12 +34,30 @@ pub enum Delivery {
     Unknown,
     GroupConfirmed,
     GroupUnconfirmed,
+    // Only the actual connected recipients selected for this specific send.
+    GroupRecipients {
+        confirmed: u8,
+        targets: u8,
+        english: bool,
+    },
     ExampleHistory,
     ExampleOnly,
 }
 
 impl Delivery {
-    pub fn label(self) -> Option<&'static str> {
+    pub fn label(self) -> Option<String> {
+        if let Self::GroupRecipients {
+            confirmed,
+            targets,
+            english,
+        } = self
+        {
+            return Some(if english {
+                format!("{confirmed}/{targets} actual recipients confirmed")
+            } else {
+                format!("{confirmed}/{targets} 位实际收件人确认送达")
+            });
+        }
         match self {
             Self::Received | Self::ExampleHistory => None,
             Self::ReceivedTransient => Some("仅本次会话"),
@@ -49,8 +67,10 @@ impl Delivery {
             Self::Unknown => Some("结果未确认"),
             Self::GroupConfirmed => Some("全部成员已确认送达"),
             Self::GroupUnconfirmed => Some("未能确认全部送达"),
+            Self::GroupRecipients { .. } => unreachable!(),
             Self::ExampleOnly => Some("示例 · 未实际发送"),
         }
+        .map(str::to_owned)
     }
 }
 

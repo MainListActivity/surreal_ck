@@ -22,6 +22,14 @@ use model::{Intent, Provenance, ScopedIntent, ScreenData, ScreenScope, Tool};
 pub use parts::landscape_desktop;
 use parts::*;
 
+// Optional host-owned entry; old direct and legacy-group fixtures keep the
+// previous layout exactly when no new group entry is supplied.
+#[derive(Clone)]
+pub struct GroupEntry {
+    pub label: Rc<dyn Fn() -> String>,
+    pub enabled: Rc<dyn Fn() -> bool>,
+    pub open: Rc<dyn Fn()>,
+}
 /// Maps an opaque, already-authorized presentation reference to a local source.
 /// The preview resolver only knows its bundled synthetic assets.
 pub type AssetResolver = fn(&str) -> Option<String>;
@@ -35,6 +43,7 @@ pub struct Presentation {
     history_ref: Option<ElementRef>,
     read_visible: Option<Rc<dyn Fn() -> bool>>,
     input_menu_hooks: Option<input_menus::Hooks>,
+    group_entry: Option<GroupEntry>,
     scope: ScreenScope,
 }
 
@@ -53,10 +62,15 @@ impl Presentation {
             history_ref: None,
             read_visible: None,
             input_menu_hooks: None,
+            group_entry: None,
             scope,
         }
     }
 
+    pub fn with_group_entry(mut self, entry: Option<GroupEntry>) -> Self {
+        self.group_entry = entry;
+        self
+    }
     /// Retain the formal host's existing narrow-keyboard history reservation.
     /// Independent design examples do not have a host cap.
     pub fn with_history_cap(mut self, cap: fn() -> Points) -> Self {

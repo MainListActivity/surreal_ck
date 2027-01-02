@@ -2,6 +2,7 @@
 //! 网络调用不自动打开浏览器、不保存令牌、不创建账号或注册回调。
 mod auth;
 mod discovery;
+pub mod group_control;
 mod ice;
 mod loopback;
 pub mod meeting;
