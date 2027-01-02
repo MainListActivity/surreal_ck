@@ -153,7 +153,7 @@ export class MeetingController {
   #answerTimer?: ReturnType<typeof setTimeout>;
   #answerChecks: number[] = [];
   #relayChecks: number[] = [];
-  #checkedOffers = new WeakSet<EdgeEntry>();
+  #checkedOffers = new WeakMap<EdgeEntry, number>();
   #timer: ReturnType<typeof setTimeout> | null = null;
   #leaseTimer: ReturnType<typeof setTimeout> | null = null;
   #ticking = false;
@@ -844,7 +844,7 @@ export class MeetingController {
   }
 
   // 恢复时第一轮查询可能略早于应答落库。仅补读应答，不提前续租或重发 offer。
-  // 全会话共享预算，每次协商最多补一次，滚动 90 秒最多两次。
+  // 全会话共享预算，直连一次，中继允许下一轮再补一次，合计滚动 90 秒最多两次。
   #scheduleAnswerCheck(room: string, joinId: string): void {
     if (!this.#deps.recoverV1Seat || this.#deps.autoTick === false || this.#answerTimer ||
         this.#phase !== "live" || this.#ending) return;
@@ -854,7 +854,7 @@ export class MeetingController {
     const pending = new Set<EdgeEntry>();
     for (const peer of this.#peers.values()) {
       const entry = peer.edge;
-      if (entry?.offerHash && !entry.answered && !this.#checkedOffers.has(entry) &&
+      if (entry?.offerHash && !entry.answered && (this.#checkedOffers.get(entry) ?? 0) < (entry.edge.route === "relay" ? 2 : 1) &&
           this.#isOfferer(peer) && this.#recentMedia.has(peer.member) && this.#recovering(peer) &&
           (peer.fastRecoveryUsed || !peer.everConnected)) pending.add(entry);
     }
@@ -867,7 +867,7 @@ export class MeetingController {
       this.#answerTimer = undefined;
       if (this.#ticking || !active()) return;
       this.#answerChecks.push(this.#now());
-      for (const edge of pending) this.#checkedOffers.add(edge);
+      for (const edge of pending) this.#checkedOffers.set(edge, (this.#checkedOffers.get(edge) ?? 0) + 1);
       void this.#deps.rpc.pollAnswers(room, joinId).then(async rows => {
         for (const row of rows) {
           if (active() && current(this.#peers.get(row.recipient_join))) await this.#acceptAnswer(row, joinId);
