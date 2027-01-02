@@ -179,7 +179,7 @@ for phase in ('direct','switch','seed','reboot','restart'):
         out('install',src)
         appenv=dict(os.environ,JIJI_QA38='isolated')
         if mac:
-            appenv.update(HOME=str(home),JIJI_QA_PIPE=str(home/'launch.fifo'))
+            appenv.update(JIJI_QA_DATA_HOME=str(home),JIJI_QA_PIPE=str(home/'launch.fifo'))
             if bundle.exists(): bundle.rename(home/('previous-'+phase+'.app'))
             subprocess.run(['ditto',base/(src+'.app'),bundle],check=True)
             subprocess.run(['codesign','--verify','--strict',bundle],check=True)

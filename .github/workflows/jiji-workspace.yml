@@ -65,6 +65,11 @@ jobs:
           QA_C: ${{ secrets.JIJI_INTEL_C }}
         run: |
           umask 077
+          if security default-keychain -d user >/dev/null 2>&1; then
+            echo "Default user keychain configured"
+          else
+            echo "No default user keychain configured"
+          fi
           mkdir "$RUNNER_TEMP/fixtures"
           trap 'rm -f "$RUNNER_TEMP/fixtures/a" "$RUNNER_TEMP/fixtures/c"' EXIT
           printf %s "$QA_A" > "$RUNNER_TEMP/fixtures/a"

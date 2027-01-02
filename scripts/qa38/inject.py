@@ -36,3 +36,7 @@ if len(sys.argv)>2 and sys.argv[2]=='macos':
         ('.map_err(|_| platform_error(io::ErrorKind::TimedOut.into()))?', '.map_err(|_| {'+log('key_timeout')+'platform_error(io::ErrorKind::TimedOut.into())})?'),
         ('get_generic_password(SERVICE, &id).map_err(failure)?', 'get_generic_password(SERVICE, &id).map_err(|e|{eprintln!("QA38 os_status {}",e.code()); failure(e)})?')
     ])
+
+    # Isolate the two archives without hiding the runner's login keychain.
+    original = 'std::env::var_os("HOME")\n            .map(|p| {\n                PathBuf::from(p).join("Library/Application Support/top.maplayer.collaboration")'
+    patch('startup.rs', [(original, original.replace('"HOME"', '"JIJI_QA_DATA_HOME"'))])
