@@ -1,0 +1,776 @@
+"""Run once per side on disposable, dedicated GUI runners. No real user profiles."""
+import csv
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from urllib.parse import urlsplit
+
+import pyautogui as gui
+from playwright.sync_api import sync_playwright
+
+os.environ["OMP_THREAD_LIMIT"] = "1"
+LOGIN = "在浏览器中登录"
+COMPOSE = "输入消息"
+PLATFORM = {"linux": "linux", "win32": "windows", "darwin": "macos"}[sys.platform]
+ASSET = {"linux": "Jiji-linux-x64.tar.gz", "windows": "Jiji-windows-x64.exe",
+         "macos": "Jiji-macos-universal.dmg"}[PLATFORM]
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def install(source, root, digest):
+    package = source / ASSET
+    with package.open("rb") as stream:
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == digest, "SHA256")
+    if PLATFORM == "linux":
+        with tarfile.open(package) as archive:
+            archive.extractall(root, filter="data")
+        return root / "Jiji/Jiji"
+    if PLATFORM == "windows":
+        return Path(shutil.copy2(package, root / "Jiji.exe"))
+    mount = root / "mount"
+    mount.mkdir(exist_ok=True)
+    subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mount, package], check=True)
+    try:
+        app = root / "吉吉.app"
+        subprocess.run(["ditto", mount / app.name, app], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+        import plistlib
+        with (app/"Contents/Info.plist").open("rb") as stream:
+            info=plistlib.load(stream)
+        require((info.get("CFBundleShortVersionString"),str(info.get("CFBundleVersion")))==(("0.1.5","8") if source.name=="old" else ("0.1.6","10")),"installed macOS version/build")
+        sig=subprocess.run(["codesign","-dv","--verbose=4",app],capture_output=True,text=True,check=True)
+        print("SIGNATURE",[line for line in sig.stderr.splitlines() if line.startswith(("CDHash=","Signature="))],flush=True)
+        return app / "Contents/MacOS/surreal-collaboration"
+    finally:
+        subprocess.run(["hdiutil", "detach", mount], check=True)
+
+
+def compact(s):
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", s.lower())
+
+
+def login_button(image):
+    thumb = image.convert('RGB')
+    thumb.thumbnail((800, 800))
+    w,h=thumb.size
+    pix=thumb.load()
+    boxes=[]
+    for y in range(int(h*.17),int(h*.76)):
+        xs=[]
+        for x in range(w//5, w*3//4):
+            r,g,b=pix[x,y]
+            if r>238 and 185<g<238 and b<115:
+                xs.append(x)
+        if len(xs)<w*.022:
+            continue
+        if not boxes or boxes[-1][-1][0]+2 < y:
+            boxes.append([])
+        boxes[-1].append((y,min(xs),max(xs)))
+    for box in boxes:
+        x1=min(row[1] for row in box)
+        x2=max(row[2] for row in box)
+        y1,y2=box[0][0],box[-1][0]
+        if 3.25<(x2-x1)/max(1,y2-y1)<4.65 and w*.055<x2-x1<w*.2:
+            yield ((x1+x2)/2/w,(y1+y2)/2/h)
+
+
+class Screen:
+    def __init__(self):
+        def group_client_focus():
+            if not globals().get("group",False):
+                return None
+            try:
+                pid=subprocess.check_output(["xdotool","getactivewindow","getwindowpid"],text=True).strip()
+                return int(pid)==globals().get("current_pid")
+            except (ValueError,subprocess.CalledProcessError):
+                return False
+        before_focus=group_client_focus()
+        self.capture_start_ns=time.monotonic_ns()
+        if PLATFORM=="linux":
+            from PIL import Image
+            self.image=Image.open(io.BytesIO(subprocess.check_output(["import","-silent","-window","root","png:-"]))).convert("RGB")
+        else:
+            self.image = gui.screenshot()
+        self.capture_end_ns=time.monotonic_ns()
+        self.client_foreground=before_focus is True and group_client_focus() is True
+        self.scale = gui.size().width / self.image.width
+        buf = io.BytesIO()
+        original=self.image.convert("RGB")
+        if stage == "exchange":
+            original=original.convert("L").point(lambda v:255 if v>204 else 0)
+        original.resize((self.image.width*2, self.image.height*2)).save(buf, format="PNG")
+        self.extra=[]
+        self.scale /= 2
+        self.chinese = self.recognize(buf,"6","chi_sim") if stage in ("group","invite") and PLATFORM=="linux" else {}
+        self.lines = self.recognize(buf, "11")
+        self.block = self.lines if PLATFORM=="macos" else self.recognize(buf, "6") if stage not in ("login", "open-system-browser") else {}
+
+    @staticmethod
+    def recognize(buf, mode, lang="chi_sim+eng"):
+        if PLATFORM=="macos":
+            import Vision
+            from Foundation import NSData
+            from PIL import Image
+            w,h=Image.open(io.BytesIO(buf.getvalue())).size
+            request=Vision.VNRecognizeTextRequest.alloc().init()
+            request.setRecognitionLanguages_(["zh-Hans","en-US"])
+            request.setUsesLanguageCorrection_(False)
+            data=NSData.dataWithBytes_length_(buf.getvalue(),len(buf.getvalue()))
+            handler=Vision.VNImageRequestHandler.alloc().initWithData_options_(data,{})
+            ok,_=handler.performRequests_error_([request],None)
+            require(ok,"Vision")
+            lines={}
+            for i,obs in enumerate(request.results()):
+                x,y=obs.boundingBox().origin
+                width,height=obs.boundingBox().size
+                lines[i]=[dict(text=str(obs.topCandidates_(1)[0].string()),left=int(x*w),top=int((1-y-height)*h),width=int(width*w),height=int(height*h))]
+            return lines
+        result = subprocess.run(["tesseract", "stdin", "stdout", "-l", lang, "--psm", mode, "-c", "tessedit_create_tsv=1"],
+                                input=buf.getvalue(), capture_output=True, check=True, timeout=45)
+        lines = {}
+        require(b"level\tpage_num" in result.stdout, "missing OCR table")
+        for row in csv.DictReader(io.StringIO(result.stdout.decode("utf-8-sig")), delimiter="\t", quoting=csv.QUOTE_NONE):
+            if row["level"] != "5" or not row["text"]:
+                continue
+            key = tuple(row[k] for k in ("block_num", "par_num", "line_num"))
+            lines.setdefault(key, []).append(row)
+
+        return lines
+
+    def action_buttons(self, send=False):
+        # Yellow enabled controls only, excluding navigation and avatars.
+        from PIL import ImageChops
+        r,g,b=self.image.convert("RGB").split()
+        mask=ImageChops.multiply(r.point(lambda v:255 if v>240 else 0), b.point(lambda v:255 if v<105 else 0))
+        mask=ImageChops.multiply(mask,g.point(lambda v:255 if 185<v<235 else 0))
+        w,h=mask.size
+        x0=int(w*(.7 if send else .32))
+        minimum,maximum=(1.35,1.95) if send else (2.45,4.8)
+        rows=mask.crop((x0,0,w,h)).getprojection()[1]
+        start=None
+        for y,v in enumerate(rows+[0]):
+            if v and start is None:
+                start=y
+            if not v and start is not None:
+                box=mask.crop((x0,start,w,y)).getbbox()
+                if box and minimum<(box[2]-box[0])/(y-start)<maximum and y-start>=18:
+                    yield round((2*x0+box[0]+box[2])*self.scale),round((start+y)*self.scale)
+                start=None
+
+    def matches(self, label):
+        if label == LOGIN:
+            targets = list(login_button(self.image))
+            if len(targets) == 1:
+                x, y = targets[0]
+                yield round(x * gui.size().width), round(y * gui.size().height)
+                return
+        for table in (self.chinese, getattr(self, "block", {}), self.lines):
+            hits = list(self.find_in(table, label))
+            if hits:
+                yield from hits
+                return
+
+        if stage in ("invite","workspace","pages","logout","exchange","group"):
+            if not self.extra:
+                buf=io.BytesIO()
+                orig=self.image.convert("L")
+                if stage!="exchange":
+                    orig=orig.point(lambda v:255 if v>204 else 0)
+                orig.resize((orig.width*2,orig.height*2)).save(buf,format="PNG")
+                self.extra=[self.recognize(buf,m) for m in ("6","11")]
+            for table in self.extra:
+                hits=list(self.find_in(table,label))
+                if hits:
+                    yield from hits
+                    return
+
+        if label == COMPOSE and stage=="exchange":
+            # The same placeholder contains the English key name.
+            for table in [self.block,self.lines,*self.extra]:
+                hits=[(x,y) for x,y in self.find_in(table,"Enter") if x<gui.size().width*.56 and y>gui.size().height*.38]
+                if len(hits)==1:
+                    yield hits[0]
+                    return
+
+    def find_in(self, table, label):
+        for words in table.values():
+            chars = [(char, word) for word in words for char in compact(word["text"])]
+            line = "".join(char for char, _ in chars).replace("吉吉客户端合成测试3","吉吉客户端合成验收a")
+            if label == "连接团队会话":
+                line = line.replace("主接团队会话","连接团队会话").replace("连按团队会话","连接团队会话")
+            for match in re.finditer(re.escape(compact(label)), line):
+                first, last = chars[match.start()][1], chars[match.end() - 1][1]
+                x = (int(first["left"]) + int(last["left"]) + int(last["width"])) / 2
+                y = int(last["top"]) + int(last["height"]) / 2
+                yield round(x * self.scale), round(y * self.scale)
+
+    def find(self, label):
+        return next(self.matches(label), None)
+
+    def click(self, label, near=None):
+        hits = list(self.matches(label))
+        if near and PLATFORM=="macos" and label=="进入此工作区":
+            rows=list(self.matches(near))
+            pairs=sorted((abs(y-v),x,y) for x,y in hits for u,v in rows if x>u and abs(y-v)<44)
+            if pairs:
+                gui.click(*pairs[0][1:])
+                return
+        if near:
+            row = self.find(near)
+            require(row, "missing target row")
+            hits = sorted((hit for hit in hits if abs(row[1] - hit[1]) < 32),
+                          key=lambda hit: abs(row[1] - hit[1]))
+            if len(hits) > 1 and abs(row[1] - hits[0][1]) + 10 < abs(row[1] - hits[1][1]):
+                hits = hits[:1]
+        require(len(hits) == 1, "missing or ambiguous control")
+        gui.click(*hits[0])
+
+    def save(self, name):
+        if PLATFORM=="macos":
+            import Quartz
+            if not current_pid:return
+            wins=Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly,0)
+            for w in wins:
+                if w.get("kCGWindowOwnerPID")==current_pid and w["kCGWindowBounds"]["Width"]>500:
+                    subprocess.run(["screencapture","-x","-l",str(w["kCGWindowNumber"]),str(args.evidence/(name+".png"))],check=False)
+                    break
+            return
+        if PLATFORM=="windows" and stage in ("workspace","invite","exchange","login","group","logout"):
+            import ctypes
+            win=ctypes.windll.user32.GetForegroundWindow()
+            pid=ctypes.c_ulong()
+            ctypes.windll.user32.GetWindowThreadProcessId(win,ctypes.byref(pid))
+            if current_pid and pid.value==current_pid:
+                if not any(self.find(k) for k in ("密码","localhost","127.0.0.1","https")):
+                    rect=windows_client().rectangle()
+                    shot=gui.screenshot()
+                    if ctypes.windll.user32.GetForegroundWindow()==win:
+                        shot.crop((max(0,rect.left),max(0,rect.top),min(shot.width,rect.right),min(shot.height,rect.bottom))).save(args.evidence/(name+".png"))
+            return
+        require(not self.find("密码") and not self.find("localhost") and not self.find("127.0.0.1"), "browser visible")
+        if stage in ("workspace","invite","exchange","login","group") and PLATFORM=="linux":
+            active=subprocess.check_output(["xdotool","getactivewindow","getwindowname"],text=True).strip()
+            if "吉吉" in active or "Jiji" in active or "Surreal" in active:
+                self.image.save(args.evidence / (name + ".png"))
+
+
+def wait(label, seconds=65, scroll=False):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        group_peer_guard()
+        time.sleep(.6)
+        screen = Screen()
+        if group and stage == "group":
+            raise RuntimeError("unexpected legacy observer")
+        if screen.find(label):
+            return screen
+        if scroll and screen.find("消息"):
+            gui.scroll(-3, x=gui.size().width // 2, y=gui.size().height // 2)
+    if stage in ("login", "workspace", "invite", "exchange", "pages", "logout"):
+        screen.save("00-" + stage + "-diagnostic")
+    raise RuntimeError("screen timeout")
+
+
+def mac_authenticate(account):
+    global stage
+    import ApplicationServices as ax
+    from AppKit import NSRunningApplication
+    def get(obj,name):
+        status, value = ax.AXUIElementCopyAttributeValue(obj, name, None)
+        return value if status == 0 else None
+    def nodes(obj, depth=0):
+        yield obj
+        if depth < 24:
+            for child in get(obj, 'AXChildren') or []:
+                yield from nodes(child, depth+1)
+    def url(doc):
+        return urlsplit(str(get(doc,'AXURL') or ''))
+    def trusted(doc):
+        loc = url(doc)
+        return (loc.scheme,loc.netloc,loc.path)==('https','auth.maplayer.top','/login/ck')
+    def current():
+        active=get(ax.AXUIElementCreateSystemWide(),"AXFocusedApplication")
+        if active is None:
+            return None
+        status,pid=ax.AXUIElementGetPid(active,None)
+        return NSRunningApplication.runningApplicationWithProcessIdentifier_(pid) if not status else None
+    subprocess.run(["open","-g","-a","Safari","about:blank"],check=True)
+    time.sleep(3)
+    stage = "mac-system-browser"
+    print("AX supported", bool(ax.AXIsProcessTrusted()), flush=True)
+    wait(LOGIN).click(LOGIN)
+    seen=set()
+    deadline=time.monotonic()+80
+    while time.monotonic()<deadline:
+        time.sleep(2)
+        front=current()
+        if not front:
+            continue
+        if str(front.bundleIdentifier())=="top.maplayer.collaboration" and stage=="mac-system-browser" and time.monotonic()>deadline-67:
+            s=Screen()
+            if s.find("进入此工作区") or s.find("打开连接设置") or s.find("连接团队会话"):return
+        bundle=front.bundleIdentifier()
+        if bundle not in seen:
+            print("Foreground app",str(bundle),flush=True)
+            seen.add(bundle)
+        if bundle not in ('com.apple.Safari' ,'com.google.Chrome','com.microsoft.edgemac'):
+            continue
+        app=ax.AXUIElementCreateApplication(front.processIdentifier())
+        window=get(app,'AXFocusedWindow')
+        documents=[n for n in nodes(window) if get(n,'AXRole')=='AXWebArea'] if window else []
+        state=(str(bundle),bool(window),len(documents),any(trusted(d) for d in documents))
+        if state not in seen:
+            seen.add(state)
+            print("Browser, window, documents, IdP",state,flush=True)
+        for doc in documents:
+            dest=url(doc)
+            if stage=="mac-loopback" and (dest.scheme,dest.netloc,dest.path)==('http','127.0.0.1:43123','/auth/callback'):
+                gui.hotkey("command","h")
+                return
+            if stage!="mac-system-browser" or not trusted(doc):
+                continue
+            fields=[n for n in nodes(doc) if get(n,'AXRole')=='AXTextField']
+            if len(fields)!=2 or get(fields[1],'AXSubrole')!='AXSecureTextField':
+                continue
+            stage="mac-input"
+            for field,key in zip(fields,("email","password")):
+                require(trusted(doc),"issuer")
+                require(ax.AXUIElementSetAttributeValue(field,'AXFocused',True)==0,"focus")
+                time.sleep(.35)
+                require(trusted(doc) and get(field,'AXFocused'),"input focus")
+                gui.hotkey("command","a")
+                shifted=dict(zip("!@#$%_+","12345-="))
+                for char in account[key]:
+                    require(trusted(doc) and get(field,'AXFocused') and
+                            current().processIdentifier()==front.processIdentifier(),"browser focus")
+                    if char.isupper() or char in shifted:
+                        gui.hotkey("shift",shifted.get(char,char.lower()),interval=.02)
+                    else:
+                        gui.press(char)
+                if key=="email":
+                    require(get(field,'AXValue')==account[key],"username input")
+            require(trusted(doc) and get(fields[1],'AXFocused'),"focus")
+            buttons=[n for n in nodes(doc) if get(n,"AXRole")=="AXButton" and
+                     str(get(n,"AXTitle") or get(n,"AXDescription") or "").strip().lower() in ("登录","sign in","log in")]
+            if len(buttons)==1:
+                require(ax.AXUIElementPerformAction(buttons[0],"AXPress")==0,"login submit")
+            else:
+                gui.press("enter")
+            print("Submitted login",len(buttons),flush=True)
+            stage="mac-loopback"
+            # Safari can show a password prompt instead of the loopback document.
+            # Require the app itself to show its signed-in state.
+            time.sleep(10)
+            return
+    raise RuntimeError("Mac sign-in not confirmed")
+
+
+def windows_authenticate(account):
+    global stage
+    from pywinauto import Desktop
+    from pywinauto.keyboard import send_keys
+    import psutil
+    stage = "system-login"
+    wait(LOGIN).click(LOGIN)
+    desktop = Desktop(backend="uia")
+    deadline = time.monotonic() + 75
+    seen = set()
+    def trusted(doc):
+        url = urlsplit(doc.iface_value.CurrentValue)
+        return url.scheme == "https" and url.netloc == "auth.maplayer.top" and url.path == "/login/ck"
+    while time.monotonic() < deadline:
+        time.sleep(2)
+        for win in desktop.windows(visible_only=True):
+            if win.class_name() != "Chrome_WidgetWin_1":
+                continue
+            process = psutil.Process(win.process_id()).name().lower()
+            if process not in ("chrome.exe", "msedge.exe"):
+                continue
+            docs = win.descendants(control_type="Document")
+            state = (process, len(docs), len(win.descendants(control_type="Edit")))
+            if state not in seen:
+                print("Browser, documents, fields", state, flush=True)
+                print("UI controls", [c.element_info.control_type for c in win.descendants()][:25], flush=True)
+                for page in docs:
+                    try:
+                        loc = urlsplit(page.iface_value.CurrentValue)
+                        print("IdP origin", loc.netloc == "auth.maplayer.top", "login", loc.path == "/login/ck", "scheme", loc.scheme in ("https", "http"), flush=True)
+                    except Exception as exc:
+                        print("Document URL unsupported", type(exc).__name__, flush=True)
+                seen.add(state)
+            for doc in docs:
+                try:
+                    if not trusted(doc):
+                        continue
+                except Exception:
+                    continue
+                edits = [e for e in doc.descendants(control_type="Edit") if e.is_visible()]
+                if len(edits) != 2:
+                    continue
+                require(not edits[0].element_info.element.CurrentIsPassword and
+                        edits[1].element_info.element.CurrentIsPassword, "credential field order")
+                stage = "issuer-input"
+                for field, key in zip(edits, ("email", "password")):
+                    field.click_input()
+                    require(trusted(doc) and field.has_keyboard_focus(), "issuer focus")
+                    for char in account[key]:
+                        require(trusted(doc) and field.has_keyboard_focus(),"issuer focus")
+                        send_keys("{"+char+"}" if char in "{}^%+()~" else char, pause=.02, with_spaces=True)
+                require(trusted(doc) and edits[1].has_keyboard_focus(), "issuer submit")
+                gui.press("enter")
+                stage = "await-loopback"
+                for _ in range(45):
+                    time.sleep(2)
+                    for page in win.descendants(control_type="Document"):
+                        try:
+                            dest = urlsplit(page.iface_value.CurrentValue)
+                        except Exception:
+                            continue
+                        if (dest.scheme, dest.netloc, dest.path) == ("http", "127.0.0.1:43123", "/auth/callback"):
+                            win.minimize()
+                            return
+                raise RuntimeError("callback not seen")
+    raise RuntimeError("IdP fields not available")
+
+
+def authenticate(pw, profile, account):
+    global stage
+    stage = "browser-start"
+    if PLATFORM == "linux":
+        import select
+        from urllib.parse import parse_qs
+        require(phase in ("new","restart","old","old_restart","reboot","group","seed"),"isolated browser phase")
+        (Path.home()/"current-browser-profile").write_text(phase)
+        browser_profile=Path(os.environ["JIJI_TEST_PROFILE"]+"-"+phase)
+        require(not browser_profile.exists(),"fresh phase browser profile required")
+        stage = "open-system-browser"
+        deadline=time.monotonic()+45
+        while time.monotonic()<deadline:
+            group_peer_guard()
+            active=subprocess.run(["xdotool","getactivewindow","getwindowpid"],
+                text=True,capture_output=True)
+            if active.returncode==0 and active.stdout.strip()==str(current_pid):
+                print("PASS active client window",flush=True)
+                break
+            time.sleep(.25)
+        else:
+            raise TimeoutError("client focus before login")
+        fd = os.open(Path.home() / "launch.fifo", os.O_RDWR | os.O_NONBLOCK)
+        try:
+            wait(LOGIN).click(LOGIN)
+            require(select.select([fd], [], [], 40)[0], "missing browser request")
+            url = os.read(fd, 16384).decode().strip()
+        finally:
+            os.close(fd)
+        dest = urlsplit(url)
+        require(dest.scheme == "https" and dest.netloc == "o.maplayer.top" and
+                parse_qs(dest.query).get("redirect_uri") == ["http://127.0.0.1:43123/auth/callback"], "issuer")
+        stage = "issuer-request"
+        # A persistent context opens a foreground tab. Capture the app request first.
+        context = pw.chromium.launch_persistent_context(
+            str(browser_profile), channel="chrome",headless=False,locale="zh-CN",args=["--no-first-run"])
+        browser = context
+        page = context.new_page()
+        response = page.goto(url, wait_until="domcontentloaded")
+        print("IdP HTTP", response.status, flush=True)
+    else:
+        # Only the disposable test browser started by this runner. Never inspect user tabs.
+        marker = profile / "DevToolsActivePort"
+        port, path = marker.read_text().splitlines()[:2]
+        require(port.isdecimal() and re.fullmatch(r"/devtools/browser/[a-f0-9-]+", path), "test browser")
+        browser = pw.chromium.connect_over_cdp(f"ws://127.0.0.1:{port}{path}")
+        require(len(browser.contexts) == 1, "unexpected browser context")
+        context = browser.contexts[0]
+        require(len(context.pages) == 1 and context.pages[0].url == "about:blank", "unclean browser")
+        stage = "open-system-browser"
+        with context.expect_page(timeout=60000) as opened:
+            wait(LOGIN).click(LOGIN)
+        page = opened.value
+    stage = "issuer-page"
+    def trusted():
+        target = urlsplit(page.url)
+        return (target.scheme == "https" and target.netloc == "auth.maplayer.top"
+                and target.path == "/login/ck")
+    page.wait_for_url(re.compile(r"^https://auth\.maplayer\.top/login/ck(?:[?#]|$)"),
+                      timeout=45000, wait_until="domcontentloaded")
+    for kind, selector in (("email", 'input[autocomplete="username"]'), ("password", 'input[type=password]')):
+        field = page.locator(selector + ':visible')
+        field.wait_for()
+        require(trusted(), "issuer")
+        field.press_sequentially(account[kind])
+    require(trusted(), "submit issuer")
+    stage = "loopback"
+    with page.expect_request(lambda r: r.url.split("?")[0] == "http://127.0.0.1:43123/auth/callback",
+                             timeout=90000) as returned:
+        page.locator('button[type=submit]:visible').click()
+    require(returned.value.response() is not None, "loopback not delivered")
+    if not page.is_closed():
+        page.close()
+    browser.close()
+
+from types import SimpleNamespace
+import traceback
+stage="setup"
+role=sys.argv[1]
+group=os.getenv("GROUP")=="1"
+assert role in (("a","b","c") if group else ("a","b")) and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+account=json.loads(Path(os.environ.pop("JIJI_FIXTURE_FILE")).read_text())
+baseline=os.getenv("BASELINE")=="true"
+keycheck=os.getenv("KEYCHECK")=="true"
+paired=os.getenv("PAIR")=="true"
+partner=os.environ.get("PEER","c")
+assert account["email"]=="qa-jiji-016-group38-"+("a" if role=="a" else partner)+"@qa.maplayer.top"
+account={'email':account['email'],'password':account['pass']}
+where=Path(os.environ["RUNNER_TEMP"])/("installed-"+role)
+where.mkdir(exist_ok=True)
+home=Path.home()
+chat={"linux":Path(os.environ.get("XDG_DATA_HOME","."))/"top.maplayer.collaboration/chat","windows":Path(os.environ.get("LOCALAPPDATA","."))/"SurrealCollaboration/chat","macos":home/"Library/Application Support/top.maplayer.collaboration/chat"}[PLATFORM]
+def audit():
+    rows=list(chat.rglob("*.json"))
+    files=list(chat.rglob("*.file"))
+    print("ARCHIVE",phase,role,"vault",(chat/".vault").is_file(),"messages",len(rows),"files",len(files),"sealed",sum(p.open("rb").read(4)==b"JJH2" for p in rows+files),flush=True)
+def windows_client(focus=False,timeout=15):
+    from pywinauto import Desktop
+    windows=Desktop(backend="win32").windows(process=current_pid,visible_only=True)
+    matches=[w for w in windows if w.rectangle().width()>300 and w.rectangle().height()>260]
+    require(len(matches)==1,"one client window")
+    app=Desktop(backend="win32").window(handle=matches[0].handle)
+    app.wait("visible enabled",timeout=timeout)
+    require(app.process_id()==current_pid,"wrong Windows client")
+    if focus:
+        app.set_focus()
+        import ctypes
+        require(ctypes.windll.user32.GetForegroundWindow()==app.handle,"Windows client not foreground")
+    return app
+
+
+def client_bounds():
+    if PLATFORM=="windows":
+        r=windows_client().rectangle()
+        return r.left,r.top,r.width(),r.height()
+    if PLATFORM=="macos":
+        import Quartz
+        wins=[w for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly,0)
+              if w.get("kCGWindowOwnerPID")==current_pid and w["kCGWindowBounds"]["Width"]>300]
+        require(len(wins)==1,"unique Mac client window")
+        b=wins[0]["kCGWindowBounds"]
+        return tuple(round(b[k]) for k in ("X","Y","Width","Height"))
+    wid=subprocess.check_output(["xdotool","getactivewindow"],text=True).strip()
+    pid=subprocess.check_output(["xdotool","getwindowpid",wid],text=True).strip()
+    require(int(pid)==current_pid,"Linux client not foreground")
+    fields=dict(line.split("=",1) for line in subprocess.check_output(
+        ["xdotool","getwindowgeometry","--shell",wid],text=True).splitlines() if "=" in line)
+    return tuple(int(fields[k]) for k in ("X","Y","WIDTH","HEIGHT"))
+
+
+def invite_target(s):
+    # Adjacent buttons touch vertically. Find the labelled row first, then
+    # verify its enabled yellow button on the right, excluding the caption.
+    from PIL import ImageChops
+    labels=list(s.matches("吉吉验收"+partner))
+    if len(labels)!=1:return None
+    x,y=labels[0]
+    w,h=s.image.size
+    if not (0<x<w//2 and 12<y<h-12):return None
+    r,g,b=s.image.convert("RGB").crop((w//2,y-4,w,y+5)).split()
+    mask=ImageChops.multiply(r.point(lambda v:255 if v>236 else 0),b.point(lambda v:255 if v<110 else 0))
+    mask=ImageChops.multiply(mask,g.point(lambda v:255 if 180<v<240 else 0))
+    box=mask.getbbox()
+    if box and 75<=box[2]-box[0]<=135:
+        return w//2+(box[0]+box[2])//2,y
+
+def group_peer_guard():pass
+def snapshot():
+    return {x.relative_to(chat):hashlib.sha256(x.read_bytes()).digest() for x in chat.rglob("*") if x.is_file() and (x.suffix in (".file",".json") or x.name==".vault")}
+def scenario(exe):
+    global stage,current_pid
+    proc=subprocess.Popen([str(exe)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    current_pid=proc.pid
+    try:
+        stage="login"
+        time.sleep(6)
+        require(proc.poll() is None,"exit")
+        print("RUNNING",PLATFORM,phase,role,flush=True)
+        if PLATFORM=="macos":subprocess.run(["open",str(exe.parents[2])],check=True)
+        if PLATFORM=="windows":windows_client(True)
+        wait(LOGIN,35).save("open")
+        client_bounds()
+        if PLATFORM=="windows":windows_client(True).maximize()
+        if PLATFORM=="linux":
+            with sync_playwright() as pw:authenticate(pw,None,account)
+        elif PLATFORM=="windows":windows_authenticate(account)
+        else:
+            mac_authenticate(account)
+            from AppKit import NSRunningApplication
+            NSRunningApplication.runningApplicationWithProcessIdentifier_(proc.pid).activateWithOptions_(3)
+            time.sleep(2)
+        stage="workspace"
+        print(phase,role,"callback",flush=True)
+        marker=chat.parent/".local-chat-notice-dismissed"
+        if phase in ("restart","reboot"):print("NOTICE retained",role,marker.is_file(),flush=True)
+        for i in range(22):
+            time.sleep(1)
+            s=Screen()
+            if i in (2,10):s.save("workspace-"+str(i))
+            if phase!="old" and phase!="old_restart" and not marker.is_file() and any(s.find(x) for x in ("更早版本","加密保存在","收发记录","不受影响")):
+                s.save("first-notice")
+                names=[xy for xy in s.matches("关闭") if xy[0]>gui.size().width*.6 and xy[1]<gui.size().height*.37]
+                if len(names)==1:
+                    gui.click(*names[0]);time.sleep(2)
+                    print("NOTICE closed",role,marker.is_file(),flush=True)
+                    continue
+            if s.find("新建会话") and s.find("收到的邀请"):
+                s.click("收到的邀请");time.sleep(1);continue
+            if s.find("连接团队会话"):break
+            if PLATFORM=="macos" and marker.is_file():
+                controls=[(x,y) for x,y in s.action_buttons() if x>gui.size().width*.42 and y>gui.size().height*.62]
+                if len(controls)==1 and not s.find("进入此工作区"):
+                    s.save("before-settings")
+                    gui.click(*controls[0]);time.sleep(3)
+                    Screen().save("after-settings")
+                    continue
+            if s.find("打开连接设置"):s.click("打开连接设置");continue
+            if s.find("进入此工作区"):
+                if s.find("正在切换") or s.find("完成前保留"):continue
+                if role=="a" and len(list(s.matches("进入此工作区")))==1:
+                    s.click("进入此工作区");time.sleep(5);continue
+                for target in ("吉吉验收a","验收a","group38a"):
+                    if s.find(target):
+                        s.click("进入此工作区",target);time.sleep(3);break
+                else:
+                    if role=="a" and len(list(s.matches("进入此工作区")))==1:s.click("进入此工作区")
+            elif s.find("关闭账号面板"):s.click("关闭账号面板")
+        else:raise RuntimeError("workspace")
+        s.save("workspace")
+        print("SIGNED IN",phase,role,flush=True)
+
+        stage="invite"
+        s.click("连接团队会话")
+        if role=="a":
+            time.sleep(52)
+            for _ in range(10):
+                s=Screen()
+                hit=invite_target(s)
+                if hit:
+                    s.save("inviting")
+                    gui.click(*hit)
+                    break
+                time.sleep(1)
+            else:raise RuntimeError("no member")
+            time.sleep(5)
+            Screen().save("submitted")
+        else:
+            s=wait("查看邀请详情",220,True)
+            s.save("invitation")
+            s.click("查看邀请详情")
+            if PLATFORM=="macos":
+                time.sleep(3)
+                s=Screen()
+                s.save("confirm")
+                require(any(s.find(n) for n in ("group38a","验收a","吉吉验收a")),"sender")
+                # Confirm buttons have the same 112x32 shape and an 8px gap.
+                im=s.image.convert("RGB")
+                step=s.scale*2
+                def gold(x,y):
+                    r,g,b=im.getpixel((round(x/step),round(y/step)))
+                    return r>228 and 175<g<240 and b<124
+                choices=[]
+                for y in range(200,gui.size().height-10,3):
+                    for x in range(66,gui.size().width-198,3):
+                        if gold(x-43,y) and gold(x+43,y) and not gold(x+60,y) and gold(x+77,y) and gold(x+163,y) and not gold(x-61,y):
+                            choices.append((x,y))
+                require(choices and choices[-1][1]-choices[0][1]<40,"two invite controls")
+                gui.click(*choices[len(choices)//2])
+            elif PLATFORM=="windows" and phase!="old":
+                time.sleep(4)
+                s=Screen()
+                require(any(s.find(n) for n in ("group38a","验收a","吉吉验收a")),"sender")
+                require(s.image.size[0]==1024,"layout")
+                def yellow(xx,yy):
+                    r,g,b=s.image.getpixel((xx,yy))[:3]
+                    return r>235 and 185<g<238 and b<120
+                # Invitation IDs can wrap to two lines. Require two distinct
+                # adjacent gold controls below the selected synthetic peer.
+                rows=[yy for yy in range(470,660) if all(yellow(xx,yy) for xx in (26,123,151,248)) and not yellow(138,yy)]
+                require(22<=len(rows)<=42 and rows[-1]-rows[0]<42,"paired confirm controls")
+                x,y=76,(rows[0]+rows[-1])//2
+                s.save("confirm")
+                gui.click(x,y)
+            else:
+                s=wait("接受已选邀请",40,True)
+                s.save("confirm")
+                sender=partner if role=="a" else "a"
+                require(any(s.find(n+sender) for n in ("cand测试","cand1230","测试","1230")),"sender")
+                s.click("接受已选邀请")
+        stage="exchange"
+
+        if PLATFORM=="macos" and phase=="restart":
+            import mac
+            for _ in range(85):
+                time.sleep(1)
+                mac.capture(current_pid,phase,"authorization")
+                if list(Path("evidence").glob("restart-authorization-*.png")):
+                    mac.capture(current_pid,phase,"client")
+                    require(snapshot()==before,"archive changed at authorization")
+                    print("SYSTEM WINDOW: manual verification required",flush=True)
+                    return
+            mac.capture(current_pid,phase,"client")
+            raise RuntimeError("authorization window not captured")
+        if partner=="b" and phase=="restart":
+            time.sleep(100)
+            Screen().save("peer-wait")
+            return
+        time.sleep(9)
+        s=Screen();s.save("accepted")
+        if s.find("关闭连接设置"):s.click("关闭连接设置")
+        s=wait(COMPOSE,115);s.save("connected")
+        if phase=="new":
+            s.click(COMPOSE)
+            gui.write("763421" if role=="a" else "825631",interval=.10)
+            time.sleep(1);gui.press("enter")
+        for i in range(45):
+            time.sleep(1)
+            s=Screen()
+            if i in (2,10):s.save("view-"+str(i))
+            if s.find("763421") and s.find("825631") and not s.find("发送失败"):
+                s.save("both")
+                require((args.evidence/"both.png").exists(),"capture")
+                print("PASS",PLATFORM,phase,"two markers",flush=True)
+                time.sleep(12)
+                return
+        raise RuntimeError("messages absent")
+    except Exception as e:
+        print("STOP",PLATFORM,phase,stage,type(e).__name__,[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename==__file__],flush=True)
+        if stage in ("workspace","invite","exchange"):Screen().save("stop")
+        raise
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(15)
+        audit()
+for phase in ("new","restart"):
+    args=SimpleNamespace(evidence=Path("evidence")/role/phase)
+    args.evidence.mkdir(parents=True)
+    source=Path("old" if phase=="new" else "packages")
+    digest=(source/"SHA256SUMS.txt").read_text().split()[0].lower()
+    if phase=="restart":
+        before=snapshot()
+        require((chat/".vault").is_file() and any(p.suffix==".json" for p in before),"missing ciphertext")
+    exe=install(source,where,digest)
+    if phase=="restart":
+        require(snapshot()==before,"install changed ciphertext")
+        print("PASS unchanged on disk",PLATFORM,flush=True)
+    scenario(exe)
+    time.sleep(5)

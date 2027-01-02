@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [group, echo, cross, legacy]
+        options: [group, echo, cross, legacy, final10]
         required: true
       candidate:
         description: 'Full SHA of the 0.1.6 candidate'
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   linux-diagnostic:
     needs: cross
-    if: always() && !cancelled() && inputs.mode != 'legacy' && github.ref == 'refs/heads/qa/jiji-016-group38'
+    if: always() && !cancelled() && inputs.mode != 'legacy' && inputs.mode != 'final10' && github.ref == 'refs/heads/qa/jiji-016-group38'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     environment: jiji-016-group38
@@ -94,13 +94,13 @@ jobs:
           exit "$status"
 
   cross:
-    if: (inputs.mode == 'cross' || inputs.mode == 'legacy') && github.ref == 'refs/heads/qa/jiji-016-group38'
+    if: (inputs.mode == 'cross' || inputs.mode == 'legacy' || inputs.mode == 'final10') && github.ref == 'refs/heads/qa/jiji-016-group38'
     environment: jiji-016-group38
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        include: ${{ fromJSON(inputs.mode == 'legacy' && '[{"platform":"legacy","os":"ubuntu-24.04"}]' || '[{"platform":"macos","os":"macos-15"},{"platform":"windows","os":"windows-2022"},{"platform":"legacy","os":"ubuntu-24.04"}]') }}
+        include: ${{ fromJSON(inputs.mode == 'final10' && '[{"platform":"macos","os":"macos-15"}]' || inputs.mode == 'legacy' && '[{"platform":"legacy","os":"ubuntu-24.04"}]' || '[{"platform":"macos","os":"macos-15"},{"platform":"windows","os":"windows-2022"},{"platform":"legacy","os":"ubuntu-24.04"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     defaults:
@@ -192,4 +192,252 @@ jobs:
         with:
           name: legacy-client-views
           path: scripts/qa38/legacy/evidence/
+          retention-days: 3
+
+  upgrade-win:
+    needs: cross
+    if: always() && !cancelled() && inputs.mode == 'final10' && github.ref == 'refs/heads/qa/jiji-016-group38'
+    permissions:
+      actions: read
+      contents: read
+    environment: jiji-016-group38
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux, role: a, other: b }
+          - { os: windows-2022, target: windows, role: b, other: a }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PEER: c
+      MODE: win
+      PAIR: 'true'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Verify installed package inputs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eu
+          test "${{ inputs.candidate }}" = 8342dacc0ba8ee9f9c3c3fd6d7ddbc646273152c
+          case "$TARGET" in
+            linux) file=Jiji-linux-x64.tar.gz; old=33b9e7bc1fe93b2c3a66599974b33afbb1c10b50139fe4249bcdd0a16a120a5e; new=c4519fcc40d12086d397cf52012670c607c92f8c4c70f53f392c8dc2b2176d16;;
+            windows) file=Jiji-windows-x64.exe; old=190fd4af58453afa950a1d7e409d78900ba74bb434786d6e66748e36069c072c; new=27bde8baecef3775387cac3d73912487d464b553b0cff1ad1ec75dc6df21a229;;
+            macos) file=Jiji-macos-universal.dmg; old=034b8643c66bf4a0a44ba0c9d89bbec6761677743370b12eaa35c348ca114c0f; new=ae10577aa1bb468060eeea98360062736edfd96d940da3f68c858e5f6c152756;;
+          esac
+          mkdir old
+          curl -fsSL --retry 3 "https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.5/$file" -o "old/$file"
+          gh run download 53293117074 -n "jiji-workspace-$TARGET" -D packages
+          echo "$old  $file" >old/SHA256SUMS.txt
+          python - "$file" "$old" "$new" <<'PY'
+          import sys,hashlib,pathlib
+          for folder,expected in zip(['old','packages'],sys.argv[2:]):
+              actual=hashlib.sha256((pathlib.Path(folder)/sys.argv[1]).read_bytes()).hexdigest()
+              assert actual==expected
+              print(folder,actual)
+          PY
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip xvfb openbox scrot imagemagick python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 gnome-keyring libsecret-tools
+          python -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - if: runner.os == 'Windows'
+        run: |
+          choco install tesseract --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw 'ocr' }
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP/ocr"
+          foreach ($lang in @("chi_sim","eng")) {
+            curl.exe --retry 3 --fail --location "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@4.1.0/$lang.traineddata" -o "$dir/$lang.traineddata"
+            if ($LASTEXITCODE -ne 0) { throw 'language' }
+          }
+          python -m pip install -q pywinauto==0.6.9 psutil pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          Start-Process $edge -ArgumentList @("--no-first-run","--no-default-browser-check","--disable-sync","--force-renderer-accessibility","about:blank")
+      - if: runner.os == 'macOS'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-Vision pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - shell: bash
+        run: echo ready > ready.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ready-win-${{ matrix.role }}
+          path: ready.txt
+          retention-days: 1
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..160}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' | grep -qx ready-win-${{ matrix.other }}; then exit 0; fi
+            sleep 10
+          done
+          exit 1
+      - if: runner.os == 'Linux'
+        env:
+          QA: ${{ secrets.JIJI_GROUP_A }}
+        run: |
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json"
+          printf %s "$QA" > "$JIJI_FIXTURE_FILE"
+          unset QA
+          xvfb-run -a -s '-screen 0 1680x1640x24' dbus-run-session -- bash scripts/qa38/upgrade/linux.sh a
+      - if: runner.os == 'macOS'
+        env:
+          QA: ${{ secrets.JIJI_GROUP_B }}
+        run: |
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/b.json"
+          printf %s "$QA" > "$JIJI_FIXTURE_FILE"
+          unset QA
+          "$RUNNER_TEMP/qa/bin/python" scripts/qa38/upgrade/check.py b
+      - if: runner.os == 'Windows'
+        env:
+          QA: ${{ secrets.JIJI_GROUP_C }}
+        run: |
+          $env:JIJI_FIXTURE_FILE = Join-Path $env:RUNNER_TEMP "qa-b.json"
+          $env:PATH = "C:\Program Files\Tesseract-OCR;$env:PATH"
+          $env:TESSDATA_PREFIX = Join-Path $env:RUNNER_TEMP "ocr"
+          [IO.File]::WriteAllText($env:JIJI_FIXTURE_FILE, $env:QA)
+          Remove-Item Env:QA
+          python scripts/qa38/upgrade/check.py b
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: upgrade-win-${{ matrix.target }}
+          path: evidence/
+          retention-days: 3
+
+  upgrade-mac:
+    needs: upgrade-win
+    if: always() && !cancelled() && inputs.mode == 'final10' && github.ref == 'refs/heads/qa/jiji-016-group38'
+    permissions:
+      actions: read
+      contents: read
+    environment: jiji-016-group38
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux, role: a, other: b }
+          - { os: macos-15, target: macos, role: b, other: a }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PEER: b
+      MODE: mac
+      PAIR: 'true'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Verify installed package inputs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eu
+          test "${{ inputs.candidate }}" = 8342dacc0ba8ee9f9c3c3fd6d7ddbc646273152c
+          case "$TARGET" in
+            linux) file=Jiji-linux-x64.tar.gz; old=33b9e7bc1fe93b2c3a66599974b33afbb1c10b50139fe4249bcdd0a16a120a5e; new=c4519fcc40d12086d397cf52012670c607c92f8c4c70f53f392c8dc2b2176d16;;
+            windows) file=Jiji-windows-x64.exe; old=190fd4af58453afa950a1d7e409d78900ba74bb434786d6e66748e36069c072c; new=27bde8baecef3775387cac3d73912487d464b553b0cff1ad1ec75dc6df21a229;;
+            macos) file=Jiji-macos-universal.dmg; old=034b8643c66bf4a0a44ba0c9d89bbec6761677743370b12eaa35c348ca114c0f; new=ae10577aa1bb468060eeea98360062736edfd96d940da3f68c858e5f6c152756;;
+          esac
+          mkdir old
+          curl -fsSL --retry 3 "https://github.com/MainListActivity/surreal_ck/releases/download/v0.1.5/$file" -o "old/$file"
+          gh run download 53293117074 -n "jiji-workspace-$TARGET" -D packages
+          echo "$old  $file" >old/SHA256SUMS.txt
+          python - "$file" "$old" "$new" <<'PY'
+          import sys,hashlib,pathlib
+          for folder,expected in zip(['old','packages'],sys.argv[2:]):
+              actual=hashlib.sha256((pathlib.Path(folder)/sys.argv[1]).read_bytes()).hexdigest()
+              assert actual==expected
+              print(folder,actual)
+          PY
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=240 install -y -qq xdotool xclip xvfb openbox scrot imagemagick python3-tk libgtk-4-1 libgstreamer-plugins-base1.0-0 fonts-noto-cjk tesseract-ocr-chi-sim tesseract-ocr-eng dbus-x11 gnome-keyring libsecret-tools
+          python -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - if: runner.os == 'Windows'
+        run: |
+          choco install tesseract --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw 'ocr' }
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP/ocr"
+          foreach ($lang in @("chi_sim","eng")) {
+            curl.exe --retry 3 --fail --location "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@4.1.0/$lang.traineddata" -o "$dir/$lang.traineddata"
+            if ($LASTEXITCODE -ne 0) { throw 'language' }
+          }
+          python -m pip install -q pywinauto==0.6.9 psutil pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          Start-Process $edge -ArgumentList @("--no-first-run","--no-default-browser-check","--disable-sync","--force-renderer-accessibility","about:blank")
+      - if: runner.os == 'macOS'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q pyobjc-framework-Vision pyobjc-framework-ApplicationServices pyautogui==0.9.54 Pillow==11.3.0 playwright==1.56.0
+      - shell: bash
+        run: echo ready > ready.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ready-mac-${{ matrix.role }}
+          path: ready.txt
+          retention-days: 1
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..160}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' | grep -qx ready-mac-${{ matrix.other }}; then exit 0; fi
+            sleep 10
+          done
+          exit 1
+      - if: runner.os == 'Linux'
+        env:
+          QA: ${{ secrets.JIJI_GROUP_A }}
+        run: |
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/a.json"
+          printf %s "$QA" > "$JIJI_FIXTURE_FILE"
+          unset QA
+          xvfb-run -a -s '-screen 0 1680x1640x24' dbus-run-session -- bash scripts/qa38/upgrade/linux.sh a
+      - if: runner.os == 'macOS'
+        env:
+          QA: ${{ secrets.JIJI_GROUP_B }}
+        run: |
+          umask 077
+          export JIJI_FIXTURE_FILE="$RUNNER_TEMP/b.json"
+          printf %s "$QA" > "$JIJI_FIXTURE_FILE"
+          unset QA
+          "$RUNNER_TEMP/qa/bin/python" scripts/qa38/upgrade/check.py b
+      - if: runner.os == 'Windows'
+        env:
+          QA: ${{ secrets.JIJI_GROUP_C }}
+        run: |
+          $env:JIJI_FIXTURE_FILE = Join-Path $env:RUNNER_TEMP "qa-b.json"
+          $env:PATH = "C:\Program Files\Tesseract-OCR;$env:PATH"
+          $env:TESSDATA_PREFIX = Join-Path $env:RUNNER_TEMP "ocr"
+          [IO.File]::WriteAllText($env:JIJI_FIXTURE_FILE, $env:QA)
+          Remove-Item Env:QA
+          python scripts/qa38/upgrade/check.py b
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: upgrade-mac-${{ matrix.target }}
+          path: evidence/
           retention-days: 3
