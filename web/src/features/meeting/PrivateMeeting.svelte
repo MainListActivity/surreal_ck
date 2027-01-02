@@ -109,6 +109,7 @@
   $effect(() => { leaveGuard.set(notesUnwritten); });
 
   let room: Room | undefined;
+  let rtcConfig: RTCConfiguration = {};
   let destroyed = false;
   let leaseUntil = 0;
   let renewing: Room | undefined;
@@ -434,6 +435,9 @@
         return;
       }
       applyLease(grant, true);
+      // LiveKit 在 ICE restart 和重新建连时读取 connect 所持的配置对象。
+      // 更新同一对象，不中断现有媒体，也不重复申请麦克风。
+      if (room === current && grant.ice) rtcConfig.iceServers = grant.ice.iceServers;
       if (room !== current) return;
       scheduleLease();
       if (role === "host" && !rosterManaged) void refreshAttendees();
@@ -601,12 +605,13 @@
           }
         })();
       });
-    const ice = await fetchMeetingIce().catch(() => undefined);
+    const ice = grant.ice ? undefined : await fetchMeetingIce().catch(() => undefined);
     if (room !== current) return;
-    const iceServers = ice ? [...ice.direct, ...ice.relay] : [];
+    const iceServers = grant.ice?.iceServers ?? (ice ? [...ice.direct, ...ice.relay] : []);
+    rtcConfig = iceServers.length ? { iceServers } : {};
     try {
       await current.connect(grant.url, grant.token, {
-        autoSubscribe: false, ...(iceServers.length ? { rtcConfig: { iceServers } } : {}),
+        autoSubscribe: false, rtcConfig,
       });
     } catch {
       if (room === current) disconnect();

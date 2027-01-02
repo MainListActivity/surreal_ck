@@ -586,3 +586,25 @@ test("独立房收养：证据即权威——host 控制面纯凭快照恢复，
   expect(invite.role).toBe("listener");
   second.close();
 });
+
+test("重启时信令等同席位取票，不从快照放行，取消和重复请求不占用等待位", async () => {
+  const dir = await stateDir();
+  const upstream: Upstream = { rooms: [], deleted: [] };
+  const { room, guest, grant, second } = await adoptIndependent(upstream, dir, new SfuStateStore(dir));
+  try {
+    upstreamJoin(upstream, room.id, subOf(grant.token).sub);
+    expect(await second.authorizeSignal(grant.token)).toBe("unavailable");
+    await pump();
+    const cancel = new AbortController();
+    const aborted = second.authorizeSignal(grant.token, cancel.signal);
+    await pump();
+    cancel.abort();
+    expect(await aborted).toBe("unavailable");
+    const signal = new AbortController().signal;
+    const pending = second.authorizeSignal(grant.token, signal);
+    await pump();
+    expect(await second.authorizeSignal(grant.token, signal)).toBe("unavailable");
+    await second.credentials(guest, room.id);
+    expect(await pending).toMatchObject({ roomId: room.id, publisher: true });
+  } finally { second.close(); }
+});

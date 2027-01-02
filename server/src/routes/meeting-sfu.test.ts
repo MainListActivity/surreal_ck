@@ -1645,3 +1645,31 @@ test("文字流只给参会人，踢出后现有流关闭且不能重新读取",
     service.close();
   }
 });
+
+test("大会续租同时签发当前成员的短期中继凭据，未授权请求拿不到凭据", async () => {
+  const { service } = rosterTelemetryFixture();
+  const options = { ...config, TURN_SHARED_SECRET: secret, TURN_URLS: ["turn:relay.example.test:3478"],
+    STUN_URLS: [], TURN_CREDENTIAL_TTL_SECONDS: 90 };
+  const app = topologyFixture(service, options).onError(handleError);
+  const post = (path: string, subject: string, body: object = {}) => app.request("/api/meeting/sfu/rooms" + path, {
+    method: "POST", headers: { authorization: subject + "|workspace1", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  try {
+    const { id } = await (await post("", "host", { seats: 2, large: true })).json() as MeetingSfuRoom;
+    const path = "/" + id + "/credentials";
+    for (const subject of ["disabled", "expired", "uninvited"]) {
+      const response = await post(path, subject);
+      expect([401, 403]).toContain(response.status);
+      expect(await response.json()).not.toHaveProperty("ice");
+    }
+    for (const ttl of [90, 180]) {
+      options.TURN_CREDENTIAL_TTL_SECONDS = ttl;
+      const response = await post(path, "host");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const { ice } = await response.json() as MeetingSfuCredentials;
+      expect(ice?.ttlSeconds).toBe(ttl);
+      expect(ice?.iceServers[0]?.username?.split(":")[0]).toBe(String(Date.parse(ice!.expiresAt) / 1000));
+    }
+  } finally { service.close(); }
+});
