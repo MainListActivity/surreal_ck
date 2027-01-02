@@ -111,39 +111,21 @@ def launch(pw, k):
 
 
 def capture(k, label):
-    path = root / (label + k + ".raw")
-    with path.open("wb") as f:
-        proc = subprocess.Popen(
-            [
-                "parec",
-                "--device=speaker" + k + ".monitor",
-                "--latency-msec=40",
-                "--channels=1",
-                "--rate=48000",
-                "--format=s16le",
-                "--raw",
-            ],
-            stdout=f,
-        )
+    from compressed import Compressed
+    path = root / (label + k + ".flac")
+    proc=Compressed(path,["parec","--device=speaker"+k+".monitor","--latency-msec=40",
+                          "--channels=1","--rate=48000","--format=s16le","--raw"])
     mark("record", label=label, side=k)
     return proc, path
 
 
 def finish(captures):
     mark("record-end", files=[path.stem for proc, path in captures.values()])
-    for proc, path in captures.values():
+    for proc,_ in captures.values():
         proc.terminate()
-    for k, (proc, path) in captures.items():
-        proc.wait(timeout=5)
-        raw = np.fromfile(path, dtype="<i2")
-        save(Path(path.stem + ".wav"), raw)
-        if len(raw) > rate * 5:
-            mark(
-                "audio",
-                file=path.stem,
-                seconds=round(len(raw) / rate, 3),
-                score=score(raw[-rate * 7 :], k.lower(), nonce),
-            )
+    for proc,path in captures.values():
+        proc.wait(timeout=8)
+        print("FLAC",path.stem,proc.samples,path.stat().st_size,flush=True)
 
 
 def routes():
@@ -365,7 +347,11 @@ def stop_test():
     host.locator("input[type=number]").fill("2")
     button(host, "创建私有大会").click()
     state = "p[aria-live=polite]"
-    host.locator(state).filter(has_text="已连接 · 私有媒体").wait_for(timeout=35000)
+    try:
+        host.locator(state).filter(has_text="已连接 · 私有媒体").wait_for(timeout=35000)
+    except Exception:
+        print("host transport",a.evaluate("pathState()"),flush=True)
+        raise
     room = host.locator("form span").filter(has_text="大会编号：").inner_text().split("：")[-1].strip()
     assert room
     mark("private-created")
@@ -504,6 +490,11 @@ with sync_playwright() as pw:
             else:
                 stable("cycle", private_case)
         except Exception as e:
+            for side,page in pages.items():
+                try:
+                    print("transport",side,page.evaluate("window.pathState?.()"),flush=True)
+                except Exception:
+                    print("state unavailable",side,flush=True)
             err("private", e)
     except Exception as e:
         err("run", e)

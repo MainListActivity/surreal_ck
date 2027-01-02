@@ -15,26 +15,33 @@ def witness(pages, label, caps):
         require(len(pairs)==2 and all(len(v)==1 for v in pairs),'allocation ambiguous')
         ports.extend(v[0] for v in pairs)
     probe=Path(__file__).with_name('allocation.py')
-    sizes={k:path.stat().st_size for k,(_,path) in caps.items()}
+    sizes={k:proc.samples for k,(proc,_) in caps.items()}
     result=json.loads(subprocess.check_output(['sudo',sys.executable,str(probe)],input=json.dumps(ports),text=True))
     print('TURN', label, result, flush=True)
     for i,key in enumerate('AB'):
         rows=result['bytes'][2*i:2*i+2]
         require(all(min(row)>0 for row in rows) and min(map(sum,zip(*rows)))>5000,'no two-way media')
-        path=caps[key][1]
-        require(path.stat().st_size-sizes[key] >= rate*10,'missing simultaneous recording')
-        with path.open('rb') as f:
-            f.seek(-14*rate,2)
-            match(np.frombuffer(f.read(),dtype='<i2'),key)
+        proc=caps[key][0]
+        require(proc.samples-sizes[key] >= rate*5,'missing simultaneous recording')
+        match(proc.read(-7*rate),key)
 
 def spawn():
     p=subprocess.Popen([sys.executable,str(Path(__file__).with_name('bridge_probe.py'))])
     time.sleep(.5)
     require(p.poll() is None,'bridge not ready')
+    import urllib.request
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:18780/",timeout=4) as r:
+            require(r.status==200,'proxy unavailable')
+    except Exception:
+        p.terminate()
+        p.wait(timeout=5)
+        raise
+    print("signal proxy ready",time.time(),flush=True)
     return p
 
-def gap(path,offset=0):
-    data=np.memmap(path,dtype='<i2',mode='r',offset=offset)
+def gap(proc,offset=0):
+    data=proc.read(offset)
     bins=[]
     for start in range(0,len(data),rate*10):
         a=data[start:start+rate*10]
@@ -51,7 +58,7 @@ def transition(pages,panels,button,wait,capture,finish,control):
         witness(pages,'ready',caps)
         control('ready')
         for k in pages:
-            offsets[k]=streams[k][1].stat().st_size
+            offsets[k]=streams[k][0].samples
         print('isolated-ready',time.time(),flush=True)
         bridge.terminate()
         bridge.wait(timeout=5)
@@ -64,13 +71,13 @@ def transition(pages,panels,button,wait,capture,finish,control):
             routes=p.evaluate('pathState()')['routes']
             require(len(routes)==2 and all(r['policy']=='relay' and r.get('relayProtocol')=='udp'
                 and r['candidate'] in ('prflx','relay') for r in routes),'unexpected switch route')
-            print('continuous',k,streams[k][1].stat().st_size//2,flush=True)
+            print('continuous',k,streams[k][0].samples,flush=True)
         for panel in panels:
             require(button(panel,'关闭麦克风').is_visible(),'unexpected mute')
     finally:
         finish(caps)
-    for key,(_,path) in caps.items():
-        value=gap(path)
+    for key,(proc,_) in caps.items():
+        value=gap(proc)
         print('release-gap',key,value,flush=True)
         require(value<=2,'release interruption')
 
@@ -113,13 +120,11 @@ def control(stage):
         require(p.evaluate('edge.state==="connected" && track.readyState==="live"'),'control dropped')
         proc,path=streams[k]
         require(proc.poll() is None,'recording stopped')
-        with path.open('rb') as f:
-            f.seek(-14*rate,2)
-            match(np.frombuffer(f.read(),dtype='<i2'),'A' if k=='C' else 'B')
+        match(proc.read(-7*rate),'A' if k=='C' else 'B')
         if stage=='ready':
-            offsets[k]=path.stat().st_size
+            offsets[k]=proc.samples
         if stage=='after':
-            value=gap(path,offsets[k])
+            value=gap(proc,offsets[k])
             print('control-gap',k,value,flush=True)
             require(value<=2,'mesh gap')
     print('control',stage,time.time(),flush=True)

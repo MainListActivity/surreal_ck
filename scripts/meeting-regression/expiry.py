@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from check import match, recording, require
+from check import match, one, require
 from meeting_audio import rate
 
 # Credentials, candidates and descriptions never leave the page. Only local ordinals are reported.
@@ -213,7 +213,10 @@ def run(h, g, kind, api):
         good = all(checks.values())
         for k in pages:
             try:
-                start,x = recording(events,label+k)
+                start=one([e for e in events if e.get('label')==label and e.get('side')==k], 'record')['time']
+                end=one([e for e in events if label+k in e.get('files',[])], 'record-end')['time']
+                x=caps[k][0].read()
+                require(abs((end-start)/1000-len(x)/rate)<0.15,'recording clock drift')
                 measure(x,cut-start/1000,online-start/1000,k)
             except ValueError as e:
                 print(label,k,str(e)[:80], flush=True)
