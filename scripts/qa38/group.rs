@@ -9,6 +9,9 @@ impl Controller {
             return;
         }
         let s = self.snapshot.get_untracked();
+        let Some(local) = gc::member_key(&s.local) else {
+            return;
+        };
         let directory = self.identity.get_untracked().directory;
         let who = |letter: &str| {
             directory
@@ -17,7 +20,7 @@ impl Controller {
                 .find(|m| {
                     !m.pending && m.email == format!("qa-jiji-016-group38-{letter}@qa.maplayer.top")
                 })
-                .map(|m| m.id.clone())
+                .and_then(|m| gc::member_key(&m.id).map(str::to_owned))
         };
         let (Some(a), Some(b), Some(c)) = (who("a"), who("b"), who("c")) else {
             return;
@@ -42,7 +45,7 @@ impl Controller {
             .find(|i| i.group.name == name && i.group.creator == a);
         let others = [&a, &b, &c]
             .into_iter()
-            .filter(|m| *m != &s.local && s.online.get(*m) == Some(&true))
+            .filter(|m| m.as_str() != local && s.online.get(*m) == Some(&true))
             .count();
         if action == "poll" {
             let mut links = 0;
@@ -72,7 +75,7 @@ impl Controller {
                         _ => 0,
                     };
                     mask |= bit;
-                    if row.sender == s.local
+                    if row.sender == local
                         && row.targets.len() == (if bit == 1 || bit == 16 { 1 } else { 2 })
                         && row.confirmed == row.targets
                     {
@@ -91,13 +94,13 @@ impl Controller {
             return;
         }
         let request = match action {
-            "create" if s.local == a && room.is_none() && others == 2 => R::Create {
+            "create" if a == local && room.is_none() && others == 2 => R::Create {
                 name,
                 members: vec![b, c],
             },
             "join" if invite.is_some() => R::Join(invite.unwrap().group.id.clone()),
             "reject" if invite.is_some() => R::Reject(invite.unwrap().group.id.clone()),
-            "revoke" if room.is_some() && s.local == a => R::Revoke(room.unwrap().0.clone(), c),
+            "revoke" if room.is_some() && a == local => R::Revoke(room.unwrap().0.clone(), c),
             "history" => R::OpenHistory,
             "offline" | "early" | "alpha" | "bravo" | "charlie"
                 if room.is_some_and(|(_, r)| r.ready) =>
