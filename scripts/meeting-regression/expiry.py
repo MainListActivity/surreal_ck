@@ -1,0 +1,152 @@
+"""Require expired TURN, actual transport failure, new ICE and two-way decoded audio."""
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+
+from check import match, recording, require
+from meeting_audio import rate
+
+# Credentials, candidates and descriptions never leave the page. Only local ordinals are reported.
+INSTALL = """relay => {
+ const Native=window.RTCPeerConnection, sockets=new Set(), pcs=[], generations=new Map(), changes=[];
+ const cfg=c=>relay?{...c,iceTransportPolicy:'relay'}:c;
+ const ttl=c=>Math.max(-9999,...(c?.iceServers||[]).map(s=>Number(s.username?.split(':')[0])||0).map(n=>Math.floor(n-Date.now()/1000)));
+ window.RTCPeerConnection=class extends Native {
+   constructor(c,...args){
+     super(cfg(c),...args);
+     const id=pcs.push(this);
+     this.addEventListener('iceconnectionstatechange',()=>changes.push([id,this.iceConnectionState]));
+   }
+   setConfiguration(c){return super.setConfiguration(cfg(c))}
+ };
+ window.WebSocket=new Proxy(window.WebSocket,{construct(base,args){
+   const socket=Reflect.construct(base,args);
+   if(new URL(socket.url).pathname.endsWith('/rtc')) sockets.add(socket);
+   return socket;
+ }});
+ window.cutSignal=()=>{let n=0;for(const s of sockets)if(s.readyState===1){s.close(4001);n++}return n};
+ window.pathState=async()=>{
+   const routes=[];
+   for(const [i,pc] of pcs.entries()){
+     if(pc.connectionState==='closed')continue;
+     const stats=await pc.getStats();
+     const fragment=pc.localDescription?.sdp.match(/a=ice-ufrag:([^\\s]+)/)?.[1];
+     if(fragment&&!generations.has(fragment))generations.set(fragment,generations.size+1);
+     for(const s of stats.values())if(s.type==='transport'&&s.selectedCandidatePairId){
+       const pair=stats.get(s.selectedCandidatePairId);
+       const local=stats.get(pair?.localCandidateId);
+       routes.push({id:i+1,gen:generations.get(fragment)||0,candidate:local?.candidateType,
+         policy:pc.getConfiguration().iceTransportPolicy,ttl:ttl(pc.getConfiguration()),state:pc.iceConnectionState});
+     }
+   }
+   return {routes,changes:[...changes],closed:pcs.flatMap((pc,i)=>pc.connectionState==="closed"?[i+1]:[])}
+ }
+}"""
+
+
+def inbound_ports(side):
+    pids = set(Path('/sys/fs/cgroup/meeting-' + side + '/cgroup.procs').read_text().split())
+    ports = set()
+    for line in subprocess.check_output(['sudo', 'ss', '-Huanp'], text=True).splitlines():
+        if pids.intersection(re.findall(r'pid=(\d+)', line)):
+            port = line.split()[3].rsplit(':', 1)[1]
+            if port.isdigit() and int(port) > 1024:
+                ports.add(port)
+    require(bool(ports), "no receiver sockets")
+    return ports
+
+
+def measure(data, cut, online, receiver):
+    # Offsets are in seconds from the first sample.
+    match(data[rate:8*rate], receiver)
+    frames = data[:len(data)//480*480].reshape(-1,480).astype(float)
+    audible = np.flatnonzero((frames*frames).mean(axis=1) > 100**2)
+    middle = int((cut + online)*50)
+    before, after = audible[audible < middle], audible[audible >= middle]
+    require(bool(len(before) and len(after)), "missing audio")
+    stop, start = (int(before[-1])+1)/100, int(after[0])/100
+    pos = int(after[0])*480
+    hit = match(data[pos:pos+7*rate], receiver)
+    print(receiver, "cut/stop/unblock/start/gap/recovery/match",
+          *[round(v,3) for v in (cut,stop,online,start,start-stop,start-online,hit)], flush=True)
+    require(cut-0.3 <= stop <= cut+5 and 0 <= start-online <= 10, "outage or recovery outside limits")
+
+
+def run(h, g, kind, api):
+    pages, button, wait, capture, finish, rule, events = api
+    button(h,'开启麦克风').click()
+    button(h,'关闭麦克风').wait_for()
+    g.locator('.media audio').first.wait_for(state='attached', timeout=40000)
+    if button(g,'开启声音').is_visible():
+        button(g,'开启声音').click()
+
+    def state(stage):
+        rows = {key:p.evaluate('pathState()') for key,p in pages.items()}
+        print(kind, stage, rows, flush=True)
+        return rows
+
+    def correct(rows):
+        allowed = {'relay'} if kind=='relay' else {'host','srflx','prflx'}
+        return all(len(v['routes'])>=2 and all(r.get('candidate') in allowed and r['gen'] and
+                   r['state'] in ('connected','completed') for r in v['routes']) for v in rows.values())
+
+    wait(6000)
+    require(correct(state("initial")), "wrong path")
+    deadline = time.monotonic() + (60 if os.getenv("LOCAL_FIXTURE") else 610)
+    while time.monotonic()<deadline:
+        wait(5000)
+    passed = True
+    for i,side in enumerate('BA',1):
+        label = kind+str(i)
+        caps = {k:capture(k,label) for k in pages}
+        installed = []
+        p = pages[side]
+        try:
+            wait(9500)
+            pre = state('pre'+str(i))
+            old = pre[side]['routes']
+            good = correct(pre) and all(-9999 < r['ttl'] < 0 for r in old)
+            ports = inbound_ports(side)
+            cut = time.time()
+            try:
+                for exe in ['iptables','ip6tables']:
+                    for port in ports:
+                        args=['INPUT','-p','udp','--dport',port,'-j','DROP']
+                        subprocess.run(['sudo',exe,'-w','3','-I',*args],check=True)
+                        installed.append((exe,args))
+                rule(True,side,[])
+                p.context.set_offline(True)
+                good &= p.evaluate('cutSignal()') > 0
+                wait(35000)
+                during = state('blocked'+str(i))[side]
+            finally:
+                online = time.time()
+                for exe,args in installed:
+                    subprocess.run(['sudo',exe,'-w','3','-D',*args],check=True)
+                rule(False,side,[])
+                p.context.set_offline(False)
+            wait(23000)
+        finally:
+            finish(caps)
+        post = state('post'+str(i))
+        failed = {n for n,s in during['changes'][len(pre[side]['changes']):] if s in ('failed','closed')}
+        failed.update(during['closed'])
+        good &= {r['id'] for r in old} <= failed
+        good &= correct(post) and all(r['ttl']>0 and r['gen'] not in {x['gen'] for x in old}
+                                     for r in post[side]['routes'])
+        for k in pages:
+            try:
+                start,x = recording(events,label+k)
+                measure(x,cut-start/1000,online-start/1000,k)
+            except ValueError as e:
+                print(label,k,str(e)[:80], flush=True)
+                good = False
+        good &= all(button(panel,'关闭麦克风').is_visible() for panel in [h,g])
+        print(label,'pass',good,flush=True)
+        passed &= good
+        wait(8000)
+    require(passed, "expiry recovery failed")

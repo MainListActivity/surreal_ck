@@ -18,6 +18,7 @@ from meeting_audio import rate, save, score, signal
 root = Path(os.environ["RUNNER_TEMP"])
 pages = {}
 nonce = "46532567"
+expiry_mode = os.getenv("EXPIRY_MODE")
 cross = os.getenv("CROSS_RELEASE") == "1"
 
 
@@ -30,6 +31,7 @@ def tick():
 
 
 def err(stage, e):
+    print("failure", stage, type(e).__name__, [x.lineno for x in traceback.extract_tb(e.__traceback__)], flush=True)
     mark(
         "error",
         stage=stage,
@@ -37,7 +39,7 @@ def err(stage, e):
         lines=[
             x.lineno
             for x in traceback.extract_tb(e.__traceback__)
-            if x.filename.endswith(("combined_probe.py", "close_probe.py"))
+            if x.filename.endswith(("combined_probe.py", "close_probe.py", "expiry.py", "isolated.py"))
         ],
     )
 
@@ -272,9 +274,16 @@ def button(el, name):
 
 
 def private(p, k):
-    lobby(p, k)
-    p.locator(".private-entry summary").click()
-    p.locator(".private-entry button").click(timeout=30000)
+    if expiry_mode and os.getenv("LOCAL_FIXTURE"):
+        import isolated
+        isolated.prepare(p, k)
+    else:
+        lobby(p, k)
+        p.locator(".private-entry summary").click()
+        p.locator(".private-entry button").click(timeout=30000)
+    if expiry_mode:
+        import expiry
+        p.evaluate(expiry.INSTALL, expiry_mode == "relay")
     r = p.get_by_test_id("private-meeting")
     r.wait_for()
     return r
@@ -351,6 +360,7 @@ def observe_release(host, guest):
 
 def stop_test():
     a, b = pages.values()
+    guest_panel = private(b, "B") if expiry_mode else None
     host = private(a, "A")
     host.locator("input[type=number]").fill("2")
     button(host, "创建私有大会").click()
@@ -369,7 +379,7 @@ def stop_test():
         button(host, "添加邀请").click()
 
     def guest():
-        r = private(b, "B")
+        r = guest_panel or private(b, "B")
         r.locator("input[autocomplete=off]").fill(room)
         button(r, "加入大会").click()
         r.locator(state).filter(has_text="已连接 · 私有媒体").wait_for(timeout=35000)
@@ -379,7 +389,7 @@ def stop_test():
         if not button(r, "关闭麦克风").is_visible():
             button(r, "开启麦克风").click()
         button(r, "关闭麦克风").wait_for()
-        if button(r, "开启摄像头").is_visible():
+        if not expiry_mode and button(r, "开启摄像头").is_visible():
             button(r, "开启摄像头").click()
         host.locator(".media audio").first.wait_for(state="attached", timeout=30000)
         if button(host, "开启声音").is_visible():
@@ -398,6 +408,9 @@ def stop_test():
     stop.wait_for()
     r = guest()
     publish(r)
+    if expiry_mode:
+        import expiry
+        return expiry.run(host, r, expiry_mode, (pages, button, wait, capture, finish, rule, events))
     cap = {} if cross else {"A": capture("A", "cycle")}
     try:
 
@@ -469,7 +482,7 @@ with sync_playwright() as pw:
     try:
         for k in "AB":
             browsers.append(launch(pw, k))
-        for i in range(0 if cross else 6):
+        for i in range(0 if cross or expiry_mode else 6):
             label = ("relay" if i >= 3 else "direct") + str(i % 3 + 1)
             mark("begin", label=label)
             try:
@@ -478,7 +491,7 @@ with sync_playwright() as pw:
                 err(label, e)
         mark("private-start")
         try:
-            if cross:
+            if cross or (expiry_mode and os.getenv("LOCAL_FIXTURE")):
                 private_case()
             else:
                 stable("cycle", private_case)

@@ -115,3 +115,18 @@ class Checks(unittest.TestCase):
         rows[20]["samples"]["A"] -= 2 * rate
         with self.assertRaisesRegex(ValueError, "分段不连续"):
             check.verify_offsets(rows, "A", length)
+
+
+class ExpiryAudio(unittest.TestCase):
+    def test_recovery_requires_silence_and_remote_sound(self):
+        from expiry import measure
+
+        x = np.tile(signal("b", "46532567")[1], 12)
+        with self.assertRaises(ValueError):
+            measure(x, 10, 45, "A")
+        x[10 * rate : 46 * rate] = 0
+        measure(x, 10, 45, "A")
+        with self.assertRaises(ValueError):
+            measure(x, 10, 35, "A")
+        with self.assertRaises(ValueError):
+            measure(x, 10, 45, "B")

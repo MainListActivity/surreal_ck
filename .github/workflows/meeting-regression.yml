@@ -77,3 +77,88 @@ jobs:
           set -o pipefail
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/qa/bin/python" "$GITHUB_WORKSPACE/scripts/meeting-regression/check.py" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  expired-turn:
+    if: github.repository == 'MainListActivity/surreal_ck' && github.ref == 'refs/heads/main' && !inputs.cross_release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install -q playwright==1.56.0 numpy==2.2.6 PyJWT==2.10.1
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::ForceIPv4=true update -q
+          sudo apt-get -o Acquire::ForceIPv4=true install -y pulseaudio pulseaudio-utils espeak-ng iptables coturn iproute2
+          sudo mkdir /sys/fs/cgroup/meeting-A /sys/fs/cgroup/meeting-B
+          pulseaudio --start --exit-idle-time=-1
+          pactl unload-module module-suspend-on-idle || true
+          for k in A B; do pactl load-module module-null-sink sink_name=speaker$k rate=48000 channels=1; done
+          google-chrome --version
+          command -v xvfb-run
+          (cd scripts/meeting-regression && "$RUNNER_TEMP/qa/bin/python" -m unittest test_check)
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: isolated-app
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Local media and app
+        working-directory: isolated-app
+        run: |
+          set -eu
+          corepack enable
+          scripts/ci/retry-network-install.sh pnpm-workspace 2 60 -- pnpm install --frozen-lockfile
+          scripts/ci/retry-network-install.sh livekit 2 30 -- curl -fsSL --max-time 25 -o /tmp/livekit.tgz https://github.com/livekit/livekit/releases/download/v1.9.0/livekit_1.9.0_linux_amd64.tar.gz
+          echo "dd6da23f3fab72cc75993ec3a6a579acee075e292a0c46d8d880698d1a397ac5  /tmp/livekit.tgz" | sha256sum -c -
+          tar -xzf /tmp/livekit.tgz -C /tmp livekit-server
+          "$RUNNER_TEMP/qa/bin/python" ../scripts/meeting-regression/isolated.py
+      - name: Local 55s TURN lease, two directions, two paths
+        run: |
+          set -euo pipefail
+          umask 077
+          export LOCAL_FIXTURE=1 MEETING_PAIR=isolated MEETING_PASSWORD_A=unused MEETING_PASSWORD_B=unused
+          export LOCAL_IP=$(hostname -I | awk '{print $1}')
+          export LOCAL_TURN=$(openssl rand -hex 32) LOCAL_KEY=$(openssl rand -hex 32)
+          sudo systemctl stop coturn || true
+          turnserver -n --no-cli --no-tls --no-dtls --no-tcp --listening-ip="$LOCAL_IP" --relay-ip="$LOCAL_IP" --realm=fixture.invalid --use-auth-secret --static-auth-secret="$LOCAL_TURN" --allowed-peer-ip="$LOCAL_IP" --denied-peer-ip=0.0.0.0-255.255.255.255 --log-file=stdout > "$RUNNER_TEMP/turn.log" 2>&1 &
+          turn=$!
+          cat > "$RUNNER_TEMP/local.yaml" <<EOF
+          port: 7880
+          rtc:
+            node_ip: $LOCAL_IP
+            udp_port: 7882
+            tcp_port: 7881
+            use_external_ip: false
+          keys:
+            localfixture: $LOCAL_KEY
+          room:
+            auto_create: true
+          EOF
+          /tmp/livekit-server --config "$RUNNER_TEMP/local.yaml" > "$RUNNER_TEMP/lk.log" 2>&1 &
+          lk=$!
+          pnpm --dir isolated-app/web exec vite --config e2e/private-meeting.vite.config.ts --host 127.0.0.1 --port 18796 --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
+          vite=$!
+          trap 'kill "$turn" "$lk" "$vite" 2>/dev/null || true' EXIT
+          curl --retry 20 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:18796/e2e/private-meeting-harness.html >/dev/null
+          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:7880/ >/dev/null
+          kill -0 "$turn" "$lk" "$vite"
+          cd "$RUNNER_TEMP"
+          result=0
+          for mode in direct relay; do
+            echo "Start $mode"
+            mkdir "$mode"
+            (
+              cd "$mode"
+              export EXPIRY_MODE="$mode" RUNNER_TEMP="$PWD"
+              timeout 480 xvfb-run -a -s '-screen 0 1440x1000x24' ../qa/bin/python "$GITHUB_WORKSPACE/scripts/meeting-regression/combined_probe.py"
+            ) || result=1
+          done
+          exit "$result"
