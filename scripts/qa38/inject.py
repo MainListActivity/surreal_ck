@@ -26,3 +26,13 @@ patch('collaboration/history/vault.rs',[
 ('let _ = send.send(access(reference.as_deref()));',log('key_begin')+'let value=access(reference.as_deref()); if std::env::var_os("JIJI_QA38").is_some(){eprintln!("QA38 key_end {}",value.is_ok());} let _=send.send(value);'),
 ('let (secret, _) = platform(Some(&reference)).map_err(platform_error)?;',log('key_begin')+'let result=platform(Some(&reference)); if std::env::var_os("JIJI_QA38").is_some(){eprintln!("QA38 key_end {}",result.is_ok());} let (secret,_)=result.map_err(platform_error)?;')
 ])
+# Only the disposable Mac probe sends its normal browser request to a
+# private FIFO. No callback handling, token exchange or scope changes here.
+if len(sys.argv)>2 and sys.argv[2]=='macos':
+    patch('identity_ui.rs',[('let opened = open_url(url).await;', '''let opened = if let Some(pipe)=std::env::var_os("JIJI_QA_PIPE"){
+        std::fs::write(pipe,url.as_bytes()).is_ok()
+    }else{open_url(url).await};''')])
+    patch('collaboration/history/vault.rs',[
+        ('.map_err(|_| platform_error(io::ErrorKind::TimedOut.into()))?', '.map_err(|_| {'+log('key_timeout')+'platform_error(io::ErrorKind::TimedOut.into())})?'),
+        ('get_generic_password(SERVICE, &id).map_err(failure)?', 'get_generic_password(SERVICE, &id).map_err(|e|{eprintln!("QA38 os_status {}",e.code()); failure(e)})?')
+    ])

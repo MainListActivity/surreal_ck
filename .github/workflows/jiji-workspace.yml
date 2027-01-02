@@ -7,10 +7,10 @@ concurrency:
   group: jiji-016-intel38
   cancel-in-progress: false
 jobs:
-  linux-diagnostic:
+  mac-diagnostic:
     if: github.ref == 'refs/heads/qa/jiji-016-intel38'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    runs-on: macos-15-intel
+    timeout-minutes: 85
     environment: jiji-016-intel38
     env:
       RUST_MIN_STACK: '268435456'
@@ -32,28 +32,34 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: '1.99.1'
-      - name: Prepare isolated desktops
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Prepare isolated app homes
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb openbox fonts-noto-cjk dbus-x11 gnome-keyring libsecret-tools
+          test "$(uname -m)" = x86_64
           python3 -m venv "$RUNNER_TEMP/qa"
-          "$RUNNER_TEMP/qa/bin/pip" install playwright==1.56.0
+          "$RUNNER_TEMP/qa/bin/pip" install playwright==1.56.0 pyobjc-framework-Quartz
           grep '^SURREAL_CK_' candidate/native-client/config/enterprise-public.env >> "$GITHUB_ENV"
       - name: Build disposable instrumented clients
         run: |
           export CARGO_TARGET_DIR="$RUNNER_TEMP/build"
           for src in control candidate; do
             git -C "$src" rev-parse HEAD
-            python3 scripts/qa38/inject.py "$src"
+            python3 scripts/qa38/inject.py "$src" macos
             (
               cd "$src"
-              features=$(python3 scripts/native-client/package_features.py --platform linux --candidate)
+              features=$(python3 scripts/native-client/package_features.py --platform macos --candidate)
               SURREAL_CK_CUSTOMER_PACKAGE=1 cargo build --release --locked --manifest-path native-client/Cargo.toml --bin surreal-collaboration --features "$features"
-              cp "$CARGO_TARGET_DIR/release/surreal-collaboration" "$RUNNER_TEMP/$src"
+              python3 scripts/native-client/bundle-workspace.py "$CARGO_TARGET_DIR/release/surreal-collaboration" "$RUNNER_TEMP/$src.app"
+              codesign --force --sign - "$RUNNER_TEMP/$src.app"
+              codesign --verify --strict "$RUNNER_TEMP/$src.app"
+              codesign -dv --verbose=4 "$RUNNER_TEMP/$src.app" 2>&1 | grep -E '^(CDHash|Signature|Identifier)='
+              shasum -a 256 "$RUNNER_TEMP/$src.app/Contents/MacOS/surreal-collaboration"
             )
           done
-          ! cmp -s "$RUNNER_TEMP/control" "$RUNNER_TEMP/candidate" || exit 1
-      - name: Compare entry paths and restore on two desktops
+          if cmp -s "$RUNNER_TEMP/control.app/Contents/MacOS/surreal-collaboration" "$RUNNER_TEMP/candidate.app/Contents/MacOS/surreal-collaboration"; then exit 1; fi
+      - name: Compare entry paths and restore on two isolated app homes
         env:
           QA_A: ${{ secrets.JIJI_INTEL_A }}
           QA_C: ${{ secrets.JIJI_INTEL_C }}
@@ -64,11 +70,17 @@ jobs:
           printf %s "$QA_A" > "$RUNNER_TEMP/fixtures/a"
           printf %s "$QA_C" > "$RUNNER_TEMP/fixtures/c"
           unset QA_A QA_C
-          xvfb-run -n 91 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/qa38/linux.sh a &
+          "$RUNNER_TEMP/qa/bin/python" -u scripts/qa38/run.py a &
           a=$!
-          xvfb-run -n 92 -s '-screen 0 1440x1000x24' dbus-run-session -- bash scripts/qa38/linux.sh c &
+          "$RUNNER_TEMP/qa/bin/python" -u scripts/qa38/run.py c &
           c=$!
           status=0
           wait "$a" || status=1
           wait "$c" || status=1
           exit "$status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mac-probe-views
+          path: evidence/*.png
+          retention-days: 3

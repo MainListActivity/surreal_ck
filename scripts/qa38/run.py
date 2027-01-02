@@ -10,8 +10,23 @@ base=Path(os.environ['RUNNER_TEMP'])
 fixture=json.loads((base/'fixtures'/role).read_text())
 assert fixture['email']==f'qa-jiji-016-intel38-{role}@qa.maplayer.top'
 account=dict(email=fixture['email'],password=fixture['pass'])
-chat=Path(os.environ['XDG_DATA_HOME'])/'top.maplayer.collaboration/chat'
-binary=Path.home()/'Jiji'
+mac=sys.platform=='darwin'
+home=base/('desktop-'+role) if mac else Path.home()
+if mac:
+    from mac import capture
+    home.mkdir(mode=0o700)
+    os.mkfifo(home/'launch.fifo',0o600)
+    os.environ['JIJI_TEST_PROFILE']=str(home/'browser')
+    chat=home/'Library/Application Support/top.maplayer.collaboration/chat'
+    bundle=home/'吉吉.app'
+    binary=bundle/'Contents/MacOS/surreal-collaboration'
+else:
+    chat=Path(os.environ['XDG_DATA_HOME'])/'top.maplayer.collaboration/chat'
+    binary=home/'Jiji'
+def grab(kind):
+    if mac and role=='c':
+        try: capture(proc.pid,phase,kind)
+        except Exception as error: out('capture unavailable',type(error).__name__)
 def require(ok,msg):
     if not ok: raise RuntimeError(msg)
 def out(*args):
@@ -26,13 +41,17 @@ def sync(tag):
         time.sleep(.2)
 def watch(stream):
     for line in stream:
-        if re.fullmatch(r'QA38 (?:started|signed|pair|listener [AC]|inbox [0-9]+|transport_ready|key_begin|key_end (?:true|false)|restore_ok|restore_failed|hit|miss|search_failed|state (?:none|other|A|C) (?:Off|Starting|Listening|Negotiating|Connected|Stopping|CloseFailed) [0-9]+ [0-9]+)\n',line):
+        if re.fullmatch(r'QA38 (?:started|signed|pair|listener [AC]|inbox [0-9]+|transport_ready|os_status -?[0-9]+|key_timeout|key_begin|key_end (?:true|false)|restore_ok|restore_failed|hit|miss|search_failed|state (?:none|other|A|C) (?:Off|Starting|Listening|Negotiating|Connected|Stopping|CloseFailed) [0-9]+ [0-9]+)\n',line):
             item=line[5:].strip()
             if not events or events[-1]!=item: out(item)
             events.append(item)
 def wait(pattern,start=0,timeout=110):
     until=time.monotonic()+timeout
+    next_check=0
     while time.monotonic()<until:
+        if mac and stage in ('connect','history') and 'key_begin' in events and time.monotonic()>next_check:
+            next_check=time.monotonic()+0.75
+            grab('authorization')
         for item in events[start:]:
             if re.fullmatch(pattern,item): return item
         if proc.poll() is not None or mark('abort',peer).exists(): break
@@ -45,19 +64,19 @@ def cmd(action):
     proc.stdin.write(action+'\n')
     proc.stdin.flush()
     return pos
-PLATFORM='linux'
+
 def authenticate(pw, profile, account):
     global stage
     stage = "browser-start"
-    if PLATFORM == "linux":
+    if os.name == "posix":
         import select
         from urllib.parse import parse_qs
         require(phase in ("new","restart","old","old_restart","reboot","group","seed","direct","switch"),"isolated browser phase")
-        (Path.home()/"current-browser-profile").write_text(phase)
+        (home/"current-browser-profile").write_text(phase)
         browser_profile=Path(os.environ["JIJI_TEST_PROFILE"]+"-"+phase)
         require(not browser_profile.exists(),"fresh phase browser profile required")
         stage = "open-system-browser"
-        fd = os.open(Path.home() / "launch.fifo", os.O_RDWR | os.O_NONBLOCK)
+        fd = os.open(home / "launch.fifo", os.O_RDWR | os.O_NONBLOCK)
         try:
             cmd("login")
             require(select.select([fd], [], [], 40)[0], "missing browser request")
@@ -108,7 +127,7 @@ def exercise():
     if role=='c': sync('login')
     with sync_playwright() as pw: authenticate(pw,None,account)
     wait('signed')
-    scope=wait('state (?:none|A|C) Off 0 0').split()[1]
+    scope=wait('state (?:none|A|C) Off 0 0',events.index('signed')+1).split()[1]
     out('initial scope',scope)
     if role=='a': sync('login')
     stage='select'
@@ -136,6 +155,7 @@ def exercise():
     if phase not in ('reboot','restart'): cmd('send-'+role)
     wait('pair',pos)
     sync('pair')
+    grab('pair')
     if role=='c':
         for action,expect in [('search','hit'),('miss','miss'),('search','hit')]:
             wait(expect,cmd(action))
@@ -157,8 +177,14 @@ for phase in ('direct','switch','seed','reboot','restart'):
         elif chat.exists(): chat.rename(chat.with_name('before-'+phase))
         src='control' if role=='c' and phase in ('seed','reboot') else 'candidate'
         out('install',src)
-        shutil.copy2(base/src,binary)
-        proc=subprocess.Popen([binary],env=dict(os.environ,JIJI_QA38='isolated'),
+        appenv=dict(os.environ,JIJI_QA38='isolated')
+        if mac:
+            appenv.update(HOME=str(home),JIJI_QA_PIPE=str(home/'launch.fifo'))
+            if bundle.exists(): bundle.rename(home/('previous-'+phase+'.app'))
+            subprocess.run(['ditto',base/(src+'.app'),bundle],check=True)
+            subprocess.run(['codesign','--verify','--strict',bundle],check=True)
+        else: shutil.copy2(base/src,binary)
+        proc=subprocess.Popen([binary],env=appenv,
             stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,
             text=True,errors='replace')
         reader=threading.Thread(target=watch,args=(proc.stderr,),daemon=True)
@@ -169,6 +195,10 @@ for phase in ('direct','switch','seed','reboot','restart'):
         out('PASS')
     except Exception as exc:
         failed=True
+        if proc and stage in ('listen','invite','connect','history','audit'):
+            grab('authorization')
+            grab('stopped')
+            if seed: out('sealed unchanged',snapshot()==seed)
         out('FAIL',stage,type(exc).__name__,[f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename==__file__])
         mark('abort').touch()
     finally:
